@@ -39,8 +39,8 @@ using ::foundation::core::Index;
 using ::fixy::topology::Topology;
 
 [[nodiscard]] Topology planted_topology() noexcept {
-    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>> test_ctx{
-        eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>
+        test_ctx{eff::testing::test()};
     return Topology::probe_tree(test_ctx, STAGE_CPUS_SYSFS_ROOT);
 }
 

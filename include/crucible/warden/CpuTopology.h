@@ -272,7 +272,8 @@ struct CoreSelector {
     // one available.
     bool avoid_cpu0 = true;
 
-    int numa_hint = -1;  // -1 expresses no preference
+    // The node whose CPUs get a bonus, or no value for no preference.
+    ::fixy::Option<::fixy::topology::NumaNodeId> numa_hint{};
 };
 
 namespace detail {

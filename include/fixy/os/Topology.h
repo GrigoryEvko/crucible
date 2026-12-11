@@ -7,19 +7,23 @@
 // measurement, deliberately above the conservative floors in
 // WorkingSet.h, so an unmeasured host never reads as the smallest one.
 //
-// A NUMA node is named by its node id, and node ids can be sparse: a
+// A NUMA node is named by its NumaNodeId, and node ids can be sparse: a
 // host can have node0 and node2 and no node1.  Every NUMA accessor takes
-// a node id and never uses it as a position.
+// a node id and never uses it as a position.  A CPU is named by its
+// CpuIndex (fixy/os/CpuIndex.h), and a set of CPUs is an AffinityMask, so a
+// group of CPUs holds each CPU one time, in increasing order.
 //
-// Each probe takes a context with IO and Block, because it reads files.
-// The load of the host facts of fixy/concurrent/ParallelismRule.h probes
-// one time for each process and keeps the topology.  The body of the probe,
-// with the sysfs reads and the three parsers below, is in
-// src/fixy/os/Topology.cpp in the library fixy, so an includer compiles none
-// of it.  The probe reads through the file door and the directory door of
-// foundation/os, with the tags of the context.
+// Each probe takes a context with Alloc, IO and Block, because it reads
+// files and keeps the groups and the nodes in storage of the allocation
+// door.  The load of the host facts of fixy/concurrent/ParallelismRule.h
+// probes one time for each process and keeps the topology.  The body of
+// the probe, with the sysfs reads and the parsers below, is in
+// src/fixy/os/Topology.cpp in the library fixy, so an includer compiles
+// none of it.  The probe reads through the file door and the directory
+// door of foundation/os, with the tags of the context.
 
 #include <fixy/Core.h>
+#include <fixy/os/CpuIndex.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -27,41 +31,56 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
-#include <span>
-#include <string>
-#include <string_view>
-#include <vector>
 
 namespace fixy::topology {
+
+using ::foundation::algebra::lattices::AffinityMask;
+using ::foundation::algebra::lattices::NumaNodeId;
+using ::fixy::sched::CpuIndex;
+
+// The distance between two NUMA nodes, as the kernel writes it in the
+// distance file of a node: 10 from a node to itself, and more for a node
+// farther away.  The kernel keeps each distance in one byte.
+struct NumaDistanceTag final {};
+using NumaDistance = ::foundation::core::Id<NumaDistanceTag, std::uint8_t>;
+
+// The largest count of NUMA nodes that a distance row names: one row entry
+// for each concrete NumaNodeId.
+inline constexpr std::size_t numa_node_capacity = 254;
+
+// One distance row of a node, with one entry for each node of the host.
+using NumaDistanceRow = FixedList<NumaDistance, numa_node_capacity>;
 
 namespace topology_detail {
 
 // Sysfs writes cache sizes with a K, M or G suffix, or none at all.  Zero on
 // a parse failure.
-[[nodiscard]] std::size_t parse_size_suffix_(std::string_view s) noexcept;
+[[nodiscard]] std::size_t parse_size_suffix_(TextView text) noexcept;
 
 // Sysfs writes CPU sets as comma-separated singletons and inclusive ranges,
-// as in "0-3,8-11,16".  Empty on a parse failure.
-[[nodiscard]] std::vector<int> parse_cpu_list_(std::string_view s) noexcept;
+// as in "0-3,8-11,16".  The empty text is the empty set.  No value for a
+// malformed text and for a CPU past the last CPU of a mask.
+[[nodiscard]] Option<AffinityMask> parse_cpu_list_(TextView text) noexcept;
 
-// One row of the NUMA distance matrix: integers separated by spaces.
-[[nodiscard]] std::vector<int> parse_int_list_(std::string_view s) noexcept;
+// One row of the NUMA distance matrix: numbers of one byte separated by
+// spaces.  No value for a malformed text, for a number past one byte and for
+// a row of more entries than nodes.
+[[nodiscard]] Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept;
 
 }  // namespace topology_detail
 
-// The load of a topology reads sysfs, which can wait on the file system, and
-// the owner of the topology holds it from start-up.  So the context owns
-// Init, IO and Block.
+// The load of a topology reads sysfs, which can wait on the file system,
+// keeps its groups and its nodes in storage of the allocation door, and the
+// owner of the topology holds it from start-up.  So the context owns Init,
+// Alloc, IO and Block.
 template <typename Ctx>
 concept CtxFitsTopologyLoad =
     ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<
-        Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::IO,
-                                        ::foundation::effects::Effect::Block>>;
+        Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::Alloc,
+                                        ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>>;
 
 class Topology : public ::foundation::Pinned<Topology> {
 public:
@@ -101,28 +120,37 @@ public:
     static constexpr std::size_t kFallbackL3 = 32ULL * 1024 * 1024;
     static constexpr std::size_t kFallbackLine = 64;
 
+    // The largest count of the characters of the vendor and of the model
+    // of the CPU.  The brand of a CPU has 48 bytes, and a longer line of
+    // /proc/cpuinfo reads as no value, so a cut text never reads as a name.
+    static constexpr std::size_t cpu_text_capacity = 64;
+
     // The topology of this host, read from sysfs, for an owner that holds it
     // and lends it to the code that reads it, such as the warden.  Each call
     // reads sysfs again, so the owner calls it one time, at start-up.  The
-    // reads take the tags IO and Block of the context.
+    // reads take the tags IO and Block of the context, and the storage of the
+    // groups and the nodes takes its tag Alloc.
     template <typename Ctx>
         requires CtxFitsTopologyLoad<Ctx>
     [[nodiscard, gnu::cold]] static Topology load(Ctx const& ctx) noexcept {
-        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
                         kSysfsRoot};
     }
 
     // A topology read from a sysfs tree under another root, for a test
     // that builds the tree it wants, for example one with sparse node
-    // ids.  Only a context that owns the Test capability, IO and Block
-    // reaches it.
+    // ids.  Only a context that owns the Test capability, Alloc, IO and
+    // Block reaches it.
     template <typename Ctx>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
-    [[nodiscard]] static Topology probe_tree(Ctx const& ctx, std::string_view sysfs_root) noexcept {
-        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+    [[nodiscard]] static Topology probe_tree(Ctx const& ctx, TextView sysfs_root) noexcept {
+        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
                         sysfs_root};
     }
@@ -187,62 +215,52 @@ public:
     // ask-for-it mode.
     [[nodiscard]] bool hugepage_2mb_available() const noexcept { return hugepage_2mb_; }
 
-    [[nodiscard]] std::string_view cpu_vendor() const noexcept { return cpu_vendor_; }
-    [[nodiscard]] std::string_view cpu_model_name() const noexcept { return cpu_model_; }
+    // The vendor and the model of the first CPU of /proc/cpuinfo, or the
+    // empty text when the probe read none.
+    [[nodiscard]] TextView cpu_vendor() const& noexcept { return cpu_vendor_.view(); }
+    [[nodiscard]] TextView cpu_model_name() const& noexcept { return cpu_model_.view(); }
+    void cpu_vendor() const&& = delete("the text names a member of a temporary topology");
+    void cpu_model_name() const&& = delete("the text names a member of a temporary topology");
 
-    // One entry per L3 instance.  The inner spans list hardware thread ids,
-    // not physical cores, so a machine with symmetric multithreading reports
-    // each core more than once.
-
-    [[nodiscard]] std::span<const std::vector<int>> l3_groups() const noexcept {
-        return {l3_groups_.data(), l3_groups_.size()};
+    // One entry per L3 instance: the hardware threads that share it, not the
+    // physical cores, so a machine with symmetric multithreading names each
+    // core more than once.  The groups keep the order in which a CPU first
+    // names them.
+    [[nodiscard]] View<AffinityMask const> l3_groups() const& noexcept {
+        return l3_groups_.view()
+            .window(0, l3_group_count_)
+            .expect("the probe keeps at most one group for each CPU of the storage");
     }
+    void l3_groups() const&& = delete("the View names the storage of a temporary topology");
 
     // The count of the hardware threads of the largest L3 group.  A host
     // whose sysfs names no L3 group reads as one group, so the count is then
     // each online CPU of the host.  Complexity: linear in the L3 groups.
-    [[nodiscard]] std::size_t largest_l3_group_cpus() const noexcept {
-        std::size_t largest = 0;
-        for (auto const& group : l3_groups_)
-            largest = std::max(largest, group.size());
-        return largest == 0 ? threads_ : largest;
-    }
+    [[nodiscard]] std::size_t largest_l3_group_cpus() const noexcept;
 
     // The same data under the name a chiplet-based part invites: there one L3
     // bounds a die, where on a monolithic part it bounds a socket.
-    [[nodiscard]] std::span<const std::vector<int>> cache_clusters() const noexcept { return l3_groups(); }
+    [[nodiscard]] View<AffinityMask const> cache_clusters() const& noexcept { return l3_groups(); }
+    void cache_clusters() const&& = delete("the View names the storage of a temporary topology");
 
     [[nodiscard]] std::size_t numa_nodes() const noexcept { return numa_node_ids_.size(); }
 
     // The node ids in ascending order.  They can be sparse.
-    [[nodiscard]] std::span<const int> numa_node_ids() const noexcept {
-        return {numa_node_ids_.data(), numa_node_ids_.size()};
-    }
+    [[nodiscard]] View<NumaNodeId const> numa_node_ids() const& noexcept { return numa_node_ids_.view(); }
+    void numa_node_ids() const&& = delete("the View names the storage of a temporary topology");
 
-    // The distance between two nodes, each named by its node id.  Empty
-    // when an id names no node of this host, so an unknown node never
-    // reads as local.
-    [[nodiscard]] std::optional<int> numa_distance(int from_node, int to_node) const noexcept {
-        const std::optional<std::size_t> from = numa_position_(from_node);
-        const std::optional<std::size_t> to = numa_position_(to_node);
-        if (!from.has_value() || !to.has_value()) return std::nullopt;
-        return numa_distance_[*from][*to];
-    }
+    // The distance between two nodes, each named by its node id.  No value
+    // when an id names no node of this host, so an unknown node never reads
+    // as local.  Complexity: linear in the nodes.
+    [[nodiscard]] Option<NumaDistance> numa_distance(NumaNodeId from, NumaNodeId to) const noexcept;
 
-    // The CPUs of one node, named by its node id.  Empty when the id names
-    // no node of this host.
-    [[nodiscard]] std::span<const int> cores_on_node(int node) const noexcept {
-        const std::optional<std::size_t> position = numa_position_(node);
-        if (!position.has_value()) return {};
-        return {cores_on_node_[*position].data(), cores_on_node_[*position].size()};
-    }
+    // The CPUs of one node, named by its node id.  The empty mask when the
+    // id names no node of this host.  Complexity: linear in the nodes.
+    [[nodiscard]] AffinityMask cores_on_node(NumaNodeId node) const noexcept;
 
     // The id of the node whose CPUs hold the CPU, or no value when no node
-    // of this host holds it.  The call is out of line in
-    // src/fixy/os/Topology.cpp, so a caller of another library, such as the
-    // warden, compiles no access of the vectors of the topology.  Complexity:
-    // O(CPUs of the host).
-    [[nodiscard]] Option<int> numa_node_of_cpu(int cpu) const noexcept;
+    // of this host holds it.  Complexity: linear in the nodes.
+    [[nodiscard]] Option<NumaNodeId> numa_node_of_cpu(CpuIndex cpu) const noexcept;
 
     [[nodiscard]] Source source() const noexcept { return source_; }
 
@@ -293,7 +311,7 @@ public:
 private:
     static_assert(kFallbackL1d < kFallbackL2 && kFallbackL2 < kFallbackL3);
 
-    static constexpr std::string_view kSysfsRoot = "/sys";
+    static constexpr TextView kSysfsRoot{"/sys"};
 
     std::size_t l1d_ = kFallbackL1d;
     std::size_t l1i_ = kFallbackL1d;  // L1i typically same as L1d
@@ -305,85 +323,54 @@ private:
     std::size_t process_cpus_ = 1;
     std::size_t page_size_ = 4096;
     bool hugepage_2mb_ = false;
-    std::string cpu_vendor_;
-    std::string cpu_model_;
-    std::vector<std::vector<int>> l3_groups_;
-
-    // One entry per NUMA node, in ascending order of node id.  The three
-    // vectors are parallel: position i holds the id, the CPUs and the
-    // distance row of one node.  A sysfs distance row lists the distance
-    // to each online node in the same order, so a row also indexes by
-    // position, and each row has one entry per node.  A lookup by id goes
-    // through numa_position_ and never uses the id as a position.
-    std::vector<int> numa_node_ids_;
-    std::vector<std::vector<int>> cores_on_node_;
-    std::vector<std::vector<int>> numa_distance_;
     Source source_ = Source::Fallback;
+    FixedText<cpu_text_capacity> cpu_vendor_{};
+    FixedText<cpu_text_capacity> cpu_model_{};
+
+    // The L3 groups: the first l3_group_count_ slots, with one slot for each
+    // online CPU of the probe.
+    HeapArray<AffinityMask> l3_groups_{};
+    std::size_t l3_group_count_ = 0;
+
+    // One entry per NUMA node, in ascending order of node id.  The node ids
+    // and the CPUs are parallel: position i holds the id and the CPUs of one
+    // node.  The distances are a square of rows, and the row of position i
+    // starts at i times the count of the nodes.  A sysfs distance row lists
+    // the distance to each online node in the same order, so a row also
+    // indexes by position.  A lookup by id goes through numa_position_ and
+    // never uses the id as a position.
+    HeapArray<NumaNodeId> numa_node_ids_{};
+    HeapArray<AffinityMask> cores_on_node_{};
+    HeapArray<NumaDistance> numa_distance_{};
 
     // The packages of packages(): the first package_count_ slots.
     Package packages_[package_capacity]{};
     std::size_t package_count_ = 0;
 
-    // The walk of numa_node_of_cpu over the CPUs of each node.  Complexity:
-    // O(CPUs of the host).
-    [[nodiscard]] Option<int> find_numa_node_of_cpu_(int cpu) const noexcept {
-        for (std::size_t position = 0; position < numa_node_ids_.size(); ++position) {
-            for (const int core : cores_on_node_[position]) {
-                if (core == cpu) return Option<int>::some(numa_node_ids_[position]);
-            }
-        }
-        return none;
-    }
-
-    // The position of a node id.  Complexity: logarithmic in the node
-    // count, because the ids are sorted.
-    [[nodiscard]] std::optional<std::size_t> numa_position_(int node) const noexcept {
-        const auto found = std::lower_bound(numa_node_ids_.begin(), numa_node_ids_.end(), node);
-        if (found == numa_node_ids_.end() || *found != node) return std::nullopt;
-        return static_cast<std::size_t>(found - numa_node_ids_.begin());
-    }
+    // The position of a node id, or no value for an id that names no node.
+    // Complexity: linear in the nodes.
+    [[nodiscard]] Option<std::size_t> numa_position_(NumaNodeId node) const noexcept;
 
     // Noexcept and total: any failure to read sysfs, however malformed, leaves
     // the defaults in place rather than propagating out.  Each read takes the
-    // tags io and block of the context of the load.
-    Topology(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
-             std::string_view sysfs_root) noexcept;
+    // tags io and block of the context of the load, and the storage takes the
+    // tag alloc.
+    Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+             ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
 
-    void probe_linux_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
-                      std::string_view sysfs_root) noexcept;
+    void probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                      ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
 };
 
 // The CPUs of the given node of the topology that the affinity mask allowed
 // holds.  apply_affinity_to_mask of fixy/os/Sched.h pins a thread to the
 // result, so the thread runs on the whole node, and on no CPU that its
-// cpuset refuses.  A sentinel node, a node that the topology does not name
-// and a CPU past the largest core of a mask add no CPU, and an empty result
-// asks apply_affinity_to_mask for no pin.  The walk asks numa_node_of_cpu for
-// each core that allowed holds, so it reads no range of the standard library.
-// Complexity: the cores of allowed times the CPUs of the host, on the cold
-// path of a pin.
-[[nodiscard]] inline ::foundation::algebra::lattices::AffinityMask
-node_cpu_mask(Topology const& topology, ::foundation::algebra::lattices::NumaNodeId node,
-              ::foundation::algebra::lattices::AffinityMask allowed) noexcept {
-    using ::foundation::algebra::lattices::AffinityLattice;
-    using ::foundation::algebra::lattices::AffinityMask;
-    AffinityMask cpus{};
-    if (!::foundation::algebra::lattices::is_concrete_numa_node(node)) {
-        return cpus;
-    }
-    int const node_id = static_cast<int>(node);
-    for (std::size_t index = 0; index <= AffinityMask::kMaxCore; ++index) {
-        auto const core = static_cast<std::uint16_t>(index);
-        bool const is_on_node =
-            allowed.contains(core)
-            && topology.numa_node_of_cpu(static_cast<int>(core)).is_some_and([node_id](int id) noexcept {
-                   return id == node_id;
-               });
-        if (is_on_node) {
-            cpus = AffinityLattice::join(cpus, AffinityMask::single(core));
-        }
-    }
-    return cpus;
+// cpuset refuses.  A sentinel node and a node that the topology does not
+// name add no CPU, and an empty result asks apply_affinity_to_mask for no
+// pin.  Complexity: linear in the nodes, on the cold path of a pin.
+[[nodiscard]] inline AffinityMask node_cpu_mask(Topology const& topology, NumaNodeId node,
+                                                AffinityMask allowed) noexcept {
+    return ::foundation::algebra::lattices::AffinityLattice::meet(allowed, topology.cores_on_node(node));
 }
 
 }  // namespace fixy::topology

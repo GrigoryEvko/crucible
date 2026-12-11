@@ -16,13 +16,9 @@
 #include "../door_keys.h"
 #include "../scratch_dir.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <initializer_list>
-#include <set>
-#include <string_view>
 #include <utility>
 
 #include <fixy/Ctx.h>
@@ -39,9 +35,11 @@ using namespace fixy::topology;
 
 namespace eff = foundation::effects;
 
-// The context of a probe of a planted tree: Test, and IO and Block for the
-// reads of the files of the tree.
-using TreeCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+// The context of a probe of a planted tree: Test, Alloc for the storage of the
+// groups and the nodes, and IO and Block for the reads of the files of the
+// tree.
+using TreeCtx =
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 namespace {
 
@@ -66,49 +64,89 @@ void test_parse_size_suffix(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, parse_size_suffix_("0K") == 0);
 }
 
+// True when the parse gave the mask.
+[[nodiscard]] bool is_cpu_list(::fixy::TextView text, AffinityMask const& want) noexcept {
+    return fixy::topology::topology_detail::parse_cpu_list_(text).is_some_and(
+        [&want](AffinityMask const& got) noexcept { return got == want; });
+}
+
+[[nodiscard]] AffinityMask join_of(AffinityMask const& left, AffinityMask const& right) noexcept {
+    return ::foundation::algebra::lattices::AffinityLattice::join(left, right);
+}
+
+// True when the topology gave the distance.
+[[nodiscard]] bool is_distance(::fixy::Option<NumaDistance> const& got, std::uint8_t want) noexcept {
+    return got.is_some_and([want](NumaDistance const& distance) noexcept { return distance.raw() == want; });
+}
+
+// True when the topology gave the node.
+[[nodiscard]] bool is_node(::fixy::Option<NumaNodeId> const& got, std::uint8_t want) noexcept {
+    return got.is_some_and([want](NumaNodeId const& node) noexcept { return node == NumaNodeId{want}; });
+}
+
 void test_parse_cpu_list(::fixy::TestRunnerCtx const& test) {
     using fixy::topology::topology_detail::parse_cpu_list_;
 
-    auto r1 = parse_cpu_list_("0");
-    CRUCIBLE_TEST_ASSERT(test, r1.size() == 1 && r1[0] == 0);
-
-    auto r2 = parse_cpu_list_("0-3");
-    CRUCIBLE_TEST_ASSERT(test, r2.size() == 4);
-    for (std::size_t i = 0; i < 4; ++i)
-        CRUCIBLE_TEST_ASSERT(test, r2[i] == static_cast<int>(i));
-
-    auto r3 = parse_cpu_list_("0,2,4");
-    CRUCIBLE_TEST_ASSERT(test, r3.size() == 3);
-    CRUCIBLE_TEST_ASSERT(test, r3[0] == 0 && r3[1] == 2 && r3[2] == 4);
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0", AffinityMask::single(0)));
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0-3", AffinityMask::range(0, 3)));
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0,2,4", join_of(join_of(AffinityMask::single(0), AffinityMask::single(2)),
+                                                            AffinityMask::single(4))));
 
     // Ranges and singles mix in one file, which is how a topology file
     // spells a set that is not contiguous.
-    auto r4 = parse_cpu_list_("0-3,8-11,16");
-    CRUCIBLE_TEST_ASSERT(test, r4.size() == 9);
-    CRUCIBLE_TEST_ASSERT(test, r4[0] == 0 && r4[8] == 16);
+    CRUCIBLE_TEST_ASSERT(
+        test, is_cpu_list("0-3,8-11,16", join_of(join_of(AffinityMask::range(0, 3), AffinityMask::range(8, 11)),
+                                                 AffinityMask::single(16))));
 
     // A pair of far-apart numbers is what a sibling list looks like on
     // a machine with symmetric multithreading.
-    auto r5 = parse_cpu_list_("0,16");
-    CRUCIBLE_TEST_ASSERT(test, r5.size() == 2);
-    CRUCIBLE_TEST_ASSERT(test, r5[0] == 0 && r5[1] == 16);
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0,16", join_of(AffinityMask::single(0), AffinityMask::single(16))));
 
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("").empty());
+    // The empty file is the empty set.  A malformed list, a range that runs
+    // backward and a CPU past the last core of a mask give no set, so a
+    // list such as "0-2147483647" does not read as each CPU of a mask.
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("", AffinityMask{}));
+    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("garbage").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("3-1").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("-1").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("1024").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("0-2147483647").is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("1023", AffinityMask::single(AffinityMask::kMaxCore)));
 }
 
-void test_parse_int_list(::fixy::TestRunnerCtx const& test) {
-    using fixy::topology::topology_detail::parse_int_list_;
+// True when the parse gave the row of the distances.
+template <std::size_t Count>
+[[nodiscard]] bool is_distance_row(::fixy::TextView text,
+                                   ::fixy::FixedArray<std::uint8_t, Count> const& want) noexcept {
+    return fixy::topology::topology_detail::parse_distance_row_(text).is_some_and(
+        [&want](fixy::topology::NumaDistanceRow const& row) noexcept {
+            if (row.size() != Count) return false;
+            std::size_t position = 0;
+            for (fixy::topology::NumaDistance const distance : row.view()) {
+                if (distance.raw() != *want.view().get(position).expect("the row holds Count entries")) return false;
+                ++position;
+            }
+            return true;
+        });
+}
 
-    auto r1 = parse_int_list_("10 20 20 10");
-    CRUCIBLE_TEST_ASSERT(test, r1.size() == 4);
-    CRUCIBLE_TEST_ASSERT(test, r1[0] == 10 && r1[1] == 20 && r1[2] == 20 && r1[3] == 10);
+void test_parse_distance_row(::fixy::TestRunnerCtx const& test) {
+    using fixy::topology::topology_detail::parse_distance_row_;
+
+    CRUCIBLE_TEST_ASSERT(test, is_distance_row("10 20 20 10", ::fixy::FixedArray<std::uint8_t, 4>{10, 20, 20, 10}));
 
     // A machine with one node writes a distance file holding a single
     // number.
-    auto r2 = parse_int_list_("10");
-    CRUCIBLE_TEST_ASSERT(test, r2.size() == 1 && r2[0] == 10);
+    CRUCIBLE_TEST_ASSERT(test, is_distance_row("10", ::fixy::FixedArray<std::uint8_t, 1>{10}));
+    CRUCIBLE_TEST_ASSERT(test,
+                         parse_distance_row_("").is_some_and(
+                             [](fixy::topology::NumaDistanceRow const& row) noexcept { return row.size() == 0; }));
 
-    CRUCIBLE_TEST_ASSERT(test, parse_int_list_("").empty());
+    // The kernel keeps a distance in one byte, so a larger number and a
+    // negative one give no row.
+    CRUCIBLE_TEST_ASSERT(test, parse_distance_row_("10 256").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_distance_row_("-10").is_none());
+    CRUCIBLE_TEST_ASSERT(test, parse_distance_row_("ten").is_none());
 }
 
 // The topology of this host that the host facts of the process keep.  The
@@ -237,31 +275,30 @@ void test_l3_groups_cover_threads(::fixy::TestRunnerCtx const& test) {
         return;
     }
     const auto groups = t.l3_groups();
-    CRUCIBLE_TEST_ASSERT(test, !groups.empty());
+    CRUCIBLE_TEST_ASSERT(test, groups.size() != 0);
     // A group holds online CPUs, so the largest group holds no more CPUs
     // than the host has online.
     CRUCIBLE_TEST_ASSERT(test, t.largest_l3_group_cpus() > 0);
     CRUCIBLE_TEST_ASSERT(test, t.largest_l3_group_cpus() <= t.num_smt_threads());
-    std::set<int> covered;
-    for (auto const& g : groups) {
-        CRUCIBLE_TEST_ASSERT(test, !g.empty());
-        for (int cpu : g)
-            covered.insert(cpu);
+    AffinityMask covered{};
+    for (AffinityMask const& group : groups) {
+        CRUCIBLE_TEST_ASSERT(test, group != AffinityMask{});
+        covered = join_of(covered, group);
     }
-    CRUCIBLE_TEST_ASSERT(test, covered.size() >= t.num_cores());
+    CRUCIBLE_TEST_ASSERT(test, covered.popcount() >= t.num_cores());
     // The groups list threads rather than cores, so the coverage sits
     // between the two counts and matches neither in general.
-    CRUCIBLE_TEST_ASSERT(test, covered.size() <= t.num_smt_threads());
+    CRUCIBLE_TEST_ASSERT(test, covered.popcount() <= t.num_smt_threads());
 }
 
 void test_numa_self_distance_is_ten(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.numa_node_ids().size() == t.numa_nodes());
-    for (const int node : t.numa_node_ids()) {
+    for (NumaNodeId const node : t.numa_node_ids()) {
         // The kernel expresses distances relative to a self-distance
         // fixed at ten, so this value is a convention and not a
         // measurement.
-        CRUCIBLE_TEST_ASSERT(test, t.numa_distance(node, node) == 10);
+        CRUCIBLE_TEST_ASSERT(test, is_distance(t.numa_distance(node, node), 10));
     }
 }
 
@@ -270,10 +307,10 @@ void test_numa_distance_symmetric(::fixy::TestRunnerCtx const& test) {
     // The distance matrix comes from firmware tables that are defined
     // to be symmetric, so an asymmetric pair means the parse went
     // wrong rather than that the machine is unusual.
-    for (const int from : t.numa_node_ids()) {
-        for (const int to : t.numa_node_ids()) {
+    for (NumaNodeId const from : t.numa_node_ids()) {
+        for (NumaNodeId const to : t.numa_node_ids()) {
             const auto forward = t.numa_distance(from, to);
-            CRUCIBLE_TEST_ASSERT(test, forward.has_value());
+            CRUCIBLE_TEST_ASSERT(test, forward.is_some());
             CRUCIBLE_TEST_ASSERT(test, forward == t.numa_distance(to, from));
         }
     }
@@ -281,19 +318,21 @@ void test_numa_distance_symmetric(::fixy::TestRunnerCtx const& test) {
 
 void test_cores_on_node_nonempty(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
-    std::set<int> all_cpus;
-    for (const int node : t.numa_node_ids()) {
-        const auto on_node = t.cores_on_node(node);
+    AffinityMask all_cpus{};
+    std::size_t counted = 0;
+    for (NumaNodeId const node : t.numa_node_ids()) {
+        AffinityMask const on_node = t.cores_on_node(node);
         if (t.source() == Topology::Source::Sysfs) {
-            CRUCIBLE_TEST_ASSERT(test, !on_node.empty());
+            CRUCIBLE_TEST_ASSERT(test, on_node != AffinityMask{});
         }
-        for (int cpu : on_node)
-            all_cpus.insert(cpu);
+        all_cpus = join_of(all_cpus, on_node);
+        counted += on_node.popcount();
     }
     // Every thread belongs to exactly one node, so the union across
     // nodes accounts for all of them with nothing counted twice.
-    if (t.source() == Topology::Source::Sysfs && !all_cpus.empty()) {
-        CRUCIBLE_TEST_ASSERT(test, all_cpus.size() == t.num_smt_threads());
+    if (t.source() == Topology::Source::Sysfs && all_cpus != AffinityMask{}) {
+        CRUCIBLE_TEST_ASSERT(test, all_cpus.popcount() == t.num_smt_threads());
+        CRUCIBLE_TEST_ASSERT(test, counted == t.num_smt_threads());
     }
 }
 
@@ -323,17 +362,19 @@ void test_source_consistency(::fixy::TestRunnerCtx const& test) {
 // local, and nothing indexes past the matrix.
 void test_numa_distance_out_of_range(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
-    const int first = t.numa_node_ids().front();
-    CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(-1, first).has_value());
-    CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(first, -1).has_value());
-    CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(99999, first).has_value());
-    CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(first, 99999).has_value());
+    NumaNodeId const first = *t.numa_node_ids().first().expect("the topology holds a node");
+    // No host of the tree has 254 nodes, so node 253 names no node.
+    NumaNodeId const missing{253};
+    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(NumaNodeId::None, first).is_none());
+    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(first, NumaNodeId::Any).is_none());
+    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(missing, first).is_none());
+    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(first, missing).is_none());
 }
 
 void test_cores_on_node_out_of_range(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
-    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(-1).empty());
-    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(99999).empty());
+    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(NumaNodeId::None) == AffinityMask{});
+    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(NumaNodeId{253}) == AffinityMask{});
 }
 
 // The count of the CPUs and the number of a node of a fake sysfs tree.
@@ -405,10 +446,8 @@ public:
     }
 
     // The root of the tree, for the probe.  The text borrows the tree.
-    [[nodiscard]] std::string_view root() const {
-        return std::string_view{::foundation::core::foreign_c_str(scratch_.path().c_text()),
-                                scratch_.path().view().size()};
-    }
+    [[nodiscard]] ::fixy::TextView root() const& { return scratch_.path().view(); }
+    void root() const&& = delete("the root names the path of a temporary tree");
 
 private:
     void make_directory(::fixy::CText path) const {
@@ -434,8 +473,10 @@ private:
     ::fixy::fs::TemporaryDirectory scratch_;
 };
 
-[[nodiscard]] bool span_equals(std::span<const int> got, std::initializer_list<int> want) {
-    return std::equal(got.begin(), got.end(), want.begin(), want.end());
+// True when the topology names the nodes first and second, in that order.
+[[nodiscard]] bool are_node_ids(::fixy::View<NumaNodeId const> got, std::uint8_t first, std::uint8_t second) noexcept {
+    return got.size() == 2 && *got.get(0).expect("two nodes") == NumaNodeId{first}
+        && *got.get(1).expect("two nodes") == NumaNodeId{second};
 }
 
 // A host with node0 and node2 and no node1.  Each accessor takes the id,
@@ -455,29 +496,33 @@ void test_sparse_numa_node_ids(::fixy::TestRunnerCtx const& test) {
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
     CRUCIBLE_TEST_ASSERT(test, topo.numa_nodes() == 2);
-    CRUCIBLE_TEST_ASSERT(test, span_equals(topo.numa_node_ids(), {0, 2}));
-    CRUCIBLE_TEST_ASSERT(test, span_equals(topo.cores_on_node(0), {0, 1}));
-    CRUCIBLE_TEST_ASSERT(test, span_equals(topo.cores_on_node(2), {2, 3}));
-    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(1).empty());
-    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(3).empty());
+    NumaNodeId const node0{0};
+    NumaNodeId const node1{1};
+    NumaNodeId const node2{2};
+    CRUCIBLE_TEST_ASSERT(test, are_node_ids(topo.numa_node_ids(), 0, 2));
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node0) == AffinityMask::range(0, 1));
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node2) == AffinityMask::range(2, 3));
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node1) == AffinityMask{});
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId{3}) == AffinityMask{});
 
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(0, 0) == 10);
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(0, 2) == 21);
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(2, 0) == 21);
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(2, 2) == 10);
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node0, node0), 10));
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node0, node2), 21));
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node2, node0), 21));
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node2, node2), 10));
     // An id that names no node has no distance, and it does not read as
     // local.
-    CRUCIBLE_TEST_ASSERT(test, !topo.numa_distance(1, 0).has_value());
-    CRUCIBLE_TEST_ASSERT(test, !topo.numa_distance(0, 1).has_value());
-    CRUCIBLE_TEST_ASSERT(test, !topo.numa_distance(1, 1).has_value());
+    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(node1, node0).is_none());
+    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(node0, node1).is_none());
+    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(node1, node1).is_none());
 
     // Each CPU gives the id of the node that lists it, and a CPU that no
-    // node lists gives no node.
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         topo.numa_node_of_cpu(0).value_or(-1) == 0 && topo.numa_node_of_cpu(1).value_or(-1) == 0);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         topo.numa_node_of_cpu(2).value_or(-1) == 2 && topo.numa_node_of_cpu(3).value_or(-1) == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, topo.numa_node_of_cpu(4).is_none() && topo.numa_node_of_cpu(-1).is_none());
+    // node lists gives no node, also a CPU past the last core of a mask.
+    CRUCIBLE_TEST_ASSERT(test, is_node(topo.numa_node_of_cpu(CpuIndex{0}), 0)
+                                   && is_node(topo.numa_node_of_cpu(CpuIndex{1}), 0));
+    CRUCIBLE_TEST_ASSERT(test, is_node(topo.numa_node_of_cpu(CpuIndex{2}), 2)
+                                   && is_node(topo.numa_node_of_cpu(CpuIndex{3}), 2));
+    CRUCIBLE_TEST_ASSERT(test, topo.numa_node_of_cpu(CpuIndex{4}).is_none()
+                                   && topo.numa_node_of_cpu(CpuIndex{4096}).is_none());
 }
 
 // A distance row whose length is not the node count is malformed, and it
@@ -493,9 +538,9 @@ void test_malformed_distance_row_reads_conventional(::fixy::TestRunnerCtx const&
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
 
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(2, 2) == 10);
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(2, 0) == 20);
-    CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(0, 2) == 20);
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{2}, NumaNodeId{2}), 10));
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{2}, NumaNodeId{0}), 20));
+    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{0}, NumaNodeId{2}), 20));
 }
 
 // A CPU with no cache directory keeps the fallback cache sizes, and the
@@ -512,7 +557,7 @@ void test_missing_cache_directory_still_reads_nodes(::fixy::TestRunnerCtx const&
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
     CRUCIBLE_TEST_ASSERT(test, topo.num_smt_threads() == 2);
-    CRUCIBLE_TEST_ASSERT(test, span_equals(topo.cores_on_node(0), {0, 1}));
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId{0}) == AffinityMask::range(0, 1));
     CRUCIBLE_TEST_ASSERT(test, topo.largest_l3_group_cpus() == 2);
 }
 
@@ -599,7 +644,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_parse_size_suffix(test);
     test_parse_cpu_list(test);
-    test_parse_int_list(test);
+    test_parse_distance_row(test);
     test_singleton_identity(test);
     test_basic_positive_values(test);
     test_process_cpu_count_sane(test);

@@ -407,12 +407,12 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     sel.prefer_p_core = false;
     sel.avoid_smt_sibling = false;
     sel.avoid_cpu0 = false;
-    sel.numa_hint = 3;
+    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{3});
     auto const allowed_side = ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed);
     auto const no_exclusion = ::fixy::side_as<crucible::warden::side::ExcludedCpus>(CpuSet{});
     CHECK(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion) == 4,
           "the hint of node 3 picks CPU 4, the lowest CPU of node 3");
-    sel.numa_hint = 2;
+    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{2});
     CHECK(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion) == 0,
           "a hint of a node that the topology does not name gives no bonus");
 }

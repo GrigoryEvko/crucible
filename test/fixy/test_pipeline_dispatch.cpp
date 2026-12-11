@@ -251,12 +251,18 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
     require(!allowed.empty(), "the affinity mask of the caller is empty");
 
     // The CPUs that a table which ignores the mask gives the two stages.
-    std::vector<int> mask_blind;
+    // The first CPUs of the largest cluster, in increasing order.
+    ::fixy::AffinityMask largest{};
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-    for (auto const& cluster : ::fixy::concurrent::ParallelismRule::load_host_topology(startup)->cache_clusters()) {
-        if (cluster.size() > mask_blind.size()) mask_blind = cluster;
+    for (::fixy::AffinityMask const& cluster :
+         ::fixy::concurrent::ParallelismRule::load_host_topology(startup)->cache_clusters()) {
+        if (cluster.popcount() > largest.popcount()) largest = cluster;
     }
-    mask_blind.resize(std::min(mask_blind.size(), kPinnedStages));
+    std::vector<int> mask_blind;
+    for (std::uint16_t const cpu : largest) {
+        if (mask_blind.size() == kPinnedStages) break;
+        mask_blind.push_back(cpu);
+    }
 
     int target = -1;
     for (auto cpu = allowed.rbegin(); cpu != allowed.rend(); ++cpu) {

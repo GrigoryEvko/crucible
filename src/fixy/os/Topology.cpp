@@ -5,6 +5,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Auxiliary.h>
@@ -17,7 +18,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -34,8 +34,18 @@
 //   holds the two tags, so each read gives them.  It reads the affinity of
 //   the process with the raw system call primitive.  Each read gives a Result,
 //   and an error keeps the fallback of the fact that the read gives.  No read
-//   throws, so the probe has no handler of an exception.  A failed allocation
-//   of a vector ends the process, as each failed allocation of the tree does.
+//   throws, so the probe has no handler of an exception.  The groups and the
+//   nodes live in HeapArrays of the allocation door, with the tag Alloc of the
+//   context, and a failed allocation ends the process, as each failed
+//   allocation of the tree does.
+//
+// CPUs and nodes
+//   A set of CPUs is an AffinityMask, so the probe reads a CPU id from 0 to
+//   AffinityMask::kMaxCore.  A list or a directory that names a CPU past it
+//   reads as a file that is not there, as on a host with more CPUs than a
+//   mask holds.  A node id is a concrete NumaNodeId, from 0 to 253, and a tree
+//   that names a node past it gives no NUMA facts: the topology then holds
+//   one node.
 //
 // CPUs of the process
 //   Linux keeps an affinity mask for each thread, and no mask for the
@@ -81,11 +91,7 @@ namespace {
 
 namespace base_core = ::foundation::core;
 namespace os_door = ::foundation::os;
-
-// The largest count of CPUs that one CPU list can give.  A larger list is
-// malformed, and its parse gives no CPU, so a list such as "0-2147483647"
-// does not exhaust the memory of the process.
-constexpr std::int64_t kLargestCpuListCount = std::int64_t{1} << 20;
+using ::foundation::algebra::lattices::AffinityLattice;
 
 // A number at the start of a text (the parse).  used is the count of the
 // characters that the number takes.
@@ -149,13 +155,29 @@ struct Digits {
     return text;
 }
 
-}  // namespace
+// The characters of a TextView of the base, for the parsers above.
+[[nodiscard]] std::string_view view_of(base_core::TextView text) noexcept {
+    return {base_core::detail::text_first_(text), text.size()};
+}
 
-std::size_t parse_size_suffix_(std::string_view s) noexcept {
-    if (s.empty()) return 0;
+// The characters of a text of the parsers as a TextView of the base, for
+// the searches of the Region family, which call no function of the C
+// library.
+[[nodiscard]] base_core::TextView text_of(std::string_view text) noexcept {
+    return base_core::mint_foreign_text(text.data(), text.size()).characters();
+}
+
+// The core of a CPU id, or no value for an id that no AffinityMask holds.
+[[nodiscard]] base_core::Option<std::uint16_t> core_of(int id) noexcept {
+    if (id < 0 || id > AffinityMask::kMaxCore) return base_core::none;
+    return base_core::narrow<std::uint16_t>(id);
+}
+
+[[nodiscard]] std::size_t size_of_suffixed(std::string_view text) noexcept {
+    if (text.empty()) return 0;
     std::size_t multiplier = 1;
-    std::string_view digits = s;
-    char const suffix = static_cast<char>(s.back() | 0x20);  // the lowercase letter
+    std::string_view digits = text;
+    char const suffix = static_cast<char>(text.back() | 0x20);  // the lowercase letter
     if (suffix == 'k' || suffix == 'm' || suffix == 'g') {
         multiplier = suffix == 'k' ? std::size_t{1} << 10 : suffix == 'm' ? std::size_t{1} << 20 : std::size_t{1} << 30;
         digits.remove_suffix(1);
@@ -167,51 +189,63 @@ std::size_t parse_size_suffix_(std::string_view s) noexcept {
     return bytes;
 }
 
-std::vector<int> parse_cpu_list_(std::string_view s) noexcept {
-    std::vector<int> result;
+// The set of a CPU list, or no value for a malformed list, a range whose last
+// CPU comes before its first, and a CPU past the last core of a mask.
+// Complexity: linear in the characters and in the cores of each range.
+[[nodiscard]] base_core::Option<AffinityMask> cpus_of_list(std::string_view text) noexcept {
+    AffinityMask cpus{};
     std::size_t position = 0;
-    while (position < s.size()) {
-        while (position < s.size() && (s[position] == ' ' || s[position] == ',')) {
+    while (position < text.size()) {
+        while (position < text.size() && (text[position] == ' ' || text[position] == ',')) {
             ++position;
         }
-        if (position >= s.size()) break;
-        ParsedInt const first = parse_leading_int(tail_of(s, position));
-        if (!first.is_number) return {};
+        if (position >= text.size()) break;
+        ParsedInt const first = parse_leading_int(tail_of(text, position));
+        if (!first.is_number) return base_core::none;
         position += first.used;
-        int last = first.value;
-        if (position < s.size() && s[position] == '-') {
+        ParsedInt last = first;
+        if (position < text.size() && text[position] == '-') {
             ++position;
-            ParsedInt const end = parse_leading_int(tail_of(s, position));
-            if (!end.is_number) return {};
-            position += end.used;
-            last = end.value;
+            last = parse_leading_int(tail_of(text, position));
+            if (!last.is_number) return base_core::none;
+            position += last.used;
         }
-        auto const count = std::int64_t{last} - std::int64_t{first.value} + 1;
-        if (count > kLargestCpuListCount || static_cast<std::int64_t>(result.size()) + count > kLargestCpuListCount) {
-            return {};
-        }
-        for (std::int64_t cpu = first.value; cpu <= last; ++cpu) {
-            result.push_back(static_cast<int>(cpu));
-        }
+        base_core::Option<std::uint16_t> first_core = core_of(first.value);
+        base_core::Option<std::uint16_t> last_core = core_of(last.value);
+        if (first_core.is_none() || last_core.is_none() || last.value < first.value) return base_core::none;
+        cpus = AffinityLattice::join(
+            cpus, AffinityMask::range(std::move(first_core).value_or(0), std::move(last_core).value_or(0)));
     }
-    return result;
+    return base_core::Option<AffinityMask>::some(cpus);
 }
 
-std::vector<int> parse_int_list_(std::string_view s) noexcept {
-    std::vector<int> result;
+// The distance row of a text, or no value for a malformed text, a number
+// past one byte, and more numbers than a row holds.
+[[nodiscard]] base_core::Option<NumaDistanceRow> distance_row_of(std::string_view text) noexcept {
+    NumaDistanceRow row{};
     std::size_t position = 0;
-    while (position < s.size()) {
-        while (position < s.size() && (s[position] == ' ' || s[position] == '\t')) {
+    while (position < text.size()) {
+        while (position < text.size() && (text[position] == ' ' || text[position] == '\t')) {
             ++position;
         }
-        if (position >= s.size()) break;
-        ParsedInt const parsed = parse_leading_int(tail_of(s, position));
-        if (!parsed.is_number) return {};
+        if (position >= text.size()) break;
+        ParsedInt const parsed = parse_leading_int(tail_of(text, position));
+        if (!parsed.is_number) return base_core::none;
         position += parsed.used;
-        result.push_back(parsed.value);
+        base_core::Option<std::uint8_t> distance = base_core::narrow<std::uint8_t>(parsed.value);
+        if (distance.is_none()) return base_core::none;
+        if (row.append(NumaDistance{std::move(distance).value_or(0)}).is_err()) return base_core::none;
     }
-    return result;
+    return base_core::Option<NumaDistanceRow>::some(row);
 }
+
+}  // namespace
+
+std::size_t parse_size_suffix_(TextView text) noexcept { return size_of_suffixed(view_of(text)); }
+
+Option<AffinityMask> parse_cpu_list_(TextView text) noexcept { return cpus_of_list(view_of(text)); }
+
+Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept { return distance_row_of(view_of(text)); }
 
 // The count of the CPUs of the process at load time.  Its body is below.
 [[nodiscard]] static std::size_t probe_process_cpu_count_() noexcept;
@@ -263,24 +297,18 @@ constexpr std::size_t kAffinityWords = 16;
 // The page size when the auxiliary vector does not give it.
 constexpr std::size_t kFallbackPageSize = 4096;
 
+// The distance from a node to itself and to each other node, as the kernel
+// writes a node with no table of the firmware.
+constexpr NumaDistance kLocalDistance{10};
+constexpr NumaDistance kRemoteDistance{20};
+
 using Path = os_door::AbsolutePathText<kPathCapacity>;
 
 // The tags of the context of the load, which each read of the probe gives to
-// the file door and the directory door.
+// the file door and the directory door, and the tag of the storage.
 using IO = ::foundation::effects::cap::IO;
 using Block = ::foundation::effects::cap::Block;
-
-// The characters of a TextView of the base, for the parsers above.
-[[nodiscard]] std::string_view view_of(base_core::TextView text) noexcept {
-    return {base_core::detail::text_first_(text), text.size()};
-}
-
-// The characters of a text of the parsers as a TextView of the base, for
-// the searches of the Region family, which call no function of the C
-// library.
-[[nodiscard]] base_core::TextView text_of(std::string_view text) noexcept {
-    return base_core::mint_foreign_text(text.data(), base_core::ElementCount{text.size()}).characters();
-}
+using Alloc = ::foundation::effects::cap::Alloc;
 
 // A path that the probe builds piece by piece, with the tags of the context
 // of the load that a read of the path gives to the doors.  A copy keeps the
@@ -292,7 +320,7 @@ public:
     // The path starts as "/", so the first character of root must be that
     // slash.  A relative root reads the current directory, so the path of
     // such a root is not whole.
-    PathBuilder(IO io, Block block, std::string_view root) noexcept : io_{io}, block_{block} {
+    PathBuilder(IO io, Block block, base_core::TextView root) noexcept : io_{io}, block_{block} {
         bool is_first = true;
         for (char const character : root) {
             if (is_first) {
@@ -312,8 +340,8 @@ public:
         return *this;
     }
 
-    PathBuilder& add_number(int value) noexcept {
-        is_whole_ = is_whole_ && value >= 0 && path_.append_decimal(static_cast<std::uint64_t>(value)).is_ok();
+    PathBuilder& add_number(std::uint32_t value) noexcept {
+        is_whole_ = is_whole_ && path_.append_decimal(std::uint64_t{value}).is_ok();
         return *this;
     }
 
@@ -396,29 +424,28 @@ private:
 }
 
 // The ids of the entries of a directory whose names are prefix and then an
-// id, in ascending order.  Empty when the listing fails, as the probe gave no
-// entry when a walk of std::filesystem threw.  Complexity: linear in the
-// entries, and n log n in the ids.
-[[nodiscard]] std::vector<int> numbered_entries(PathBuilder const& directory, std::string_view prefix) noexcept {
-    std::vector<int> ids;
-    if (!directory.is_whole()) return ids;
-    // The ids name CPUs or NUMA nodes, so they fit the bits of an affinity
-    // mask.  A directory with more of them gives no id, as a listing that
-    // fails gives none.  A visitor of the listing stores no borrow outside it
-    // (for_each_entry), so it keeps the ids in a list of the base.
-    base_core::FixedList<int, ::foundation::algebra::lattices::AffinityMask::kBits> found{};
-    bool is_full = false;
-    auto visit_entry = [&found, &is_full, prefix](base_core::CText name) noexcept {
-        id_of_entry(name, prefix).match([&found, &is_full](int id) { is_full = found.append(id).is_err(); }, [] {});
-        return is_full ? os_door::Visit::stop : os_door::Visit::proceed;
+// id, as a set.  No value when the listing fails, as the probe gave no entry
+// when a walk of std::filesystem threw, and when an id is past the last core
+// of a mask.  Complexity: linear in the entries.
+[[nodiscard]] base_core::Option<AffinityMask> numbered_entries(PathBuilder const& directory,
+                                                               std::string_view prefix) noexcept {
+    if (!directory.is_whole()) return base_core::none;
+    AffinityMask ids{};
+    bool is_past_the_mask = false;
+    auto visit_entry = [&ids, &is_past_the_mask, prefix](base_core::CText name) noexcept {
+        for (int const id : id_of_entry(name, prefix)) {
+            base_core::Option<std::uint16_t> const core = core_of(id);
+            is_past_the_mask = core.is_none();
+            for (std::uint16_t const in_mask : core) {
+                ids = AffinityLattice::join(ids, AffinityMask::single(in_mask));
+            }
+        }
+        return is_past_the_mask ? os_door::Visit::stop : os_door::Visit::proceed;
     };
     bool const is_listed =
         os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
-    if (!is_listed || is_full) return {};
-    for (int const id : found.view())
-        ids.push_back(id);
-    std::sort(ids.begin(), ids.end());
-    return ids;
+    if (!is_listed || is_past_the_mask) return base_core::none;
+    return base_core::Option<AffinityMask>::some(ids);
 }
 
 // The CPUs that the kernel reports ONLINE, from the CPU directory of the tree.
@@ -443,14 +470,15 @@ private:
 // offlined, and a kernel built without CPU hotplug ships none at all.  A file
 // that the probe cannot read therefore reads as online.  That is the
 // fail-open direction, and it keeps this probe working on those kernels.
-[[nodiscard]] std::vector<int> enumerate_cpus_(PathBuilder const& root) noexcept {
-    std::vector<int> const listed = numbered_entries(PathBuilder{root}.add("/devices/system/cpu"), "cpu");
-    std::vector<int> cpus;
-    for (int const cpu : listed) {
+[[nodiscard]] AffinityMask enumerate_cpus_(PathBuilder const& root) noexcept {
+    AffinityMask const listed =
+        numbered_entries(PathBuilder{root}.add("/devices/system/cpu"), "cpu").value_or(AffinityMask{});
+    AffinityMask cpus{};
+    for (std::uint16_t const cpu : listed) {
         Value const online =
             read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/online"));
         if (online.text() == "0") continue;
-        cpus.push_back(cpu);
+        cpus = AffinityLattice::join(cpus, AffinityMask::single(cpu));
     }
     return cpus;
 }
@@ -507,10 +535,11 @@ constinit std::size_t process_cpu_count_at_load = 0;
 // The count of the online CPUs of the host, from the list of the kernel, as
 // get_nprocs(3) of the C library reads it.  It reads /sys of the host and not
 // the tree of a test, as the count of the standard library that the probe
-// read before.  Zero when the list cannot be read.
+// read before.  Zero when the list cannot be read, or when it names a CPU
+// past the last core of a mask.
 [[nodiscard]] std::size_t probe_online_cpu_count_(IO io, Block block) noexcept {
     Value const online = read_value(PathBuilder{io, block, "/sys/devices/system/cpu/online"});
-    return parse_cpu_list_(online.text()).size();
+    return cpus_of_list(online.text()).value_or(AffinityMask{}).popcount();
 }
 
 // The page size that the kernel gives the process in the auxiliary vector
@@ -538,32 +567,41 @@ constinit std::size_t process_cpu_count_at_load = 0;
     return tail_of(line, colon + 2);
 }
 
+// The vendor and the model of the CPU.  A text longer than the capacity of
+// the topology reads as no text.
+struct CpuNames {
+    base_core::FixedText<Topology::cpu_text_capacity> vendor{};
+    base_core::FixedText<Topology::cpu_text_capacity> model{};
+};
+
+// Writes field into name when name is empty and the field fits.
+void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, std::string_view field) noexcept {
+    if (name.size() != 0 || field.empty()) return;
+    base_core::FixedText<Topology::cpu_text_capacity> taken{};
+    if (taken.append(text_of(field)).is_ok()) name = taken;
+}
+
 // Only the first entry is read.  This assumes that each CPU of the machine
 // is the same model.  A line that the buffer cuts is not read, so a cut
 // model name never reads as the model.
-[[nodiscard]] std::pair<std::string, std::string> probe_cpu_vendor_and_model_(IO io, Block block) noexcept {
-    std::string vendor;
-    std::string model;
+[[nodiscard]] CpuNames probe_cpu_vendor_and_model_(IO io, Block block) noexcept {
+    CpuNames names{};
     base_core::FixedText<kCpuInfoCapacity> info{};
-    if (os_door::read_file(io, block, "/proc/cpuinfo", info).is_err()) return {vendor, model};
+    if (os_door::read_file(io, block, "/proc/cpuinfo", info).is_err()) return names;
     std::string_view text = view_of(info.view());
     if (info.size() == kCpuInfoCapacity) {
         std::size_t const last_break = text.rfind('\n');
         text =
             last_break == std::string_view::npos ? std::string_view{} : std::string_view{text.data(), last_break + 1};
     }
-    while (!text.empty() && (vendor.empty() || model.empty())) {
+    while (!text.empty() && (names.vendor.size() == 0 || names.model.size() == 0)) {
         std::size_t const line_end = base_core::find(text_of(text), '\n').value_or(text.size());
         std::string_view const line{text.data(), line_end};
         text = line_end == text.size() ? std::string_view{} : tail_of(text, line_end + 1);
-        if (vendor.empty()) {
-            vendor = std::string{field_of(line, "vendor_id")};
-        }
-        if (model.empty()) {
-            model = std::string{field_of(line, "model name")};
-        }
+        keep_field(names.vendor, field_of(line, "vendor_id"));
+        keep_field(names.model, field_of(line, "model name"));
     }
-    return {vendor, model};
+    return names;
 }
 
 // The cache sizes and the line size that the probe found.  The probe sets
@@ -585,7 +623,8 @@ struct CacheGeometry {
 // Reads the cache directory of one CPU into geometry.  A CPU with no cache
 // directory keeps the fallback sizes.  An entry of the directory is an index
 // directory when its name is "index" and at least one more character.
-[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, int cpu, CacheGeometry& geometry) noexcept {
+[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, std::uint16_t cpu,
+                                             CacheGeometry& geometry) noexcept {
     PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
     if (!cache_dir.is_whole()) return;
     auto visit_index = [&](base_core::CText name) noexcept {
@@ -599,7 +638,7 @@ struct CacheGeometry {
         Value const line_text = read_value(PathBuilder{index_dir}.add("/coherency_line_size"));
 
         ParsedInt const level = parse_leading_int(level_text.text());
-        std::size_t const size = parse_size_suffix_(size_text.text());
+        std::size_t const size = size_of_suffixed(size_text.text());
         ParsedSize const line = parse_leading_size(line_text.text());
 
         if (line.is_number && line.value > 0) geometry.line = line.value;
@@ -641,7 +680,7 @@ struct PackageTable {
 };
 
 // The id of the package of a CPU (the packages).
-[[nodiscard]] std::size_t package_of_cpu_(PackageTable const& table, int cpu) noexcept {
+[[nodiscard]] std::size_t package_of_cpu_(PackageTable const& table, std::uint16_t cpu) noexcept {
     Value const package_text = read_value(
         PathBuilder{table.root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/physical_package_id"));
     ParsedInt const package = parse_leading_int(package_text.text());
@@ -669,7 +708,7 @@ struct PackageTable {
 // Measured on the bench host (2 x EPYC 9655): 96 distinct core_ids against
 // 192 distinct (package, core) pairs.  That undercount fed `smt_factor()`,
 // which is `threads_ / cores_`, and turned an SMT2 machine into an apparent
-// SMT4 one, a number plausible enough to pass the sanity test in
+// SMT4 one, a number plausible enough to pass the structural test in
 // test_topology.cpp, which is why it went unnoticed.
 //
 // The pairs go into one sorted vector of keys, one key for each CPU, and the
@@ -677,11 +716,10 @@ struct PackageTable {
 // are adjacent, so the same walk gives each package its threads and its
 // cores (the packages).  Zero when no CPU gives a core id.  Complexity: n
 // log n in the CPUs.
-[[nodiscard, gnu::noinline]] std::size_t
-count_cores_and_packages_(PathBuilder const& root, std::vector<int> const& cpus, PackageTable& table) noexcept {
+[[nodiscard, gnu::noinline]] std::size_t count_cores_and_packages_(PathBuilder const& root, AffinityMask const& cpus,
+                                                                   PackageTable& table) noexcept {
     std::vector<std::uint64_t> keys;
-    for (std::size_t index = 0; index < cpus.size(); ++index) {
-        int const cpu = cpus[index];
+    for (std::uint16_t const cpu : cpus) {
         Value const core_text =
             read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/core_id"));
         ParsedInt const core = parse_leading_int(core_text.text());
@@ -721,7 +759,7 @@ count_cores_and_packages_(PathBuilder const& root, std::vector<int> const& cpus,
 // Counts the L3 group of one CPU for the package of the group (the packages).
 // The first CPU of the group gives the package, and the CPU must name the
 // same package.  A new group counts one time.
-void place_l3_group_(int cpu, int first_cpu, bool is_new, PackageTable& table) noexcept {
+void place_l3_group_(std::uint16_t cpu, std::uint16_t first_cpu, bool is_new, PackageTable& table) noexcept {
     if (table.is_refused) return;
     std::size_t const package_id = package_of_cpu_(table, first_cpu);
     std::size_t const position = package_position_(table, package_id);
@@ -732,16 +770,36 @@ void place_l3_group_(int cpu, int first_cpu, bool is_new, PackageTable& table) n
     if (is_new) ++table.slots[position].l3_groups;
 }
 
+// The L3 groups of the probe: the first count slots of the storage.
+struct L3Groups {
+    base_core::HeapArray<AffinityMask> slots{};
+    std::size_t count = 0;
+};
+
+// True when the first count groups hold group.  Complexity: linear in the
+// groups.
+[[nodiscard]] bool holds_group(L3Groups const& groups, AffinityMask const& group) noexcept {
+    std::size_t position = 0;
+    for (AffinityMask const& held : groups.slots.view()) {
+        if (position == groups.count) return false;
+        if (held == group) return true;
+        ++position;
+    }
+    return false;
+}
+
 // Every CPU that shares one L3 reports the same set in shared_cpu_list, so
-// the sorted set of each CPU, with each repeat dropped, leaves one entry for
-// each L3.  The groups keep the order in which a CPU first reports them.
+// the set of each CPU, with each repeat dropped, leaves one entry for each
+// L3.  The groups keep the order in which a CPU first reports them, and the
+// storage holds one slot for each CPU, the most groups that the CPUs give.
 //
 // No group when no CPU gives an L3.  Each CPU also places its group in a
 // package (the packages).  Complexity: linear in the CPUs times the groups.
-[[nodiscard, gnu::noinline]] std::vector<std::vector<int>>
-probe_l3_groups_(PathBuilder const& root, std::vector<int> const& cpus, PackageTable& table) noexcept {
-    std::vector<std::vector<int>> all_groups;
-    for (int const cpu : cpus) {
+[[nodiscard, gnu::noinline]] L3Groups probe_l3_groups_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus,
+                                                       PackageTable& table) noexcept {
+    L3Groups groups{.slots =
+                        base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{})};
+    for (std::uint16_t const cpu : cpus) {
         PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
         if (!cache_dir.is_whole()) continue;
         // The listing keeps the CPU list of the first L3 of the CPU, and the
@@ -765,47 +823,61 @@ probe_l3_groups_(PathBuilder const& root, std::vector<int> const& cpus, PackageT
         static_cast<void>(
             os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
         if (!is_l3_found) continue;
-        std::vector<int> group = parse_cpu_list_(shared_text.text());
-        std::sort(group.begin(), group.end());
-        if (group.empty()) continue;
-        bool const is_new = std::find(all_groups.begin(), all_groups.end(), group) == all_groups.end();
-        place_l3_group_(cpu, group.front(), is_new, table);
-        if (is_new) all_groups.push_back(std::move(group));
+        AffinityMask const group = cpus_of_list(shared_text.text()).value_or(AffinityMask{});
+        if (group == AffinityMask{}) continue;
+        bool const is_new = !holds_group(groups, group);
+        place_l3_group_(cpu, *group.begin(), is_new, table);
+        if (is_new && groups.count < groups.slots.size()) {
+            groups.slots.set(groups.count, group);
+            ++groups.count;
+        }
     }
-    return all_groups;
+    return groups;
 }
 
 // The three parallel tables of the NUMA nodes: the ids, the CPUs and the
-// distance rows.
+// distance rows.  No node when the tree names none or a node id past the
+// last concrete NumaNodeId.
 struct NumaTables {
-    std::vector<int> node_ids;
-    std::vector<std::vector<int>> cores_on_node;
-    std::vector<std::vector<int>> distance;
+    base_core::HeapArray<NumaNodeId> node_ids{};
+    base_core::HeapArray<AffinityMask> cores_on_node{};
+    base_core::HeapArray<NumaDistance> distance{};
 };
 
 // The node ids in ascending order.  They are ids, not positions: a host with
-// node0 and node2 gives {0, 2}.  No node when sysfs names none.  Each node
-// also counts for its packages (the packages).
-[[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(PathBuilder const& root, PackageTable& table) noexcept {
+// node0 and node2 gives {0, 2}.  Each node also counts for its packages (the
+// packages).  Complexity: linear in the nodes times their CPUs, and
+// quadratic in the nodes for the distances.
+[[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(Alloc alloc, PathBuilder const& root,
+                                                           PackageTable& table) noexcept {
     NumaTables tables{};
-    std::vector<int> nodes = numbered_entries(PathBuilder{root}.add("/devices/system/node"), "node");
-    if (nodes.empty()) return tables;
+    AffinityMask const nodes =
+        numbered_entries(PathBuilder{root}.add("/devices/system/node"), "node").value_or(AffinityMask{});
+    std::size_t const count = nodes.popcount();
+    if (count == 0 || count > numa_node_capacity) return tables;
+    for (std::uint16_t const node : nodes) {
+        if (node >= numa_node_capacity) return tables;
+    }
 
-    std::vector<std::vector<int>> new_cores_on_node(nodes.size());
-    std::vector<std::vector<int>> new_numa_distance(nodes.size());
+    tables.node_ids = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::None);
+    tables.cores_on_node = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
+    tables.distance = base_core::mint_heap_array(alloc, base_core::ElementCount{count * count}, kRemoteDistance);
 
-    for (std::size_t position = 0; position < nodes.size(); ++position) {
-        PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(nodes[position]);
+    std::size_t position = 0;
+    for (std::uint16_t const node : nodes) {
+        PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(node);
+        tables.node_ids.set(position, NumaNodeId{base_core::narrow<std::uint8_t>(node).value_or(0)});
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
-        std::vector<int> cpus_on_node = parse_cpu_list_(cpulist_text.text());
-        std::sort(cpus_on_node.begin(), cpus_on_node.end());
+        AffinityMask const cpus_on_node = cpus_of_list(cpulist_text.text()).value_or(AffinityMask{});
+        tables.cores_on_node.set(position, cpus_on_node);
         // The node counts one time for each package that one of its CPUs
         // names (the packages).  A CPU of no package of the table refuses the
         // table.  Complexity: linear in the CPUs of the node times the
         // packages.
         bool is_counted[Topology::package_capacity]{};
-        for (std::size_t index = 0; index < cpus_on_node.size() && !table.is_refused; ++index) {
-            std::size_t const package = package_position_(table, package_of_cpu_(table, cpus_on_node[index]));
+        for (std::uint16_t const cpu : cpus_on_node) {
+            if (table.is_refused) break;
+            std::size_t const package = package_position_(table, package_of_cpu_(table, cpu));
             if (package == table.count) {
                 table.is_refused = true;
             } else if (!is_counted[package]) {
@@ -813,23 +885,24 @@ struct NumaTables {
                 ++table.slots[package].numa_nodes;
             }
         }
-        new_cores_on_node[position] = std::move(cpus_on_node);
 
         // A row with one entry per node indexes by position.  A missing row,
         // or one of another length, reads as the conventional distances: 10
-        // to the node itself and 20 to each other node.
+        // to the node itself and 20 to each other node, which the storage
+        // already holds apart from the node itself.
         Value const distance_text = read_value(PathBuilder{node_dir}.add("/distance"));
-        std::vector<int> distance_row = parse_int_list_(distance_text.text());
-        if (distance_row.size() != nodes.size()) {
-            distance_row.assign(nodes.size(), 20);
-            distance_row[position] = 10;
+        NumaDistanceRow const row = distance_row_of(distance_text.text()).value_or(NumaDistanceRow{});
+        if (row.size() == count) {
+            std::size_t column = 0;
+            for (NumaDistance const distance : row.view()) {
+                tables.distance.set(position * count + column, distance);
+                ++column;
+            }
+        } else {
+            tables.distance.set(position * count + position, kLocalDistance);
         }
-        new_numa_distance[position] = std::move(distance_row);
+        ++position;
     }
-
-    tables.node_ids = std::move(nodes);
-    tables.cores_on_node = std::move(new_cores_on_node);
-    tables.distance = std::move(new_numa_distance);
     return tables;
 }
 
@@ -837,9 +910,8 @@ struct NumaTables {
 
 }  // namespace topology_detail
 
-Topology::Topology(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
-                   std::string_view sysfs_root) noexcept {
-    topology_detail::PathBuilder const root{io, block, sysfs_root};
+Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                   ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
     // The online CPUs of the host, then the CPUs of the process, then one
     // CPU, as the count of the standard library falls back.
     std::size_t const online = topology_detail::probe_online_cpu_count_(io, block);
@@ -851,32 +923,32 @@ Topology::Topology(::foundation::effects::cap::IO io, ::foundation::effects::cap
 
     page_size_ = topology_detail::probe_page_size_();
 
+    topology_detail::PathBuilder const root{io, block, sysfs_root};
     hugepage_2mb_ = topology_detail::probe_hugepage_2mb_available_(root);
 
-    auto [vendor, model] = topology_detail::probe_cpu_vendor_and_model_(io, block);
-    cpu_vendor_ = std::move(vendor);
-    cpu_model_ = std::move(model);
+    topology_detail::CpuNames const names = topology_detail::probe_cpu_vendor_and_model_(io, block);
+    cpu_vendor_ = names.vendor;
+    cpu_model_ = names.model;
 
-    // One node with id 0, and the conventional distance from a node to
-    // itself.
-    numa_node_ids_.push_back(0);
-    cores_on_node_.push_back({});
-    numa_distance_.push_back({10});
-    for (std::size_t i = 0; i < cores_; ++i) {
-        cores_on_node_[0].push_back(static_cast<int>(i));
-    }
+    // One node with id 0, the conventional distance from a node to itself,
+    // and the first CPUs of the host, as many as a mask holds.
+    std::size_t const last_cpu = ::foundation::core::min(cores_, AffinityMask::kBits) - 1;
+    numa_node_ids_ = mint_heap_array(alloc, ElementCount{1}, NumaNodeId{0});
+    cores_on_node_ =
+        mint_heap_array(alloc, ElementCount{1},
+                        AffinityMask::range(0, ::foundation::core::narrow<std::uint16_t>(last_cpu).value_or(0)));
+    numa_distance_ = mint_heap_array(alloc, ElementCount{1}, topology_detail::kLocalDistance);
 
-    probe_linux_(io, block, sysfs_root);
+    probe_linux_(alloc, io, block, sysfs_root);
 }
 
 namespace {
 
 // The size characters at first of a probed text of the topology, or "?"
-// when the probe read none.  The caller gives the characters of a
-// std::string, which keeps a zero after its last character.
-[[nodiscard]] TextView probed_text(char const* first, std::size_t size) noexcept {
-    if (size == 0) return TextView{"?"};
-    return ::foundation::core::mint_foreign_text(first, ::foundation::core::ElementCount{size}).characters();
+// when the probe read none.
+[[nodiscard]] TextView probed_text(TextView text) noexcept {
+    if (text.size() == 0) return TextView{"?"};
+    return text;
 }
 
 }  // namespace
@@ -890,14 +962,62 @@ Result<TextView, Full<char>> Topology::format_summary(FixedText<summary_capacity
                   "  Groups: l3_clusters={} largest_l3_group_cpus={}\n"
                   "  NUMA:   nodes={}\n"
                   "  Memory: page_size={} B hugepage_2mb={}\n",
-                  source_ == Source::Sysfs ? TextView{"Sysfs"} : TextView{"Fallback"},
-                  probed_text(cpu_vendor_.c_str(), cpu_vendor_.size()),
-                  probed_text(cpu_model_.c_str(), cpu_model_.size()), cores_, threads_, smt_factor(), process_cpus_,
-                  l1d_ / 1024, l1i_ / 1024, l2_ / 1024, l3_ / (1024 * 1024), line_, l3_groups_.size(),
-                  largest_l3_group_cpus(), numa_nodes(), page_size_, hugepage_2mb_ ? TextView{"yes"} : TextView{"no"});
+                  source_ == Source::Sysfs ? TextView{"Sysfs"} : TextView{"Fallback"}, probed_text(cpu_vendor_.view()),
+                  probed_text(cpu_model_.view()), cores_, threads_, smt_factor(), process_cpus_, l1d_ / 1024,
+                  l1i_ / 1024, l2_ / 1024, l3_ / (1024 * 1024), line_, l3_group_count_, largest_l3_group_cpus(),
+                  numa_nodes(), page_size_, hugepage_2mb_ ? TextView{"yes"} : TextView{"no"});
 }
 
-Option<int> Topology::numa_node_of_cpu(int cpu) const noexcept { return find_numa_node_of_cpu_(cpu); }
+std::size_t Topology::largest_l3_group_cpus() const noexcept {
+    std::size_t largest = 0;
+    for (AffinityMask const& group : l3_groups()) {
+        largest = ::foundation::core::max(largest, std::size_t{group.popcount()});
+    }
+    return largest == 0 ? threads_ : largest;
+}
+
+Option<std::size_t> Topology::numa_position_(NumaNodeId node) const noexcept {
+    std::size_t position = 0;
+    for (NumaNodeId const held : numa_node_ids_.view()) {
+        if (held == node) return Option<std::size_t>::some(position);
+        ++position;
+    }
+    return none;
+}
+
+Option<NumaDistance> Topology::numa_distance(NumaNodeId from, NumaNodeId to) const noexcept {
+    std::size_t const count = numa_node_ids_.size();
+    for (std::size_t const from_position : numa_position_(from)) {
+        for (std::size_t const to_position : numa_position_(to)) {
+            return Option<NumaDistance>::some(*numa_distance_.view()
+                                                   .get(from_position * count + to_position)
+                                                   .expect("the distances hold a row of each node for each node"));
+        }
+    }
+    return none;
+}
+
+AffinityMask Topology::cores_on_node(NumaNodeId node) const noexcept {
+    for (std::size_t const position : numa_position_(node)) {
+        return *cores_on_node_.view().get(position).expect("the CPUs hold an entry for each node");
+    }
+    return AffinityMask{};
+}
+
+Option<NumaNodeId> Topology::numa_node_of_cpu(CpuIndex cpu) const noexcept {
+    for (std::uint16_t const core : ::foundation::core::narrow<std::uint16_t>(cpu.raw())) {
+        if (core > AffinityMask::kMaxCore) return none;
+        std::size_t position = 0;
+        for (AffinityMask const& cpus : cores_on_node_.view()) {
+            if (cpus.contains(core)) {
+                return Option<NumaNodeId>::some(
+                    *numa_node_ids_.view().get(position).expect("the node ids hold an entry for each node"));
+            }
+            ++position;
+        }
+    }
+    return none;
+}
 
 void Topology::log_summary() const noexcept {
     // A truncated summary keeps its first characters in the text, and the
@@ -907,18 +1027,18 @@ void Topology::log_summary() const noexcept {
     report(Sink::Err, "{}", text.view());
 }
 
-void Topology::probe_linux_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
-                            std::string_view sysfs_root) noexcept {
+void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                            ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
     using namespace topology_detail;
 
     PathBuilder const root{io, block, sysfs_root};
-    const auto cpus = enumerate_cpus_(root);
-    if (cpus.empty()) return;  // no sysfs: keep the fallback values
+    AffinityMask const cpus = enumerate_cpus_(root);
+    if (cpus == AffinityMask{}) return;  // no sysfs: keep the fallback values
 
     // Sysfs beats the count of the online CPUs when CPUs have been unplugged,
     // but only because `enumerate_cpus_` filters on `cpuN/online`.  The
     // directory glob on its own counts unplugged CPUs.
-    threads_ = cpus.size();
+    threads_ = cpus.popcount();
 
     // Reading one CPU's caches assumes every core has the same hierarchy.  A
     // part that mixes performance and efficiency cores would need each core
@@ -927,7 +1047,7 @@ void Topology::probe_linux_(::foundation::effects::cap::IO io, ::foundation::eff
     // A CPU with no cache directory keeps the fallback sizes, and the probe
     // goes on to the cores, the L3 groups and the NUMA nodes.
     CacheGeometry geometry{.l1d = l1d_, .l1i = l1i_, .l2 = l2_, .l3 = l3_, .line = line_};
-    probe_cache_geometry_(root, cpus[0], geometry);
+    probe_cache_geometry_(root, *cpus.begin(), geometry);
     l1d_ = geometry.l1d;
     l1i_ = geometry.l1i;
     l2_ = geometry.l2;
@@ -940,13 +1060,14 @@ void Topology::probe_linux_(::foundation::effects::cap::IO io, ::foundation::eff
         cores_ = physical_cores;
     }
 
-    auto all_groups = probe_l3_groups_(root, cpus, table);
-    if (!all_groups.empty()) {
-        l3_groups_ = std::move(all_groups);
+    L3Groups groups = probe_l3_groups_(alloc, root, cpus, table);
+    if (groups.count != 0) {
+        l3_groups_ = std::move(groups.slots);
+        l3_group_count_ = groups.count;
     }
 
-    NumaTables numa = probe_numa_tables_(root, table);
-    if (!numa.node_ids.empty()) {
+    NumaTables numa = probe_numa_tables_(alloc, root, table);
+    if (numa.node_ids.size() != 0) {
         numa_node_ids_ = std::move(numa.node_ids);
         cores_on_node_ = std::move(numa.cores_on_node);
         numa_distance_ = std::move(numa.distance);

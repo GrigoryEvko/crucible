@@ -949,7 +949,7 @@ private:
             [&allowed]() noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(
                     *process_stage_cpu_claims(), allowed,
-                    ::foundation::core::View<::foundation::core::View<int const> const>{});
+                    ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{});
             });
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
         ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{

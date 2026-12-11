@@ -28,6 +28,15 @@ using ::foundation::os::AbsoluteCText;
 
 using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 
+// The node of a CPU of a CpuSet in the topology, or no value for a CPU that
+// the topology holds on no node.  The cursor of a CpuSet gives no negative
+// id, and the narrow refuses one.
+[[nodiscard]] ::fixy::Option<::fixy::topology::NumaNodeId> node_of_cpu(TopologyRef topology, int cpu) noexcept {
+    return ::fixy::narrow<std::uint32_t>(cpu).and_then([topology](std::uint32_t index) noexcept {
+        return (*topology).numa_node_of_cpu(::fixy::sched::CpuIndex{index});
+    });
+}
+
 // The characters of text with no newline or carriage return at its end.
 // Complexity: linear in the size of text.
 [[nodiscard]] constexpr ::fixy::TextView trim_line_end(::fixy::TextView text) noexcept {
@@ -214,8 +223,10 @@ int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet
             // A CPU that no node of the topology holds is on no node.  The
             // lookup is O(CPUs of the host).
             bool const is_on_hinted_node =
-                sel.numa_hint >= 0 && (*topology).numa_node_of_cpu(c).is_some_and([&sel](int node) noexcept {
-                    return node == sel.numa_hint;
+                sel.numa_hint.is_some_and([topology, c](::fixy::topology::NumaNodeId hint) noexcept {
+                    return node_of_cpu(topology, c).is_some_and([hint](::fixy::topology::NumaNodeId node) noexcept {
+                        return node == hint;
+                    });
                 });
             if (is_on_hinted_node) score += 2;
             // The penalties are sized against the performance-core
@@ -259,14 +270,12 @@ int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet
 CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::Option<CpuId> hot_cpu,
                            ::fixy::ElementCount count) noexcept {
     // The node of the hot CPU, or no value with no hot CPU or for a CPU that
-    // the topology holds on no node.  The topology names a CPU by an int, and
-    // an id past the largest int is on no node.
-    ::fixy::Option<int> const hot_node = hot_cpu.match(
-        [topology](CpuId const cpu) noexcept -> ::fixy::Option<int> {
-            if (cpu.raw() > static_cast<std::uint32_t>(::fixy::max_of<int>)) return ::fixy::none;
-            return (*topology).numa_node_of_cpu(static_cast<int>(cpu.raw()));
+    // the topology holds on no node.
+    ::fixy::Option<::fixy::topology::NumaNodeId> const hot_node = hot_cpu.match(
+        [topology](CpuId const cpu) noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> {
+            return (*topology).numa_node_of_cpu(::fixy::sched::CpuIndex{cpu.raw()});
         },
-        [] noexcept -> ::fixy::Option<int> { return ::fixy::none; });
+        [] noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> { return ::fixy::none; });
 
     CpuSet same_numa{};
     CpuSet other{};
@@ -275,8 +284,10 @@ CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::
         bool const is_hot_cpu =
             hot_cpu.is_some_and([c](CpuId const& cpu) noexcept { return cpu.raw() == static_cast<std::uint32_t>(c); });
         if (is_hot_cpu) continue;
-        bool const is_on_hot_node = hot_node.is_some_and([topology, c](int hot) noexcept {
-            return (*topology).numa_node_of_cpu(c).is_some_and([hot](int node) noexcept { return node == hot; });
+        bool const is_on_hot_node = hot_node.is_some_and([topology, c](::fixy::topology::NumaNodeId hot) noexcept {
+            return node_of_cpu(topology, c).is_some_and([hot](::fixy::topology::NumaNodeId node) noexcept {
+                return node == hot;
+            });
         });
         if (is_on_hot_node)
             same_numa.insert(static_cast<std::size_t>(c));

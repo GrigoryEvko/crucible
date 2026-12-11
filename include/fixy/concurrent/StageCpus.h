@@ -245,8 +245,9 @@ private:
 // Claims the CPU of each stage of one run, in the order of the stages, or -1
 // for a stage with no free candidate (the order of the candidates, the
 // claims).  allowed is the mask of the caller, and an empty mask gives -1 to
-// each stage.  clusters lists the cache clusters, each one a list of CPU ids,
-// as Topology::cache_clusters() gives them.  Complexity: O(K * E + B) for K
+// each stage.  clusters lists the cache clusters, each one a set of CPU ids
+// that a walk gives in increasing order, as Topology::cache_clusters() gives
+// them.  Complexity: O(K * E + B) for K
 // clusters, E CPU entries in all clusters and B = AffinityMask::kBits, one
 // time for each run, next to the start of one thread for each stage.
 template <std::size_t Count, class Clusters>
