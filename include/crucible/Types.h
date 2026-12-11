@@ -510,13 +510,14 @@ private:
 struct AllocationCountTag {};
 struct AllocatorEpochTag {};
 
-// The number of one allocation in the count of the allocations of an
-// allocator of the front end, such as the CPU allocator of the vessel.
+// The number of one data block in the count of the data blocks of the front
+// end, such as the generation of a StorageImpl of the patched PyTorch of the
+// vessel.
 using AllocationCount = ::fixy::Id<AllocationCountTag, uint32_t>;
 
-// The number of one period of the CPU allocator of the front end.  The front
-// end starts a new period each time that it sets a CPU allocator that gives no
-// generation, such as the allocator of the vessel for the replay of a region.
+// The number of one period of a front end that reads a storage with no count
+// of its blocks.  The front end starts a new period each time that it can no
+// longer tell an old storage at an address from a new one there.
 using AllocatorEpoch = ::fixy::Id<AllocatorEpochTag, uint32_t>;
 
 // The generation of the allocation of a storage.  The allocator can give the
@@ -526,21 +527,18 @@ using AllocatorEpoch = ::fixy::Id<AllocatorEpochTag, uint32_t>;
 //
 //   none     zero.  The front end gives no generation, as the C entries and
 //            the record of a trace file do.  The key is the address alone.
-//   known    the low 31 bits of the count of the allocation (AllocationCount),
-//            which the allocator of the front end gave the storage.  The key
-//            names one storage of the process.  Two storages of one region at
-//            one address with one generation are 2^31 allocations apart, which
-//            no region holds.
+//   known    the low 31 bits of the count of the data block (AllocationCount)
+//            of the storage, such as the generation of its StorageImpl in the
+//            vessel (vessel/torch/storage_generation.h).  The key names one
+//            block of the process.  Two blocks of one region at one address
+//            with one generation are 2^31 blocks apart, which no region holds.
 //   unknown  the top bit and the low 31 bits of the period (AllocatorEpoch) in
-//            which the front end read a storage that its allocator did not
-//            make.  The front end starts each period so that, in the ops that
-//            it records in one period, one address with an unknown generation
-//            names one storage (vessel/torch/storage_generation.h gives the
-//            rule of the vessel).  The key of the address and the period then
-//            never joins a dead storage to a new one, at the cost of a second
-//            slot for a storage that lives across two periods.  An allocator
-//            that the front end does not watch can still reuse an address
-//            inside one period.
+//            which a front end read a foreign storage with no count of its
+//            blocks.  The front end starts each period so that, in the ops
+//            that it records in one period, one address with an unknown
+//            generation names one storage.  The key of the address and the
+//            period then never joins a dead storage to a new one, at the cost
+//            of a second slot for a storage that lives across two periods.
 //
 // The count and the period are local to one process, as an address is, so no
 // file and no hash holds the word.

@@ -6020,18 +6020,6 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
       set_tests_properties(vessel_${_vessel_stem} PROPERTIES DISABLED TRUE)
     endif()
   endforeach()
-  # The arms of the generation allocator that no public ATen path reaches
-  # (test_generation_allocator of vessel/torch), one process for each arm.
-  if(TARGET test_generation_allocator)
-    foreach(_generation_arm no-raw-deleter context-differs shrink)
-      add_test(NAME vessel_test_generation_allocator_${_generation_arm}
-               COMMAND test_generation_allocator ${_generation_arm})
-      set_tests_properties(vessel_test_generation_allocator_${_generation_arm} PROPERTIES LABELS vessel)
-      if(_vessel_blocker)
-        set_tests_properties(vessel_test_generation_allocator_${_generation_arm} PROPERTIES DISABLED TRUE)
-      endif()
-    endforeach()
-  endif()
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()

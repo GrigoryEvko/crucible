@@ -365,13 +365,10 @@ typedef struct {
 
 // The options of a session (CrucibleSession.options).
 enum {
-    // The session counts in the sessions of the generation allocator
-    // (storage_generation.h): the open attaches it, and the close detaches it.
-    CRUCIBLE_SESSION_OPTION_ALLOCATOR = 1,
     // The TLS state of the calling thread records into the Vigil of the
     // session: the open sets the mode RECORD and the context, and the close
     // clears the mode, the context and the scope.
-    CRUCIBLE_SESSION_OPTION_RECORD = 2
+    CRUCIBLE_SESSION_OPTION_RECORD = 1
 };
 
 // The step of crucible_dispatch_open_session or crucible_dispatch_close_session
@@ -383,15 +380,12 @@ enum {
     CRUCIBLE_SESSION_STEP_EAGER_NUMERICS = 1,
     // The create of the Vigil (crucible_create).
     CRUCIBLE_SESSION_STEP_CREATE = 2,
-    // The attach or the detach of the generation allocator.  REFUSED from the
-    // attach means that PyTorch kept another CPU allocator.
-    CRUCIBLE_SESSION_STEP_ALLOCATOR = 3,
     // The set of the TLS mode RECORD.
-    CRUCIBLE_SESSION_STEP_TLS_MODE = 4,
+    CRUCIBLE_SESSION_STEP_TLS_MODE = 3,
     // The set of the TLS context to the handle of the Vigil.
-    CRUCIBLE_SESSION_STEP_TLS_CONTEXT = 5,
+    CRUCIBLE_SESSION_STEP_TLS_CONTEXT = 4,
     // The end of the Vigil (crucible_destroy).
-    CRUCIBLE_SESSION_STEP_DESTROY = 6
+    CRUCIBLE_SESSION_STEP_DESTROY = 5
 };
 
 // One session of a Vigil, for crucible_dispatch_open_session and

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""A raw allocation of the CPU allocator frees the right block across each change of the CPU allocator.
+"""A raw allocation of the CPU allocator frees the right block across the phases of a session.
 
 oneDNN allocates its buffers through raw_allocate of the CPU allocator, and
 frees them through the raw deleter of the CPU allocator that is current at
-the free (IDeepRegistration.cpp of PyTorch).  A session changes the CPU
-allocator at its attach, at its detach and at each change of the mode of its
-Vigil.  The generation allocator puts its data at the first byte of the
-inner allocation, so each of the two allocators frees each block.
+the free (IDeepRegistration.cpp of PyTorch).  A session keeps the CPU
+allocator of PyTorch: the generation of a storage comes from its StorageImpl
+(storage_generation.h).  So a buffer made in one phase of a session and freed
+in another frees through the allocator that made it.
 
 Each check runs in a child process, so an abort ends only the child:
 

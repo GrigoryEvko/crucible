@@ -1,7 +1,7 @@
 #pragma once
 
 // The C ABI of libcrucible_dispatch.so: the TLS accessors, the training
-// phase, the schema accessors and the doors of the generation allocator,
+// phase, the schema accessors, the sessions and the generation of a storage,
 // which crucible_native.py binds by name through ctypes.  crucible_fallback.cpp
 // defines each one.
 //
@@ -73,26 +73,29 @@ CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexc
 CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity, uint32_t* out_length) noexcept;
 // The open of a session (CrucibleSession of vessel_api.h) in one call: the
 // read of the eager word of the thread, the create of the Vigil under it, and
-// then the steps of the options of the block: the attach of the generation
-// allocator, and the set of the TLS mode RECORD and of the TLS context.  The
-// status is the status of the first step that did not give LIVE, and step
-// names it.  The open then undoes each step before it, in the reverse order,
-// so a failed open leaves no live Vigil, no attached allocator and no TLS
-// state.  A null block, an option bit with no name and a pad word that is not
-// zero give REFUSED, and the entry writes nothing.
+// then the step of the option of the block: the set of the TLS mode RECORD
+// and of the TLS context.  The status is the status of the first step that
+// did not give LIVE, and step names it.  The open then undoes each step
+// before it, in the reverse order, so a failed open leaves no live Vigil and
+// no TLS state.  A null block, an option bit with no name and a pad word that
+// is not zero give REFUSED, and the entry writes nothing.
 CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept;
 // The close of a session in one call, for the block of its open: the clear
-// of the TLS mode, context and scope (the option RECORD), the detach of the
-// generation allocator (the option ALLOCATOR), and the end of the Vigil of a
-// handle that is not 0.  The status is the status of the first step that did
-// not give LIVE, and step names it.  The close writes handle 0 after the end
-// of the Vigil.  A null block, an option bit with no name and a pad word that
-// is not zero give REFUSED, and the entry writes nothing.
+// of the TLS mode, context and scope (the option RECORD), and the end of the
+// Vigil of a handle that is not 0.  The status is the status of the first
+// step that did not give LIVE, and step names it.  The close writes handle 0
+// after the end of the Vigil.  A null block, an option bit with no name and a
+// pad word that is not zero give REFUSED, and the entry writes nothing.
 CRUCIBLE_API uint32_t crucible_dispatch_close_session(CrucibleSession* io) noexcept;
-CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept;
-CRUCIBLE_API uint64_t crucible_dispatch_generation_allocator() noexcept;
-CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept;
+// The word of crucible::StorageGeneration that fill_meta gives the storage at
+// the address storage, a c10::StorageImpl (storage_generation.h).
 CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexcept;
+// The version of the storage generation of the libc10 that the library
+// loaded (c10::impl::storage_generation_abi_version of the patched PyTorch).
+// The loader of crucible_native.py compares it with the version that the
+// library reads.  A libc10 with no generation has no such symbol, so the
+// load of this library fails first.
+CRUCIBLE_API uint32_t crucible_dispatch_storage_generation_abi() noexcept;
 // One op of CrucibleMode in one call: the block of the op
 // (CrucibleModeOpArgs of vessel_api.h) gives the tensors, the records and the
 // scalars.  The entry fills the record of each tensor in metas, as the native

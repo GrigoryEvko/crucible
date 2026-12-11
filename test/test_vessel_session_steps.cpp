@@ -3,10 +3,10 @@
 //
 // A failed open leaves nothing behind: for each step of the open that fails
 // in turn, the open gives the status of that step and names it, and no Vigil
-// stays live, no allocator stays attached and the TLS state is clear.  An
-// open with each step gives the handle and the eager word, and its close ends
-// each resource.  A close that stops at the detach or at the end of the Vigil
-// keeps what it did not end, and a second close ends only what is left.  A
+// stays live and the TLS state is clear.  An open with each step gives the
+// handle and the eager word, and its close ends each resource.  A close that
+// stops at the end of the Vigil keeps the Vigil, and a second close ends only
+// the Vigil.  A
 // block with an option bit that has no name or a pad word that is not zero is
 // refused, and the open and the close write nothing.
 
@@ -40,7 +40,6 @@ struct CountingSteps {
     uint8_t close_fail_at = CRUCIBLE_SESSION_STEP_DONE;
     uint32_t refusal = CRUCIBLE_HANDLE_WRONG_THREAD;
     int live_vigils = 0;
-    int attached_allocators = 0;
     bool is_mode_set = false;
     bool is_context_set = false;
 
@@ -58,16 +57,6 @@ struct CountingSteps {
             ++live_vigils;
             handle = kHandle;
         }
-        return status;
-    }
-    [[nodiscard]] uint32_t attach_allocator() noexcept {
-        const uint32_t status = status_of(CRUCIBLE_SESSION_STEP_ALLOCATOR, fail_at);
-        if (status == CRUCIBLE_HANDLE_LIVE) ++attached_allocators;
-        return status;
-    }
-    [[nodiscard]] uint32_t detach_allocator() noexcept {
-        const uint32_t status = status_of(CRUCIBLE_SESSION_STEP_ALLOCATOR, close_fail_at);
-        if (status == CRUCIBLE_HANDLE_LIVE) --attached_allocators;
         return status;
     }
     [[nodiscard]] uint32_t set_record_mode() noexcept {
@@ -90,26 +79,21 @@ struct CountingSteps {
         return status;
     }
 
-    [[nodiscard]] bool holds_nothing() const noexcept {
-        return live_vigils == 0 && attached_allocators == 0 && !is_mode_set && !is_context_set;
-    }
+    [[nodiscard]] bool holds_nothing() const noexcept { return live_vigils == 0 && !is_mode_set && !is_context_set; }
 };
 
 // A block with each option, and a step that no entry writes.
 [[nodiscard]] CrucibleSession full_session() noexcept {
-    return CrucibleSession{.handle = 0,
-                           .eager_numerics = 0,
-                           .options = CRUCIBLE_SESSION_OPTION_ALLOCATOR | CRUCIBLE_SESSION_OPTION_RECORD,
-                           .step = kUnwrittenStep,
-                           .pad0 = 0};
+    return CrucibleSession{
+        .handle = 0, .eager_numerics = 0, .options = CRUCIBLE_SESSION_OPTION_RECORD, .step = kUnwrittenStep, .pad0 = 0};
 }
 
 // Each step of the open fails in turn.  The open gives the status of that
 // step and names it, writes the handle 0, and leaves nothing live.
 void test_failed_open_leaves_nothing() {
-    for (const uint8_t step : ::fixy::FixedArray<uint8_t, 5>{
-             CRUCIBLE_SESSION_STEP_EAGER_NUMERICS, CRUCIBLE_SESSION_STEP_CREATE, CRUCIBLE_SESSION_STEP_ALLOCATOR,
-             CRUCIBLE_SESSION_STEP_TLS_MODE, CRUCIBLE_SESSION_STEP_TLS_CONTEXT}) {
+    for (const uint8_t step :
+         ::fixy::FixedArray<uint8_t, 4>{CRUCIBLE_SESSION_STEP_EAGER_NUMERICS, CRUCIBLE_SESSION_STEP_CREATE,
+                                        CRUCIBLE_SESSION_STEP_TLS_MODE, CRUCIBLE_SESSION_STEP_TLS_CONTEXT}) {
         CountingSteps steps{.fail_at = step};
         CrucibleSession session = full_session();
         session.handle = kHandle;
@@ -120,15 +104,15 @@ void test_failed_open_leaves_nothing() {
     }
 }
 
-// An open with each step holds one Vigil, one allocator and the TLS state, and
-// its close ends each of them.
+// An open with each step holds one Vigil and the TLS state, and its close
+// ends each of them.
 void test_open_then_close_ends_each_resource() {
     CountingSteps steps{};
     CrucibleSession session = full_session();
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, session.step == CRUCIBLE_SESSION_STEP_DONE);
     CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && session.eager_numerics == kEagerWord);
-    CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1 && steps.attached_allocators == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1);
     CRUCIBLE_TEST_ASSERT(kTest, steps.is_mode_set && steps.is_context_set);
 
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
@@ -139,39 +123,30 @@ void test_open_then_close_ends_each_resource() {
 }
 
 // An open with no option reads the eager word and creates the Vigil, and it
-// attaches no allocator and sets no TLS state.
+// sets no TLS state.
 void test_open_with_no_option_only_creates() {
     CountingSteps steps{};
     CrucibleSession session{.handle = 0, .eager_numerics = 0, .options = 0, .step = kUnwrittenStep, .pad0 = 0};
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && steps.live_vigils == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, steps.attached_allocators == 0 && !steps.is_mode_set && !steps.is_context_set);
+    CRUCIBLE_TEST_ASSERT(kTest, !steps.is_mode_set && !steps.is_context_set);
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, steps.holds_nothing());
 }
 
-// A close that stops at the detach keeps the Vigil, the allocator and the
-// option bit.  A close that stops at the end of the Vigil keeps the Vigil,
-// and its options lose the bit ALLOCATOR.  Each second close ends only what
-// is left, so the allocator detaches one time.
+// A close that stops at the end of the Vigil keeps the Vigil and the handle,
+// and it clears the TLS state.  A second close ends only the Vigil.
 void test_stopped_close_ends_the_rest_once() {
-    for (const uint8_t step :
-         ::fixy::FixedArray<uint8_t, 2>{CRUCIBLE_SESSION_STEP_ALLOCATOR, CRUCIBLE_SESSION_STEP_DESTROY}) {
-        CountingSteps steps{};
-        CrucibleSession session = full_session();
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
-        steps.close_fail_at = step;
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_WRONG_THREAD);
-        CRUCIBLE_TEST_ASSERT(kTest, session.step == step && session.handle == kHandle);
-        CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1);
-        const bool is_detached = step == CRUCIBLE_SESSION_STEP_DESTROY;
-        CRUCIBLE_TEST_ASSERT(kTest, steps.attached_allocators == (is_detached ? 0 : 1));
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::has_session_option(session, CRUCIBLE_SESSION_OPTION_ALLOCATOR)
-                                        == !is_detached);
-        steps.close_fail_at = CRUCIBLE_SESSION_STEP_DONE;
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
-        CRUCIBLE_TEST_ASSERT(kTest, session.handle == 0 && steps.holds_nothing());
-    }
+    CountingSteps steps{};
+    CrucibleSession session = full_session();
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
+    steps.close_fail_at = CRUCIBLE_SESSION_STEP_DESTROY;
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_WRONG_THREAD);
+    CRUCIBLE_TEST_ASSERT(kTest, session.step == CRUCIBLE_SESSION_STEP_DESTROY && session.handle == kHandle);
+    CRUCIBLE_TEST_ASSERT(kTest, steps.live_vigils == 1 && !steps.is_mode_set && !steps.is_context_set);
+    steps.close_fail_at = CRUCIBLE_SESSION_STEP_DONE;
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::close_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
+    CRUCIBLE_TEST_ASSERT(kTest, session.handle == 0 && steps.holds_nothing());
 }
 
 // The open and the close refuse the block session, write nothing, and run no
@@ -190,7 +165,7 @@ void check_refused(CrucibleSession session) {
 // zero, is refused, and the open and the close write nothing.
 void test_broken_block_is_refused() {
     CrucibleSession unnamed = full_session();
-    unnamed.options = 4;
+    unnamed.options = 2;
     check_refused(unnamed);
     CrucibleSession padded = full_session();
     padded.pad0 = 1;

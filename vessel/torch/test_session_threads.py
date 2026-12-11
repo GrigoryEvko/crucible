@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """The sessions of the vessel in one process run on one thread.
 
-A session writes structures of the process with no lock: the state of the
-sessions of the generation allocator, the CPU allocator of PyTorch and the wrap
-of Tensor.backward.  The thread that creates the Vigil of a session claims it
+A session writes structures of the process with no lock, such as the wrap of
+Tensor.backward.  The thread that creates the Vigil of a session claims it
 (crucible_create), and each live Vigil of the process has one producer thread.
 So a second thread that opens a session while a session of the first thread
 lives gets CrucibleWrongThreadError at the create of its Vigil.  The error
@@ -17,8 +16,8 @@ ends only the child:
               lives, raises CrucibleWrongThreadError before the session opens,
               and the session of the main thread replays its loop after it
     close     a close of the session of the main thread on a second thread
-              raises CrucibleWrongThreadError at the detach of the generation
-              allocator.  The block keeps its handle and its options, and the
+              raises CrucibleWrongThreadError at the end of the Vigil.  The
+              block keeps its handle and its options, and the
               session of the main thread replays its loop after it
     later     a session on a second thread after the session of the main thread
               closed replays its loop, and the child exits with 0

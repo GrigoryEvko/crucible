@@ -346,9 +346,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor th
     void* const storage_base = tensor.storage_base();
     if (storage_base != nullptr && tensor.data_address() != storage_base) flags |= crucible::meta_flags::IS_VIEW;
     meta.storage_nbytes = tensor.storage_nbytes();
-    // A storage that the generation allocator did not make has an unknown
-    // generation in the period of the read, and the build keys it on its
-    // address in that period.
+    // The generation of the data block of the storage (storage_generation.h),
+    // on each device and from each allocator.
     meta.storage_generation = generation_of(tensor.storage_impl());
     if (tensor.storage_offset() != 0) {
         flags |= crucible::meta_flags::IS_VIEW;
@@ -1637,10 +1636,6 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             register_schema_name_once(vigil);
 
         const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-        // The CPU allocator follows the mode of the Vigil at the entry and at
-        // the exit of the operation (storage_generation.h).  The scope comes
-        // before the nest, so its exit check follows the close of the nest.
-        const AllocatorFollowScope follow{vigil.context()};
         crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
         return vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) -> Ret {
             if constexpr (kRecordsInFrame) {

@@ -109,14 +109,12 @@ public:
     // the process (the rules).  The pack refuses each explicit argument, so
     // no caller names the brand.
     //
-    // In product code, two holders read through this door.  The root of the
+    // In product code, one holder reads through this door.  The root of the
     // allocator reads after the acquire load of its state word.  A proof of
     // that load cannot be honest yet: the sentinel heap exists before the
     // root, so no token can live in each heap until a claimed heap has its own
-    // type, which the allocator line has as a task.  The generation allocator
-    // of the vessel keeps its state in an object of static storage, which can
-    // hold no Ref of it (the statics of the rule view-escape).  Each other
-    // holder keeps the Ref of its fill.
+    // type, which the allocator line has as a task.  Each other holder keeps
+    // the Ref of its fill.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>> get() noexcept {

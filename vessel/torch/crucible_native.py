@@ -96,10 +96,14 @@ class SchemaNameResult(enum.IntEnum):
 
 
 # The top bit of the word of a storage generation (crucible::StorageGeneration
-# in include/crucible/Types.h).  A word with the bit holds the period of the
-# allocator for a storage that the generation allocator did not make.  Zero is
-# no generation, and each other word is a known generation.
+# in include/crucible/Types.h).  A word with the bit is the unknown generation
+# of a foreign storage with no StorageImpl.  Zero is no generation, and each
+# other word is the known generation of a data block of a StorageImpl.
 STORAGE_GENERATION_UNKNOWN_BIT = 1 << 31
+
+# The version of the storage generation of the patched PyTorch that the
+# dispatch library reads (kStorageGenerationAbi of storage_generation.h).
+EXPECTED_STORAGE_GENERATION_ABI = 1
 
 # The bytes of the buffer of _DispatchLib.last_error_text: more than the 224
 # bytes of text that the dispatch library keeps for one thread, and its zero.
@@ -376,10 +380,8 @@ class OpTrait(enum.IntEnum):
 class SessionOption(enum.IntEnum):
     """The bits of options of CrucibleSession (CRUCIBLE_SESSION_OPTION_* of vessel_api.h)."""
 
-    # The session counts in the sessions of the generation allocator.
-    ALLOCATOR = 1
     # The TLS state of the thread records into the Vigil of the session.
-    RECORD = 2
+    RECORD = 1
 
 
 class SessionStep(enum.IntEnum):
@@ -391,14 +393,12 @@ class SessionStep(enum.IntEnum):
     EAGER_NUMERICS = 1
     # The create of the Vigil.
     CREATE = 2
-    # The attach or the detach of the generation allocator.
-    ALLOCATOR = 3
     # The set of the TLS mode RECORD.
-    TLS_MODE = 4
+    TLS_MODE = 3
     # The set of the TLS context.
-    TLS_CONTEXT = 5
+    TLS_CONTEXT = 4
     # The end of the Vigil.
-    DESTROY = 6
+    DESTROY = 5
 
 
 class CrucibleSchemaEntry(ctypes.Structure):
@@ -430,9 +430,8 @@ class CrucibleSession(ctypes.Structure):
     """One session of a Vigil, in the layout of CrucibleSession of vessel_api.h.
 
     The caller gives options and keeps the block from the open to the close.
-    The open writes handle, eager_numerics and step, and the close writes step,
-    the options with no ALLOCATOR after the detach, and handle 0 after the end
-    of the Vigil.
+    The open writes handle, eager_numerics and step, and the close writes step
+    and handle 0 after the end of the Vigil.
     """
 
     _fields_ = [
@@ -989,24 +988,6 @@ def check_handle_status(status: int, entry: str) -> None:
     if named == HandleStatus.FOREIGN_ERROR:
         raise RuntimeError(f"{entry}: PyTorch raised an error.  _DispatchLib.last_error_text gives its text")
     raise _HANDLE_ERRORS[named](f"{entry} refused the handle of the Vigil: {named.name}")
-
-
-def check_session_status(status: int, entry: str) -> None:
-    """Raise the error of the status that an entry of the state of the sessions gave, and return for LIVE.
-
-    The attach and the detach of the generation allocator take no handle.
-    They write the state of the sessions, which only the thread that holds the
-    live Vigils of the process writes (storage_generation.h).
-
-    Raises:
-        CrucibleWrongThreadError: For WRONG_THREAD: another thread holds the
-            live Vigils of the process
-        ValueError: For each other status, as check_handle_status gives it
-    """
-    if status == HandleStatus.WRONG_THREAD:
-        raise CrucibleWrongThreadError(f"{entry} runs only on the thread that holds the live Vigils of the "
-                                       f"process, and another thread holds them.  Call it on that thread")
-    check_handle_status(status, entry)
 
 
 def _fnv1a(data: bytes) -> int:
@@ -2317,6 +2298,15 @@ class _DispatchLib:
         # The entries that read a PyTorch object, which keep the GIL.  The
         # wrapper calls them only through these entries.
         self._gil_lib = load_gil_entries(self._lib)
+        # The library reads the generation of a storage from the StorageImpl
+        # of the patched PyTorch.  A libc10 with no generation fails the load
+        # above, and a libc10 of another version fails here.
+        abi = self._lib.crucible_dispatch_storage_generation_abi()
+        if abi != EXPECTED_STORAGE_GENERATION_ABI:
+            raise CrucibleAbiMismatchError(
+                f"the libc10 of this PyTorch gives the storage generation version {abi}, and the dispatch library "
+                f"reads the version {EXPECTED_STORAGE_GENERATION_ABI}.  Install the wheel of the PyTorch with "
+                f"patches/pytorch-crucible-storage-generation.patch, and build the vessel again:\n{VESSEL_BUILD}")
         # The replay module, from the first replay_module() on.
         self._replay_module: Any = None
 
@@ -2380,18 +2370,14 @@ class _DispatchLib:
         """Open a session of a new Vigil in one call (crucible_dispatch_open_session), and give its block.
 
         The open reads the eager word of this thread and creates the Vigil
-        under it.  The option ALLOCATOR counts the session in the sessions of
-        the generation allocator: the first session sets it as the CPU
-        allocator of PyTorch, and at each op the CPU allocator follows the mode
-        of its Vigil.  The option RECORD sets the TLS mode RECORD and the TLS
+        under it.  The option RECORD sets the TLS mode RECORD and the TLS
         context of this thread to the Vigil.  A failed open undoes each step
-        before the step that failed, so it leaves no live Vigil, no attached
-        allocator and no TLS state.
+        before the step that failed, so it leaves no live Vigil and no TLS
+        state.
 
         Raises:
             RuntimeError: If PyTorch raised an error in the read of the eager
-                word, or PyTorch kept another CPU allocator than the generation
-                allocator
+                word
             CrucibleHandleError: If the create of the Vigil or a step after it
                 refuses, such as CrucibleWrongThreadError while another thread
                 holds the live Vigils of the process
@@ -2400,53 +2386,31 @@ class _DispatchLib:
         """
         session = CrucibleSession(options=options)
         status = self._lib.crucible_dispatch_open_session(ctypes.byref(session))
-        entry = f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})"
-        if session.step == SessionStep.ALLOCATOR and status == HandleStatus.REFUSED:
-            raise RuntimeError(f"{entry}: the generation allocator did not attach as the CPU allocator of PyTorch")
-        if session.step == SessionStep.ALLOCATOR:
-            check_session_status(status, entry)
-        self._check(status, entry)
+        self._check(status, f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})")
         return session
 
     def close_session(self, session: CrucibleSession) -> None:
         """Close the session of the block of its open in one call (crucible_dispatch_close_session).
 
         The close clears the TLS mode, context and scope of this thread (the
-        option RECORD), detaches the generation allocator (the option
-        ALLOCATOR), and ends the Vigil.  The last session puts the prior CPU
-        allocator back.  A close that stopped at a step does only the steps
-        that are left when it runs again.
+        option RECORD), and ends the Vigil.  A close that stopped at the end
+        of the Vigil only ends it when it runs again.
 
         Raises:
-            CrucibleHandleError: If the detach or the end of the Vigil refuses,
-                such as CrucibleWrongThreadError on a thread that does not hold
-                the live Vigils of the process
+            CrucibleHandleError: If the end of the Vigil refuses, such as
+                CrucibleWrongThreadError on a thread that does not hold the
+                live Vigils of the process
         """
         status = self._lib.crucible_dispatch_close_session(ctypes.byref(session))
-        entry = f"crucible_dispatch_close_session (the step {SessionStep(session.step).name})"
-        if session.step == SessionStep.ALLOCATOR:
-            check_session_status(status, entry)
-        check_handle_status(status, entry)
-
-    def cpu_allocator(self) -> int:
-        """The address of the CPU allocator of PyTorch at this time."""
-        return self._lib.crucible_dispatch_cpu_allocator()
-
-    def generation_allocator(self) -> int:
-        """The address of the generation allocator."""
-        return self._lib.crucible_dispatch_generation_allocator()
-
-    def inner_allocator(self) -> int:
-        """The address of the allocator that the generation allocator allocates through, or 0."""
-        return self._lib.crucible_dispatch_inner_allocator()
+        check_handle_status(status, f"crucible_dispatch_close_session (the step {SessionStep(session.step).name})")
 
     def storage_generation(self, tensor: Any) -> int:
         """The word of the generation of the storage of tensor that fill_meta gives it at this time.
 
-        A known generation for a storage of the generation allocator, and else
-        STORAGE_GENERATION_UNKNOWN_BIT with the period of the allocator.  The
-        call keeps the GIL (GIL_ENTRIES), so no other Python thread drops the
-        storage during the read.  The word 0 tells that the entry read nothing.
+        The known generation of the data block of the StorageImpl of the
+        tensor (storage_generation.h).  The call keeps the GIL (GIL_ENTRIES),
+        so no other Python thread drops the storage during the read.  The word
+        0 tells that the entry read nothing.
 
         Raises:
             RuntimeError: If the interpreter runs with no GIL, because then no
@@ -2664,8 +2628,8 @@ class CrucibleNative:
     On activation:
       1. Load libcrucible_dispatch.so (registers TORCH_LIBRARY_IMPL fallback)
       2. Open the session in one C call (crucible_dispatch_open_session):
-         create the Vigil, attach the generation allocator, and set the
-         CrucibleState TLS: mode=RECORD, context=the handle of the Vigil
+         create the Vigil, and set the CrucibleState TLS: mode=RECORD,
+         context=the handle of the Vigil
       3. Enable DispatchKey::Crucible in this thread's TLS
       4. Wrap Tensor.backward
       5. Register a global step post hook of the optimizers of PyTorch, which
@@ -2686,16 +2650,14 @@ class CrucibleNative:
       8. Restore Tensor.backward and the attached model
       9. Remove scope hooks and the step hook of this session
       10. Close the session in one C call (crucible_dispatch_close_session):
-         clear the TLS state, detach the generation allocator, then destroy
-         the Vigil
+          clear the TLS state, then destroy the Vigil
 
     The TLS mode is a two-state gate for the C++ side: INACTIVE or not.  RECORD
     is what activation sets and the Vigil owns the move from recording a region
     to replaying one, which is_compiled() reports.
 
     The sessions of a process run on one thread.  A session writes structures
-    of the process with no lock: the state of the generation allocator, the CPU
-    allocator of PyTorch and the wrap of Tensor.backward.  The create of the
+    of the process with no lock, such as the wrap of Tensor.backward.  The create of the
     Vigil claims the thread of the session, and each live Vigil of the process
     has one producer thread.  So a session on a second thread, while a session
     of another thread lives, raises CrucibleWrongThreadError at the create of
@@ -2795,13 +2757,10 @@ class CrucibleNative:
         # Load vessel lib (Vigil lifecycle)
         self._vessel = _VesselLib(self._vessel_lib_path)
 
-        # One call reads the eager word, creates the Vigil under it, attaches
-        # the generation allocator and sets the TLS state RECORD with the
-        # handle of the Vigil.  The generation allocator gives each CPU storage
-        # that the Vigil records a generation, so the build tells a new storage
-        # from a dead one at the same address.  A replay runs on the prior
-        # allocator.  A failed open leaves nothing behind.
-        self._session = self._dispatch.open_session(SessionOption.ALLOCATOR | SessionOption.RECORD)
+        # One call reads the eager word, creates the Vigil under it and sets
+        # the TLS state RECORD with the handle of the Vigil.  A failed open
+        # leaves nothing behind.
+        self._session = self._dispatch.open_session(SessionOption.RECORD)
         self._handle = self._session.handle
 
         # From here the Vigil exists and owns a background thread, so every
@@ -2882,18 +2841,14 @@ class CrucibleNative:
             self._step_hook = None
 
     def _close_session(self) -> None:
-        """Close the session of the open in one call: clear the TLS state, detach the allocator, end the Vigil.
+        """Close the session of the open in one call: clear the TLS state and end the Vigil.
 
         The clear of the TLS state runs after the Python steps of the
         teardown.  _release_python_state turned the dispatch key off first, so
         no op reaches a kernel that reads the TLS state, and no op records into
-        the Vigil between the two.  The last session puts the prior CPU
-        allocator back.  A storage that the session made keeps its generation
-        and frees through the generation allocator after this.  The detach
-        comes before the end of the Vigil, so it runs while this thread holds
-        the claim of the Vigil, and a session of another thread cannot start
-        between the two.  After the end of the Vigil the handle is stale, so
-        each later query of this controller raises CrucibleStaleHandleError.
+        the Vigil between the two.  After the end of the Vigil the handle is
+        stale, so each later query of this controller raises
+        CrucibleStaleHandleError.
         """
         if self._dispatch is not None and self._session is not None:
             self._dispatch.close_session(self._session)

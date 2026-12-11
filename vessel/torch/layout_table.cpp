@@ -211,7 +211,7 @@ int main() {
     write_constants<CRUCIBLE_VIGIL_SLOTS>();
     write_constants<CRUCIBLE_MAX_FFI_SCALARS>();
     write_constants<CRUCIBLE_OP_TRAIT_MUTABLE>();
-    write_constants<CRUCIBLE_SESSION_OPTION_ALLOCATOR>();
+    write_constants<CRUCIBLE_SESSION_OPTION_RECORD>();
     write_constants<CRUCIBLE_SESSION_STEP_DONE>();
     write_constants<CRUCIBLE_REPLAY_DONE>();
     write_entries();

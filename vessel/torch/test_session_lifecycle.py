@@ -13,10 +13,9 @@ ends only the child:
               takes, and after its end the dispatch library finds it stale
     refused   an open on a second thread, while the main thread holds a
               Vigil, stops at the create with WRONG_THREAD and names that
-              step.  It writes the handle 0, and it leaves no TLS state and no
-              attached allocator on that thread.  After the close of the main
-              thread, the same thread opens and closes a session, and the CPU
-              allocator of PyTorch is the prior one again
+              step.  It writes the handle 0, and it leaves no TLS state on
+              that thread.  After the close of the main thread, the same
+              thread opens a session, and its close clears the TLS state
     teardown  the Python teardown turns the dispatch key off before the close
               clears the TLS state.  An op between the two runs eagerly: the
               replay does not diverge, while the same op with the key on
@@ -105,38 +104,33 @@ print("the child ended", flush=True)
 
 REFUSED = PRELUDE + """
 dispatch = _DispatchLib()
-prior = dispatch.cpu_allocator()
 held = dispatch.open_session(0)
 seen = {}
 
 def open_on_a_thread():
-    session = CrucibleSession(handle=7, options=SessionOption.ALLOCATOR | SessionOption.RECORD)
+    session = CrucibleSession(handle=7, options=SessionOption.RECORD)
     seen["status"] = dispatch._lib.crucible_dispatch_open_session(ctypes.byref(session))
     seen["step"] = session.step
     seen["handle"] = session.handle
     seen["mode"] = dispatch.get_mode()
     seen["context"] = dispatch._lib.crucible_dispatch_get_tls_context()
-    seen["allocator"] = dispatch.cpu_allocator()
 
 run_on_a_thread(open_on_a_thread)
 stops_at_create = seen["status"] == HandleStatus.WRONG_THREAD and seen["step"] == SessionStep.CREATE
-leaves_nothing = (seen["handle"] == 0 and seen["mode"] == TlsMode.INACTIVE and seen["context"] == 0
-                  and seen["allocator"] == prior)
+leaves_nothing = seen["handle"] == 0 and seen["mode"] == TlsMode.INACTIVE and seen["context"] == 0
 print(f"the open stops at the create: {stops_at_create}", flush=True)
 print(f"the failed open leaves nothing: {leaves_nothing}", flush=True)
 dispatch.close_session(held)
 
 def open_and_close_on_a_thread():
-    session = dispatch.open_session(SessionOption.ALLOCATOR | SessionOption.RECORD)
-    seen["attached"] = dispatch.cpu_allocator() == dispatch.generation_allocator()
+    session = dispatch.open_session(SessionOption.RECORD)
+    seen["recording"] = dispatch.get_mode() == TlsMode.RECORD
     dispatch.close_session(session)
-    seen["after"] = dispatch.cpu_allocator()
     seen["cleared"] = dispatch.get_mode() == TlsMode.INACTIVE and dispatch._lib.crucible_dispatch_get_tls_context() == 0
 
 run_on_a_thread(open_and_close_on_a_thread)
-print(f"a later open attaches the allocator: {seen['attached']}", flush=True)
-print(f"its close puts the prior allocator back and clears the TLS state: "
-      f"{seen['after'] == prior and seen['cleared']}", flush=True)
+print(f"a later open records: {seen['recording']}", flush=True)
+print(f"its close clears the TLS state: {seen['cleared']}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -204,8 +198,8 @@ def main() -> int:
                 "the dispatch library takes a handle of the vessel library",
                 "the dispatch library finds it stale after its end: True", "the child ended")
     check_child(problems, "refused", REFUSED, "the open stops at the create: True",
-                "the failed open leaves nothing: True", "a later open attaches the allocator: True",
-                "its close puts the prior allocator back and clears the TLS state: True", "the child ended")
+                "the failed open leaves nothing: True", "a later open records: True",
+                "its close clears the TLS state: True", "the child ended")
     check_child(problems, "teardown", TEARDOWN, "the session replays: True",
                 "the op with the key on diverges the replay: True", "the session replays again: True",
                 "the op between the teardown and the close runs eagerly: True",

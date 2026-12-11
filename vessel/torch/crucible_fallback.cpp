@@ -1103,10 +1103,6 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // runs the operator, which can raise, and it captures the stack of
     // PyTorch and the Vigil, so the frame is a foreign frame.
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-    // The CPU allocator follows the mode of the Vigil at the entry and at the
-    // exit of the operation (storage_generation.h).  The scope comes before
-    // the nest, so its exit check follows the close of the nest.
-    const crucible::vessel::AllocatorFollowScope follow{vigil.context()};
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
     vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) {
         record_stack.with_foreign_frame<MAX_INLINE_METAS>(
@@ -2709,22 +2705,6 @@ struct LibrarySessionSteps {
     [[nodiscard]] uint32_t create(uint32_t eager, CrucibleHandle& handle) noexcept {
         return crucible_create(eager, &handle);
     }
-    // An attach that gives false counts no session: the count of the sessions
-    // rises only on the arms that give true, or past a first session, whose
-    // allocator already follows the Vigils.  So the open undoes nothing of
-    // the allocator for REFUSED.
-    [[nodiscard]] uint32_t attach_allocator() noexcept {
-        return crucible::vessel::attach_generation_allocator().match(
-            [](bool is_following) noexcept -> uint32_t {
-                return is_following ? CRUCIBLE_HANDLE_LIVE : CRUCIBLE_HANDLE_REFUSED;
-            },
-            [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
-    }
-    [[nodiscard]] uint32_t detach_allocator() noexcept {
-        return crucible::vessel::detach_generation_allocator().match(
-            [](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
-            [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
-    }
     [[nodiscard]] uint32_t set_record_mode() noexcept {
         c10::CrucibleState::get_tls_state().set_mode(c10::CrucibleMode::RECORD);
         return CRUCIBLE_HANDLE_LIVE;
@@ -2780,18 +2760,13 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
     return CRUCIBLE_HANDLE_LIVE;
 }
 
-// ── The generation allocator (storage_generation.h) ─────────────────
+// ── The sessions and the generation of a storage ────────────────────
 //
-// A session attaches the allocator after it creates its Vigil, and detaches
-// it at its end.  The attach writes 1 to its out value when the CPU allocator
-// of PyTorch follows the Vigils of the sessions after the call.  The open and
-// the close of a session attach and detach it (session_steps.h).  The three
-// addresses and the generation of a storage are reads for the tests of the
-// chain: an address is 0 for no allocator.  The storage is the address of a
-// c10::StorageImpl, which Python gives as UntypedStorage._cdata.  The read
-// gives the word of crucible::StorageGeneration that fill_meta gives the
-// storage at that time: a known generation, or the top bit and the period for
-// a storage that the generation allocator did not make.
+// The open and the close of a session run the steps of session_steps.h.  The
+// generation of a storage is a read for the tests: the storage is the address
+// of a c10::StorageImpl, which Python gives as UntypedStorage._cdata, and the
+// read gives the word of crucible::StorageGeneration that fill_meta gives the
+// storage at that time (storage_generation.h).
 
 // The open of a session on the steps of the two libraries (dispatch_api.h).
 CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept {
@@ -2807,16 +2782,11 @@ CRUCIBLE_API uint32_t crucible_dispatch_close_session(CrucibleSession* io) noexc
     return crucible::vessel::close_session(steps, *io);
 }
 
-CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept {
-    return std::bit_cast<uint64_t>(c10::GetCPUAllocator());
-}
-
-CRUCIBLE_API uint64_t crucible_dispatch_generation_allocator() noexcept {
-    return crucible::vessel::generation_allocator_address();
-}
-
-CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept {
-    return crucible::vessel::generation_inner_address();
+// The version of the storage generation of the loaded libc10.  The call
+// references the symbol, and the library binds each symbol at its load, so a
+// libc10 with no generation fails that load.
+CRUCIBLE_API uint32_t crucible_dispatch_storage_generation_abi() noexcept {
+    return c10::impl::storage_generation_abi_version();
 }
 
 // The generation of the storage reads the StorageImpl only while the calling
@@ -2824,8 +2794,8 @@ CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept {
 // entry (GIL_ENTRIES of crucible_native.py).  A call with no GIL and a null
 // storage read nothing, and they give 0.  The word 0 is the generation none of
 // crucible/Types.h, and a read of a real storage never gives it: a known
-// generation is at least 1, and an unknown generation has the top bit.  So 0
-// tells the caller that the entry read nothing.
+// generation is at least 1.  So 0 tells the caller that the entry read
+// nothing.
 CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexcept {
     if (storage == nullptr) return 0;
     return crucible::vessel::mint_gil_held().match(
