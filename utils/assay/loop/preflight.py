@@ -68,6 +68,13 @@ The verdict
     it is a tracked change that no commit holds, and the gate writes it, so
     the agent does not commit it.
 
+The cost
+    Before the runs, the run writes a line for each configuration of
+    objects of its plan, such as `default: 37 of 2176 units to build`.  The
+    dry run of ninja gives the count (units_line()).  A build that is stale
+    against HEAD, such as a build from before a rebase, compiles what the
+    rebase changed too.
+
 The disk
     The run writes a line with the size of each build directory of its
     plan, and it marks each one that it configured.  The state file of the
@@ -87,6 +94,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -97,6 +105,7 @@ from assay.core import cache, git, proc
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.loop import gate, heavy
+from assay.readers import ninja as ninja_reader
 
 # The copy of this module in a tree and the master that runs it (the code of main), and the limit of a run of the copy
 # of the main work tree, in seconds.
@@ -306,6 +315,58 @@ def pruned(tree: Path, work: Path, older_than_days: float, now: float) -> list[t
 # ── The run ────────────────────────────────────────────────────────
 
 
+def default_compiles(graph: ninja_reader.Graph) -> set[int]:
+    """Return the index of each compile edge that the default targets of a graph reach.
+
+    Complexity: linear in the edges and their inputs.
+    """
+    reached: set[int] = set()
+    pending = [graph.producer[path] for path in graph.defaults if path in graph.producer]
+    while pending:
+        index = pending.pop()
+        if index in reached:
+            continue
+        reached.add(index)
+        edge = graph.edges[index]
+        pending.extend(graph.producer[path] for path in (*edge.inputs, *edge.order_only) if path in graph.producer)
+    return {index for index in reached if ninja_reader.edge_kind(graph.edges[index].rule) == "compile"}
+
+
+def units_line(name: str, build: Path) -> str:
+    """Return the line of the units that the build of a configuration compiles before its tests (the cost).
+
+    The count reads a dry run of the ninja of the build (`ninja -n`), which writes no log.  The dry run reads a copy
+    of build.ninja in a temporary directory, with the build directory as its directory.  No edge writes that copy, so
+    the dry run plans the units and not only the check of the globs of CMake, which is always dirty.  The total is
+    each compile edge that the default targets reach.  The dry run plans with the graph that the build holds, before
+    the configure of the run.  A build directory with no graph compiles each unit.  Complexity: one parse of
+    build.ninja, one copy of it, and one stat of each file of the graph by ninja.
+    """
+    if not (build / gate.GRAPH_FILE).is_file():
+        return f"{VOICE}: {name}: a new build directory, so each unit compiles"
+    program = gate.ninja_of(build)
+    if not program:
+        return f"{VOICE}: {name}: the cache names no ninja, so the count of the units is not known"
+    try:
+        graph = ninja_reader.graph(build)
+        with tempfile.TemporaryDirectory(prefix="preflight-graph-") as copy_dir:
+            copy = Path(copy_dir) / gate.GRAPH_FILE
+            shutil.copyfile(build / gate.GRAPH_FILE, copy)
+            command = [program, "-n", "-C", str(build), "-f", str(copy)]
+            completed = proc.run(proc.Command(command, timeout_s=proc.TOOL_S))
+    except (ninja_reader.NinjaError, proc.ToolFailed, OSError) as problem:
+        return f"{VOICE}: {name}: the count of the units is not known: {problem}"
+    if completed.exit != 0:
+        return f"{VOICE}: {name}: the dry run of ninja exits {completed.exit}, so the count of the units is not known"
+    compiled = default_compiles(graph)
+    planned = {
+        graph.producer.get(words[-1], -1)
+        for line in proc.decoded(completed.stdout, "surrogateescape").splitlines()
+        if line.startswith("[") and (words := line.split())
+    }
+    return f"{VOICE}: {name}: {len(planned & compiled)} of {len(compiled)} units to build"
+
+
 def plan_builds(plan: gate.Plan) -> list[str]:
     """Return the build directory of each configuration of the plan and of the other configurations, in sequence."""
     names = [run.configuration.build for run in plan.runs] + [item.build for item in plan.others]
@@ -414,6 +475,9 @@ def preflight(
         planned = plan.candidate
         names = plan_builds(plan)
         made = [name for name in names if not (tree / name / gate.GRAPH_FILE).is_file()]
+        objects = [*(run.configuration for run in plan.runs if run.mode is not gate.Mode.PARSE), *plan.others]
+        for configuration in {item.name: item for item in objects}.values():
+            check_report.write_line(units_line(configuration.name, tree / configuration.build))
         step = PreflightStep(checker, planned, environment)
         step.heal_parse_builds(plan.runs)
         if plan.is_each:

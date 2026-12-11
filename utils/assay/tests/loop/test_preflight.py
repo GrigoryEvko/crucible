@@ -11,10 +11,13 @@ verdict of acceptance, write no commit and change no file of the tree.  A
 red test must give the words of the refusal of the gate.  Each lease must
 have the priority of a plain heavy step and no growth past its slice.  A
 change that no commit holds must get its built file in the work tree, as
-the gate writes it before its tests.  --prune must remove only the old
+the gate writes it before its tests.  The count of the units to build must
+count the dirty compile edges of the default targets, also when the check
+of the globs makes build.ninja dirty.  --prune must remove only the old
 build directories that preflight made.
 """
 
+import shutil
 import tempfile
 import time
 from collections.abc import Callable
@@ -22,12 +25,31 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from assay.core import git, testing
+from assay.core import git, proc, testing
 from assay.loop import gate, heavy, preflight
+from assay.readers import cmake as cmake_reader
+from assay.readers import ninja as ninja_reader
 from assay.tests.loop import test_gate as planted
 
 # The ignore file of the planted tree, so the planted build directories are no untracked files of the change.
 IGNORED = "build*/\n"
+# The planted graph of the count of the units: two compile edges of the default target, one compile edge outside it,
+# and, after GLOBS_MARK, the check of the globs, which is always dirty and makes build.ninja dirty.  The part before
+# the mark builds the first unit.
+GLOBS_MARK = "# globs\n"
+UNITS_GRAPH = f"""rule CXX_COMPILER__unit_Debug
+  command = cp $in $out
+build a.o: CXX_COMPILER__unit_Debug a.cpp
+build b.o: CXX_COMPILER__unit_Debug b.cpp
+build c.o: CXX_COMPILER__unit_Debug c.cpp
+build all: phony a.o b.o
+default all
+{GLOBS_MARK}rule VERIFY_GLOBS
+  command = true
+build globs_force: phony
+build globs: VERIFY_GLOBS globs_force
+build build.ninja: VERIFY_GLOBS globs
+"""
 
 
 def planted_tree(work: Path, files: dict[str, str] | None = None) -> tuple[Path, str]:
@@ -152,6 +174,32 @@ def built_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The output:\n{printed}", holds)
 
 
+def units_cases(expect: testing.Expect) -> None:
+    """Hold the count of the units to build: the dry run counts the dirty compile edges of the default targets."""
+    ninja = shutil.which("ninja")
+    if ninja is None:
+        expect("the host has a ninja for the count of the units to build", False)
+        return
+    with tempfile.TemporaryDirectory(prefix="preflight-units-") as work_text:
+        build = Path(work_text) / "build"
+        build.mkdir()
+        cmake_reader.cache_file(build).write_text("", encoding="utf-8")
+        cmake_reader.plant(build, cache={gate.NINJA_ENTRY: ninja})
+        for name in ("a.cpp", "b.cpp", "c.cpp"):
+            (build / name).write_text(f"// {name}\n", encoding="utf-8")
+        ninja_reader.plant_graph(build, UNITS_GRAPH.split(GLOBS_MARK)[0])
+        proc.require(proc.run(proc.Command([ninja, "-C", str(build), "a.o"], timeout_s=proc.TOOL_S)))
+        ninja_reader.plant_graph(build, UNITS_GRAPH)
+        line = preflight.units_line("default", build)
+        fresh = preflight.units_line("tsan", build / "fresh")
+        expect(
+            f"the dry run counts the dirty unit of the default targets and no unit outside them: {line!r}, {fresh!r}",
+            line == "loop preflight: default: 1 of 2 units to build"
+            and fresh == "loop preflight: tsan: a new build directory, so each unit compiles"
+            and not (build / ".ninja_log").read_text(encoding="utf-8").count("b.o"),
+        )
+
+
 def prune_cases(expect: testing.Expect) -> None:
     """Hold --prune: it removes an old build directory that preflight made, and no other directory."""
     with tempfile.TemporaryDirectory(prefix="preflight-prune-") as work_text:
@@ -183,5 +231,8 @@ def prune_cases(expect: testing.Expect) -> None:
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     return testing.run(
-        __name__.removeprefix("assay."), argv, (change_cases, run_cases, built_cases, prune_cases), is_lock_test=True
+        __name__.removeprefix("assay."),
+        argv,
+        (change_cases, run_cases, built_cases, units_cases, prune_cases),
+        is_lock_test=True,
     )
