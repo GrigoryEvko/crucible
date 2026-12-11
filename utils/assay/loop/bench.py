@@ -151,6 +151,8 @@ Usage
     loop bench [--no-build] [--cores N] [TARGET]... [-- ARG...]   build and run each TARGET, or the default set
     loop bench --cores N --command -- WORD...                       run one command on a claim of N cores
     loop bench --list                                               print the bench targets of the build directory
+    loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
+                                                                    valid (assay.loop.bench_compare)
     guard selftest loop.bench
 
     Each ARG after -- goes to each bench.  The default set is the hot-path
@@ -181,7 +183,7 @@ from pathlib import Path
 from assay.core import configuration as build_config
 from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench_record, caps, heavy
+from assay.loop import bench_compare, bench_record, caps, heavy
 from assay.loop import history as loop_history
 from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
@@ -1610,6 +1612,11 @@ def main(argv: list[str]) -> int:
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return 0
+    if argv[:1] == ["--compare"]:
+        if len(argv) != 3:
+            print("\033[1;31m✗ usage: loop bench --compare RUN_A RUN_B\033[0m", file=sys.stderr)
+            return 2
+        return bench_compare.compare_main(argv[1], argv[2])
     try:
         request = parse(argv)
     except BenchError as problem:
