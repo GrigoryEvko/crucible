@@ -227,7 +227,7 @@ include/fixy/os/ | replace-pending:<array> | 1 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
 include/fixy/os/ | replace-pending:<limits> | 1 | - | -
 include/fixy/session/ | base-c-library-call | 51 | - | -
-include/fixy/session/ | base-std-entity | 308 | - | -
+include/fixy/session/ | base-std-entity | 309 | - | -
 include/fixy/session/ | base-std-object | 116 | - | -
 include/fixy/session/ | replace-pending:<any> | 1 | - | -
 include/fixy/session/ | replace-pending:<array> | 3 | - | -
@@ -285,12 +285,12 @@ include/foundation/permissions/ | replace-pending:<array> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<tuple> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<vector> | 3 | - | -
-include/foundation/reflect/ | base-std-entity | 112 | - | -
-include/foundation/reflect/ | base-std-object | 38 | - | -
+include/foundation/reflect/ | base-std-entity | 120 | - | -
+include/foundation/reflect/ | base-std-object | 42 | - | -
 include/foundation/reflect/ | replace-pending:<array> | 3 | - | -
 include/foundation/reflect/ | replace-pending:<bit> | 1 | - | -
-include/foundation/reflect/ | replace-pending:<string> | 2 | - | -
-include/foundation/reflect/ | replace-pending:<string_view> | 4 | - | -
+include/foundation/reflect/ | replace-pending:<string> | 3 | - | -
+include/foundation/reflect/ | replace-pending:<string_view> | 5 | - | -
 include/foundation/reflect/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/reflect/ | replace-pending:<vector> | 2 | - | -
 src/fixy/os/ | base-std-entity | 51 | - | -
