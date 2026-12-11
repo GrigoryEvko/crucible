@@ -1850,7 +1850,8 @@ struct DispatchState {
 }
 
 // The operator of a schema hash, or none when its name is in no schema table
-// or names no operator of the dispatcher.
+// or names no operator of the dispatcher.  The answer is the std::optional of
+// the dispatcher: the Option of the base takes no type of PyTorch.
 [[nodiscard]] static std::optional<c10::OperatorHandle> operator_of_hash(crucible::SchemaHash schema_hash) {
     for (const crucible::InternedSchemaName& name : crucible::schema_name(schema_hash)) {
         const std::string_view full{::foundation::core::foreign_c_str(name.value())};
@@ -2099,36 +2100,45 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
     return false;
 }
 
+// The outcome of an op of depth zero for the scan of scan_refused_ops:
+// HOST_READ, RANDOM, MUTATES_INPUT or DONE.  Linear in the arguments of its
+// schema.
+[[nodiscard]] static uint32_t refusal_of_top_op(RecordedOpPod const& pod) {
+    if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
+    const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
+    if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
+    if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
+    if (writes_external_input(pod, handle->schema())) return CRUCIBLE_REPLAY_MUTATES_INPUT;
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// The outcome of a nested op for the scan of scan_refused_ops: HOST_READ,
+// RANDOM or DONE.  Linear in the arguments of its schema.
+[[nodiscard]] static uint32_t refusal_of_nested_op(crucible::SchemaHash schema_hash) {
+    if (is_host_read(schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
+    const std::optional<c10::OperatorHandle> handle = operator_of_hash(schema_hash);
+    return handle.has_value() && draws_random(*handle) ? CRUCIBLE_REPLAY_RANDOM : CRUCIBLE_REPLAY_DONE;
+}
+
 // DONE when a replay can run each op of the region, else the outcome of the
 // first op that it refuses, with the schema hash of that op in refused_op:
 // HOST_READ for a read of a tensor value on the host, at any depth, RANDOM
 // for an op that draws random numbers, at any depth, and MUTATES_INPUT for an
 // op of depth zero that writes an external slot.  A nested op writes only
 // what its op of depth zero gives it, so the scan of the writes reads the ops
-// of depth zero.  Linear in the ops of the region and their arguments.
+// of depth zero.  An op with no operator of the dispatcher passes the scan,
+// and check_calls refuses it after.  Linear in the ops of the region and their
+// arguments.
 [[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, crucible::SchemaHash& refused_op) {
     for (RecordedOpPod const& pod : region.ops) {
-        uint32_t outcome = CRUCIBLE_REPLAY_DONE;
-        if (is_host_read(pod.schema_hash)) {
-            outcome = CRUCIBLE_REPLAY_HOST_READ;
-        } else if (const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash)) {
-            if (draws_random(*handle))
-                outcome = CRUCIBLE_REPLAY_RANDOM;
-            else if (writes_external_input(pod, handle->schema()))
-                outcome = CRUCIBLE_REPLAY_MUTATES_INPUT;
-        }
+        const uint32_t outcome = refusal_of_top_op(pod);
         if (outcome != CRUCIBLE_REPLAY_DONE) {
             refused_op = pod.schema_hash;
             return outcome;
         }
     }
     for (crucible::SchemaHash const schema_hash : region.nested) {
-        uint32_t outcome = CRUCIBLE_REPLAY_DONE;
-        if (is_host_read(schema_hash)) {
-            outcome = CRUCIBLE_REPLAY_HOST_READ;
-        } else if (const std::optional<c10::OperatorHandle> handle = operator_of_hash(schema_hash)) {
-            if (draws_random(*handle)) outcome = CRUCIBLE_REPLAY_RANDOM;
-        }
+        const uint32_t outcome = refusal_of_nested_op(schema_hash);
         if (outcome != CRUCIBLE_REPLAY_DONE) {
             refused_op = schema_hash;
             return outcome;
