@@ -11,8 +11,8 @@
 #include <cstdint>
 #include <utility>
 
-struct OrgA {};
-struct OrgB {};
+struct[[= ::foundation::reflect::stable_number{1}]] OrgA {};
+struct[[= ::foundation::reflect::stable_number{2}]] OrgB {};
 
 int main() {
     namespace fe = ::foundation::effects;

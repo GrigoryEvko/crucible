@@ -85,10 +85,15 @@ void prefix(Whole const&&, Rest&&...) = delete("the View borrows the buffer, and
 // function with internal linkage.
 
 namespace test_computation_cache_federation_functions {
-inline void t_unary(int) noexcept {}
-inline void t_binary(int, double) noexcept {}
-inline void t_void() noexcept {}
-inline void t_other(int) noexcept {}  // same signature as t_unary
+[[= ::foundation::reflect::stable_number{1}]] inline void t_unary(int) noexcept {}
+[[= ::foundation::reflect::stable_number{2}]] inline void t_binary(int, double) noexcept {}
+[[= ::foundation::reflect::stable_number{3}]] inline void t_void() noexcept {}
+[[= ::foundation::reflect::stable_number{4}]] inline void t_other(int) noexcept {}  // same signature as t_unary
+// The same function as t_unary under another name in another namespace: one
+// number and one signature, so one key.
+namespace moved {
+[[= ::foundation::reflect::stable_number{1}]] inline void t_renamed(int) noexcept {}
+}  // namespace moved
 }  // namespace test_computation_cache_federation_functions
 
 namespace {
@@ -145,24 +150,29 @@ template <auto FnPtr, typename Row, typename... Args, typename Run, typename Pay
 }
 }  // namespace
 
-// The identity of a computation holds the stable name of the function, of
+// The identity of a computation is the numbered image of the function, of
 // the mark of the computation keys, of the canonical row and of each
-// argument type.
-static void test_t01_identity_holds_the_names() {
+// argument type.  It holds no name, so a rename of the function or of its
+// namespace keeps the identity and the key.
+static void test_t01_identity_reads_numbers_and_no_name() {
     const ::fixy::View<std::byte const> identity = fed::computation_identity<&t_binary, RBgIO, int, double>();
-    CRUCIBLE_TEST_ASSERT(kTest, holds_text(identity, ::foundation::core::stable_function_name_text<&t_binary>()));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         holds_text(identity, ::foundation::core::stable_name_text<fed::ComputationCacheIdentity>()));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         holds_text(identity, ::foundation::core::stable_name_text<eff::canonical_row_t<RBgIO>>()));
-    CRUCIBLE_TEST_ASSERT(kTest, holds_text(identity, ::foundation::core::stable_name_text<int>()));
-    CRUCIBLE_TEST_ASSERT(kTest, holds_text(identity, ::foundation::core::stable_name_text<double>()));
+    const auto image =
+        ::foundation::core::numbered_identity_image<&t_binary, ::fixy::federation::federated_identity_family,
+                                                    fed::ComputationCacheIdentity, eff::canonical_row_t<RBgIO>, int,
+                                                    double>();
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(identity, ::fixy::View<std::byte const>{image}));
+    CRUCIBLE_TEST_ASSERT(kTest, !holds_text(identity, ::foundation::core::stable_function_name_text<&t_binary>()));
+    CRUCIBLE_TEST_ASSERT(kTest, !holds_text(identity, ::fixy::TextView{"t_binary"}));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(fed::computation_identity<&t_unary, RBg, int>(),
+                                              fed::computation_identity<&moved::t_renamed, RBg, int>()));
+    CRUCIBLE_TEST_ASSERT(kTest, fed::federation_key<&t_unary, RBg, int>(test_hash_key())
+                                    == fed::federation_key<&moved::t_renamed, RBg, int>(test_hash_key()));
 
-    ::fixy::check::pass(kTest, "  T01 identity_holds_the_names:                PASSED\n");
+    ::fixy::check::pass(kTest, "  T01 identity_reads_numbers_and_no_name:      PASSED\n");
 }
 
 // The key is the keyed hash of the identity under the key of the
-// federation, so it reads the names and no 64-bit id.
+// federation, so it reads the numbered words and no 64-bit id.
 static void test_t02_key_is_the_hash_of_the_identity() {
     const fed::FederationKey key = fed::federation_key<&t_unary, RBg, int>(test_hash_key());
     CRUCIBLE_TEST_ASSERT(
@@ -532,7 +542,7 @@ static void test_gate_c_canonical_stack_deterministic_distinct() {
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_computation_cache_federation — cache bridge\n");
-    test_t01_identity_holds_the_names();
+    test_t01_identity_reads_numbers_and_no_name();
     test_t02_key_is_the_hash_of_the_identity();
     test_t03_federation_key_takes_part();
     test_t04_deterministic();

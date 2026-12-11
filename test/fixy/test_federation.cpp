@@ -16,8 +16,14 @@
 #include <type_traits>
 #include <utility>
 
-struct FederationTestOrg {};
-struct FederationOtherOrg {};
+struct[[= ::foundation::reflect::stable_number{1}]] FederationTestOrg {};
+struct[[= ::foundation::reflect::stable_number{2}]] FederationOtherOrg {};
+
+// The same organization as FederationTestOrg under another name in another
+// namespace: its org id reads the number and no name, so it keeps the id.
+namespace moved_org {
+struct[[= ::foundation::reflect::stable_number{1}]] RenamedTestOrg {};
+}  // namespace moved_org
 struct FederationStatefulOrg {
     int id = 0;
 };
@@ -50,6 +56,8 @@ using TestPolicy = fed::policy::admit_orgs<FederationTestOrg>;
 
 static_assert(fed::federation_org_id<FederationTestOrg>.is_set());
 static_assert(fed::federation_org_id<FederationTestOrg> != fed::federation_org_id<FederationOtherOrg>);
+static_assert(fed::federation_org_id<FederationTestOrg> == fed::federation_org_id<moved_org::RenamedTestOrg>,
+              "a rename of the class of an organization keeps its org id");
 static_assert(fed::policy_admits(^^TestPolicy, ^^FederationTestOrg));
 static_assert(!fed::policy_admits(^^TestPolicy, ^^FederationOtherOrg));
 

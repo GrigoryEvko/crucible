@@ -1,19 +1,20 @@
 #pragma once
 
-// The wire key of a computation is the federation key of its stable
+// The wire key of a computation is the federation key of its numbered
 // identity (crucible/cipher/FederationProtocol.h): the keyed hash of the
-// stable names of the function, of the canonical row and of each argument
-// type (foundation/core/StableIdentity.h).  It hashes the names and not
-// their 64-bit ids, so two computations whose ids collide still get two
-// keys.  The row takes part in its canonical form, so two spellings of one
-// row meet in one slot.
+// numbered image of the function, of the mark of the content, of the
+// canonical row and of each argument type
+// (numbered_identity_image of foundation/core/StableIdentity.h).  The image
+// reads the stable_number of the function and of each class, and no name,
+// so two builds, two toolchains and a rename meet in one slot.  It writes
+// the words of each numbered tree and not their 64-bit ids, so two
+// computations whose ids collide still get two keys.  The row takes part
+// in its canonical form, so two spellings of one row meet in one slot.
 //
-// The names are rendered by the compiler and are implementation-specific,
-// so two peers built with different compilers can compute different keys
-// for one computation.  A key is a safe join only among peers built on
-// one toolchain.  A miss between two toolchains is safe, and two names
-// never give one image, so two toolchains cannot land two computations
-// on one slot.
+// A function and each class of its key declare a stable_number
+// (foundation/reflect/StableNumber.h), in the family "a federated identity"
+// of fixy/Federation.h.  A function or a class with no number stops the
+// build, and the refusal names it.
 //
 // The payload stays opaque to this layer. A compiled body is
 // serialized by the dispatcher before the call and rebuilt by the
@@ -25,6 +26,7 @@
 #include <crucible/cipher/ComputationCache.h>
 #include <crucible/cipher/FederationProtocol.h>
 #include <fixy/CanonicalOrder.h>
+#include <fixy/FederatedNumbers.h>
 #include <fixy/Federation.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Protocol.h>
@@ -110,20 +112,21 @@ using ComputationCacheFederationContentAddressedPayload =
 template <typename... Args>
 concept ArgsCanonicallyOrdered = (::fixy::canonical_order::CanonicallyOrdered<Args> && ...);
 
-// The mark of the content of a computation key.  Its name is the third
-// field of the identity, so the identity of a computation is no image of
+// The mark of the content of a computation key.  Its words come right after
+// the words of the function, so the identity of a computation is no image of
 // a different kind of content under the same key of the federation.
-struct ComputationCacheIdentity {};
+struct[[= ::foundation::reflect::stable_number{1}]] ComputationCacheIdentity {};
 
-// The stable identity of a computation: the image of the function, of the
-// mark, of the canonical row and of each argument type, with static
-// storage.
+// The numbered identity of a computation: the numbered image of the
+// function, of the mark, of the canonical row and of each argument type,
+// with static storage.
 template <auto FnPtr, typename Row, typename... Args>
     requires IsCacheableFunction<FnPtr> && IsEffectRow<Row> && ArgsCanonicallyOrdered<Args...>
 [[nodiscard]] constexpr ::fixy::View<std::byte const> computation_identity() noexcept {
     return ::fixy::View<std::byte const>{
-        ::foundation::core::stable_identity_image<FnPtr, ComputationCacheIdentity,
-                                                  ::foundation::effects::canonical_row_t<Row>, Args...>()};
+        ::foundation::core::numbered_identity_image<FnPtr, ::fixy::federation::federated_identity_family,
+                                                    ComputationCacheIdentity,
+                                                    ::foundation::effects::canonical_row_t<Row>, Args...>()};
 }
 
 // The federation key of a computation under the key of the federation.
@@ -179,7 +182,7 @@ namespace detail {
 // The probe function and the two rows of
 // computation_cache_federation_smoke_test, which the check file of this
 // header also keys.
-inline void probe_unary(int) noexcept {}
+[[= ::foundation::reflect::stable_number{1}]] inline void probe_unary(int) noexcept {}
 using EmptyR = ::foundation::effects::Row<>;
 using BgR = ::foundation::effects::Row<::foundation::effects::Effect::Bg>;
 

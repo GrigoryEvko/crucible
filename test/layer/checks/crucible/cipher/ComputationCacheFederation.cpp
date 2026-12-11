@@ -6,8 +6,8 @@ namespace crucible::cipher::federation {
 
 namespace detail::computation_cache_federation_self_test {
 
-inline void probe_binary(int, double) noexcept {}
-inline void probe_void() noexcept {}
+[[= ::foundation::reflect::stable_number{2}]] inline void probe_binary(int, double) noexcept {}
+[[= ::foundation::reflect::stable_number{3}]] inline void probe_void() noexcept {}
 
 namespace eff_local = ::foundation::effects;
 using IOR = eff_local::Row<eff_local::Effect::IO>;

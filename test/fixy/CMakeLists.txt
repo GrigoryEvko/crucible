@@ -4541,6 +4541,7 @@ fixy_test(test_session_hello)
 fixy_test(test_session_versioned_open)
 fixy_test(test_session_otherwise)
 fixy_test(test_session_combinator_numbers)
+fixy_test(test_federated_numbers)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")
@@ -10505,6 +10506,12 @@ fixy_neg_compile_test(neg_stable_id_of_an_internal_type
 fixy_neg_compile_test(neg_federation_org_id_through_specialized_stable_id
   "expected initializer before .<. token"
   "neg_federation_org_id_through_specialized_stable_id\\.cpp:16:[0-9]+: error:")
+fixy_neg_compile_test(neg_federation_org_without_number
+  "Identity_Not_Numbered"
+  "the type neg_federation_org_without_number_types::Unnumbered of the family a federation organization declares no number")
+fixy_neg_compile_test(neg_federation_org_number_in_the_roster_block
+  "Identity_Not_Numbered"
+  "the type neg_federation_org_number_in_the_roster_block_types::InTheBlock of the family a federation organization declares a number in the block of the roster")
 fixy_neg_compile_test(neg_event_log_schema_through_specialized_stable_id
   "expected initializer before .<. token"
   "neg_event_log_schema_through_specialized_stable_id\\.cpp:17:[0-9]+: error:")

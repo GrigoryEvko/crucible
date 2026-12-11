@@ -7,7 +7,7 @@
 namespace fp = foundation::permissions;
 namespace fed = fixy::federation;
 
-struct NegConstOrg {};
+struct[[= ::foundation::reflect::stable_number{1}]] NegConstOrg {};
 
 namespace {
 

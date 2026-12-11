@@ -4716,6 +4716,11 @@ crucible_neg_compile_test(neg_computation_cache_federation_non_row
 crucible_neg_compile_test(neg_computation_cache_federation_non_fn
   "no matching function for call to .federation_key<42, foundation::effects::Row<>, int>\\(const crucible::cipher::federation::FederationHashKey&\\)."
   "required for the satisfaction of .IsCacheableFunction<FnPtr>. .with FnPtr = 42.")
+crucible_neg_compile_test(neg_computation_cache_federation_unnumbered_function
+  "\\[Identity_Not_Numbered\\]: the function void neg_computation_cache_federation_unnumbered_function_types::unnumbered\\(int\\) of the family a federated identity declares no number"
+  "no matching function for call to .numbered_identity_image<"
+  "no matching function for call to .foundation::core::View<const std::byte>::View"
+  "call to consteval function .crucible::cipher::federation::federation_key<")
 crucible_neg_compile_test(neg_computation_cache_federation_without_local_permission
   "no matching function for call to .serialize_computation_cache_federation_entry<neg_payload, foundation::effects::Row<>, int>\\("
   "serialize_computation_cache_federation_entry\\(LocalCipherPermission<Brand>&, const FederationHashKey&, foundation::core::ViewMut<std::byte, OutBrand, OutExtent>")

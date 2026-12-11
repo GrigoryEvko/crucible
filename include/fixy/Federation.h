@@ -26,7 +26,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
-#include <foundation/reflect/Hash.h>
+#include <foundation/reflect/NumberedId.h>
 
 #include <compare>
 #include <cstddef>
@@ -46,11 +46,18 @@ struct LocalCipherTag {
 };
 
 // An organization is named by an empty class.  Its identity on the wire
-// is the stable identity of that class, which the reflection hash
-// refuses for a closure, an unnamed class and a class with internal
-// linkage.
+// is the numbered id of that class, so the class declares a stable_number
+// (foundation/reflect/StableNumber.h), and a rename of the class or of its
+// namespace keeps the identity.
 template <typename Org>
 concept FederationOrgTag = std::is_class_v<Org> && std::is_empty_v<Org>;
+
+// The family of an org id: the class of an organization declares its number,
+// below the block of a roster (roster_block_base of
+// foundation/reflect/NumberedId.h), where the types of the base have theirs
+// (fixy/FederatedNumbers.h).
+inline constexpr ::foundation::reflect::numbered_family organization_family{
+    .name = "a federation organization", .annotation_bound = ::foundation::reflect::roster_block_base};
 
 namespace detail::handshake_word {
 
@@ -86,7 +93,7 @@ using HandshakeMac = HandshakeWord<detail::handshake_word::Mac>;
 
 template <typename Org>
     requires FederationOrgTag<Org>
-inline constexpr OrgId federation_org_id = OrgId{::foundation::reflect::stable_type_id(^^Org)};
+inline constexpr OrgId federation_org_id = OrgId{::foundation::reflect::numbered_id(^^Org, organization_family)};
 
 namespace policy {
 
