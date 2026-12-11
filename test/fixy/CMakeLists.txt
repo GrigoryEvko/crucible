@@ -4430,6 +4430,26 @@ fixy_neg_compile_test(neg_sess_var_not_guarded
 fixy_neg_compile_test(neg_sess_rec_name_shadowed
   "static assertion failed"
   "fixy::session::diagnostic \\[Rec_Name_Shadowed\\]: the node fixy::session::Rec<neg_sess_rec_name_shadowed_types::Outer")
+# A sub-protocol call inlines its protocol with each role renamed, and goes
+# on with the protocol after it.  An open sub-protocol, one that never
+# returns, and a role map that names an unknown role, leaves a role out or
+# maps two roles to one are refused.
+fixy_test(test_session_do)
+fixy_neg_compile_test(neg_sess_do_sub_open
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Do_Sub_Open\\]: the sub-protocol holds a Continue or a Var that it does not bind")
+fixy_neg_compile_test(neg_sess_do_sub_never_returns
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Do_Sub_Never_Returns\\]: the sub-protocol reaches no End")
+fixy_neg_compile_test(neg_sess_do_role_unknown
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Do_Role_Unknown\\]: an As names a role that the sub-protocol does not name")
+fixy_neg_compile_test(neg_sess_do_role_unmapped
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Do_Role_Unmapped\\]: a role of the sub-protocol has no As")
+fixy_neg_compile_test(neg_sess_do_role_map_not_injective
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Do_Role_Map_Not_Injective\\]: one role of the sub-protocol is mapped two times")
 fixy_neg_compile_test(neg_sess_mint_var_has_no_binder
   "no matching function for call to .mint_session<fixy::session::Send<int, fixy::session::Var<neg_sess_mint_var_has_no_binder_types::Outer> > >"
   "required for the satisfaction of .is_well_formed_v<Proto>.")

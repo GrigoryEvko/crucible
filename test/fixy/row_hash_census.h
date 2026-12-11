@@ -102,6 +102,7 @@
 #include <fixy/session/Checkpoint.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Delegate.h>
+#include <fixy/session/Do.h>
 #include <fixy/session/Handle.h>
 #include <fixy/session/MachineBridge.h>
 #include <fixy/session/Projection.h>
@@ -1888,6 +1889,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::Continue, kProtocol},
     {^^::fixy::session::Rec, kProtocol},
     {^^::fixy::session::Var, kProtocol},
+    {^^::fixy::session::As, "a pair of the role map of a sub-protocol call: it names two roles at the type level and "
+                            "holds nothing"},
     {^^::fixy::session::End, kProtocol},
     {^^::fixy::session::VendorPinned, kProtocol},
     {^^::fixy::session::Named, kProtocol},
