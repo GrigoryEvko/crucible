@@ -1003,6 +1003,8 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     probe_linux_(alloc, io, block, sysfs_root);
 }
 
+Topology::~Topology() noexcept = default;
+
 namespace {
 
 // The size characters at first of a probed text of the topology, or "?"

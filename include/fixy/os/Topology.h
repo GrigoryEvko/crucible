@@ -163,6 +163,10 @@ public:
                         sysfs_root};
     }
 
+    // The storage of the groups and the nodes goes back in
+    // src/fixy/os/Topology.cpp, so no includer holds the code of the frees.
+    ~Topology() noexcept;
+
     [[nodiscard]] Snapshot snapshot() const noexcept {
         return Snapshot{
             .l1d_per_core_bytes = l1d_,
