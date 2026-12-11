@@ -291,13 +291,27 @@ PageKind Reservation::collapse(CommittedRange const& range) noexcept {
                                                                                                      : PageKind::base;
 }
 
-PopulateKind Reservation::populate(CommittedRange const& range) noexcept {
+namespace {
+
+// True when the kernel knows MADV_POPULATE_WRITE, so an einval of the advice
+// refuses the range and does not name an old kernel.
+[[nodiscard]] bool knows_populate_write() noexcept {
+    return judge_flag(KernelFlag::advise_populate_write, running_kernel()) == FlagVerdict::admitted;
+}
+
+}  // namespace
+
+// Only a kernel that does not know the advice takes the fallback of the row.
+// A kernel that knows it and gives einval refuses this range, such as a range
+// that the process cannot write, and a touch there would fault.
+core::Result<PopulateKind, Errno> Reservation::populate(CommittedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     std::size_t const bytes = range.size().raw();
     core::Result<core::Unit, Errno> const populated =
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
-    if (populated.err().value_or(Errno::enomem) != Errno::einval) return PopulateKind::deferred;
+    Errno const refusal = populated.err().value_or(Errno::einval);
+    if (refusal != Errno::einval || knows_populate_write()) return core::err(refusal);
     // An atomic or of zero faults in the page for a write, and a write of
     // another thread to the same byte at the same time is not lost.
     // Complexity: one write for each page of the range.
@@ -329,10 +343,7 @@ core::Result<PopulateKind, Errno> Reservation::populate_by_kernel(CommittedRange
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
     Errno const refusal = populated.err().value_or(Errno::einval);
-    // Only a kernel that does not know the advice is the floor.  A kernel of
-    // 5.14 or later that gives einval refuses this range.
-    constexpr KernelVersion kFirstPopulateKernel{.major = 5, .minor = 14, .patch = 0};
-    if (refusal == Errno::einval && running_kernel() < kFirstPopulateKernel) return PopulateKind::deferred;
+    if (refusal == Errno::einval && !knows_populate_write()) return PopulateKind::deferred;
     return core::err(refusal);
 }
 

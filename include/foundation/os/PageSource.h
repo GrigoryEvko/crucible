@@ -75,8 +75,9 @@
 //     collapse    a refused collapse keeps the pages of the base size
 //     populate    a kernel below 5.14 refuses MADV_POPULATE_WRITE with
 //                 einval, and the door then faults in each page with one
-//                 atomic or of zero, which changes no byte.  Each other
-//                 refusal leaves the pages to fault in at their first touch
+//                 atomic or of zero, which changes no byte.  A kernel that
+//                 knows the advice and refuses it gives its Errno, an einval
+//                 too, such as for a range that the process cannot write
 //   reserve, commit and grow give the error of the kernel in their Result:
 //   their caller can run out of address space or of memory, as with an
 //   allocator of the C library.
@@ -214,10 +215,11 @@ enum class PageKind : std::uint8_t {
 enum class PopulateKind : std::uint8_t {
     // The kernel faulted in each page with MADV_POPULATE_WRITE.
     kernel,
-    // The door faulted in each page with one atomic or of zero.
+    // A kernel below 5.14 does not know the advice, and the door faulted in
+    // each page with one atomic or of zero (populate).
     touched,
-    // The kernel refused the advice with an error other than einval, and the
-    // pages fault in at their first touch.
+    // A kernel below 5.14 does not know the advice, and the pages fault in at
+    // their first touch (populate_by_kernel).
     deferred,
 };
 
@@ -481,8 +483,10 @@ public:
     // issues no call.
     [[nodiscard]] PageKind collapse(CommittedRange const& range) noexcept;
 
-    // Faults in each page of the range for a write, and changes no byte.
-    [[nodiscard]] PopulateKind populate(CommittedRange const& range) noexcept;
+    // Faults in each page of the range for a write, and changes no byte.  The
+    // answers: kernel, touched on a kernel below 5.14 (the fallbacks), or the
+    // Errno of a refusal of a kernel that knows the advice.
+    [[nodiscard]] core::Result<PopulateKind, Errno> populate(CommittedRange const& range) noexcept;
 
     // The same fault in with MADV_POPULATE_WRITE only, and the door writes no
     // page.  Another thread can then write the range with plain stores at the

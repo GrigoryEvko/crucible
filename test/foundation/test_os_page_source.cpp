@@ -227,8 +227,10 @@ void test_populate_changes_no_byte(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
     os::CommittedRange const committed = commit_whole(reservation);
     *reservation.bytes_of(committed).get(0).expect("the first byte lies in the range") = 0x11;
-    os::PopulateKind const kind = reservation.populate(committed);
-    CRUCIBLE_TEST_ASSERT(test, kind != os::PopulateKind::deferred);
+    ::fixy::Result<os::PopulateKind, os::Errno> const answer = reservation.populate(committed);
+    CRUCIBLE_TEST_ASSERT(test, answer.is_ok_and([](os::PopulateKind kind) noexcept {
+        return kind != os::PopulateKind::deferred;
+    }) && "the kernel refused a populate of a range that the process can write");
     ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
     CRUCIBLE_TEST_ASSERT(test, *bytes.get(0).expect("the first byte lies in the range") == 0x11);
     CRUCIBLE_TEST_ASSERT(test, *bytes.get(kMebibyte - 1).expect("the last byte lies in the range") == 0);
@@ -292,6 +294,30 @@ void test_refused_populate_gives_its_errno(::fixy::TestRunnerCtx const& test) {
         [knows_the_advice](os::Errno refusal) noexcept { return knows_the_advice && refusal == os::Errno::einval; });
     CRUCIBLE_TEST_ASSERT(test, is_right_answer && "a refused populate gave the answer of the kernel floor");
     ::fixy::check::pass(test, "a populate that the kernel refuses gives its Errno, and only an old kernel defers\n");
+}
+
+// The populate that touches below 5.14 gives the einval of a kernel that
+// knows the advice too, and touches no page.  A touch of a range that the
+// process cannot write would end the process by SIGSEGV, so the test runs
+// the populate in a child, and the child ends with the text of the answer.
+void test_refused_populate_touches_no_page(::fixy::TestRunnerCtx const& test) {
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    if (os::judge_flag(os::KernelFlag::advise_populate_write, os::running_kernel()) != os::FlagVerdict::admitted) {
+        return;
+    }
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+            os::CommittedRange const committed = commit_whole(reservation);
+            if (!make_read_only(reservation.bytes_of(committed))) ::fixy::fatal("the kernel refused the protect");
+            bool const is_einval = reservation.populate(committed).is_err_and(
+                [](os::Errno refusal) noexcept { return refusal == os::Errno::einval; });
+            if (is_einval) ::fixy::fatal("the populate gave einval");
+            ::fixy::fatal("the populate gave another answer");
+        },
+        ::fixy::TextView{"the populate gave einval"});
+    ::fixy::check::pass(test, "a populate of a range that the process cannot write gives einval and touches no page\n");
 }
 
 // A part of a committed range gives the bytes at its start, and a part that
@@ -698,6 +724,7 @@ int main() {
     test_populate_changes_no_byte(test);
     test_populate_by_kernel_changes_no_byte(test);
     test_refused_populate_gives_its_errno(test);
+    test_refused_populate_touches_no_page(test);
     test_part_of_a_committed_range(test);
     test_huge_pages_change_no_byte(test);
     test_refused_collapse_gives_base_pages(test);

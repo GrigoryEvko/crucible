@@ -177,7 +177,7 @@ enum class PageForm : std::uint8_t {
         if (form == PageForm::Huge) bench::do_not_optimize(reservation.advise_huge(reservation.whole()));
         ::foundation::os::CommittedRange const committed =
             reservation.commit(reservation.whole()).expect("the host commits the pages of the output");
-        if (form == PageForm::Populate) bench::do_not_optimize(reservation.populate(committed));
+        if (form == PageForm::Populate) bench::do_not_optimize(reservation.populate(committed).is_ok());
         ::foundation::core::fill(reservation.bytes_of(committed), std::uint8_t{1});
         bench::do_not_optimize(reservation.size().raw());
     });
