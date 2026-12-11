@@ -135,16 +135,19 @@ def built_cases(expect: testing.Expect) -> None:
             lambda: preflight.preflight(root, options, work / "preflight", adjusted(work))
         )
         inventory = (root / planted.INVENTORY).read_text(encoding="utf-8")
+        last = printed.strip().splitlines()[-1] if printed.strip() else ""
         holds = (
             status == 0
             and f"loop preflight: wrote {planted.INVENTORY} in the work tree" in printed
             and "loop preflight: the gate would accept the change" in printed
+            and last
+            == f"loop preflight: the run wrote {planted.INVENTORY}: the gate writes these files, so do not commit them"
             and git.head(root) == head
             and inventory == planted.BUILT_INVENTORY
         )
         label = (
             f"a change of an input of {planted.INVENTORY} that no commit holds writes the built file in the work tree "
-            f"before the tests, as the gate does, with no commit"
+            f"before the tests, as the gate does, with no commit, and the last line names it"
         )
         expect(label if holds else f"{label}.  The output:\n{printed}", holds)
 

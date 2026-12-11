@@ -63,7 +63,10 @@ The verdict
     words of the problem of the gate, and each failing item gives a line.
     With a budget reason and only crossed rows of a budget, the line tells
     that the gate raises them (the raise of a budget of assay.loop.gate).
-    The last line tells if the gate would accept the change.
+    The next line tells if the gate would accept the change.  When the run
+    wrote a built file in the work tree, the last line names each such file:
+    it is a tracked change that no commit holds, and the gate writes it, so
+    the agent does not commit it.
 
 The disk
     The run writes a line with the size of each build directory of its
@@ -317,8 +320,22 @@ def held_run(work: Path) -> Iterator[str]:
         yield run
 
 
-def verdict_lines(candidate: gate.Candidate, outcomes: Sequence[gate.Outcome], logs: Path) -> tuple[int, list[str]]:
-    """Return the exit and the lines of the verdict of the outcomes of a run (the verdict)."""
+def verdict_lines(
+    candidate: gate.Candidate, outcomes: Sequence[gate.Outcome], logs: Path, written: Sequence[str] = ()
+) -> tuple[int, list[str]]:
+    """Return the exit and the lines of the verdict of the outcomes of a run (the verdict).
+
+    `written` names each built file that the run wrote in the work tree.  Such a file is a tracked change that no
+    commit holds, so the last line names each one and tells that the gate writes it.
+    """
+    status, lines = judged_lines(candidate, outcomes, logs)
+    if written:
+        lines.append(f"{VOICE}: the run wrote {' '.join(written)}: the gate writes these files, so do not commit them")
+    return status, lines
+
+
+def judged_lines(candidate: gate.Candidate, outcomes: Sequence[gate.Outcome], logs: Path) -> tuple[int, list[str]]:
+    """Return the exit and the lines of the verdict of the outcomes of a run, with no line of the built files."""
     problems = [problem for item in outcomes for problem in item.problems]
     if not problems:
         return ExitCode.OK, [f"{VOICE}: the gate would accept the change, logs in {logs}"]
@@ -421,7 +438,7 @@ def preflight(
                 mark = ", made by this run" if name in made else ""
                 check_report.write_line(f"{VOICE}: the build directory {name} holds {gib(size_of(directory))}{mark}")
         write_state(work, state)
-        status, lines = verdict_lines(planned, outcomes, checker.logs)
+        status, lines = verdict_lines(planned, outcomes, checker.logs, step.built)
     for line in lines:
         check_report.write_line(line)
     return status
