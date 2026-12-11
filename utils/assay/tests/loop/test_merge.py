@@ -12,14 +12,16 @@ the authority of the gate: a ledger row that a sum made too high becomes
 the measured count in the check of the gate.
 """
 
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from assay.core import git, testing
+from assay.core import git, paths, testing
 from assay.core import ledger as rule_ledger
 from assay.loop import gate, merge
 from assay.loop.derive import mint_inventory, walk_units
+from assay.setup import merge_driver
 from assay.tests.loop import test_gate as planted
 
 # The rules with a ledger of the planted registry of the gate test, and the head of the ledger of door-unit.
@@ -273,8 +275,138 @@ def authority_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The ledger is {measured!r}.  The output of the gate:\n{printed}", holds)
 
 
+def planted_branches(root: Path, files: dict[str, tuple[str, str, str]]) -> str:
+    """Plant a repository with the attributes of the tree, and a branch topic beside its main, and return main.
+
+    Each file maps to its base, main and topic copies.  The base commit holds the registry of the gate test too.
+    """
+    root.mkdir(parents=True)
+    git.init(root)
+    attributes = (paths.REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    texts = {".gitattributes": attributes, "utils/registry.txt": planted.REGISTRY}
+    for path, (base, _main, _topic) in files.items():
+        texts[path] = base
+    for path, text in texts.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    base_commit = git.commit_all(root, "Plant the base")
+    main_branch = git.run(root, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+    for path, (_base, _main, topic) in files.items():
+        (root / path).write_text(topic, encoding="utf-8")
+    git.run(root, "add", "-A")
+    tree = git.run(root, "write-tree").decode().strip()
+    topic_commit = git.run(
+        root, "commit-tree", tree, "-p", base_commit, "-m", "Change the topic", extra=git.SCRATCH_IDENTITY
+    )
+    git.run(root, "branch", "-f", "topic", topic_commit.decode().strip())
+    for path, (_base, main_text, _topic) in files.items():
+        (root / path).write_text(main_text, encoding="utf-8")
+    git.commit_all(root, "Change main")
+    return main_branch
+
+
+def rebased(work: Path, files: dict[str, tuple[str, str, str]], is_driven: bool) -> tuple[int, dict[str, str]]:
+    """Rebase the planted topic onto the planted main, and return the exit and the text of each file after it.
+
+    With `is_driven`, the configuration names the driver of this tree (assay.setup.merge_driver), else none.
+    """
+    root = work / "repo"
+    main_branch = planted_branches(root, files)
+    command = merge_driver.driver_command(paths.REPO_ROOT, sys.executable)
+    configured = ("-c", f"{merge_driver.DRIVER_KEY}={command}") if is_driven else ()
+    completed = git.run_any_exit(root, *configured, "rebase", main_branch, "topic", extra=git.SCRATCH_IDENTITY)
+    return completed.exit, {path: (root / path).read_text(encoding="utf-8") for path in files}
+
+
+def driver_cases(expect: testing.Expect) -> None:
+    """Hold the driver of git in a planted rebase and in `git merge-tree`, with the attributes of the tree."""
+    base_ledger = doors("a.h | header-door | 4 | - | -", "b.h | header-door | 2 | - | -")
+    adjacent = (
+        base_ledger,
+        doors("a.h | header-door | 5 | - | -", "b.h | header-door | 2 | - | -"),
+        doors("a.h | header-door | 4 | - | -", "b.h | header-door | 3 | - | -"),
+    )
+    summed = (base_ledger, adjacent[1], doors("a.h | header-door | 7 | - | -", "b.h | header-door | 2 | - | -"))
+    old = mint_row(FIXY, "mint_old", "include/fixy/Old.h", 3)
+    first = mint_row(FIXY, "mint_alpha", "include/fixy/Alpha.h", 2)
+    second = mint_row(FIXY, "mint_beta", "include/fixy/Beta.h", 2)
+    mints = (inventory(old), inventory(first, old), inventory(second, old))
+    clash = (inventory(old), inventory(), inventory(replace_hs14(old, 4)))
+    runs = {
+        "with the driver, changes of adjacent rows of a ledger merge, and the rebase ends": (
+            {DOORS: adjacent},
+            True,
+            {DOORS: doors("a.h | header-door | 5 | - | -", "b.h | header-door | 3 | - | -")},
+        ),
+        "with the attribute and no configuration of the driver, the adjacent rows conflict by their lines": (
+            {DOORS: adjacent},
+            False,
+            None,
+        ),
+        "with the driver, two different raises of one row of a ledger merge by a sum": (
+            {DOORS: summed},
+            True,
+            {DOORS: doors("a.h | header-door | 8 | - | -", "b.h | header-door | 2 | - | -")},
+        ),
+        "with the driver, two series that each add a mint rebase with no conflict, with the summary of the rows": (
+            {mint_inventory.INVENTORY: mints},
+            True,
+            {mint_inventory.INVENTORY: inventory(first, second, old)},
+        ),
+        "with the driver, a mint that one side removes and the other side changes stops the rebase with markers": (
+            {mint_inventory.INVENTORY: clash},
+            True,
+            None,
+        ),
+    }
+    for label, (files, is_driven, expected) in runs.items():
+        with tempfile.TemporaryDirectory(prefix="merge-driver-") as work:
+            status, found = rebased(Path(work), files, is_driven)
+        if expected is None:
+            holds = status != 0 and all("<<<<<<<" in text for text in found.values())
+        else:
+            holds = status == 0 and found == expected
+        expect(label if holds else f"{label}: the rebase exits {status} and gives {found}", holds)
+    with tempfile.TemporaryDirectory(prefix="merge-driver-") as work:
+        root = Path(work) / "repo"
+        main_branch = planted_branches(root, {mint_inventory.INVENTORY: mints})
+        command = merge_driver.driver_command(paths.REPO_ROOT, sys.executable)
+        configured = ("-c", f"{merge_driver.DRIVER_KEY}={command}")
+        completed = git.run_any_exit(root, *configured, "merge-tree", "--write-tree", main_branch, "topic")
+        tree = completed.out.split("\n", 1)[0].strip()
+        merged = git.run(root, "show", f"{tree}:{mint_inventory.INVENTORY}").decode() if completed.exit == 0 else ""
+        expect(
+            "`git merge-tree --write-tree` runs the driver too, so the check of a coordinator agrees with a rebase",
+            completed.exit == 0 and merged == inventory(first, second, old),
+        )
+
+
+def configure_cases(expect: testing.Expect) -> None:
+    """Hold the configuration of the driver: two keys of the main work tree, no earlier driver, and no second write."""
+    with tempfile.TemporaryDirectory(prefix="merge-configure-") as work_text:
+        root = Path(work_text) / "repo"
+        root.mkdir()
+        git.init(root)
+        git.run(root, "config", "merge.ledger.driver", "an earlier driver")
+        first = merge_driver.configure(root, "python3")
+        second = merge_driver.configure(root, "python3")
+        driver = git.run(root, "config", "--get", merge_driver.DRIVER_KEY).decode().strip()
+        is_old = git.run_any_exit(root, "config", "--get", "merge.ledger.driver").exit == 0
+        expected = merge_driver.driver_command(root.resolve(), "python3")
+        expect(
+            f"the first call removes the earlier driver and writes the two keys, and a second call writes nothing: "
+            f"{first} then {second}",
+            len(first) == 3
+            and first[0].startswith("removed the section merge.ledger")
+            and all(line.endswith("(written)") for line in first[1:])
+            and len(second) == 2
+            and all(line.endswith("(already written)") for line in second)
+            and driver == expected
+            and not is_old,
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(
-        __name__.removeprefix("assay."), argv, (planted_cases, kind_cases, authority_cases), is_lock_test=True
-    )
+    groups = (planted_cases, kind_cases, authority_cases, driver_cases, configure_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, groups, is_lock_test=True)

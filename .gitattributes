@@ -19,7 +19,12 @@ test/fixy/storage_float/*.bin binary linguist-generated=true
 # The vessel recorded it, and it is binary.
 test/data/*.crtrace binary linguist-generated=true
 
-# The ledgers merge by the keys of their rows in a rebase, through the merge
-# driver `guard merge-ledger` (THE ACTIVATION of utils/assay/guard/merge_ledger.py).
-# A repository with no configuration of the driver merges them by their lines.
-utils/ledgers/*.txt merge=ledger
+# The generated files merge by the keys of their rows in a rebase, a merge and
+# `git merge-tree`, through the merge driver `loop merge-file` (the driver of
+# utils/assay/loop/merge.py).  `python3 utils/bin/setup install merge-driver`
+# writes the configuration of the driver.  A repository with no configuration
+# of the driver merges these files by their lines.
+utils/ledgers/*.txt merge=crucible-rows
+utils/registry.txt merge=crucible-rows
+misc/mint-inventory.md merge=crucible-rows
+test/layer/walk-checks.txt merge=crucible-rows

@@ -1,7 +1,7 @@
 """setup install — install each pinned tool, and find the program of an installed tool.
 
 usage:
-    setup install [TOOL]...           install each TOOL, by default tree-sitter, cmake and mold
+    setup install [TOOL]...           install each TOOL, by default tree-sitter, cmake, mold and merge-driver
     setup install --print-bin TOOL    print the program of an installed TOOL.  No network
     setup install --print-dir TOOL    print the install directory of TOOL, also when it is absent.  No network
 
@@ -25,6 +25,12 @@ Tools
     oracle       The toolchain of the crash-stop oracle of the session oracle
                  (the pins temurin-jdk, sbt and mcrl2), which
                  assay.setup.oracle installs into the cache of the oracle.
+    merge-driver The configuration of the merge driver of git that merges
+                 the generated files by their rows (assay.loop.merge).  It
+                 downloads nothing.  assay.setup.merge_driver writes its two
+                 keys into the configuration that each work tree of the
+                 repository shares, and prints them.  A second run writes
+                 nothing.
     mypy         The type checker of the rule types (the pin mypy and the
                  pins of its packages: ast-serialize, librt, mypy-extensions,
                  pathspec and typing-extensions).
@@ -201,6 +207,7 @@ from pathlib import Path, PurePosixPath
 from assay.core import cache
 from assay.core import pins as pin_table
 from assay.core import proc
+from assay.core.paths import REPO_ROOT
 from assay.setup import gcc as patched_gcc
 
 OK = 0
@@ -222,7 +229,9 @@ STAMP = ".crucible-pin"
 LAST_USE = ".last-use"
 STAGING_PREFIX = ".staging."
 RETIRED_PREFIX = ".retired."
-DEFAULT_TOOLS = ("tree-sitter", "cmake", "mold")
+# The name of the configuration of the merge driver of git, which needs no download (assay.setup.merge_driver).
+MERGE_DRIVER = "merge-driver"
+DEFAULT_TOOLS = ("tree-sitter", "cmake", "mold", MERGE_DRIVER)
 INSTALL_COMMAND = "python3 utils/bin/setup install"
 
 # The fixture that only the fork of the kit parses: a conditional inside an argument list.  The upstream
@@ -1283,7 +1292,24 @@ def install(name: str, root: Path | None = None, fetch: Callable[[str, Path], No
 # ── The command ────────────────────────────────────────────────────
 
 # Each name that `setup install` accepts: the tools of TOOLS, and the toolchain of the oracle.
-NAMES = (*TOOLS, "oracle")
+NAMES = (*TOOLS, "oracle", MERGE_DRIVER)
+
+
+def install_merge_driver() -> None:
+    """Write the configuration of the merge driver of git into the shared configuration (assay.setup.merge_driver).
+
+    Raises:
+        InstallError: If git cannot read or write the configuration
+    """
+    from assay.core import git
+    from assay.setup import merge_driver
+
+    try:
+        lines = merge_driver.configure(REPO_ROOT)
+    except git.GitError as error:
+        raise InstallError(f"the configuration of the merge driver cannot be written: {error}", NOT_PINNED) from None
+    for line in lines:
+        print(f"setup install {MERGE_DRIVER}: {line}", file=sys.stderr)
 
 
 def install_oracle() -> None:
@@ -1331,6 +1357,8 @@ def main(argv: list[str]) -> int:
         for name in options.tools or DEFAULT_TOOLS:
             if name == "oracle":
                 install_oracle()
+            elif name == MERGE_DRIVER:
+                install_merge_driver()
             else:
                 install(name)
     except InstallError as error:

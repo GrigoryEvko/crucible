@@ -50,6 +50,27 @@ Fail closed
     the merge writes no guess.  The caller then refuses the request, or the
     driver writes the conflict markers of `git merge-file`.
 
+The driver
+    git runs the driver for a file with the attribute merge=crucible-rows
+    of .gitattributes, in a rebase, a merge or `git merge-tree`:
+
+        loop merge-file BASE OURS THEIRS PATH [BASE_LABEL OURS_LABEL THEIRS_LABEL]
+
+    BASE, OURS and THEIRS are the files of the three copies (%O, %A and %B
+    of gitattributes(5)).  PATH is the path of the file in the tree (%P).
+    The three labels (%S, %X and %Y) name the copies in the conflict
+    markers.  git runs the driver in the top of the work tree, so the
+    driver reads the registry of the work tree there.  The driver reads two
+    equal changes of a ledger count as one change (EqualChange.AGREE), as
+    the old copy of a commit that main holds folded.  A merged file goes
+    into OURS, and the exit is 0.  A conflict, a ledger with no row, which
+    has no file, and a copy that cannot be read each give the reason on the
+    standard error, the merge of `git merge-file` in OURS, and the exit 1.
+    So git stops at the file, also when the lines merge, and a person reads
+    it.  `setup install merge-driver` of assay.setup.merge_driver writes the
+    configuration of the driver.  With no configuration, git merges each
+    such file by its lines.
+
 `guard selftest tests.loop.test_merge` does a test of the module.
 """
 
@@ -61,6 +82,8 @@ from pathlib import Path, PurePosixPath
 from assay.core import git
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
+from assay.core import report as check_report
+from assay.core.exit import ExitCode
 
 # The paths of the kinds of files (the kinds).
 INVENTORY_PATH = "misc/mint-inventory.md"
@@ -68,6 +91,14 @@ WALK_PATH = "test/layer/walk-checks.txt"
 LEDGER_SUFFIX = ".txt"
 # The first words of a row of the registry (merged_registry()).
 REGISTRY_ROW_WORDS = ("rule", "path")
+# The count of the words of a call of the driver with no labels and with the three labels, the labels when git gives
+# none, and the largest exit of `git merge-file` that is a count of conflicts (the driver).
+PLAIN_WORDS = 4
+LABELED_WORDS = 7
+DEFAULT_LABELS = ("base", "ours", "theirs")
+MOST_CONFLICTS = 127
+PROGRAM = "loop merge-file"
+USAGE = f"usage: {PROGRAM} BASE OURS THEIRS PATH [BASE_LABEL OURS_LABEL THEIRS_LABEL]"
 
 
 class MergeConflict(Exception):
@@ -555,3 +586,63 @@ def merged_walk(texts: tuple[str, str, str]) -> str:
 
     merged = merged_rows((keyed[0], keyed[1], keyed[2]), merge_cells, WALK_PATH)
     return walk_units.list_text([(check, *cells) for check, cells in sorted(merged.items())])
+
+
+# ── The driver ─────────────────────────────────────────────────────────────
+
+
+def driven_text(root: Path, files: tuple[Path, Path, Path], path: str) -> str:
+    """Return the merge of the three files of the driver, with the rules of the registry of the work tree.
+
+    Raises:
+        MergeConflict: If a file cannot be read, the copies conflict, or the merge gives no file
+    """
+    try:
+        texts = tuple(item.read_text(encoding="utf-8") for item in files)
+    except (OSError, UnicodeDecodeError) as problem:
+        raise MergeConflict(f"a copy of {path} cannot be read: {problem}") from None
+    try:
+        registry_text: str | None = (root / rule_registry.REGISTRY_PATH).read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        registry_text = None
+    rules = ledger_rules(registry_text)
+    merged = merged_file(root, path, (texts[0], texts[1], texts[2]), rules, rule_ledger.EqualChange.AGREE)
+    if merged.text is None:
+        raise MergeConflict(f"the merged {path} has no row, and a ledger with no row has no file")
+    return merged.text
+
+
+def line_merge(root: Path, files: tuple[Path, Path, Path], labels: Sequence[str]) -> None:
+    """Merge the three files by their lines into the file ours with `git merge-file`, with conflict markers.
+
+    Raises:
+        git.GitError: If git cannot run, or `git merge-file` gives an error
+    """
+    base, ours, theirs = files
+    base_label, ours_label, theirs_label = labels
+    labeled = ("-L", ours_label, "-L", base_label, "-L", theirs_label)
+    completed = git.run_any_exit(root, "merge-file", *labeled, str(ours), str(base), str(theirs))
+    if not 0 <= completed.exit <= MOST_CONFLICTS:
+        raise git.GitError(f"`git merge-file` gives an error: {completed.err.strip()}")
+
+
+def main(argv: list[str]) -> int:
+    """Merge three copies of a file into the file ours, or give the lines and the exit 1 on a conflict (the driver)."""
+    if len(argv) not in (PLAIN_WORDS, LABELED_WORDS):
+        check_report.write_line(USAGE, is_error=True)
+        return ExitCode.USAGE
+    root = Path.cwd()
+    files = (Path(argv[0]), Path(argv[1]), Path(argv[2]))
+    path = argv[3]
+    labels = tuple(argv[PLAIN_WORDS:]) if len(argv) == LABELED_WORDS else DEFAULT_LABELS
+    try:
+        text = driven_text(root, files, path)
+    except MergeConflict as reason:
+        check_report.write_line(f"{PROGRAM}: {path} does not merge by its rows: {reason}", is_error=True)
+        try:
+            line_merge(root, files, labels)
+        except git.GitError as problem:
+            check_report.write_line(f"{PROGRAM}: {problem}", is_error=True)
+        return ExitCode.FINDINGS
+    files[1].write_text(text, encoding="utf-8")
+    return ExitCode.OK

@@ -28,9 +28,10 @@ THE OOM SCORE
 
 CMake starts `loop step` for each compile and each link, ccache starts `loop
 meter-compiler` for the compiler run of a miss, and ctest starts `loop
-test-step` for each test and `loop fixture` for each negative fixture.  So this
-file imports only os and sys, and the import of the module of the subcommand is
-the only other import of the dispatch.
+test-step` for each test and `loop fixture` for each negative fixture.  git
+starts `loop merge-file` for each generated file of a merge (the driver of
+assay.loop.merge).  So this file imports only os and sys, and the import of the
+module of the subcommand is the only other import of the dispatch.
 
 Steps 1 to 3 run at the top level of this file.  A child process of
 multiprocessing runs this file again as __mp_main__, so the child gets the
@@ -71,6 +72,7 @@ SUBCOMMANDS = {
     "fuzz": ("assay.loop.fuzz", "run an AFL++ campaign: loop fuzz BUILD_DIR OUT_DIR HARNESS CPU_LIST SECONDS"),
     "land": ("assay.loop.land", "land a change on main by compare-and-swap: loop land -m TEXT --patch FILE --"),
     "preflight": ("assay.loop.preflight", "run the plan of the gate here, with no commit: loop preflight [-j N]"),
+    "merge-file": ("assay.loop.merge", None),
     "heavy": ("assay.loop.heavy", "run one command under the lock of the heavy steps: loop heavy -- COMMAND..."),
     "plan": ("assay.loop.plan", "print each item of the plan with its tier and its entry: loop plan [--build-dir DIR]"),
     "evidence": ("assay.loop.evidence", "give the evidence of the sampled checks, or add to it: loop evidence status"),
