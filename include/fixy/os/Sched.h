@@ -19,6 +19,7 @@
 //   of the proof changes no setting of the thread.
 
 #include <fixy/Ctx.h>
+#include <fixy/os/CpuIndex.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/SchedClass.h>
 #include <fixy/os/ThreadName.h>
@@ -60,11 +61,6 @@ using ml::AffinityMask;
 // The payload of a scheduling proof carries nothing. The authority is the
 // type, so a unit value is enough.
 using ProofUnit = int;
-
-// The index of a CPU, as the kernel numbers the CPUs from zero.  An index is
-// no integer, and its number comes out only through raw().
-struct CpuIndexTag final {};
-using CpuIndex = ::foundation::core::Id<CpuIndexTag, std::uint32_t>;
 
 // The nice value is a flat integer over [-20, 19] rather than a lattice, so
 // no graded wrapper fits and this surface owns the witness.
