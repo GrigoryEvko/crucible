@@ -367,8 +367,8 @@ void test_warm_cpus_leave_out_the_hot_cpu(crucible::warden::TopologyRef topology
 
     const CpuSet allowed = allowed_cpus(kStartup);
     const int first = allowed.first().value_or(-1);
-    const ::fixy::Option<CpuId> hot_cpu =
-        allowed.first().map([](int cpu) noexcept { return CpuId{static_cast<std::uint32_t>(cpu)}; });
+    const ::fixy::Option<::fixy::CpuIndex> hot_cpu =
+        allowed.first().map([](int cpu) noexcept { return ::fixy::CpuIndex{static_cast<std::uint32_t>(cpu)}; });
     const std::size_t others = hot_cpu.is_some() ? allowed.size() - 1 : allowed.size();
 
     const CpuSet warm = select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{2});
@@ -397,9 +397,10 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     allowed.insert_range(0, 5);
 
     CpuSet const same_node =
-        detail::select_warm_cpus_of(allowed, lent, ::fixy::some(CpuId{2}), ::fixy::ElementCount{1});
+        detail::select_warm_cpus_of(allowed, lent, ::fixy::some(::fixy::CpuIndex{2}), ::fixy::ElementCount{1});
     CHECK(same_node.size() == 1 && same_node.contains(3), "the one companion of CPU 2 is CPU 3 of node 1");
-    CpuSet const three = detail::select_warm_cpus_of(allowed, lent, ::fixy::some(CpuId{4}), ::fixy::ElementCount{3});
+    CpuSet const three =
+        detail::select_warm_cpus_of(allowed, lent, ::fixy::some(::fixy::CpuIndex{4}), ::fixy::ElementCount{3});
     CHECK(three.size() == 3 && three.contains(5) && three.contains(0) && three.contains(1),
           "CPU 5 of node 3 comes first, then the lowest CPUs of the other nodes");
 

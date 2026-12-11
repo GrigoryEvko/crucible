@@ -266,13 +266,13 @@ int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet
     return -1;
 }
 
-CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::Option<CpuId> hot_cpu,
+CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::Option<::fixy::CpuIndex> hot_cpu,
                            ::fixy::ElementCount count) noexcept {
     // The node of the hot CPU, or no value with no hot CPU or for a CPU that
     // the topology holds on no node.
     ::fixy::Option<::fixy::topology::NumaNodeId> const hot_node = hot_cpu.match(
-        [topology](CpuId const cpu) noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> {
-            return (*topology).numa_node_of_cpu(::fixy::CpuIndex{cpu.raw()});
+        [topology](::fixy::CpuIndex const cpu) noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> {
+            return (*topology).numa_node_of_cpu(cpu);
         },
         [] noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> { return ::fixy::none; });
 
@@ -280,8 +280,8 @@ CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::
     CpuSet other{};
     for (const int c : allowed) {
         // The cursor of a CpuSet gives no negative id.
-        bool const is_hot_cpu =
-            hot_cpu.is_some_and([c](CpuId const& cpu) noexcept { return cpu.raw() == static_cast<std::uint32_t>(c); });
+        bool const is_hot_cpu = hot_cpu.is_some_and(
+            [c](::fixy::CpuIndex const& cpu) noexcept { return cpu.raw() == static_cast<std::uint32_t>(c); });
         if (is_hot_cpu) continue;
         bool const is_on_hot_node = hot_node.is_some_and([topology, c](::fixy::topology::NumaNodeId hot) noexcept {
             return node_of_cpu(topology, c).is_some_and([hot](::fixy::topology::NumaNodeId node) noexcept {

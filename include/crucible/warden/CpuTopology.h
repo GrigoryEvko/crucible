@@ -239,9 +239,6 @@ concept CtxFitsAffinityQuery = ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::sched::Ct
 // CPU.  The owner keeps it for the life of each lend.
 using TopologyRef = ::fixy::Ref<::fixy::topology::Topology const>;
 
-// The id of a logical CPU, as the kernel numbers it.
-using CpuId = ::fixy::Id<struct CpuIdTag, std::uint32_t>;
-
 // The roles of a CpuSet in the choice of a CPU, for Side of
 // foundation/core/Side.h.  A choice that takes two sets takes each in its
 // role, so a call cannot swap them.
@@ -420,8 +417,8 @@ template <class Ctx>
 [[nodiscard]] int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet> const& allowed,
                                     TopologyRef topology, CoreSelector const& sel,
                                     ::fixy::Side<side::ExcludedCpus, CpuSet> const& exclude) noexcept;
-[[nodiscard]] CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::Option<CpuId> hot_cpu,
-                                         ::fixy::ElementCount count) noexcept;
+[[nodiscard]] CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology,
+                                         ::fixy::Option<::fixy::CpuIndex> hot_cpu, ::fixy::ElementCount count) noexcept;
 
 }  // namespace detail
 
@@ -531,7 +528,8 @@ template <class Ctx>
 // with no sysfs read.
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
-[[nodiscard]] inline CpuSet select_warm_cpus(Ctx const& ctx, TopologyRef topology, ::fixy::Option<CpuId> hot_cpu,
+[[nodiscard]] inline CpuSet select_warm_cpus(Ctx const& ctx, TopologyRef topology,
+                                             ::fixy::Option<::fixy::CpuIndex> hot_cpu,
                                              ::fixy::ElementCount count) noexcept {
     return detail::select_warm_cpus_of(allowed_cpus(ctx), topology, hot_cpu, count);
 }

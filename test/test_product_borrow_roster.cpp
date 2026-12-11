@@ -319,8 +319,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "It holds a PeerSetRef, which has an open row."},
 
     // Classes that the walk cannot read.
-    RosterRow{"crucible::warden::CpuIdTag", forms_of(unreadable),
-              "The tag of the Id alias CpuId.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::cntp::Ipv4AddressBeTag", forms_of(unreadable),
               "The tag of the Id alias Ipv4AddressBe.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::BlockPositionTag", forms_of(unreadable),
