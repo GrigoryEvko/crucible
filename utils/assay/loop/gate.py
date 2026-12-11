@@ -864,7 +864,7 @@ ON_REQUEST = frozenset({"release"})
 # prefix of the paths of the vessel (the vessel).  TORCH_DIR of the preset names a directory in TORCH_VENV of the
 # source tree, which holds the patched PyTorch.
 VESSEL = "vessel"
-VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch")
+VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch", "crucible_vessel_tests")
 # The counted plugin rules that the vessel step checks over VESSEL_TARGETS, and whose reduce reads the vessel build
 # (the vessel).  Each one counts the findings of each unit, so the objects of two targets give a correct part of its
 # counts.  The counted rules definition-home, home, must-consume and syscalls are not here: each one judges the whole

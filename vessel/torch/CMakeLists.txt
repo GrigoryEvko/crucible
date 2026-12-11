@@ -236,6 +236,13 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         set_property(TARGET crucible_dispatch APPEND PROPERTY LINK_DEPENDS "${_crucible_layout_table}")
     endif()
 
+    # The C++ test executables of the vessel.  The vessel step of the gate
+    # builds this target beside crucible_vessel and crucible_dispatch
+    # (VESSEL_TARGETS of utils/assay/loop/gate.py), so each vessel C++ test
+    # joins this target with add_dependencies, and no product library waits
+    # for a test.
+    add_custom_target(crucible_vessel_tests)
+
     message(STATUS "Crucible: building native dispatch library (TORCH_DIR=${TORCH_DIR})")
 elseif(TORCH_DIR)
     message(WARNING "TORCH_DIR set but ${TORCH_DIR}/torch/include not found — "

@@ -1334,7 +1334,7 @@ def counted_cases(expect: testing.Expect) -> None:
         expect("this tree gives the preset vessel", False)
     else:
         vessel_words = ["--build-dir", str(gate.build_directory(tree, vessel)), "--target", "crucible_vessel"]
-        vessel_words += ["--target", "crucible_dispatch"]
+        vessel_words += ["--target", "crucible_dispatch", "--target", "crucible_vessel_tests"]
         plain = gate.reduce_words(tree, "quarantine")
         expect(
             "the reduce of a rule of the vessel reads the objects of the vessel targets in the vessel build when the "
@@ -2634,9 +2634,12 @@ def vessel_select_cases(expect: testing.Expect) -> None:
     libraries = (paths.REPO_ROOT / "vessel/torch/CMakeLists.txt").read_text(encoding="utf-8")
     tests = (paths.REPO_ROOT / "test/CMakeLists.txt").read_text(encoding="utf-8")
     expect(
-        "each target of VESSEL_TARGETS is a library of vessel/torch/CMakeLists.txt, and test/CMakeLists.txt gives the "
-        "vessel tests the label VESSEL_LABEL",
-        all(f"add_library({target} " in libraries for target in gate.VESSEL_TARGETS)
+        "each target of VESSEL_TARGETS is a library or a custom target of vessel/torch/CMakeLists.txt, and "
+        "test/CMakeLists.txt gives the vessel tests the label VESSEL_LABEL",
+        all(
+            f"add_library({target} " in libraries or f"add_custom_target({target})" in libraries
+            for target in gate.VESSEL_TARGETS
+        )
         and f"LABELS {gate.VESSEL_LABEL} " in tests,
     )
     if vessel is not None:
