@@ -1,13 +1,15 @@
 // The CPython module _crucible_replay: the hot entries of the replay of a
 // region (replay_api.h), called from Python with no ctypes.
 //
-//   prepare(handle, dicts, globals, types, bound, args) -> (int, str | None)
+//   prepare(handle, dicts, globals, types, functions, bound, args)
+//           -> (int, str | None)
 //       The plan of the active region of the Vigil of handle for the
 //       parameters and the buffers bound and the tensor arguments args.  With
 //       the outcome DONE, the module watches each dict of the tuple dicts,
 //       each dict of the pairs (dict, frozenset of names) of the tuple
-//       globals for the names of its set, and each type of the tuple types:
-//       the pinned Python state of the bound module that a replay skips.
+//       globals for the names of its set, each type of the tuple types, and
+//       each function of the tuple functions: the pinned Python state of the
+//       bound module that a replay skips.
 //       The second item is the name of the refused op of the outcomes
 //       HOST_READ, MUTATES_INPUT and RANDOM.
 //   replay(handle, *args) -> Tensor | int
@@ -25,10 +27,12 @@
 //       own pinned state would replay with a stale state: the wrap refuses
 //       such a module for good.
 //
-// The watch: one dict watcher and one type watcher of the process, each with
-// one callback.  Each event of a watched dict (a write, a delete, a clear, a
-// clone, a free) and each change of a watched type (the set of a class
-// attribute, a change of the bases) bumps one epoch.  A plan keeps the epoch
+// The watch: one dict watcher, one type watcher and one function watcher of
+// the process, each with one callback.  Each event of a watched dict (a
+// write, a delete, a clear, a clone, a free), each change of a watched type
+// (the set of a class attribute, a change of the bases) and each change of
+// the code, the defaults or the keyword defaults of a watched function bumps
+// one epoch.  A plan keeps the epoch
 // of its prepare, so a replay after a write to any pinned dict or type gives
 // STALE, and the wrap runs the forward eagerly as the verify of the next
 // plan.  The module holds a strong reference of each watched dict and type,
@@ -74,31 +78,33 @@ inline constexpr uint32_t kErrorTextBytes = 512;
 // The watch of the plan of one Vigil slot: its handle, the epoch of its
 // prepare, the tuple of the watched dicts, the tuple of the watched globals,
 // each a pair of a dict and the frozenset of the names that a forward reads
-// in it, and the tuple of the watched types, each a strong reference, or
-// null.
+// in it, the tuple of the watched types, and the tuple of the watched
+// functions, each a strong reference, or null.
 struct PlanWatch {
     CrucibleHandle handle = 0;
     uint64_t epoch = 0;
     PyObject* dicts = nullptr;
     PyObject* globals = nullptr;
     PyObject* types = nullptr;
+    PyObject* functions = nullptr;
 };
 
-// The state of the module: the id of its dict watcher and of its type
-// watcher, the count of the live module objects, the epoch, the counts, the
-// watch of each Vigil slot, and the exception type of a refused handle.  The
-// GIL guards each field.
+// The state of the module: the id of its dict watcher, of its type watcher
+// and of its function watcher, the count of the live module objects, the
+// epoch, the counts, the watch of each Vigil slot, and the exception type of
+// a refused handle.  The GIL guards each field.
 //
 // The state belongs to the process, not to one module object: each exec of
 // the module from this library, such as a second module_from_spec of its
-// path, gives a new module object over the same state.  A dict watcher and a
-// type watcher are resources of the interpreter, which gives an interpreter
-// only a few ids of each, so the first exec registers them and each later
-// exec takes the same ids.  The free of the last live module object drops the
-// plans and the watches and clears the two watchers.
+// path, gives a new module object over the same state.  A watcher is a
+// resource of the interpreter, which gives an interpreter only a few ids of
+// each kind, so the first exec registers them and each later exec takes the
+// same ids.  The free of the last live module object drops the plans and the
+// watches and clears the three watchers.
 struct ModuleState {
     int watcher = -1;
     int type_watcher = -1;
+    int function_watcher = -1;
     uint32_t live_modules = 0;
     uint64_t epoch = 1;
     uint64_t watched_writes = 0;
@@ -174,11 +180,45 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 
 // The callback of the type watcher: a change of a watched type, such as the
 // set of a class attribute or a change of its bases, bumps the epoch, so each
-// plan is stale.
+// plan is stale.  CPython calls a type watcher only while the type has a
+// valid version tag, and a change clears the tag until the next lookup
+// through the type gives a new one.  So the prepare looks up a name through
+// each watched type (give_version_tags).  CPython gives a type a bounded
+// count of tags, and a type past it gets no tag and no event: only the
+// sampled follow sees a change of such a type.
 static int on_type_event(PyTypeObject* /*type*/) {
     ++state.epoch;
     ++state.watched_writes;
     return 0;
+}
+
+// The callback of the function watcher.  CPython calls it for each event of
+// each function of the interpreter, so an event other than a change returns
+// at once.  A change of the code, the defaults or the keyword defaults of a
+// function that a plan watches bumps the epoch, so each plan is stale.
+// Linear in the plans and their functions, for a change only.
+static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* function, PyObject* /*new_value*/) {
+    if (event != PyFunction_EVENT_MODIFY_CODE && event != PyFunction_EVENT_MODIFY_DEFAULTS
+        && event != PyFunction_EVENT_MODIFY_KWDEFAULTS)
+        return 0;
+    for (PlanWatch const& watch : state.plans) {
+        if (watch.functions == nullptr || !holds_object(watch.functions, &function->ob_base)) continue;
+        ++state.epoch;
+        ++state.watched_writes;
+        return 0;
+    }
+    return 0;
+}
+
+// Gives each type of the tuple a valid version tag: a lookup of an absent
+// name through the type, as a forward that reads a class attribute does.
+// False with a Python error when a lookup raises.  Linear in the tuple.
+[[nodiscard]] static bool give_version_tags(PyObject* types) {
+    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(types); ++position) {
+        if (PyObject_HasAttrStringWithError(PyTuple_GET_ITEM(types, position), "__crucible_version_probe__") < 0)
+            return false;
+    }
+    return true;
 }
 
 // True when another plan than the one at skip watches object: as a dict, as
@@ -201,13 +241,17 @@ static void unwatch_dict(PyObject* dict, std::size_t index) {
 }
 
 // Ends the watch of the plan at index: unwatches each of its dicts, globals
-// dicts and types that no other plan watches, and releases its three tuples.
+// dicts and types that no other plan watches, and releases its four tuples.
+// The function watcher reads the tuples of the plans, so the release of the
+// tuple of functions ends their watch.
 static void release_watch(std::size_t index) {
     PlanWatch& watch = state.plans[index];
     PyObject* const dicts = watch.dicts;
     PyObject* const globals = watch.globals;
     PyObject* const types = watch.types;
+    PyObject* const functions = watch.functions;
     watch = PlanWatch{};
+    Py_XDECREF(functions);
     if (dicts != nullptr) {
         for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(dicts); ++position)
             unwatch_dict(PyTuple_GET_ITEM(dicts, position), index);
@@ -274,7 +318,6 @@ static PyObject* raise_status(uint32_t handle_status) {
     return true;
 }
 
-// prepare(handle, dicts, bound, args) -> int.
 // True when tuple is a tuple and each of its items passes is_item, else false
 // with a TypeError that names what.
 template <class IsItem>
@@ -311,10 +354,10 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 }
 
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 6) {
+    if (nargs != 7) {
         PyErr_SetString(PyExc_TypeError,
-                        "prepare takes a handle, a tuple of dicts, a tuple of globals, a tuple of types, and two "
-                        "tuples of tensors");
+                        "prepare takes a handle, a tuple of dicts, a tuple of globals, a tuple of types, a tuple of "
+                        "functions, and two tuples of tensors");
         return nullptr;
     }
     CrucibleHandle handle = 0;
@@ -322,24 +365,32 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     PyObject* const dicts = args[1];
     PyObject* const globals = args[2];
     PyObject* const types = args[3];
+    PyObject* const functions = args[4];
     if (!is_tuple_of(dicts, [](PyObject* item) { return PyDict_Check(item) != 0; }, "dicts")) return nullptr;
     if (!is_tuple_of(globals, is_global_pair, "globals")) return nullptr;
     if (!is_tuple_of(types, [](PyObject* item) { return PyType_Check(item) != 0; }, "types")) return nullptr;
+    if (!is_tuple_of(functions, [](PyObject* item) { return PyFunction_Check(item) != 0; }, "functions"))
+        return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
-    if (!read_tensors(args[4], bound) || !read_tensors(args[5], call)) return nullptr;
+    if (!read_tensors(args[5], bound) || !read_tensors(args[6], call)) return nullptr;
     const std::size_t index = slot_of(handle);
     release_watch(index);
     const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(handle, bound, call);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome == CRUCIBLE_REPLAY_DONE) {
-        // The plan keeps the three tuples first, so a failed watch below
+        // The plan keeps the four tuples first, so a failed watch below
         // releases each watch that it made.
         Py_INCREF(dicts);
         Py_INCREF(globals);
         Py_INCREF(types);
-        state.plans[index] =
-            PlanWatch{.handle = handle, .epoch = state.epoch, .dicts = dicts, .globals = globals, .types = types};
+        Py_INCREF(functions);
+        state.plans[index] = PlanWatch{.handle = handle,
+                                       .epoch = state.epoch,
+                                       .dicts = dicts,
+                                       .globals = globals,
+                                       .types = types,
+                                       .functions = functions};
         bool is_watched = true;
         for (Py_ssize_t position = 0; is_watched && position < PyTuple_GET_SIZE(dicts); ++position)
             is_watched = PyDict_Watch(state.watcher, PyTuple_GET_ITEM(dicts, position)) == 0;
@@ -347,6 +398,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
             is_watched = PyDict_Watch(state.watcher, PyTuple_GET_ITEM(PyTuple_GET_ITEM(globals, position), 0)) == 0;
         for (Py_ssize_t position = 0; is_watched && position < PyTuple_GET_SIZE(types); ++position)
             is_watched = PyType_Watch(state.type_watcher, PyTuple_GET_ITEM(types, position)) == 0;
+        is_watched = is_watched && give_version_tags(types);
         if (!is_watched) {
             PyObject* type = nullptr;
             PyObject* value = nullptr;
@@ -488,6 +540,8 @@ static void free_module(void* /*module*/) {
     state.watcher = -1;
     if (state.type_watcher >= 0) static_cast<void>(PyType_ClearWatcher(state.type_watcher));
     state.type_watcher = -1;
+    if (state.function_watcher >= 0) static_cast<void>(PyFunction_ClearWatcher(state.function_watcher));
+    state.function_watcher = -1;
     Py_CLEAR(state.handle_status_error);
     PyErr_Clear();
 }
@@ -533,7 +587,7 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
     return nullptr;
 #else
     replay_module::ModuleState& state = replay_module::state;
-    // The first live module object registers the two watchers and makes the
+    // The first live module object registers the three watchers and makes the
     // exception type.  Each later one takes them, so an interpreter gives
     // this library one id of each watcher however often the module execs.
     if (state.live_modules == 0) {
@@ -541,6 +595,9 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
         if (state.watcher < 0) return nullptr;
         if (state.type_watcher < 0) state.type_watcher = PyType_AddWatcher(&replay_module::on_type_event);
         if (state.type_watcher < 0) return nullptr;
+        if (state.function_watcher < 0)
+            state.function_watcher = PyFunction_AddWatcher(&replay_module::on_function_event);
+        if (state.function_watcher < 0) return nullptr;
         if (state.handle_status_error == nullptr)
             state.handle_status_error =
                 PyErr_NewException("_crucible_replay.HandleStatusError", PyExc_RuntimeError, nullptr);

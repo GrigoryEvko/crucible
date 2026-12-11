@@ -498,6 +498,11 @@ class ReplayFollow:
     the call.  The follow sees what no watch of the pins sees, such as an
     attribute of a foreign object that a branch of the forward reads, or a
     Python number of such an object, whose value no guard of the Vigil reads.
+    Only the follow sees a read of a tensor value on the host that runs no op
+    of the dispatcher, so the scan of the prepare cannot refuse it:
+    Tensor.tolist(), Tensor.numpy(), Tensor.__array__() and a read through
+    Tensor.data_ptr().  A forward that branches on such a read replays the
+    branch of its prepare until a follow sees the change.
     A follow runs at each of the first `first` calls after a plan is built, and
     then at each call whose count since the build is a multiple of `every`.
     The schedule is a counter, so it is the same on each run.
@@ -555,6 +560,38 @@ def _names_of_code(code: Any) -> set[str]:
     return names
 
 
+# The depth of the walk of ReplayPins from a forward: a function, a class or a
+# module that a forward reads by a global name is depth 1, one that such a
+# function or module reads by name is depth 2, and so on.  The walk stops at
+# this depth.
+PIN_WALK_DEPTH = 4
+
+# The top packages whose Python state the walk does not follow: torch, the
+# builtins and the standard library.  A forward reads them, and no program
+# changes them while it runs.
+_LIBRARY_ROOTS = frozenset({"torch", "builtins"}) | frozenset(sys.stdlib_module_names)
+
+
+def _is_library(value: Any) -> bool:
+    """True when value is a module, a class or a function of torch, of the builtins or of the standard library."""
+    name = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", None)
+    return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
+
+
+def _functions_of_class(cls: type) -> list[Any]:
+    """The Python functions that a class defines: its methods, the functions of its static and class methods, and the
+    accessors of its properties.  Linear in the entries of the class dict."""
+    found: list[Any] = []
+    for value in vars(cls).values():
+        if isinstance(value, (staticmethod, classmethod)):
+            found.append(value.__func__)
+        elif isinstance(value, property):
+            found.extend(accessor for accessor in (value.fget, value.fset, value.fdel) if accessor is not None)
+        elif inspect.isfunction(value):
+            found.append(value)
+    return found
+
+
 def same_bits(left: torch.Tensor, right: torch.Tensor) -> bool:
     """True when two tensors have one element type, one shape and the same bytes, so a NaN compares by its bits."""
     if left.dtype != right.dtype or left.shape != right.shape:
@@ -584,22 +621,32 @@ class ReplayPins:
     __dict__ of each module, which holds its training flag, its _parameters,
     _buffers and _modules, the hook dicts of each submodule, and the global
     hook dicts.  It also watches the Python state that a forward reads beside
-    its module: the names that each forward function reads in the globals of
-    its module (globals: each dict with its names), and each class of the
-    tree (types), so a rebound global or a changed class attribute makes the
-    plan stale.  A write of another name of those globals, such as the loop
-    variable of a script, leaves the plan live.  A write to any of them
-    makes the plan stale, so a call checks one epoch and walks no module.
+    its module.  The walk starts at the methods of each class of the tree
+    that torch does not define, and at the forward of each class that torch
+    defines.  From each function it follows each name of its code that its
+    globals bind: a function, which it walks too, a class, and a module, whose
+    __dict__ it watches for those names and whose bindings of those names it
+    follows, as config.SCALE or helpers.scale(x) read them.  The walk stops at
+    PIN_WALK_DEPTH and at torch, the builtins and the standard library.  The
+    module watches each globals dict and module __dict__ for the names that
+    the walked code reads (globals: each dict with its names), each walked
+    class (types), and each walked function for a change of its code or its
+    defaults (functions).  So a rebound global, a changed module attribute, a
+    changed class attribute or new defaults make the plan stale.  A write of
+    another name of those dicts, such as the loop variable of a script,
+    leaves the plan live.  A write to any of them makes the plan stale, so a
+    call checks one epoch and walks no module.
     refusal() stays the oracle of the tests.  A forward that reads a closure
     cell that holds no constant, no class and no function reads state that no
     watch sees: closure_refusal names that cell, and the wrap refuses the
     module.  The C entries check the rest: the storage and the layout of each
     tensor, grad mode, inference mode and autocast.  Linear in the modules of
-    the tree and in the classes of their bases.
+    the tree, the classes of their bases, and the functions, classes and
+    modules of the walk and their names.
     """
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
-                 "closure_refusal")
+                 "functions", "closure_refusal")
 
     def __init__(self, model: "nn.Module", session_hooks: frozenset[int]) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns."""
@@ -650,29 +697,59 @@ class ReplayPins:
             watched.setdefault(id(hooks), hooks)
             self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
         types: dict[int, type] = {}
-        functions: list[Any] = []
+        # The functions to walk, each with its depth (PIN_WALK_DEPTH).
+        functions: list[tuple[Any, int]] = []
         for module in self.modules:
             for cls in type(module).__mro__:
                 if cls is object or cls.__module__ == "builtins" or id(cls) in types:
                     continue
                 types[id(cls)] = cls
-                forward = cls.__dict__.get("forward")
-                if forward is not None:
-                    functions.append(forward)
+                if _is_library(cls):
+                    forward = cls.__dict__.get("forward")
+                    if forward is not None:
+                        functions.append((forward, 0))
+                else:
+                    functions.extend((member, 0) for member in _functions_of_class(cls))
         self.closure_refusal: str | None = None
-        seen_functions: set[int] = set()
-        # The globals of each forward, with the names that its code reads.
-        # A script that defines its model rebinds other globals in its loop,
-        # such as the loop variable, so the watch of a globals dict reacts
-        # only to the names that a forward reads (_names_of_code).
+        walked: dict[int, Any] = {}
+        # The dicts of names that the walked code reads, each with the names:
+        # the globals of each function and the __dict__ of each module that a
+        # function reads by a global name.  A script that defines its model
+        # rebinds other globals in its loop, such as the loop variable, so the
+        # watch of such a dict reacts only to the names that the code reads
+        # (_names_of_code).
         global_names: dict[int, tuple[dict, set[str]]] = {}
+
+        def follow(value: Any, names: set[str], depth: int) -> None:
+            """Walk a value that code reads by a name: a function, a class, or a module and the names of it."""
+            if depth > PIN_WALK_DEPTH or _is_library(value):
+                return
+            if inspect.isfunction(value):
+                functions.append((value, depth))
+            elif isinstance(value, type) and id(value) not in types:
+                types[id(value)] = value
+                functions.extend((member, depth) for member in _functions_of_class(value))
+            elif inspect.ismodule(value):
+                namespace = vars(value)
+                read = global_names.setdefault(id(namespace), (namespace, set()))[1]
+                fresh = names - read
+                read.update(names)
+                for name in fresh:
+                    if name in namespace:
+                        follow(namespace[name], names, depth + 1)
+
         while functions:
-            function = inspect.unwrap(functions.pop())
-            if id(function) in seen_functions or not inspect.isfunction(function):
+            pending, depth = functions.pop()
+            function = inspect.unwrap(pending)
+            if id(function) in walked or not inspect.isfunction(function):
                 continue
-            seen_functions.add(id(function))
+            walked[id(function)] = function
             owner = function.__globals__
-            global_names.setdefault(id(owner), (owner, set()))[1].update(_names_of_code(function.__code__))
+            names = _names_of_code(function.__code__)
+            global_names.setdefault(id(owner), (owner, set()))[1].update(names)
+            for name in names:
+                if name in owner:
+                    follow(owner[name], names, depth + 1)
             for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
                 try:
                     content = cell.cell_contents
@@ -684,13 +761,16 @@ class ReplayPins:
                 if isinstance(content, type):
                     types.setdefault(id(content), content)
                 elif inspect.isfunction(content):
-                    functions.append(content)
+                    functions.append((content, depth))
                 elif not _is_constant(content) and self.closure_refusal is None:
                     self.closure_refusal = f"the closure cell {name!r} of {function.__qualname__}"
         self.dicts: tuple[dict, ...] = tuple(watched.values())
         self.globals: tuple[tuple[dict, frozenset[str]], ...] = tuple(
             (owner, frozenset(names)) for owner, names in global_names.values())
         self.types: tuple[type, ...] = tuple(types.values())
+        # Each walked function: a change of its code, its defaults or its
+        # keyword defaults makes the plan stale through the function watch.
+        self.functions: tuple[Any, ...] = tuple(walked.values())
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
@@ -2404,7 +2484,8 @@ class _DispatchLib:
 
         The Vigil followed the last forward eagerly, so each external slot of
         its region holds the storage of that forward.  The module watches the
-        dicts and the types of pins.  Each outcome other than DONE leaves the
+        dicts, the globals, the types and the functions of pins.  Each outcome
+        other than DONE leaves the
         handle with no plan and no watch.  The name is the refused op of an
         outcome of CONTRACT_OUTCOMES, such as "aten::_local_scalar_dense", and
         None for each other outcome.
@@ -2415,7 +2496,8 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name = module.prepare(handle, pins.dicts, pins.globals, pins.types, tuple(pins.bound), args)
+            code, name = module.prepare(handle, pins.dicts, pins.globals, pins.types, pins.functions,
+                                        tuple(pins.bound), args)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise

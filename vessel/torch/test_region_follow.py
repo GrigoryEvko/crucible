@@ -34,6 +34,32 @@ covers the rest (ReplayFollow):
     number        a forward with Python numbers (x * 2.5 + 1 > 0.5) replays,
                   and gives the bits of eager: the replay builds each wrapped
                   number from its scalar slot
+    module attribute
+                  a forward that reads an attribute of a module object
+                  (config.use_relu) makes the next call STALE at each change
+                  of the attribute, with the eager result of the new value
+    helper        a forward that calls a function of another module through a
+                  global name makes the next call STALE at each change of a
+                  global of that module that the function reads
+    defaults      new defaults of the forward make the next call STALE,
+                  through the function watch
+    class twice   a class attribute that changes two times makes a call STALE
+                  each time: the prepare gives each watched type a version
+                  tag, so the type watch sees the second change too
+    batch norm    batch_norm in training mode on the buffers of the module
+                  writes the running statistics through native_batch_norm,
+                  whose schema states no write, so the prepare refuses with
+                  MUTATES_INPUT
+    batch norm eval
+                  a BatchNorm1d in eval mode writes no statistics, so it
+                  replays with the bits of eager
+    list write    _foreach_add_ on a list that holds a parameter refuses with
+                  MUTATES_INPUT: the scan aligns the tensors of a list with
+                  the inputs of the record
+    arguments     a Python number as an argument of the forward never replays:
+                  a call with a number, by position or by keyword, runs
+                  eagerly with that number, and a call with the default
+                  replays again
     foreign number
                   a Python number of a foreign object.  The guard of the Vigil
                   reads no value of a data slot, so the Vigil keeps its region
@@ -278,6 +304,178 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
+# A Python state that a forward reads beside its module and its class, whose
+# change makes the next call STALE.  {setup} builds the state, a choice of 0,
+# 1 or 2, and choice(), which reads it.  {change} adds 1 to it, and the
+# forward runs relu, sigmoid or tanh by it (activate).  The new op changes the
+# region, so after each change the loop runs calls until the session replays
+# again, and the next change then meets a plan.  Each change gives a region
+# that the Vigil has not seen.
+STATE_CHANGE = PRELUDE + """
+import types
+
+def activate(y, choice):
+    return y.relu() if choice == 0 else (y.sigmoid() if choice == 1 else y.tanh())
+{setup}
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    is_each_stale = True
+    is_each_eager = True
+    is_each_replayed = True
+    for _ in range(2):
+        {change}
+        stale_before = stale(ctx)
+        with torch.no_grad():
+            changed = model(inputs)
+        is_each_stale = is_each_stale and stale(ctx) == stale_before + 1
+        with ctx.unrecorded(), torch.no_grad():
+            plain = model.lin(inputs)
+            is_each_eager = is_each_eager and torch.equal(changed, activate(plain, choice()))
+        done_before = done(ctx)
+        for _ in range(64):
+            with torch.no_grad():
+                model(inputs)
+            ctx.flush()
+            if done(ctx) > done_before:
+                break
+        is_each_replayed = is_each_replayed and done(ctx) > done_before
+    print(f"each change is STALE: {{is_each_stale}}", flush=True)
+    print(f"each call after a change gives the eager result of the state: {{is_each_eager}}", flush=True)
+    print(f"the session replays again after each change: {{is_each_replayed}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+STATE_CHANGE_LINES = ("each change is STALE: True", "each call after a change gives the eager result of the state: True",
+                      "the session replays again after each change: True")
+
+MODULE_ATTRIBUTE = STATE_CHANGE.format(setup='''
+config = types.ModuleType("config")
+config.choice = 0
+
+def choice():
+    return config.choice
+
+class Net(Linear):
+    def forward(self, x):
+        return activate(self.lin(x), config.choice)
+''', change="config.choice += 1")
+
+# The helper is a function of another module, and the forward calls it
+# through a global name: the walk follows the globals of the helper.
+HELPER = STATE_CHANGE.format(setup='''
+helpers = types.ModuleType("helpers")
+exec("CHOICE = 0\\ndef act(y, activate):\\n    return activate(y, CHOICE)\\n", vars(helpers))
+act = helpers.act
+
+def choice():
+    return helpers.CHOICE
+
+class Net(Linear):
+    def forward(self, x):
+        return act(self.lin(x), activate)
+''', change="helpers.CHOICE += 1")
+
+DEFAULTS = STATE_CHANGE.format(setup='''
+class Net(Linear):
+    def forward(self, x, choice=0):
+        return activate(self.lin(x), choice)
+
+def choice():
+    return Net.forward.__defaults__[0]
+''', change="Net.forward.__defaults__ = (Net.forward.__defaults__[0] + 1,)")
+
+CLASS_TWICE = STATE_CHANGE.format(setup='''
+class Net(Linear):
+    choice = 0
+
+    def forward(self, x):
+        return activate(self.lin(x), self.choice)
+
+def choice():
+    return Net.choice
+''', change="Net.choice += 1")
+
+# A forward that runs batch norm in training mode on the buffers of its
+# module.  batch_norm states no write, and its nested op writes the running
+# statistics.
+BATCH_NORM = PRELUDE + """
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(16))
+        self.register_buffer("var", torch.ones(16))
+
+    def forward(self, x):
+        return nn.functional.batch_norm(self.lin(x), self.mean, self.var, training=True)
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    error = refusal_of(ctx, model, inputs)
+    text = str(error)
+    print(f"the prepare refuses: {error is not None and 'MUTATES_INPUT' in text and 'batch_norm' in text}", flush=True)
+    print(f"no replay ran: {done(ctx) == 0}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A batch norm of a module in eval mode reads its running statistics and
+# writes none, so it replays.
+BATCH_NORM_EVAL = PRELUDE + """
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.norm = nn.BatchNorm1d(16)
+
+    def forward(self, x):
+        return self.norm(self.lin(x))
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        replayed = model(inputs)
+    print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    with ctx.unrecorded():
+        print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A Python number as an argument of the forward.  The plan comes from calls of
+# tensors only, with the default scale.  A call with a number, by position or
+# by keyword, runs eagerly with that number, and a later call with the
+# default replays again.
+ARGUMENTS = PRELUDE + """
+class Net(Linear):
+    def forward(self, x, scale=0.5):
+        return self.lin(x) * scale
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        by_position = model(inputs, 0.7)
+        by_keyword = model(inputs, scale=0.9)
+    print(f"no call with a number replays: {done(ctx) == before}", flush=True)
+    with torch.no_grad():
+        with_default = model(inputs)
+    print(f"the default call replays: {done(ctx) == before + 1}", flush=True)
+    with ctx.unrecorded(), torch.no_grad():
+        plain = model.lin(inputs)
+        is_each_eager = (torch.equal(by_position, plain * 0.7) and torch.equal(by_keyword, plain * 0.9)
+                         and torch.equal(with_default, plain * 0.5))
+    print(f"each call gives the result of its number: {is_each_eager}", flush=True)
+print("the child ended", flush=True)
+"""
+
 # A Python number of a foreign object.  The guard of the Vigil reads the tag of
 # a data slot but not its value, so the Vigil keeps its region when the number
 # changes, and each plan holds the recorded number.  Each follow diverges.
@@ -395,6 +593,18 @@ CASES = {
     "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True")),
     "number": (NUMBER, ("the session replays: True", "the outcome is DONE: True",
                         "the replay gives the bits of eager: True")),
+    "module attribute": (MODULE_ATTRIBUTE, STATE_CHANGE_LINES),
+    "helper": (HELPER, STATE_CHANGE_LINES),
+    "defaults": (DEFAULTS, STATE_CHANGE_LINES),
+    "class twice": (CLASS_TWICE, STATE_CHANGE_LINES),
+    "batch norm eval": (BATCH_NORM_EVAL, ("the session replays: True", "the outcome is DONE: True",
+                                          "the replay gives the bits of eager: True")),
+    "batch norm": (BATCH_NORM, ("the prepare refuses: True", "no replay ran: True")),
+    "list write": (REFUSAL.format(body="        torch._foreach_add_([self.lin.bias], 0.0)\n        return self.lin(x)",
+                                  outcome="MUTATES_INPUT", op="aten::_foreach_add_"),
+                   ("the prepare refuses: True", "no replay ran: True")),
+    "arguments": (ARGUMENTS, ("the session replays: True", "no call with a number replays: True",
+                              "the default call replays: True", "each call gives the result of its number: True")),
     "foreign number": (FOREIGN_NUMBER, ("a follow sees the change within every calls: True",
                                         "each result after the divergence is eager: True",
                                         "the module runs eagerly after three divergences: True")),
