@@ -103,15 +103,8 @@ namespace fixy::session {
 struct hashes_by_name {};
 struct hashes_by_number {};
 
-// The hashing of a log that the Cipher gives back: by number, as its recorder
-// hashed, and with no payload image, because the Cipher stores the events of
-// a log and not its images.  Only a replay reads it, and a replay over it
-// refuses each step that needs an image (fixy/session/Replay.h).
-struct restored_by_number {};
-
 template <typename Hashing>
-concept RecorderHashing = std::is_same_v<Hashing, hashes_by_name> || std::is_same_v<Hashing, hashes_by_number>
-                       || std::is_same_v<Hashing, restored_by_number>;
+concept RecorderHashing = std::is_same_v<Hashing, hashes_by_name> || std::is_same_v<Hashing, hashes_by_number>;
 
 template <typename Inner, RecorderHashing Hashing = hashes_by_name>
 class Recorded;

@@ -663,9 +663,99 @@ Cipher::LoadResult Cipher::load_content_addressed_(FileCtx const& file_ctx, Open
     return LoadedContentAddressedRegionPayload{loaded_region.value(), false};
 }
 
+namespace {
+
+// The header of the payload of a session-event batch.  Each bit pattern of
+// each field is a value, so its decode cannot fail, and the loader tests the
+// magic word and the version before it reads the other fields.
+struct[[= ::fixy::derive_protocol{}]] SessionEventBatchHeader {
+    std::uint64_t magic = 0;
+    std::uint32_t version = 0;
+    std::uint32_t image_count = 0;
+    std::uint64_t image_bytes = 0;
+};
+
+// "SEVBATCH", in the order of the bytes of a little-endian word.
+constexpr std::uint64_t kSessionEventBatchMagic = 0x4843544142564553ULL;
+
+// The format that this build writes and reads.  The format 1 had no header
+// and held the records of the events and no image, so this build refuses it.
+constexpr std::uint32_t kSessionEventBatchVersion = 2;
+
+constexpr std::size_t kSessionEventBatchHeaderBytes = Cipher::SESSION_EVENT_BATCH_HEADER_BYTES;
+static_assert(::fixy::encoded_size_v<SessionEventBatchHeader> == kSessionEventBatchHeaderBytes,
+              "the header of a session-event batch is the size that Cipher.h states");
+
+// The image of the payload of an event: the reference of a send or a receive
+// with an image, and none for each other event.
+[[nodiscard]] ::fixy::Option<::fixy::session::ImageRef> image_of_event(Cipher::SessionEvent const& event) noexcept {
+    const bool has_image_lanes =
+        event.op() == ::fixy::session::SessionOp::Send || event.op() == ::fixy::session::SessionOp::Recv;
+    if (!has_image_lanes) return ::fixy::none;
+    return event.image_ref();
+}
+
+// The count of the bytes of the image of an event, or zero for an event with
+// no image.
+[[nodiscard]] std::size_t image_length_of_event(Cipher::SessionEvent const& event) noexcept {
+    return image_of_event(event).match(
+        [](::fixy::session::ImageRef image) noexcept -> std::size_t { return image.length.raw(); },
+        []() noexcept -> std::size_t { return 0; });
+}
+
+}  // namespace
+
+::fixy::HeapArray<std::byte> Cipher::encode_session_event_batch(::foundation::effects::Alloc allocation,
+                                                                ::fixy::View<SessionEvent const> events,
+                                                                ::fixy::View<std::byte const> images) noexcept {
+    std::size_t image_count = 0;
+    for (const SessionEvent& event : events) {
+        if (image_of_event(event).is_some()) ++image_count;
+    }
+    const SessionEventBatchHeader header{
+        .magic = kSessionEventBatchMagic,
+        .version = kSessionEventBatchVersion,
+        .image_count = ::fixy::narrow<std::uint32_t>(image_count).expect("a batch holds fewer than 2^32 events"),
+        .image_bytes = images.size(),
+    };
+    const std::size_t events_bytes = ::fixy::strict_mul(events.size(), sizeof(SessionEvent));
+    const std::size_t payload_bytes =
+        ::fixy::strict_add(::fixy::strict_add(kSessionEventBatchHeaderBytes, events_bytes), images.size());
+    // The run of the payload splits into the header, the records and the
+    // images, and each part takes its writer through its own window.
+    return ::fixy::with_mut(
+        ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{payload_bytes}, std::byte{0}),
+        [&header, events, images, events_bytes](auto run) noexcept {
+            auto [head, body] =
+                ::fixy::split_at(std::move(run), kSessionEventBatchHeaderBytes).expect("the payload holds the header");
+            ::fixy::encode(header, ::fixy::take_window<kSessionEventBatchHeaderBytes>(std::move(head), 0)
+                                       .expect("the head of the payload holds the header"));
+            auto [records, image_run] =
+                ::fixy::split_at(std::move(body), events_bytes).expect("the payload holds a record for each event");
+            std::size_t position = 0;
+            for (const SessionEvent& event : events) {
+                const auto record = event.encode();
+                records = ::fixy::reborrow(std::move(records), [&record, position](auto lent) noexcept {
+                    ::fixy::copy(
+                        ::fixy::take_window<sizeof(SessionEvent)>(std::move(lent), position * sizeof(SessionEvent))
+                            .expect("the payload holds a record for each event"),
+                        ::fixy::bytes(record));
+                });
+                ++position;
+            }
+            if (images.size() != 0) {
+                ::fixy::copy(::fixy::take_window(std::move(image_run), 0, images.size())
+                                 .expect("the payload holds the images after the records"),
+                             images)
+                    .expect("the window holds the count of the images");
+            }
+        });
+}
+
 Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, OpenView const&,
                                                       ::foundation::effects::Alloc allocation,
-                                                      ::fixy::View<SessionEvent const> events) {
+                                                      ::fixy::View<SessionEvent const> events,
+                                                      ::fixy::View<std::byte const> images) {
     if (events.size() == 0) return ::fixy::err(PersistRefusal::empty_batch);
 
     if (events.size() > MAX_SESSION_EVENT_BATCH_EVENTS) {
@@ -676,9 +766,11 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     const uint64_t first_step = events.get(0).expect("the batch holds an event")->step_id().raw();
     const uint64_t last_step = events.get(events.size() - 1).expect("the batch holds an event")->step_id().raw();
     // The events are a window of one persisted log, so they belong to one
-    // session and carry consecutive steps by the type of the log.
+    // session and carry consecutive steps by the type of the log.  The images
+    // are the images of the window, each after the one before.
     bool has_previous = false;
     uint64_t previous_step = 0;
+    std::size_t image_bytes = 0;
     for (const SessionEvent& event : events) {
         CRUCIBLE_FATAL_INVARIANT(event.session() == session);
         const uint64_t step = event.step_id().raw();
@@ -686,39 +778,30 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
                                  || (previous_step != ::fixy::max_of<uint64_t> && previous_step + 1 == step));
         previous_step = step;
         has_previous = true;
+        image_bytes += image_length_of_event(event);
     }
+    CRUCIBLE_FATAL_INVARIANT(image_bytes == images.size());
 
-    const std::size_t payload_bytes = events.size() * sizeof(SessionEvent);
-    if (payload_bytes > MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES) {
-        return ::fixy::err(PersistRefusal::batch_above_limit);
-    }
+    const std::size_t events_bytes = events.size() * sizeof(SessionEvent);
+    const bool is_above_limit =
+        images.size() > MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES
+        || events_bytes > MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES - images.size()
+        || kSessionEventBatchHeaderBytes > MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES - images.size() - events_bytes;
+    if (is_above_limit) return ::fixy::err(PersistRefusal::batch_above_limit);
+    const std::size_t payload_bytes = kSessionEventBatchHeaderBytes + events_bytes + images.size();
 
-    // Each event goes to the batch through its own encoder, which is
-    // the one route from an event to bytes.  The hash consumes those
-    // bytes structurally.  Complexity: linear in the number of events.
-    ::fixy::HeapArray<std::byte> payload =
-        ::fixy::with_mut(::fixy::mint_heap_array(allocation, ::fixy::ElementCount{payload_bytes}, std::byte{0}),
-                         [events](auto run) noexcept {
-                             std::size_t position = 0;
-                             for (const SessionEvent& event : events) {
-                                 const auto record = event.encode();
-                                 run = ::fixy::reborrow(std::move(run), [&record, position](auto lent) noexcept {
-                                     ::fixy::copy(::fixy::take_window<sizeof(SessionEvent)>(
-                                                      std::move(lent), position * sizeof(SessionEvent))
-                                                      .expect("the payload holds a record for each event"),
-                                                  ::fixy::bytes(record));
-                                 });
-                                 ++position;
-                             }
-                         });
+    // The hash consumes the bytes of the payload structurally.  Complexity:
+    // linear in the events and the bytes of the images.
+    ::fixy::HeapArray<std::byte> payload = encode_session_event_batch(allocation, events, images);
     const ContentHash hash = session_event_batch_hash(payload.view());
     const cipher::federation::FederationKey key = session_event_batch_key(payload.view());
 
     // The entry fills its buffer: the header and then the payload.
     auto [entry_written, encoded_entry] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(allocation,
-                                ::fixy::ElementCount{cipher::federation::FEDERATION_HEADER_BYTES + payload_bytes},
-                                std::byte{0}),
+        ::fixy::mint_heap_array(
+            allocation,
+            ::fixy::ElementCount{::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload_bytes)},
+            std::byte{0}),
         [&key, &payload](auto run) noexcept {
             return cipher::federation::serialize_federation_entry(std::move(run), key, payload.view())
                 .map_err(
@@ -796,18 +879,41 @@ Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView 
         const uint64_t step = event.step_id().raw();
         return window.first.raw() <= step && step <= window.last.raw();
     };
+    // The recorder appends the image of an event just before the event, so
+    // the images of the log are in the order of their events, and the images
+    // of the window are one run of the bytes of the images.
     std::size_t count = 0;
     std::size_t first_place = 0;
     std::size_t place = 0;
+    std::uint64_t next_image = 0;
+    std::size_t image_offset = 0;
+    std::size_t window_image_first = 0;
+    std::size_t window_image_end = 0;
     for (const SessionEvent& event : log.events()) {
-        if (is_in_window(event)) {
-            if (count == 0) first_place = place;
+        const bool is_window_event = is_in_window(event);
+        if (is_window_event) {
+            if (count == 0) {
+                first_place = place;
+                window_image_first = image_offset;
+                window_image_end = image_offset;
+            }
             ++count;
         }
+        image_of_event(event).match(
+            [&](::fixy::session::ImageRef image) noexcept {
+                CRUCIBLE_FATAL_INVARIANT(image.index.raw() == next_image);
+                ++next_image;
+                image_offset += image.length.raw();
+                if (is_window_event) window_image_end = image_offset;
+            },
+            []() noexcept {});
         ++place;
     }
     if (count == 0) return ::fixy::err(PersistRefusal::empty_batch);
     if (count > MAX_SESSION_EVENT_BATCH_EVENTS) return ::fixy::err(PersistRefusal::batch_above_limit);
+    if (window_image_end - window_image_first > MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES) {
+        return ::fixy::err(PersistRefusal::batch_above_limit);
+    }
 
     // The window of the log, in one array, so the batch encodes from one run.
     ::fixy::HeapArray<SessionEvent> window_events = ::fixy::mint_heap_array(
@@ -818,14 +924,26 @@ Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView 
         window_events.set(position, event);
         ++position;
     }
-    return persist_session_events_(file_ctx, view, allocation, window_events.view());
+
+    // The images of the window, in one array.  Complexity: linear in the
+    // bytes of the images of the log.
+    ::fixy::HeapArray<std::byte> window_images =
+        ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{window_image_end - window_image_first}, std::byte{0});
+    std::size_t byte_place = 0;
+    for (const std::byte image_byte : log.images()) {
+        if (byte_place >= window_image_end) break;
+        if (byte_place >= window_image_first) window_images.set(byte_place - window_image_first, image_byte);
+        ++byte_place;
+    }
+    return persist_session_events_(file_ctx, view, allocation, window_events.view(), window_images.view());
 }
 
-Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                  ::foundation::effects::Alloc allocation,
-                                                  ::fixy::session::SessionTagId session,
-                                                  ::fixy::session::StepId from_step) const {
-    LoadedEvents loaded{};
+Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                      ::foundation::effects::Alloc allocation,
+                                                      ::fixy::session::SessionTagId session,
+                                                      ::fixy::session::RestoredSessionEventLog& into,
+                                                      ::fixy::session::StepId from_step) const {
+    SessionEventLoad account{};
     // A session with no directory or no index holds no event, and the index
     // reads whole.  Each other error of the open or of the read refuses the
     // load: a read that stops gives a part of the index, and a load of a part
@@ -840,8 +958,8 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
         return ::fixy::fs::open_directory_at(ctx, root_directory_.ref(), session_directory.c_text());
     });
     if (opened.is_err()) {
-        if (!opened.err().is_some_and(is_missing)) loaded.account.index_read = IndexRead::refused;
-        return loaded;
+        if (!opened.err().is_some_and(is_missing)) account.index_read = IndexRead::refused;
+        return account;
     }
     auto session_dir = std::move(opened).expect("an open with no error gives the directory");
 
@@ -863,8 +981,8 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
             return ::fixy::fs::read_frames_at(ctx, session_dir.ref(), "index", take_record);
         });
     if (read.is_err() || index_bytes > MAX_INDEX_BYTES) {
-        if (!read.is_err_and(is_missing_file_)) loaded.account.index_read = IndexRead::refused;
-        return loaded;
+        if (!read.is_err_and(is_missing_file_)) account.index_read = IndexRead::refused;
+        return account;
     }
 
     uint64_t highest_loaded = from_step.raw();
@@ -874,13 +992,19 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
     // of their first steps.
     ::fixy::SegmentList<IndexLine> loaded_lines{};
 
-    // The events of the batch of one index line, or the reason that the load
-    // skips the batch.  The hashes prove only that the batch is the one its
-    // writer stored, and anyone who writes the store can compute them.  So
-    // each record goes through the event decoder, which is the one route
-    // from bytes to an event and refuses a record with a byte outside its
-    // field.  Complexity: one read of the batch file and linear in its size.
-    using CheckedBatch = ::fixy::Result<::fixy::HeapArray<SessionEvent>, LoadError>;
+    // The events of the batch of one index line and the images of their
+    // payloads, or the reason that the load skips the batch.  The hashes
+    // prove only that the batch is the one its writer stored, and anyone who
+    // writes the store can compute them.  So each record goes through the
+    // event decoder, which is the one route from bytes to an event and
+    // refuses a record with a byte outside its field, and each image must
+    // fit the event that names it.  Complexity: one read of the batch file
+    // and linear in its size.
+    struct BatchContents {
+        ::fixy::HeapArray<SessionEvent> events{};
+        ::fixy::HeapArray<std::byte> images{};
+    };
+    using CheckedBatch = ::fixy::Result<BatchContents, LoadError>;
     const auto read_checked_batch = [&](IndexLine const& index_line) noexcept -> CheckedBatch {
         const uint64_t first = index_line.first;
         const uint64_t last = index_line.last;
@@ -905,11 +1029,28 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
         const bool has_named_hashes =
             session_event_batch_hash(view.payload) == hash && view.header.key == session_event_batch_key(view.payload);
         if (!has_named_hashes) return ::fixy::err(LoadError::batch_hash_mismatch);
-        if ((view.payload.size() % sizeof(SessionEvent)) != 0u || view.payload.size() / sizeof(SessionEvent) != count) {
+
+        // The magic word and the version come first, so a batch of another
+        // format is refused for its format and not for a count or a byte.
+        CRUCIBLE_TRY(header_bytes,
+                     view.payload.window<kSessionEventBatchHeaderBytes>(0).ok_or(LoadError::batch_format_unread));
+        const SessionEventBatchHeader header =
+            ::fixy::decode<SessionEventBatchHeader>(header_bytes).expect("each bit pattern of the header is a value");
+        if (header.magic != kSessionEventBatchMagic || header.version != kSessionEventBatchVersion) {
+            return ::fixy::err(LoadError::batch_format_unread);
+        }
+        const std::size_t body_bytes = view.payload.size() - kSessionEventBatchHeaderBytes;
+        if (header.image_bytes > body_bytes) return ::fixy::err(LoadError::batch_image_mismatch);
+        const std::size_t image_bytes = ::fixy::narrow<std::size_t>(header.image_bytes)
+                                            .expect("the image bytes are at most the bytes of the payload");
+        const std::size_t events_bytes = body_bytes - image_bytes;
+        if ((events_bytes % sizeof(SessionEvent)) != 0u || events_bytes / sizeof(SessionEvent) != count) {
             return ::fixy::err(LoadError::batch_count_mismatch);
         }
 
-        CRUCIBLE_TRY(events, ::fixy::session::decode_session_log(allocation, view.payload)
+        CRUCIBLE_TRY(events, ::fixy::session::decode_session_log(
+                                 allocation, view.payload.window(kSessionEventBatchHeaderBytes, events_bytes)
+                                                 .expect("the records lie after the header"))
                                  .map_err([](::fixy::session::EventLogDecodeFailure) noexcept {
                                      return LoadError::field_out_of_range;
                                  }));
@@ -929,12 +1070,63 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
             previous_step = step;
             has_previous = true;
         }
+        // The images of the batch are the images of its events in their
+        // order: the events name consecutive places of the log of the record,
+        // and the lengths sum to the bytes of the images.  The count of an
+        // image is at most 2^32 - 1, and a batch holds fewer than 2^32
+        // events, so the sum does not wrap.
+        bool has_first_image = false;
+        bool is_in_order = true;
+        std::uint64_t next_image = 0;
+        std::size_t image_count = 0;
+        std::size_t image_sum = 0;
+        for (const SessionEvent& event : events.view()) {
+            image_of_event(event).match(
+                [&](::fixy::session::ImageRef image) noexcept {
+                    if (!has_first_image) next_image = image.index.raw();
+                    has_first_image = true;
+                    is_in_order = is_in_order && image.index.raw() == next_image;
+                    ++next_image;
+                    ++image_count;
+                    image_sum += image.length.raw();
+                },
+                []() noexcept {});
+        }
+        if (!is_in_order || image_count != header.image_count || image_sum != image_bytes) {
+            return ::fixy::err(LoadError::batch_image_mismatch);
+        }
+
+        // The digest of a send or a receive is the hash of the value of its
+        // image, and the hash of an image is that hash
+        // (foundation/core/Protocol.h).  So each image must hash to the digest
+        // of its event, and a damaged image is a skip here, before a replay
+        // reads it.  Complexity: one fold for each 16 bytes of the images.
+        const std::size_t first_image_byte = kSessionEventBatchHeaderBytes + events_bytes;
+        std::size_t image_offset = 0;
+        bool has_each_digest = true;
+        for (const SessionEvent& event : events.view()) {
+            const std::size_t length = image_length_of_event(event);
+            if (image_of_event(event).is_some()) {
+                const ::fixy::View<std::byte const> image =
+                    view.payload.window(first_image_byte + image_offset, length)
+                        .expect("the check of the lengths puts each image in the payload");
+                has_each_digest =
+                    has_each_digest && ::foundation::core::hash_image(image).raw() == event.payload_hash().raw();
+            }
+            image_offset += length;
+        }
+        if (!has_each_digest) return ::fixy::err(LoadError::batch_image_digest);
+
         // The steps of the batch are consecutive, so a batch whose first
         // step is at or before the last step of the load overlaps the steps
-        // of the load.  The check comes after the read, so a second line of
-        // a batch that does not read gives the reason of the read.
+        // of the load.  The check comes after each check of the batch
+        // itself, so a second line of a batch that does not read or does not
+        // hold its form gives the reason of the batch.
         if (have_loaded && first <= highest_loaded) return ::fixy::err(LoadError::batch_steps_mismatch);
-        return events;
+        ::fixy::HeapArray<std::byte> images = ::fixy::mint_heap_array_copy<std::byte>(
+            allocation, view.payload.window(kSessionEventBatchHeaderBytes + events_bytes, image_bytes)
+                            .expect("the images lie after the records"));
+        return BatchContents{.events = std::move(events), .images = std::move(images)};
     };
 
     // Loads the events of the batch of one index line, or reports the reason
@@ -951,17 +1143,29 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
 
         read_checked_batch(index_line)
             .match(
-                [&](::fixy::HeapArray<SessionEvent> events) noexcept {
+                [&](BatchContents batch) noexcept {
                     // The steps of the batch are first, first + 1, ..., last,
                     // and last is at or after from_step.  So the events at
                     // from_step or after are one suffix of the batch, and it
-                    // is not empty.
+                    // is not empty.  The images of the events before the
+                    // suffix stay out of the restored log with their events.
                     const std::uint64_t skipped =
                         from_step.raw() > index_line.first ? from_step.raw() - index_line.first : std::uint64_t{0};
-                    const ::fixy::View<SessionEvent const> suffix =
-                        events.view().window(skipped, events.size() - skipped).expect("the suffix is inside the batch");
-                    for (const SessionEvent& event : suffix) {
-                        loaded.events.append(allocation, event);
+                    std::uint64_t place = 0;
+                    std::size_t image_offset = 0;
+                    for (const SessionEvent& event : batch.events.view()) {
+                        const std::size_t length = image_length_of_event(event);
+                        if (place >= skipped) {
+                            if (image_of_event(event).is_some()) {
+                                into.restore(event, batch.images.view()
+                                                        .window(image_offset, length)
+                                                        .expect("the check of the batch puts each image in its bytes"));
+                            } else {
+                                into.restore(event);
+                            }
+                        }
+                        image_offset += length;
+                        ++place;
                     }
                     loaded_lines.append(allocation, index_line);
                     highest_loaded = index_line.last;
@@ -973,14 +1177,14 @@ Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenV
                         ::fixy::Sink::Err,
                         "[crucible] the Cipher store skips the session-event batch {} of the steps {} to {}: {}\n",
                         hash_digits.view(), index_line.first, index_line.last, load_error_text(reason));
-                    ++loaded.account.skipped_batches;
+                    ++account.skipped_batches;
                 });
     };
 
     for (IndexLine const& index_line : index_lines) {
         load_line(index_line);
     }
-    return loaded;
+    return account;
 }
 
 ContentHash Cipher::hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const {

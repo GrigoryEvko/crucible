@@ -882,6 +882,7 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
     const ::fixy::HeapText before = index_text_of(cipher, session);
     {
         const ::foundation::core::ByteCount budget{crucible::cipher::federation::FEDERATION_HEADER_BYTES
+                                                   + crucible::Cipher::SESSION_EVENT_BATCH_HEADER_BYTES
                                                    + 5 * sizeof(crucible::Cipher::SessionEvent) + 5};
         const ::fixy::fs::WriteFaultScope fault =
             ::fixy::fs::WriteFaultScope::arm(kTest, budget, ::fixy::fs::WriteFailure::no_space);

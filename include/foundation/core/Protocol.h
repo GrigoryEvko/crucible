@@ -10,6 +10,8 @@
 //                       class, such as an integer or an enumeration
 //   encoded_size_v<T>   the count of bytes of the image of a T
 //   hash(value)         the Digest<T> of the value: 64 bits, with no key
+//   hash_image(bytes)   the hash of an image of run-time length: the value
+//                       of hash(value) for the value of the image
 //   encode(value, out)  writes the image of the value into out, the ViewMut
 //                       of a frame
 //   decode<T>(bytes)    the T of an image, or the DecodeFault of the first
@@ -1943,6 +1945,22 @@ template <Hashable T>
     detail::hash_part_<0>(state, value);
     if constexpr (detail::image_bytes_at(^^T) % detail::hash_block_bytes != 0) state.fold_block();
     return Digest<T>{state.accumulator};
+}
+
+// The hash of an image whose length is known only at run time, such as an
+// image that a store reads back: the fold of its bytes in their order, and
+// one more fold when the last block is not full.  hash folds the image of a
+// value the same way, so for each Hashable T, hash_image of the image of a
+// value is the raw word of hash of the value.  A reader checks an image from
+// outside with it and needs no T.  Complexity: one fold for each 16 bytes.
+[[nodiscard]] constexpr Digest<View<std::byte const>> hash_image(View<std::byte const> image) noexcept {
+    detail::HashState state{};
+    std::size_t position = 0;
+    for (std::byte const byte : image) {
+        detail::put_byte_(state, position, byte);
+    }
+    if (position != 0) state.fold_block();
+    return Digest<View<std::byte const>>{state.accumulator};
 }
 
 // Writes the image of the value into the run of a frame (the image).  The

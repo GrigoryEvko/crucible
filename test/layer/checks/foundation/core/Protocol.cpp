@@ -253,6 +253,28 @@ static_assert(!Encodable<HoldsPart<FixedText<0x100000000>>>);
 }
 static_assert(reads_the_lists());
 
+// hash_image of the image of a value is the hash of the value: for an image
+// of less than one block, of more blocks with a part block at the end, of a
+// sum, and of a bounded list.
+template <class T>
+[[nodiscard]] consteval bool hashes_the_image(T const& value) {
+    FixedArray<std::byte, encoded_size_v<T>> const image =
+        build_fixed_array<std::byte, encoded_size_v<T>>([&value](auto run) noexcept { encode(value, std::move(run)); });
+    return hash_image(image.view()).raw() == hash(value).raw();
+}
+static_assert(hashes_the_image(Leaves{.word = 0x0102, .kind = Kind::second, .flag = true, .scale = -2.5}));
+static_assert(hashes_the_image(HoldsFixedArray{.lanes = {7, 8, 9}}));
+static_assert(hashes_the_image(HoldsSums{}) && hashes_the_image(HoldsLists{}));
+
+// The image of a leaf is its bytes, so hash_image of them is the hash of the
+// leaf.
+template <class Leaf>
+[[nodiscard]] consteval bool hashes_the_leaf(Leaf value) {
+    FixedArray<std::byte, sizeof(Leaf)> const image = bit_cast<FixedArray<std::byte, sizeof(Leaf)>>(value);
+    return hash_image(image.view()).raw() == hash(value).raw();
+}
+static_assert(hashes_the_leaf(std::int32_t{-7}) && hashes_the_leaf(0.75) && hashes_the_leaf(true));
+
 // A class with a heap part has an image of run-time size, and no image of
 // fixed size.  The element of a HeapArray has an image of one byte or more.
 // A sum and a bounded list of a heap part have no image.  decode needs a

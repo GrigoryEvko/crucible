@@ -79,6 +79,18 @@ enum class LoadError : std::uint8_t {
     // as the bytes of a file of the store.  The fallible doors of
     // foundation/alloc/Layout.h give the refusal, and the process goes on.
     storage_refused,
+    // The payload of a session-event batch does not start with the magic word
+    // and the format version that this build writes, such as a batch of an
+    // earlier format that holds no image.
+    batch_format_unread,
+    // The images of a session-event batch do not fit its events: the header
+    // counts other images or bytes, an event names an image out of order, or
+    // an image runs past the bytes of the batch.
+    batch_image_mismatch,
+    // An image of a session-event batch does not hash to the digest that its
+    // event records, so the image is not the value that the session sent or
+    // received.
+    batch_image_digest,
 };
 
 // The text of a reason, for a report to a person.  Each reason has its own
@@ -132,6 +144,13 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"an op names the producer of an input at or after its own position"};
         case LoadError::storage_refused:
             return ::fixy::TextView{"the host gives no storage for a size that the image or the file names"};
+        case LoadError::batch_format_unread:
+            return ::fixy::TextView{"the session-event batch has a format that this build does not read"};
+        case LoadError::batch_image_mismatch:
+            return ::fixy::TextView{"the images of the session-event batch do not fit the events that name them"};
+        case LoadError::batch_image_digest:
+            return ::fixy::TextView{
+                "an image of the session-event batch does not hash to the digest that its event records"};
         default:
             ::fixy::unreachable();
     }

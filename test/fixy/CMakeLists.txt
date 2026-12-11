@@ -3620,9 +3620,6 @@ fixy_neg_compile_test(neg_sess_label_number_repeated
 fixy_neg_compile_test(neg_sess_persisted_recorder_of_an_unnumbered_payload
   "the type neg_sess_persisted_recorder_of_an_unnumbered_payload_types::Unnumbered of the family a persisted session protocol declares no number"
   "no matching function for call to .mint_recorded_session")
-fixy_neg_compile_test(neg_sess_replay_restored_log_value_receive
-  "use of deleted function .void fixy::session::Replayed<H>::recv"
-  "Replay_Restored_Log_Has_No_Image")
 fixy_neg_compile_test(neg_sess_otherwise_not_last
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Offer<fixy::session::Recv<fixy::session::Labelled<neg_sess_otherwise_not_last_types::Grow, void>"
   "a label branch follows a branch that is no label, so its wire label is not its position")

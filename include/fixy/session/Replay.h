@@ -122,7 +122,7 @@ public:
         requires std::is_same_v<Hashing, hashes_by_number>
         : cursor_state{log.events(), log.images()} {}
     explicit ReplayCursor(RestoredSessionEventLog const& log) noexcept
-        requires std::is_same_v<Hashing, restored_by_number>
+        requires std::is_same_v<Hashing, hashes_by_number>
         : cursor_state{log.events(), log.images()} {}
     ReplayCursor(SessionEventLog const&&) = delete(
         "[Replay_Log_Temporary] the log is a temporary.  The cursor reads the events of the log in place, so the log "
@@ -142,13 +142,7 @@ public:
 
 ReplayCursor(SessionEventLog const&) -> ReplayCursor<hashes_by_name>;
 ReplayCursor(PersistedSessionEventLog const&) -> ReplayCursor<hashes_by_number>;
-ReplayCursor(RestoredSessionEventLog const&) -> ReplayCursor<restored_by_number>;
-
-// True when the replay reads a log that holds the images of its payloads: a
-// log of the process and a persisted log do, and a log that the Cipher gives
-// back does not.
-template <typename Cursor>
-inline constexpr bool replays_images_v = !std::is_same_v<typename Cursor::hashing, restored_by_number>;
+ReplayCursor(RestoredSessionEventLog const&) -> ReplayCursor<hashes_by_number>;
 
 // True when the type is a ReplayCursor of either hashing.
 template <typename T>
@@ -611,15 +605,6 @@ public:
 
 // ── The replayed handle ─────────────────────────────────────────────
 
-// The refusal of a step that carries a value, in a replay of a log that the
-// Cipher gives back.  The Cipher stores the events of a log and not the
-// images of its payloads, so such a replay has no value to give and no image
-// to check, and it refuses the step instead of passing it unchecked.
-#define CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL                                                                        \
-    "[Replay_Restored_Log_Has_No_Image] the Cipher stores the events of a session log and not the images of its "   \
-    "payloads, so a replay of a log that the Cipher gives back cannot check a sent value or give a received one.  " \
-    "Replay a step that carries a value from a log of the process or from a persisted log"
-
 template <typename H>
 class [[nodiscard]] Replayed {
     static_assert(ReplayableHandle<H>,
@@ -653,15 +638,9 @@ public:
     template <typename T>
         requires is_send_v<protocol> && (!is_keyed_step_v<protocol>)
               && detail::recording::records_payload_image<typename protocol::message_type>
-              && replays_images_v<resource_type>
     [[nodiscard]] constexpr auto send(T&& value) && {
         return ReplayDoor::send(std::move(*this), std::forward<T>(value));
     }
-    template <typename T>
-        requires is_send_v<protocol> && (!is_keyed_step_v<protocol>)
-                  && detail::recording::records_payload_image<typename protocol::message_type>
-                  && (!replays_images_v<resource_type>)
-    void send(T&&) && = delete(CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL);
     template <typename T>
         requires is_send_v<protocol> && detail::recording::is_delegation_shape<typename protocol::message_type>::value
     void send(T&&) && = delete("[Replay_Hand_Off] a replay does not hand a session off.  The log records the "
@@ -678,16 +657,9 @@ public:
         requires is_recv_v<protocol> && (!is_keyed_step_v<protocol>)
               && detail::replay::DecodesImage<typename protocol::message_type>
               && detail::recording::records_payload_image<typename protocol::message_type>
-              && replays_images_v<resource_type>
     {
         return ReplayDoor::recv(std::move(*this));
     }
-    void recv() &&
-        requires is_recv_v<protocol> && (!is_keyed_step_v<protocol>)
-                  && detail::replay::DecodesImage<typename protocol::message_type>
-                  && detail::recording::records_payload_image<typename protocol::message_type>
-                  && (!replays_images_v<resource_type>)
-    = delete(CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL);
     void recv() &&
         requires is_recv_v<protocol> && detail::recording::is_delegation_shape<typename protocol::message_type>::value
     = delete("[Replay_Hand_Off] a replay does not accept a session.  The log records the protocol of a hand-off, and "

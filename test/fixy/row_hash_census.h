@@ -2117,7 +2117,6 @@ inline constexpr StatedZero kZeros[] = {
      "hashes by number consumes it, and it is never a template argument of a kernel signature"},
     {^^::fixy::session::hashes_by_name, kVocabulary},
     {^^::fixy::session::hashes_by_number, kVocabulary},
-    {^^::fixy::session::restored_by_number, kVocabulary},
     {^^::fixy::session::EventLogDecodeFailure, kPayload},
     {^^::fixy::session::ImageIndexKind,
      "the kind of the place of a payload image: an incomplete class that an Id names, and never a value"},

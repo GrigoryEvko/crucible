@@ -266,14 +266,31 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     detail::StorePath index = session_dir;
     index.append(::fixy::TextView{"/index"}).expect("the index path fits");
     if (event_count > 0) {
-        // The batch file and its index line, as an attacker writes them.
-        const ContentHash batch_hash = Cipher::session_event_batch_hash(records.view());
+        // The batch file and its index line, as an attacker writes them.  The
+        // payload is the header of a batch with no image, then the records,
+        // so the load reaches the decoder of each record.  A record that
+        // names an image gives a batch whose images do not fit its events.
+        const ::fixy::HeapArray<std::byte> header = Cipher::encode_session_event_batch(
+            test_alloc(), ::fixy::View<SessionEvent const>{}, ::fixy::View<std::byte const>{});
+        ::fixy::HeapArray<std::byte> payload = ::fixy::mint_heap_array(
+            test_alloc(), ::fixy::ElementCount{::fixy::strict_add(header.size(), records.size())}, std::byte{0});
+        std::size_t payload_place = 0;
+        for (const std::byte header_byte : header.view()) {
+            payload.set(payload_place, header_byte);
+            ++payload_place;
+        }
+        for (const std::byte record_byte : records.view()) {
+            payload.set(payload_place, record_byte);
+            ++payload_place;
+        }
+        const ContentHash batch_hash = Cipher::session_event_batch_hash(payload.view());
         ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(
-            test_alloc(), ::fixy::ElementCount{cipher::federation::FEDERATION_HEADER_BYTES + records.size()},
+            test_alloc(),
+            ::fixy::ElementCount{::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload.size())},
             std::byte{0});
-        auto [written, entry] = ::fixy::with_mut(std::move(blank), [&records](auto run) noexcept {
+        auto [written, entry] = ::fixy::with_mut(std::move(blank), [&payload](auto run) noexcept {
             return cipher::federation::serialize_federation_entry(
-                std::move(run), Cipher::session_event_batch_key(records.view()), records.view());
+                std::move(run), Cipher::session_event_batch_key(payload.view()), payload.view());
         });
         if (written.is_ok()) {
             const detail::HexName batch_name = detail::hex16(batch_hash.raw());

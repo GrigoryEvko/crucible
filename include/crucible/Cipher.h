@@ -180,6 +180,10 @@ public:
     // events of a part of the index.
     static constexpr std::size_t MAX_INDEX_BYTES = std::size_t{256} << 20;
 
+    // The count of the bytes of the header of the payload of a session-event
+    // batch (encode_session_event_batch).
+    static constexpr std::size_t SESSION_EVENT_BATCH_HEADER_BYTES = 24;
+
     using ContentAddressedRegionPayload = cipher::ContentAddressedPayload<RegionNode, DagArena>;
     using LoadedContentAddressedRegionPayload = cipher::LoadedContentAddressedPayload<RegionNode, DagArena>;
     using SessionEvent = ::fixy::session::SessionEvent;
@@ -536,8 +540,9 @@ public:
         ::fixy::session::StepId last{::fixy::max_of<std::uint64_t>};
     };
 
-    // Stores the events of a persisted log in the window as one batch and
-    // indexes it, and gives the content hash of the batch.  Only a recorder
+    // Stores the events of a persisted log in the window, with the images of
+    // their payloads, as one batch and indexes it, and gives the content hash
+    // of the batch.  Only a recorder
     // that hashes by number writes a persisted log
     // (fixy/session/EventLog.h), so each stored hash reads numbers and no
     // name.  The Cipher takes no other log and no View of events.  A log has
@@ -585,22 +590,22 @@ public:
     };
 
     // Restores the events of one session from the step from_step on, in step
-    // order, into a restored log, and gives the account of the load.  The
-    // bytes of a batch come from the disk, so a batch file that holds two
-    // sessions or a gap in its steps is a skip with its LoadError, never an
-    // end of the process.  A replay over the restored log hashes by number,
-    // as the recorder of the log did.  The read of the index takes the
-    // allocation capability.
+    // order, with the images of their payloads, into a restored log, and
+    // gives the account of the load.  The bytes of a batch come from the
+    // disk, so a batch file that holds two sessions, a gap in its steps, an
+    // image that does not fit its event, an image that does not hash to the
+    // digest of its event, or an earlier format is a skip with its LoadError,
+    // never an end of the process.  The load restores the events of a batch
+    // only after each check of the batch.  A replay over the restored log
+    // hashes by number, as the recorder of the log did.  The read of the
+    // index takes the allocation capability.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[nodiscard]] SessionEventLoad
     load_session_events(CtxT const& ctx, OpenView const& view, ::foundation::effects::Alloc a,
                         ::fixy::session::SessionTagId session, ::fixy::session::RestoredSessionEventLog& into,
                         ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) const {
-        LoadedEvents loaded = load_session_events_(file_ctx_(ctx), view, a, session, from_step);
-        for (const SessionEvent& event : loaded.events)
-            into.restore(event);
-        return loaded.account;
+        return load_session_events_(file_ctx_(ctx), view, a, session, into, from_step);
     }
 
     [[nodiscard]] ContentHash hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const;
@@ -637,6 +642,20 @@ public:
     // load as a batch.  Complexity: linear in the payload size.
     [[nodiscard]] static cipher::federation::FederationKey
     session_event_batch_key(::fixy::View<std::byte const> bytes) noexcept;
+
+    // The payload of a session-event batch: a header of the magic word, the
+    // format version, the count of the images and their count of bytes, then
+    // the record of each event, then the images of the events in their order.
+    // An event of a send or a receive names its image by its place in the log
+    // of the record and by its length, and the images of the batch are the
+    // images of those events, each after the one before.  The persist of a
+    // window gives the images, and a test gives the bytes of a batch that a
+    // writer other than the Cipher stores.  Each event goes through its own
+    // encoder, which is the one route from an event to bytes.  Complexity:
+    // linear in the events and the bytes of the images.
+    [[nodiscard]] static ::fixy::HeapArray<std::byte>
+    encode_session_event_batch(::foundation::effects::Alloc allocation, ::fixy::View<SessionEvent const> events,
+                               ::fixy::View<std::byte const> images) noexcept;
 
 private:
     using LogEntry = ::fixy::session::SessionEvent;
@@ -725,16 +744,11 @@ private:
                                                      ::foundation::effects::Alloc a, ContentHash content_hash,
                                                      ::fixy::BumpArena<DagArena>& arena) const;
 
-    // The events of a load in step order, and its account.
-    struct LoadedEvents {
-        ::fixy::SegmentList<SessionEvent> events{};
-        SessionEventLoad account{};
-    };
-
-    [[nodiscard]] LoadedEvents load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                    ::foundation::effects::Alloc a,
-                                                    ::fixy::session::SessionTagId session,
-                                                    ::fixy::session::StepId from_step) const;
+    [[nodiscard]] SessionEventLoad load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                        ::foundation::effects::Alloc a,
+                                                        ::fixy::session::SessionTagId session,
+                                                        ::fixy::session::RestoredSessionEventLog& into,
+                                                        ::fixy::session::StepId from_step) const;
 
     // The commit that record_event starts.  The commit takes the next place
     // of commits_, and the in-memory event and the log line each hold that
@@ -744,10 +758,11 @@ private:
 
     [[nodiscard]] PersistResult persist_session_events_(FileCtx const& file_ctx, OpenView const&,
                                                         ::foundation::effects::Alloc allocation,
-                                                        ::fixy::View<SessionEvent const> events);
+                                                        ::fixy::View<SessionEvent const> events,
+                                                        ::fixy::View<std::byte const> images);
 
-    // The events of the log in the window, copied into one array, and the
-    // store of that array as one batch.
+    // The events of the log in the window and the images of their payloads,
+    // copied into two arrays, and the store of the two as one batch.
     [[nodiscard]] PersistResult persist_window_(FileCtx const& file_ctx, OpenView const& view,
                                                 ::foundation::effects::Alloc allocation,
                                                 ::fixy::session::PersistedSessionEventLog const& log,

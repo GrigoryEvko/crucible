@@ -986,6 +986,22 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
         record_now_(proof, allocation, event);
     }
 
+    // Appends the image of an event whose step the caller chose, gives the
+    // event the reference of the image in this log, and appends the event as
+    // record_at_ does.  The event of a send or a receive names its image in
+    // the log that it came from, and the length of the image must be the
+    // length that it names.
+    void record_at_with_image_(writer_proof_ const& proof, ::foundation::core::Alloc allocation, SessionEvent& event,
+                               ::foundation::core::View<std::byte const> image) noexcept {
+        CRUCIBLE_PRE(event.op_ == SessionOp::Send || event.op_ == SessionOp::Recv);
+        CRUCIBLE_PRE(event.epoch_threshold_ != 0 && event.generation_threshold_ == image.size());
+        const std::uint64_t index = image_count_.load_owned(proof);
+        images_.append_each(proof, allocation, image);
+        image_count_.store_release(proof, index + 1);
+        event.epoch_threshold_ = index + 1;
+        record_at_(proof, allocation, event);
+    }
+
 public:
     using event_type = SessionEvent;
     using events_type = ::foundation::core::SegmentPrefix<SessionEvent const>;
@@ -1106,6 +1122,14 @@ public:
         CRUCIBLE_FATAL_INVARIANT(log_ != nullptr);
         log_->record_at_(SessionEventLog::writer_proof_{}, allocation_, event);
     }
+
+    // Appends the image of a send or a receive whose step the caller chose,
+    // then the event, with the reference of the image in this log.  The event
+    // names an image of the same length in the log that it came from.
+    void record(SessionEvent event, ::foundation::core::View<std::byte const> image) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(log_ != nullptr);
+        log_->record_at_with_image_(SessionEventLog::writer_proof_{}, allocation_, event, image);
+    }
 };
 
 // Mints the one writer of a log.  The writer keeps the allocation capability,
@@ -1125,11 +1149,12 @@ void mint_session_event_writer(::foundation::core::Alloc, SessionEventLog&&) noe
     "[Event_Log_Writer_From_Temporary_Log] the log is a temporary.  The writer keeps its address, so the log "
     "must outlive each handle that records into it.");
 
-// A log that the Cipher gives back: the events of a persisted log, read from
-// the store in the order of their steps.  It holds no image, because the
-// Cipher stores the events of a log and not its images.  A replay over it
-// hashes by number, as the recorder of the log did, and the Cipher takes no
-// restored log, so a restored log adds nothing to the store.
+// A log that the Cipher gives back: the events of a persisted log and the
+// images of their payloads, read from the store in the order of their steps.
+// Each image takes the next place of the images of this log, so a replay
+// reads the images in the order of the events, as in the log of the record.
+// A replay over it hashes by number, as the recorder of the log did, and the
+// Cipher takes no restored log, so a restored log adds nothing to the store.
 class [[nodiscard]] RestoredSessionEventLog : ::foundation::Pinned<RestoredSessionEventLog> {
     SessionEventLog log_;
     SessionEventWriter writer_;
@@ -1145,6 +1170,13 @@ public:
     // Appends an event read from the store, with its own step.  The steps
     // keep their order, as each append of a log asks.
     void restore(SessionEvent const& event) noexcept { writer_.record(event); }
+
+    // Appends the image of a send or a receive read from the store, then its
+    // event, with its own step.  The event names an image of the length of
+    // image.
+    void restore(SessionEvent const& event, ::foundation::core::View<std::byte const> image) noexcept {
+        writer_.record(event, image);
+    }
 
     [[nodiscard]] SessionTagId session() const noexcept { return log_.session(); }
     [[nodiscard]] std::size_t size() const noexcept { return log_.size(); }
