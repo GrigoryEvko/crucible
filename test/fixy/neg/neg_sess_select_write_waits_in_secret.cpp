@@ -13,6 +13,7 @@ namespace s = ::fixy::session;
 
 namespace neg_sess_select_write_waits_in_secret_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t word = 0;
 };
 using Choice = s::Select<s::End, s::End>;

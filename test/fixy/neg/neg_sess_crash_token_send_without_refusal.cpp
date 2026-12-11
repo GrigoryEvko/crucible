@@ -19,7 +19,9 @@ namespace fp = foundation::permissions;
 namespace neg_sess_crash_token_send_without_refusal_types {
 struct Alice {};
 struct Bob {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 struct Region {
     using permission_row = foundation::effects::Row<>;
 };

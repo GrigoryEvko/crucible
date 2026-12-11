@@ -16,6 +16,7 @@
 
 namespace neg_sess_received_endpoint_with_a_cycle_of_names_types {
 struct Counter {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr ::fixy::session::Network session_network = ::fixy::session::Network::Local;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource move_only{};
 };

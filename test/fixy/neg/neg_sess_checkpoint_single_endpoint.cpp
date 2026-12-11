@@ -9,7 +9,9 @@
 namespace s = fixy::session;
 
 namespace {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using Decide = s::Select<s::Commit<s::Send<int, s::End>>, s::Roll>;

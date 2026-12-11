@@ -26,6 +26,7 @@ namespace fp = ::foundation::permissions;
 using neg_sess_send_marker_write_only_reads_types::Region;
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

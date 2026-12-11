@@ -121,10 +121,12 @@ struct Member {
 // an end of the channel of priority 0, so the priority order admits its
 // wait.
 struct HighEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr w::priority session_priority{1};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct LowEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using Idle = s::Recv<int, s::End>;

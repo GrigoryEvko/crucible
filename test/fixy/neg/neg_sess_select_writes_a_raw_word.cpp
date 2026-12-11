@@ -14,6 +14,7 @@ namespace s = ::fixy::session;
 
 namespace neg_sess_select_writes_a_raw_word_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t last_word = 0;
 };
 using Choice = s::Select<s::End, s::End>;

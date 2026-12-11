@@ -11,7 +11,9 @@
 #include <foundation/effects/Computation.h>
 
 namespace neg_sess_checkpoint_ctx_row_refused_types {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_checkpoint_ctx_row_refused_types
 
 int main() {

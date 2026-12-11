@@ -224,6 +224,7 @@ using IoPayload = eff::Computation<eff::Row<eff::Effect::IO>, int>;
 using DecideIo = s::Select<s::Commit<s::Send<IoPayload, s::End>>, s::Roll>;
 using FollowIo = s::Offer<s::Commit<s::Recv<IoPayload, s::End>>, s::Roll>;
 struct IoWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 static_assert(s::CheckpointSessionAdmissible<DecideIo, FollowIo>);
@@ -293,6 +294,7 @@ struct Mailbox {
 };
 
 struct Port {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Mailbox* in = nullptr;
     Mailbox* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

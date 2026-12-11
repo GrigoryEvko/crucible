@@ -12,7 +12,9 @@
 #include <fixy/session/Recording.h>
 
 namespace neg_sess_record_log_without_writer_types {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_record_log_without_writer_types
 
 int main() {

@@ -18,7 +18,9 @@ namespace fp = foundation::permissions;
 namespace neg_sess_recorded_linear_write_is_a_null_pointer_types {
 struct Alice {};
 struct Bob {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 struct Region {
     using permission_row = foundation::effects::Row<>;
 };

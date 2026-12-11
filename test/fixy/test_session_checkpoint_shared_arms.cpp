@@ -121,14 +121,17 @@ static_assert(s::is_dual_v<NarrowDecider, s::dual_of_t<NarrowDecider>>);
 // A carrier with no peer, so a choice of the checkpoint session puts no
 // label on a wire.
 struct LocalLog {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     int words = 0;
 };
 
 struct LeftWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 struct RightWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 

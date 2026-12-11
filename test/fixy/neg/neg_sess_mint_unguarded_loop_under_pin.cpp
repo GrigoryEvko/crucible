@@ -10,7 +10,9 @@
 namespace s = fixy::session;
 
 namespace {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using Spin = s::VendorPinned<s::VendorBackend::NV, s::Loop<s::Continue>>;

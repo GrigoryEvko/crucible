@@ -18,6 +18,7 @@ struct Region {
 };
 struct RegionBrand {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 struct StatedBox {

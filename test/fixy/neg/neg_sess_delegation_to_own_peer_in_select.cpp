@@ -17,6 +17,7 @@ struct Hand {};
 struct Keep {};
 struct Ask {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using HearsFromCarol = s::Offer<s::Sender<Carol>, s::Recv<s::PeerMsg<Carol, Ask, int>, s::End>>;

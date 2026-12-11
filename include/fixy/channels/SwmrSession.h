@@ -625,6 +625,8 @@ struct swmr_pole_protocols {
     using reader_protocol = ReaderRuntimeProto<value_type>;
     using self_protocol = std::conditional_t<is_writer, writer_protocol, reader_protocol>;
     using peer_protocol = std::conditional_t<is_writer, reader_protocol, writer_protocol>;
+    // The cell lives in the memory of one process.
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
 
     template <::foundation::effects::IsCtx Ctx>
         requires is_writer

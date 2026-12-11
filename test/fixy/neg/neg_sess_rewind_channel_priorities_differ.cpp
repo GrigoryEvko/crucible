@@ -15,9 +15,11 @@
 
 namespace neg_sess_rewind_channel_priorities_differ_types {
 struct LowWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 struct HighWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr ::fixy::session::watch::priority session_priority{1};
     int words = 0;
 };

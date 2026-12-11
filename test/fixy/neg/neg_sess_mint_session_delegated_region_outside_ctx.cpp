@@ -20,7 +20,9 @@
 namespace delegated_region_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 struct IoRegion {
     using permission_row = eff::Row<eff::Effect::IO>;
 };

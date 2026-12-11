@@ -20,6 +20,7 @@
 namespace neg_sess_send_view_types {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using Proto = s::Send<::fixy::View<int const>, s::End>;

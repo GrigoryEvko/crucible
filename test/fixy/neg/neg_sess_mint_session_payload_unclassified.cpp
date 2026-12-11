@@ -17,7 +17,9 @@
 namespace unclassified_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 template <class Hidden>
 struct Envelope {
     Hidden hidden;

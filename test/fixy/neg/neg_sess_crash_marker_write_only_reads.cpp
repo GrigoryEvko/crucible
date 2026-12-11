@@ -19,6 +19,7 @@ namespace neg_sess_crash_marker_write_only_reads_types {
 struct Alice {};
 struct Bob {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
 };
 struct Region {

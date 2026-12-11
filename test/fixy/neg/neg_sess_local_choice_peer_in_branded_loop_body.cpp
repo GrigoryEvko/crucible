@@ -20,6 +20,7 @@ namespace neg_sess_local_choice_peer_in_branded_loop_body_types {
 struct Peer {};
 struct Key {};
 struct Counter {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
     int sent = 0;

@@ -40,6 +40,7 @@ namespace {
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 struct Job {};
 struct RingEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr std::size_t channel_capacity = 1;
 };
 using Sends = s::Send<Job, s::End>;

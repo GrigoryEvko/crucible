@@ -17,6 +17,7 @@ struct Tag {};
 struct Alice {};
 struct Bob {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_crash_watched_friend_specialized_types

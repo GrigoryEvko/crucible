@@ -77,6 +77,24 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
         ctx, std::forward<Resource>(resource), site);
 }
 
+// A carrier that states no reach gets no session, and a carrier that leaves
+// its process gets no protocol with no versions (CarrierFitsReach of
+// fixy/session/Admission.h).  Each refusal names its rule.  A pole of a
+// channel is no plain carrier, and the gate of mint_session refuses it with
+// its own reason.
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
+    requires PlainSessionResource<Resource> && (!CarrierStatesReach<Resource>)
+void mint_session(Ctx const&, Resource, MintSite = {}) = delete(
+    "[Carrier_States_No_Reach] the carrier of a session states how far it moves a message, with a static constexpr "
+    "member session_reach of the type fixy::session::SessionReach: Local, Process or Host.  A carrier that forgot it "
+    "could leave its process with a protocol that has no versions.");
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
+    requires PlainSessionResource<Resource> && CarrierLeavesItsProcess<Resource> && (!is_versioned_v<Proto>)
+void mint_session(Ctx const&, Resource, MintSite = {}) =
+    delete("[Unversioned_Protocol_On_A_Wire] the carrier leaves its process, so its two ends can be two builds of two "
+           "versions.  Give the protocol a Versioned at its root (fixy/session/Protocol.h), and open the session with "
+           "mint_versioned_session.");
+
 // The gate of the context-bound callback: the gate of mint_session, and a
 // body that returns the End handle of its own session, which opens on the
 // thread of the context.

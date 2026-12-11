@@ -16,9 +16,11 @@ namespace {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 struct LowEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 struct HighEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::watch::priority session_priority{2};
     int last_sent = 0;
 };

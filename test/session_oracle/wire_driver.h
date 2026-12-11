@@ -69,7 +69,9 @@ enum class exit_code : int {
     stuck = 4
 };
 
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 
 // The side of an endpoint on the line.  Each side reads the direction that
 // carries words to it.

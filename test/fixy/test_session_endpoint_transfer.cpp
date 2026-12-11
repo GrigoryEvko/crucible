@@ -30,6 +30,7 @@ struct Ping {
 };
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sent = 0;
 };
 

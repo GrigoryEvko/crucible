@@ -56,6 +56,7 @@ struct LayoutBrand {};
 // element holds a linear message, which an Option cannot take by assignment.
 template <class Message>
 struct Mailbox {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<Message, 1> held{};
     int value = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
@@ -134,6 +135,7 @@ template <template <class, class, class> class Marker>
 // A mailbox that refuses its first writes, and counts each try.
 template <class Message>
 struct SlowBox {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<Message, 1> held{};
     int refusals = 0;
     int tries = 0;
@@ -246,6 +248,7 @@ concept CanReadRegionWith =
 // the token again, and its End handle gives it back.
 template <class Brand>
 struct LoanWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Mailbox<s::Borrowed<int, Region, Brand>> lent{};
     Mailbox<s::Released<int, Region, Brand>> released{};
     int region_value = 0;

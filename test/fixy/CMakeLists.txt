@@ -3670,6 +3670,15 @@ fixy_neg_compile_test(neg_sess_at_version_outside_versions
 fixy_neg_compile_test(neg_sess_select_dropped_in_a_version
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches ...>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) && .with long unsigned int I = 2."
   "\\[Branch_Index_Out_Of_Range\\] select<I> names a branch past the last branch of this Select")
+# The carrier of a session states its reach, and a carrier that leaves its
+# process carries only a Versioned protocol (CarrierFitsReach of
+# fixy/session/Admission.h).
+fixy_neg_compile_test(neg_sess_carrier_states_no_reach
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  "\\[Carrier_States_No_Reach\\] the carrier of a session states how far it moves a message")
+fixy_neg_compile_test(neg_sess_unversioned_protocol_on_a_wire
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  "\\[Unversioned_Protocol_On_A_Wire\\] the carrier leaves its process")
 fixy_neg_compile_test(neg_sess_mint_versioned_positional_choice
   "no matching function for call to .mint_session<Proto>"
   "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Versioned<fixy::session::Versions\\{1, 2\\}, fixy::session::Select<fixy::session::Send<int, fixy::session::End>")
@@ -6095,9 +6104,9 @@ fixy_neg_compile_test(neg_merge_frame_handle_in_a_static_slot
 # rule must-consume refuses each object.  The kind loan-key-static of the rule
 # process-wide-state refuses each slot too.
 fixy_neg_compile_test(neg_session_static_slots_of_a_cycle
-  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_a"
-  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_b"
-  "neg_session_static_slots_of_a_cycle\\.cpp:44:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const")
+  "neg_session_static_slots_of_a_cycle\\.cpp:45:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_a"
+  "neg_session_static_slots_of_a_cycle\\.cpp:45:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume: .anonymous namespace.::g_cycle_end_b"
+  "neg_session_static_slots_of_a_cycle\\.cpp:45:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const")
 fixy_neg_compile_test(neg_session_static_member_of_a_transferable
   "neg_session_static_member_of_a_transferable\\.cpp:19:[0-9]+: error: an object of static or thread storage duration holds a linear value, and the end of the process or of the thread ends it with no consume"
   "HoldsStatic::token .fixy::session::Transferable<int, .anonymous.::Region, .anonymous.::RegionBrand>")

@@ -27,6 +27,7 @@ struct Alice {};
 struct Bob {};
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t last_word = 0;
 };
 using Proto = s::Send<s::Labelled<Hello, int>, s::End>;

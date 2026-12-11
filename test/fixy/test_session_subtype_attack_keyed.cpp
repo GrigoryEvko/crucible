@@ -54,10 +54,12 @@ struct WordWire {
     std::size_t read = 0;
 };
 struct PickerEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     WordWire* wire = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct OffererEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     WordWire* wire = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -136,10 +138,12 @@ struct SharedWire {
     std::atomic<std::size_t> written{0};
 };
 struct StepEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     SharedWire* wire = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct WideEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     SharedWire* wire = nullptr;
     std::size_t read = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

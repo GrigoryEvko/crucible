@@ -17,9 +17,11 @@
 
 namespace neg_sess_rewind_channel_end_of_no_channel_types {
 struct LeftWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 struct RightWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 }  // namespace neg_sess_rewind_channel_end_of_no_channel_types

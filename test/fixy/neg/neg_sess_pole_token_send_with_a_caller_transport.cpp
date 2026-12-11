@@ -27,6 +27,7 @@ struct Region {
 using Token = decltype(::foundation::permissions::mint_permission_root<Region>());
 struct TokenChannel {
     struct ProducerHandle {
+        static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
         using channel_type = TokenChannel;
         [[no_unique_address]] s::MoveOnlyResource move_only{};
     };
@@ -42,6 +43,7 @@ namespace fixy::session::pole_tables::token_send_probe {
 template <class Pole>
     requires std::same_as<Pole, pole_token_send_fixture::TokenChannel::ProducerHandle>
 struct token_protocols {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     using Token = pole_token_send_fixture::Token;
     using self_protocol =
         ::fixy::session::Loop<::fixy::session::Recv<Token, ::fixy::session::Send<Token, ::fixy::session::Continue>>>;

@@ -18,10 +18,12 @@ struct Pipe : ::foundation::Pinned<Pipe> {
     int slot = 0;
 };
 struct SelfEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Pipe* pipe = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct PeerEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Pipe* pipe = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

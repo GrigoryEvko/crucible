@@ -123,6 +123,7 @@ void test_restore_error_surface() {
 // The endpoint of the hot promotion: one hot-tier value and End, over a
 // wire that records the marker it came with and the value it sent.
 struct HotWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ContentHash marker{};
     ContentHash sent{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
@@ -135,6 +136,7 @@ using CarriedHotEndpoint =
 // A hand-off that runs is a Send of the DelegatedSession.  The Delegate head
 // only states it.
 struct CarrierBox {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<CarriedHotEndpoint, 1> held{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

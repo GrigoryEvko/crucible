@@ -13,7 +13,9 @@
 #include <fixy/session/Handle.h>
 
 namespace neg_sess_named_state_hides_a_pin_types {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_named_state_hides_a_pin_types
 
 int main() {

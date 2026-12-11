@@ -30,6 +30,7 @@ using Channel = c::channel_t<int, 8, decltype(channel_root())>;
 // member holds the pole.
 template <class Scope>
 struct HeldPole {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Channel::producer_handle<Scope> pole;
 };
 }  // namespace held_pole_fixture

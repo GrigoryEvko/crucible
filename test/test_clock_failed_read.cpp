@@ -411,6 +411,7 @@ struct TracePoints {
 
 // The resource of a session that only waits.
 struct WaitWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
 };
 

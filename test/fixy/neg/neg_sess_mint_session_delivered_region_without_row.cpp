@@ -17,7 +17,9 @@
 namespace region_without_row_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 struct BareRegion {};
 struct BareBrand {};
 using Proto = s::Recv<s::Transferable<int, BareRegion, BareBrand>, s::End>;

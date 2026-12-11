@@ -17,7 +17,9 @@
 namespace send_row_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using IoWork = eff::Computation<eff::Row<eff::Effect::IO>, int>;
 using Proto = s::Send<IoWork, s::End>;
 }  // namespace send_row_fixture

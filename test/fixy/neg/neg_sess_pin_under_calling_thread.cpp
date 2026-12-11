@@ -23,6 +23,7 @@ namespace neg_sess_pin_under_calling_thread_types {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 using Proto = s::Loop<s::Send<int, s::Continue>>;

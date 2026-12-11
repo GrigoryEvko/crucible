@@ -13,6 +13,7 @@ namespace s = ::fixy::session;
 
 namespace neg_sess_send_write_waits_in_secret_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 }  // namespace neg_sess_send_write_waits_in_secret_types

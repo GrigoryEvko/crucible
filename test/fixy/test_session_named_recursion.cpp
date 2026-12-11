@@ -126,6 +126,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 // The Resource of the run: a count of the received values and a sum of the
 // sent ones.  A receive gives the next count.
 struct Tally {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sent = 0;
     int received = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

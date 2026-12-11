@@ -11,6 +11,7 @@
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/session/Classification.h>
 #include <fixy/session/Flow.h>
+#include <fixy/session/NetworkModel.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Registry.h>
 #include <fixy/session/Watch.h>
@@ -752,6 +753,16 @@ concept ReachesAChannelPole = detail::reaches_a_channel_pole(^^Resource);
 template <typename Resource>
 concept PlainSessionResource = SessionResource<Resource> && !ReachesAChannelPole<Resource>;
 
+// The reach gate of a carrier (fixy/session/NetworkModel.h): the carrier
+// states its reach, and a carrier that leaves its process carries a
+// Versioned protocol, because its two ends can be two builds of two
+// versions.  A pole of a channel states its reach in the pole table that
+// knows it, because a channel of fixy/concurrent stands below the session
+// layer.
+template <typename Resource, typename Proto>
+concept CarrierFitsReach =
+    CarrierStatesReach<Resource> && (!CarrierLeavesItsProcess<Resource> || is_versioned_v<Proto>);
+
 // ── The priority of a session ────────────────────────────────────────
 //
 // A Resource states the priority of its session in the order of
@@ -1000,7 +1011,7 @@ concept CtxFitsSessionFrom =
     ::foundation::effects::IsCtx<Ctx> && (::foundation::permissions::IsPermission<Tokens> && ...)
     && ::foundation::permissions::DistinctTags<::foundation::permissions::permission_tag_t<Tokens>...>
     && (::foundation::permissions::CtxAdmitsPermission<::foundation::permissions::permission_tag_t<Tokens>, Ctx> && ...)
-    && WellFormedRunnableProtocol<Proto> && PlainSessionResource<Resource>
+    && WellFormedRunnableProtocol<Proto> && PlainSessionResource<Resource> && CarrierFitsReach<Resource, Proto>
     && PermissionFlowCloses<Proto, ::foundation::permissions::PermSet<Tokens...>> && CtxAdmitsProtocolRow<Ctx, Proto>;
 
 template <typename Ctx, typename Proto, typename Resource, typename... Tokens>
@@ -1229,10 +1240,11 @@ concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundatio
 // value, which a table knows, two protocols of the table whose sides agree,
 // and the gate of a session of one end for the protocol of the pole.
 template <typename Ctx, typename Pole>
-concept CtxFitsPoleSession = ::foundation::effects::IsCtx<Ctx> && ChannelPole<Pole> && SessionResource<Pole>
-                          && HasPoleTable<Pole> && WellFormedRunnableProtocol<pole_protocol_t<Pole>>
-                          && PermissionFlowCloses<pole_protocol_t<Pole>, ::foundation::permissions::EmptyPermSet>
-                          && CtxAdmitsProtocolRow<Ctx, pole_protocol_t<Pole>>
-                          && ChannelSidesAgree<pole_protocol_t<Pole>, pole_peer_protocol_t<Pole>, Pole, Pole>;
+concept CtxFitsPoleSession =
+    ::foundation::effects::IsCtx<Ctx> && ChannelPole<Pole> && SessionResource<Pole> && HasPoleTable<Pole>
+    && WellFormedRunnableProtocol<pole_protocol_t<Pole>> && CarrierFitsReach<pole_table_t<Pole>, pole_protocol_t<Pole>>
+    && PermissionFlowCloses<pole_protocol_t<Pole>, ::foundation::permissions::EmptyPermSet>
+    && CtxAdmitsProtocolRow<Ctx, pole_protocol_t<Pole>>
+    && ChannelSidesAgree<pole_protocol_t<Pole>, pole_peer_protocol_t<Pole>, Pole, Pole>;
 
 }  // namespace fixy::session

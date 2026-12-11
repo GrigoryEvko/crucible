@@ -31,6 +31,7 @@ struct CarriesToken {
     decltype(mint_region_root()) token;
 };
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using SendsCarrier = s::Send<CarriesToken, s::End>;

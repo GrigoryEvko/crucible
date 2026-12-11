@@ -35,6 +35,7 @@ using test_session_recv_stop_keys::Ping;
 // A box that one value and one word can wait in.  A read takes the value or
 // the word when the box holds one, and counts each try.
 struct Box {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<int, 1> values{};
     ::fixy::FixedList<s::LabelWord, 1> words{};
     int tries = 0;

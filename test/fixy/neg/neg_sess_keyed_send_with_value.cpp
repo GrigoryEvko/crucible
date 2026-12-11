@@ -13,7 +13,9 @@ namespace s = fixy::session;
 
 namespace {
 struct Hello {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using Greet = s::Send<s::Labelled<Hello, int>, s::End>;

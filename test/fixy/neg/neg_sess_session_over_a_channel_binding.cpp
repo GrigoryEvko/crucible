@@ -28,6 +28,7 @@ struct Log {
 };
 template <class Binding>
 struct BindsALog {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Binding binding;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource move_only{};
 };

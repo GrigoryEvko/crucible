@@ -15,6 +15,7 @@
 
 namespace neg_sess_recv_stop_declared_read_types {
 struct Box {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
 };
 struct WaitForValue {

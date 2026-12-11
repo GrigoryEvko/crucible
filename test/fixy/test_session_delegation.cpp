@@ -36,6 +36,7 @@ struct Ping {
 
 // The inner session: one Ping and End, over a Wire that records it.
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sent = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -53,12 +54,14 @@ struct SlotOf : ::foundation::Pinned<SlotOf<Payload>> {
 // endpoint that the slot holds.  The two ends of a channel have one priority.
 template <class Payload>
 struct SenderEndOf {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::watch::priority session_priority{1};
     SlotOf<Payload>* slot = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 template <class Payload>
 struct RecipientEndOf {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::watch::priority session_priority{1};
     SlotOf<Payload>* slot = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

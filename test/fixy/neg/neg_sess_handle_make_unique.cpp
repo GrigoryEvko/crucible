@@ -13,7 +13,9 @@
 namespace {
 namespace s = ::fixy::session;
 struct Msg {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using Head = decltype(s::mint_session<s::Send<Msg, s::End>>(std::declval<::fixy::TestRunnerCtx const&>(), Wire{}));
 }  // namespace
 

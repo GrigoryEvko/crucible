@@ -20,6 +20,7 @@
 namespace neg_sess_send_a_pinned_handle_types {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 using Proto = s::Loop<s::Send<int, s::Continue>>;

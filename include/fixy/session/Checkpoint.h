@@ -903,7 +903,7 @@ template <typename Ctx, typename Proto, typename PeerProto, typename Resource,
           std::size_t WorkBound = checkpoint_work_bound>
 concept CtxFitsCheckpointSession =
     CheckpointSessionAdmissible<Proto, PeerProto, WorkBound> && PlainSessionResource<Resource>
-    && CtxAdmitsProtocolRow<Ctx, checkpoint_erase_t<Proto>>;
+    && CarrierFitsReach<Resource, Proto> && CtxAdmitsProtocolRow<Ctx, checkpoint_erase_t<Proto>>;
 
 // ── The runtime ─────────────────────────────────────────────────────
 

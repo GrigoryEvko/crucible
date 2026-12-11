@@ -14,7 +14,9 @@ namespace s = fixy::session;
 
 namespace {
 struct Ping {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 // Every Continue has its Loop, because there is none, so the only fault

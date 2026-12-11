@@ -37,6 +37,7 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 // The channel is a sink with no peer, so it states the Local network, and
 // a choice over it puts no label.
 struct VesselChannel : ::foundation::Pinned<VesselChannel> {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     int sentinel = 0;
     int call_count = 0;

@@ -60,6 +60,7 @@ namespace {
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 struct Tally {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sent = 0;
     int received = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

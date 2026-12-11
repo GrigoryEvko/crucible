@@ -20,7 +20,9 @@ namespace neg_sess_crash_between_keyed_label_and_value_types {
 struct Alice {};
 struct Bob {};
 struct Hello {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_crash_between_keyed_label_and_value_types
 
 int main() {

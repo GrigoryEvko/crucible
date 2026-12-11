@@ -22,6 +22,7 @@ struct Region {
     using permission_row = ::foundation::effects::Row<>;
 };
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 // The brand of the root of the endpoint, another root of Region.  One tag is

@@ -14,6 +14,7 @@
 namespace copies_resource_fixture {
 namespace s = ::fixy::session;
 struct Channel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     Channel() = default;
     Channel(Channel&&) noexcept = default;

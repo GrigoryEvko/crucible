@@ -35,10 +35,12 @@ struct TokenTag {
 // the writes.  The token end only shows the gate of a token send.
 struct WordLog {
     struct ProducerEnd {
+        static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
         using channel_type = WordLog;
         [[no_unique_address]] s::MoveOnlyResource move_only{};
     };
     struct ConsumerEnd {
+        static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
         using channel_type = WordLog;
         [[no_unique_address]] s::MoveOnlyResource move_only{};
     };
@@ -70,6 +72,7 @@ namespace fixy::session::pole_tables::pole_words_probe {
 template <class Pole>
     requires pole_words_test::is_word_log_pole_v<Pole>
 struct word_log_protocols {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     using self_protocol = std::conditional_t<std::same_as<Pole, pole_words_test::WordLog::ConsumerEnd>,
                                              pole_words_test::Consumer, pole_words_test::Producer>;
     using peer_protocol = ::fixy::session::dual_of_t<self_protocol>;

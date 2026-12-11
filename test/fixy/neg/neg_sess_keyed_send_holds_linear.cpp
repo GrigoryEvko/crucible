@@ -24,6 +24,7 @@ namespace neg_sess_keyed_send_holds_linear_types {
 namespace s = ::fixy::session;
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t last_word = 0;
 };
 using Proto = s::Send<s::Labelled<Hello, int>, s::End>;

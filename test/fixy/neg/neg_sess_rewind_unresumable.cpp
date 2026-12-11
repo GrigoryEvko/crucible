@@ -14,6 +14,7 @@
 
 namespace neg_sess_rewind_unresumable_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 }  // namespace neg_sess_rewind_unresumable_types

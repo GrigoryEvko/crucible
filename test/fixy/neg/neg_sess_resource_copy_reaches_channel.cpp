@@ -20,6 +20,7 @@ struct Queue {
     int slot = 0;
 };
 struct SharedWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Queue* queue = nullptr;
 };
 }  // namespace resource_copy_fixture

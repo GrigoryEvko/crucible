@@ -25,6 +25,7 @@ namespace fp = ::foundation::permissions;
 using neg_sess_token_send_write_by_reference_types::Region;
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int tokens = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

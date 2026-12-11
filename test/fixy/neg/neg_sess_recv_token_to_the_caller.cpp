@@ -29,6 +29,7 @@ using Token = ::foundation::permissions::ErasedPermission<Region>;
 // body, and the refusal of the session is the one error.
 [[nodiscard]] Token received_token() noexcept;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_recv_token_to_the_caller_types

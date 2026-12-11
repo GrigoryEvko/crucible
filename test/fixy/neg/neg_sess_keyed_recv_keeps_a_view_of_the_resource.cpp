@@ -24,6 +24,7 @@ namespace neg_sess_keyed_recv_keeps_a_view_of_the_resource_types {
 namespace s = ::fixy::session;
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedArray<int, 4> words{};
 };
 using Proto = s::Recv<s::Labelled<Hello, int>, s::End>;

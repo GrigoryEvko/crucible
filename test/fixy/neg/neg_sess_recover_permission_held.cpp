@@ -21,6 +21,7 @@ struct Region {
     using permission_row = ::foundation::effects::Row<>;
 };
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_recover_permission_held_types

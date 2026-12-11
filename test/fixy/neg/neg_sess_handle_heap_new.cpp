@@ -10,7 +10,9 @@
 namespace {
 namespace s = ::fixy::session;
 struct Msg {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 int main() {

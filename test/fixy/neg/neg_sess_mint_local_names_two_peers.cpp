@@ -19,6 +19,7 @@ struct R1 {};
 struct R2 {};
 struct Val {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 }  // namespace neg_sess_mint_local_names_two_peers_types

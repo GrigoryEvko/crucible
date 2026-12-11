@@ -17,6 +17,7 @@ namespace eff = ::foundation::effects;
 namespace neg_sess_recover_label_branch_types {
 struct Peer {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_recover_label_branch_types

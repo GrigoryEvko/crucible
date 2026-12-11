@@ -102,6 +102,7 @@ public:
     // A session over the lease moves the cell and no peer, so each choice
     // puts no label (Local choices in fixy/session/Handle.h).
     static constexpr Network session_network = Network::Local;
+    static constexpr SessionReach session_reach = SessionReach::Local;
 
     // Lends `writer` with the cell that it writes.  The cell checks the id of
     // the writer at each write.

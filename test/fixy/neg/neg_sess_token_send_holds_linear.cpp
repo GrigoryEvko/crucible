@@ -27,6 +27,7 @@ struct Region {
 };
 struct TokenBrand final {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 using Token = perm::Permission<Region, TokenBrand>;

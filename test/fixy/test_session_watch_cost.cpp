@@ -30,6 +30,7 @@ namespace {
 namespace s = ::fixy::session;
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
 };
 

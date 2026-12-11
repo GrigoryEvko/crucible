@@ -13,6 +13,7 @@ namespace s = ::fixy::session;
 
 namespace neg_sess_branch_indexed_read_waits_in_secret_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t word = 0;
 };
 using Choice = s::Offer<s::End, s::End>;

@@ -20,6 +20,7 @@ namespace neg_sess_recv_stop_keyed_declared_read_types {
 struct Carol {};
 struct Ping {};
 struct Box {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::session::LabelWord word{};
 };
 struct WaitForWord {

@@ -213,6 +213,7 @@ struct Pong {
 };
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 
@@ -239,10 +240,12 @@ struct Pipe : ::foundation::Pinned<Pipe> {
 using PipeLink = ::fixy::Option<::fixy::Ref<Pipe, PipeBrand>>;
 
 struct LeftEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     PipeLink pipe{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct RightEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     PipeLink pipe{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -807,10 +810,12 @@ struct CycleLeftB {
 // nothing on its first call, so the handle waits.
 
 struct LowWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::watch::priority session_priority = s::watch::priority::lowest;
     int value = 7;
 };
 struct HighWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::watch::priority session_priority{1};
     int value = 7;
 };

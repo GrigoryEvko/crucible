@@ -12,6 +12,7 @@
 namespace {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr int session_priority = 2;
     int last_sent = 0;
 };

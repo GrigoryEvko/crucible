@@ -26,6 +26,7 @@ struct WirePole {
 };
 template <class Held>
 struct NamesAPole {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Held pole;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource move_only{};
 };

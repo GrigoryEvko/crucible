@@ -18,6 +18,7 @@
 namespace keeps_handle_fixture {
 namespace s = ::fixy::session;
 struct Channel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
 };
 using Stream = s::Loop<s::Select<s::Send<int, s::Continue>, s::End>>;

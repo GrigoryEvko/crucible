@@ -76,6 +76,7 @@ public:
     // A view drives the machine of its bridge and no peer, so each choice
     // of a view puts no label (Local choices in fixy/session/Handle.h).
     static constexpr Network session_network = Network::Local;
+    static constexpr SessionReach session_reach = SessionReach::Local;
 
     [[nodiscard]] constexpr const State& state() const& noexcept { return machine_->data(); }
     [[nodiscard]] constexpr State& state_mut() & noexcept { return machine_->data_mut(); }

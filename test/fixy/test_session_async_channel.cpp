@@ -130,11 +130,13 @@ struct Deadline {
 
 // The two ends state the capacity of the pipe: one message each way.
 struct LeftEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr std::size_t channel_capacity = 1;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct RightEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr std::size_t channel_capacity = 1;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

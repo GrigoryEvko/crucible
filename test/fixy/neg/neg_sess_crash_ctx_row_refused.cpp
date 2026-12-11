@@ -13,7 +13,9 @@
 namespace neg_sess_crash_ctx_row_refused_types {
 struct Alice {};
 struct Bob {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_crash_ctx_row_refused_types
 
 int main() {

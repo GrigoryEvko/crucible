@@ -17,6 +17,7 @@
 namespace mint_site_fixture {
 namespace s = ::fixy::session;
 struct Counter {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
 };

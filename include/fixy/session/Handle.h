@@ -3550,7 +3550,8 @@ template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent,
           typename ResourceSelf, typename ResourcePeer>
 concept CtxFitsForkedEnds =
     CtxFitsForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
-    && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+    && PlainSessionResource<ResourcePeer> && CarrierFitsReach<ResourceSelf, SelfProto>
+    && CarrierFitsReach<ResourcePeer, PeerProto> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
     && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer>;
 
 // The whole gate of a fork-shaped channel: the gate of its ends, and a
@@ -3575,7 +3576,8 @@ concept CtxFitsForkedSides =
 // of fixy/session/Admission.h), and two admitted Resources of one priority.
 template <typename Ctx, typename Proto, typename ResourceA, typename ResourceB>
 concept CtxFitsTestEnds = CtxFitsTestChannel<Ctx, Proto> && PlainSessionResource<ResourceA>
-                       && PlainSessionResource<ResourceB> && ChannelEndsShareAPriority<ResourceA, ResourceB>;
+                       && PlainSessionResource<ResourceB> && CarrierFitsReach<ResourceA, Proto>
+                       && CarrierFitsReach<ResourceB, Proto> && ChannelEndsShareAPriority<ResourceA, ResourceB>;
 
 // The result of a fork-shaped channel mint: the parent after the two sides
 // join, or the refusal of a start that ran no side (RefusedFork of

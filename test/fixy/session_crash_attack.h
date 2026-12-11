@@ -44,6 +44,7 @@ struct X {
 // A Resource that one holder moves.  A copy of it would reach the channel
 // of a live session, so it has none.
 struct OneHolderChannel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int* in = nullptr;
     int* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
@@ -84,6 +85,7 @@ struct Mailbox {
 };
 
 struct Port {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Mailbox* in = nullptr;
     Mailbox* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

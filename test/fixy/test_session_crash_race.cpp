@@ -61,6 +61,7 @@ struct Mailbox {
 };
 
 struct Port {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Mailbox* in = nullptr;
     Mailbox* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

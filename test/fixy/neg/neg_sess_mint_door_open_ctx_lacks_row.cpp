@@ -16,6 +16,7 @@ namespace door_row_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 struct Channel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
 };
 using IoWork = eff::Computation<eff::Row<eff::Effect::IO>, int>;

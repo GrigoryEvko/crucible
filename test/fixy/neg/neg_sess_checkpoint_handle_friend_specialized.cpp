@@ -15,6 +15,7 @@
 namespace neg_sess_checkpoint_handle_friend_specialized_types {
 struct Tag {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_checkpoint_handle_friend_specialized_types

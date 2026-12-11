@@ -240,6 +240,7 @@ struct Mailbox {
 // One endpoint's view of the wire.  It reaches the two queues, so it has
 // one holder.
 struct Port {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Mailbox* in = nullptr;
     Mailbox* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
@@ -481,6 +482,7 @@ private:
 };
 
 struct WirePort {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     WireQueue* in = nullptr;
     WireQueue* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

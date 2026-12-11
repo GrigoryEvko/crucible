@@ -13,7 +13,9 @@
 namespace {
 namespace s = ::fixy::session;
 struct Ping {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using Proto = s::Send<Ping, s::End>;
 }  // namespace
 

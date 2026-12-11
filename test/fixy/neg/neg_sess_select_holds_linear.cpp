@@ -20,6 +20,7 @@
 namespace neg_sess_select_holds_linear_types {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t last_word = 0;
 };
 using Proto = s::Select<s::End, s::End>;

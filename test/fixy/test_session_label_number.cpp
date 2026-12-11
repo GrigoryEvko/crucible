@@ -103,6 +103,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The Resource of the run: the word that the handle wrote.
 struct WordWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::uint64_t written = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

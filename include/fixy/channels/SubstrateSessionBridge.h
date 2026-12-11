@@ -136,6 +136,8 @@ struct bridged_pole_protocols {
         direction == Direction::Producer ? Direction::Consumer : Direction::Producer;
     using self_protocol = default_proto_for_t<typename Pole::channel_type, direction>;
     using peer_protocol = default_proto_for_t<typename Pole::channel_type, other_direction>;
+    // The channels of fixy/concurrent live in the memory of one process.
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
 
     template <::foundation::effects::IsCtx Ctx>
         requires(direction == Direction::Producer)

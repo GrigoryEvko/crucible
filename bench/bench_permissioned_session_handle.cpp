@@ -58,6 +58,7 @@ using Item = std::uint64_t;
 // A value Resource, so each handle owns its own copy and a send writes
 // handle-local state.
 struct FakeChannel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Item last = 0;
 };
 

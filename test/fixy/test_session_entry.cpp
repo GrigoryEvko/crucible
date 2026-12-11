@@ -46,6 +46,7 @@ using BgCtx = eff::detail::ctx_witnesses::BgWitness;
 // makes it move-only, so it is an owned SessionResource.  It has no peer,
 // so it states the Local network, and a choice over it puts no label.
 struct Counter {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
     int sent = 0;

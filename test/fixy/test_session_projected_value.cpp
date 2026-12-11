@@ -87,6 +87,7 @@ struct Lane : ::foundation::Pinned<Lane> {
 // The Resource of one end: the lane it reads and the lane it writes.  The
 // member makes it move-only, so it is an owned SessionResource.
 struct Port {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Lane* in = nullptr;
     Lane* out = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

@@ -7,7 +7,9 @@
 
 namespace not_a_context_fixture {
 namespace s = ::fixy::session;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using Proto = s::Send<int, s::End>;
 }  // namespace not_a_context_fixture
 

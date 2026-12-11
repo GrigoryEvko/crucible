@@ -170,6 +170,8 @@ struct log_pole_protocols {
     static constexpr bool is_producer = ::fixy::concurrent::ProducerPoleOf<Pole, ::fixy::session::pole_channel_t<Pole>>;
     using self_protocol = std::conditional_t<is_producer, producer_protocol, consumer_protocol>;
     using peer_protocol = std::conditional_t<is_producer, consumer_protocol, producer_protocol>;
+    // The log lives in the memory of one process.
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
 
     template <::foundation::effects::IsCtx Ctx>
         requires is_producer && requires(Ctx const& ctx, Pole& pole, value_type const& value) {

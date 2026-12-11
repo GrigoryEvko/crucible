@@ -19,6 +19,7 @@ enum class Phase : unsigned char {
 };
 
 struct PhaseCell : ::foundation::Pinned<PhaseCell> {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     using state_type = Phase;
     [[nodiscard]] Phase load(std::memory_order order = std::memory_order_acquire) const noexcept {
         return value_.load(order);

@@ -15,6 +15,7 @@
 namespace foreign_end_fixture {
 namespace s = ::fixy::session;
 struct Channel {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     [[no_unique_address]] s::MoveOnlyResource move_only{};
 };

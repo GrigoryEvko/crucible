@@ -13,7 +13,9 @@ namespace s = fixy::session;
 namespace {
 struct Peer {};
 struct Ping {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using CrashFirst = s::Offer<s::Recv<s::Crash<Peer>, s::End>, s::Recv<Ping, s::End>>;

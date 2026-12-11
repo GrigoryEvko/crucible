@@ -13,6 +13,7 @@
 
 namespace neg_sess_marker_not_plain_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 }  // namespace neg_sess_marker_not_plain_types

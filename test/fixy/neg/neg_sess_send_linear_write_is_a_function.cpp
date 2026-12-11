@@ -27,6 +27,7 @@ using neg_sess_send_linear_write_is_a_function_types::Region;
 
 template <class Message>
 struct Mailbox {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<Message, 1> held{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

@@ -14,7 +14,9 @@ namespace flow_open_fixture {
 namespace s = ::fixy::session;
 struct Region {};
 struct RegionBrand {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using SendsRegion = s::Send<s::Transferable<int, Region, RegionBrand>, s::End>;
 }  // namespace flow_open_fixture
 

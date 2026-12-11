@@ -15,7 +15,9 @@ namespace s = fixy::session;
 namespace {
 struct Bob {};
 struct Ping {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using Ask = s::Send<s::PeerMsg<Bob, Ping, int>, s::Recv<int, s::End>>;

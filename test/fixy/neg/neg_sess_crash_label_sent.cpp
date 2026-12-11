@@ -11,7 +11,9 @@ namespace s = fixy::session;
 namespace {
 struct Alice {};
 struct Bob {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace
 
 using Guarded = s::Offer<s::Recv<int, s::End>, s::Recv<s::Crash<Bob>, s::End>>;

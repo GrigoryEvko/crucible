@@ -24,6 +24,7 @@ namespace s = ::fixy::session;
 struct Alice {};
 struct Bob {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int queued = 0;
 };
 using Proto = s::Recv<int, s::End>;

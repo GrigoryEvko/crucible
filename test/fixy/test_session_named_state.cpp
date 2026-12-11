@@ -250,14 +250,17 @@ static_assert(s::checkpoint_verdict_of(^^s::Named<SendsForever>, ^^s::Named<Rece
 // A carrier with no peer, so a choice of the checkpoint session puts no
 // label on a wire.
 struct LocalLog {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     static constexpr s::Network session_network = s::Network::Local;
     int words = 0;
 };
 
 struct LeftWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 struct RightWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 

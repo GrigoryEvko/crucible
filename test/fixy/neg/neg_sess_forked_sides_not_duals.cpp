@@ -39,7 +39,9 @@ struct Right {
 };
 
 struct Msg {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Proto = s::Send<Msg, s::End>;
 }  // namespace

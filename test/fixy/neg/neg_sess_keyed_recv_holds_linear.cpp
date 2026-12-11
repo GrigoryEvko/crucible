@@ -25,6 +25,7 @@ namespace neg_sess_keyed_recv_holds_linear_types {
 namespace s = ::fixy::session;
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t queued = 0;
 };
 using Proto = s::Recv<s::Labelled<Hello, int>, s::End>;

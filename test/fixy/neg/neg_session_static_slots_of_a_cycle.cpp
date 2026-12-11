@@ -28,6 +28,7 @@ struct Ping {
     int value = 0;
 };
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int bytes = 0;
 };
 using Proto = s::Send<Ping, s::End>;

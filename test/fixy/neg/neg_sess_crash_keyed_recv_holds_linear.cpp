@@ -28,6 +28,7 @@ struct Alice {};
 struct Bob {};
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t queued = 0;
 };
 using Proto = s::Recv<s::Labelled<Hello, int>, s::End>;

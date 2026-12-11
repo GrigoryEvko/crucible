@@ -22,7 +22,9 @@ namespace unselected_arm_fixture {
 struct Region {
     using permission_row = eff::Row<>;
 };
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 // The one root site of Region, so the protocol names the brand of its root.
 [[nodiscard]] inline auto mint_region_root() noexcept { return perm::mint_permission_root<Region>(); }
 using Proto =

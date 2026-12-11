@@ -147,6 +147,7 @@ public:
     // A session over the cell moves the cell and no peer, so each choice
     // puts no label (Local choices in fixy/session/Handle.h).
     static constexpr Network session_network = Network::Local;
+    static constexpr SessionReach session_reach = SessionReach::Local;
 
     // The cell starts in RECORDING, and keeps the identity of `writer`.
     explicit ModeCell(const ModeWriter& writer) noexcept : writer_{identity_of_(writer)} {}

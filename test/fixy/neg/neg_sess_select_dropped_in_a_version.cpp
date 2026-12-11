@@ -15,7 +15,9 @@ namespace neg_sess_select_dropped_in_a_version_types {
 struct[[= s::label_number{7}]] Grow {};
 struct[[= s::label_number{9}]] Shrink {};
 struct[[= s::label_number{11}]][[= s::label_since{2}]] Pause {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_select_dropped_in_a_version_types
 
 using namespace neg_sess_select_dropped_in_a_version_types;

@@ -21,6 +21,7 @@
 namespace neg_sess_branch_indexed_read_holds_linear_types {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t queued = 0;
 };
 using Choice = s::Offer<s::End, s::End>;

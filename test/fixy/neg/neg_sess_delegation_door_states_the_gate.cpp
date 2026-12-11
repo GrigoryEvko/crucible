@@ -22,6 +22,7 @@ struct Region {
     using permission_row = ::foundation::effects::Row<>;
 };
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 // The one root site of Region, so the set of the session names the brand of

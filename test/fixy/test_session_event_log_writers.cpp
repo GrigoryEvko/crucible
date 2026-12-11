@@ -59,6 +59,7 @@ constexpr s::RoleTagId kSink{3};
 
 // The Resource of a session that sends ints into a sum.
 struct Tally {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::int64_t sum = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

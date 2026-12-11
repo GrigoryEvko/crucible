@@ -75,6 +75,7 @@ static_assert(s::branch_wire_word_v<KeyedPick, 0> == wire_word_probe::forged_wor
 
 // The Resource of the keyed send: the word that the transport took.
 struct WordWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::uint64_t* written = nullptr;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

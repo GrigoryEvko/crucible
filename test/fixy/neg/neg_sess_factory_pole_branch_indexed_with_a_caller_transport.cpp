@@ -28,6 +28,7 @@ struct OfferChannel {
         [[no_unique_address]] s::MoveOnlyResource move_only{};
     };
     struct ConsumerHandle {
+        static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
         using channel_type = OfferChannel;
         [[no_unique_address]] s::MoveOnlyResource move_only{};
     };
@@ -39,6 +40,7 @@ namespace fixy::session::pole_tables::factory_branch_indexed_probe {
 template <class Pole>
     requires std::same_as<Pole, factory_pole_branch_indexed_fixture::OfferChannel::ConsumerHandle>
 struct offer_protocols {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     using self_protocol = ::fixy::session::Loop<
         ::fixy::session::Offer<::fixy::session::Recv<int, ::fixy::session::Continue>, ::fixy::session::End>>;
     using peer_protocol = ::fixy::session::dual_of_t<self_protocol>;

@@ -28,6 +28,7 @@ namespace {
 namespace s = ::fixy::session;
 
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sent = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

@@ -16,9 +16,11 @@
 
 namespace neg_sess_rewind_channel_loops_differ_types {
 struct LoopWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 struct PlainWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int words = 0;
 };
 using Repeats = ::fixy::session::Loop<

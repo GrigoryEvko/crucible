@@ -31,6 +31,7 @@ using Item = std::uint64_t;
 // A value Resource, so the handle owns its channel and a send writes the
 // state of the handle.
 struct ProbeChannel {
+    static constexpr s::SessionReach session_reach = s::SessionReach::Local;
     Item last = 0;
 };
 

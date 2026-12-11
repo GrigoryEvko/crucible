@@ -19,7 +19,9 @@ namespace perm = ::foundation::permissions;
 struct Region {
     using permission_row = ::foundation::effects::Row<>;
 };
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using Proto = s::Select<s::End, s::Send<perm::Permission<Region>, s::End>>;
 }  // namespace
 

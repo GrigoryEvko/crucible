@@ -14,7 +14,9 @@ namespace s = fixy::session;
 namespace neg_sess_crash_recorded_send_transport_result_types {
 struct Alice {};
 struct Bob {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using Proto = s::Select<s::Send<int, s::End>>;
 }  // namespace neg_sess_crash_recorded_send_transport_result_types
 

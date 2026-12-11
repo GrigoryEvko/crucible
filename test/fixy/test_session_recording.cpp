@@ -366,6 +366,7 @@ int check_plain_recording() {
 // it.
 template <class Message>
 struct MessageBox {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<Message, 1> held{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -406,6 +407,7 @@ using NoPermissions = ::foundation::permissions::EmptyPermSet;
 // (foundation/Transfer.h).  The port keeps the one value that the accepted
 // endpoint sends.
 struct HandedPort {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<int, 1> sent{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

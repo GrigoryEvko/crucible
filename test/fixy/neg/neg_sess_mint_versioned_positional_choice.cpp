@@ -9,7 +9,9 @@
 namespace s = fixy::session;
 
 namespace neg_sess_mint_versioned_positional_choice_types {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_mint_versioned_positional_choice_types
 
 using namespace neg_sess_mint_versioned_positional_choice_types;

@@ -12,7 +12,9 @@
 #include <fixy/session/Handle.h>
 
 namespace neg_sess_named_state_cycle_types {
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 struct Pong;
 struct Ping {
     using protocol = ::fixy::session::Send<int, ::fixy::session::Named<Pong>>;

@@ -12,6 +12,7 @@
 
 namespace neg_sess_handle_in_option_dropped_types {
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 }  // namespace neg_sess_handle_in_option_dropped_types

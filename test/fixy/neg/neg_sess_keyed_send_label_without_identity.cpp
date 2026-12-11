@@ -22,6 +22,7 @@ namespace {
 struct Hidden {};
 }  // namespace
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::session::LabelWord word{};
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };

@@ -13,7 +13,9 @@
 
 namespace neg_sess_combinator_specialized_member_types {
 using Receives = ::fixy::session::Recv<int, ::fixy::session::Continue>;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_combinator_specialized_member_types
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a Loop whose body member disagrees with its argument")

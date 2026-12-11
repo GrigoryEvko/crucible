@@ -20,6 +20,7 @@ namespace unreadable_fixture {
 struct Opaque;
 Opaque& opaque_of() noexcept;
 struct RefersToOpaque {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     Opaque& opaque;
     [[no_unique_address]] ::fixy::session::MoveOnlyResource move_only{};
 };

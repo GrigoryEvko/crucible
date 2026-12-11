@@ -11,7 +11,9 @@ namespace s = fixy::session;
 namespace neg_sess_mint_retired_number_in_use_types {
 struct[[= s::label_number{7}]] Grow {};
 struct[[= s::label_number{9}]] Shrink {};
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 }  // namespace neg_sess_mint_retired_number_in_use_types
 
 using namespace neg_sess_mint_retired_number_in_use_types;

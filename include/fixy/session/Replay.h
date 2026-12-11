@@ -94,6 +94,9 @@ class ReplayCursor final {
     friend class ReplayDoor;
 
 public:
+    // The cursor reads a log in the memory of its process.
+    static constexpr SessionReach session_reach = SessionReach::Local;
+
     // The cursor at the first event of the log.  It reads the events and the
     // images that the writer published before this call.
     explicit ReplayCursor(SessionEventLog const& log) noexcept : events_{log.events()}, images_{log.images()} {}

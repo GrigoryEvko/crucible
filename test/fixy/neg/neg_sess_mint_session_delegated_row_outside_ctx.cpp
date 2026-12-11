@@ -20,7 +20,9 @@
 namespace delegated_row_fixture {
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
-struct Wire {};
+struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+};
 using IoWork = eff::Computation<eff::Row<eff::Effect::IO>, int>;
 using Inner = s::Send<IoWork, s::End>;
 using Handed = s::DelegatedSession<Inner, Wire, s::DefaultAbandonmentPolicy, ::foundation::permissions::EmptyPermSet>;

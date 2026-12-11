@@ -25,6 +25,7 @@ namespace s = ::fixy::session;
 struct Alice {};
 struct Bob {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::size_t last_word = 0;
 };
 using Proto = s::Select<s::End, s::End>;

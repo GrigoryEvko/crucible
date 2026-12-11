@@ -20,6 +20,7 @@
 namespace neg_sess_branch_indexed_read_keeps_a_view_of_the_resource_types {
 namespace s = ::fixy::session;
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedArray<int, 4> words{};
 };
 using Choice = s::Offer<s::End, s::End>;

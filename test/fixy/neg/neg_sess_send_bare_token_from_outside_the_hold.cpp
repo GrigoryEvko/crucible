@@ -29,6 +29,7 @@ struct Region {
 }
 using Token = decltype(mint_region_root());
 struct OneSlot {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int sends = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };

@@ -22,6 +22,7 @@ struct Q {};
 struct Third {};
 struct Hello {};
 struct Wire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using ToThird = s::Send<s::PeerMsg<Third, Hello, int>, s::End>;

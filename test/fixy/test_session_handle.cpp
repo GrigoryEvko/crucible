@@ -93,10 +93,12 @@ struct Stop {};
 // A resource with a stable address is admitted by reference.  Deriving
 // from foundation::Pinned is exactly what SessionResource asks for.
 struct PinnedWire : ::foundation::Pinned<PinnedWire> {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 
 struct ValueWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 
@@ -568,6 +570,7 @@ static_assert(s::branch_of_wire_word<PlainOffer>(s::branch_wire_word_v<KeyedSele
 // Pinned, so each handle holds it by reference and no copy of a pointer to
 // it exists.  A label word and a value each take one word.
 struct WordQueue : ::foundation::Pinned<WordQueue> {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     std::array<std::uint64_t, 8> words{};
     std::size_t head = 0;
     std::size_t tail = 0;
@@ -811,6 +814,7 @@ using PinnedLoop = s::VendorPinned<::fixy::session::VendorBackend::NV, s::Loop<P
 
 template <class TokenType>
 struct TokenWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::FixedList<TokenType, 1> slot{};
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -871,10 +875,12 @@ struct Pipe : ::foundation::Pinned<Pipe> {
 };
 
 struct SelfEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 struct PeerEnd {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::Ref<Pipe, PipeBrand> pipe;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
@@ -1162,6 +1168,7 @@ void policy_runs(::fixy::TestRunnerCtx const& test) {
 ::fixy::Atomic<int> g_cancellations{0};
 
 struct CancelWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int last_sent = 0;
 };
 
@@ -1369,6 +1376,7 @@ struct PollBox {
 // the only one the thread holds, so the watch admits each wait.
 
 struct SlowWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 0;
     int refusals = 2;
 };
@@ -1414,6 +1422,7 @@ struct SlowWire {
 // refused for the two records.
 
 struct LateWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     int value = 5;
 };
 
