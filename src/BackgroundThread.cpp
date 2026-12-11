@@ -1112,7 +1112,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 reset.apply_due(stage, state);
                 const ::fixy::Option<uint64_t> forward_entry = reset.forward_entry();
                 for (const uint64_t marked_op : forward_entry)
-                    state.detector.note_forward_entry(state.stream_ops, marked_op);
+                    state.detector.note_mark(IterationDetector::MarkKind::forward_entry, state.stream_ops, marked_op);
                 ++state.stream_ops;
 
                 state.pending_ops.push(

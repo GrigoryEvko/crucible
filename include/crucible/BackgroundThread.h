@@ -1652,9 +1652,9 @@ public:
     // The stream point of the newest op that starts a forward of a wrapped
     // module: the count of the ops that the producer put into the trace ring
     // before it.  The detect stage gives the newest point to the detector
-    // before each op (IterationDetector::note_forward_entry), and the
-    // detector takes the phase of an accepted period from it.  A mark is no
-    // reset: the detector keeps its ops and its history.
+    // before each op (IterationDetector::note_mark), and the detector cuts
+    // the iterations at the marks, or takes the phase of a period from them.
+    // A mark is no reset: the detector keeps its ops and its history.
     void note_forward_entry(uint64_t ops_before) const noexcept { reset_.note_forward_entry(ops_before); }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }

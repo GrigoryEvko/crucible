@@ -64,6 +64,30 @@ namespace crucible {
 // A boundary is reported only at an accepted period, and each report proves
 // that the iteration just completed equals the iteration before it.
 //
+// Sources of a boundary
+//   The front end can mark the first op of an iteration (an iteration mark,
+//   after the step of an optimizer) and the first op of a forward (a forward
+//   mark).  The detector takes the boundaries of the strongest live source:
+//   the iteration marks, then the forward marks, then the periodicity of the
+//   stream above.  A kind of mark is live while its newest mark is at most
+//   twice the widest gap between its held marks old, or MAX_PERIOD old while
+//   no gap is known, and the detector keeps the widest gap of each kind over
+//   a restart.  A source that stops gives the boundaries back to the next
+//   one, and the periodicity search builds its table again.
+//
+//   At a mark m of the source, the detector tests each earlier held mark e of
+//   the kind, the nearest first, and takes the first period P = m - e whose
+//   square ends at m.  So a mark reports a boundary with the same proof as a
+//   period: the iteration just completed equals the one before it.  Two
+//   marks in each iteration, such as the steps of two optimizers, give a
+//   period of the mark two back.  After a boundary, a mark before the next
+//   predicted boundary starts no boundary, so two boundaries of one period
+//   never overlap.  The window at the mark must occur once in the body, as
+//   the front end makes it by the bit of the mark in the guard word.  A kind
+//   whose window repeats names no boundary until reset(), so the foreground
+//   never aligns a region of it at the wrong copy.  A marked period is a fact
+//   of the program, so no divergence refutes it.
+//
 // A body of opaque ops alone (kOpaqueOpSchema of crucible/Types.h) is no
 // period.  Each refused op of one depth gives one key, so a run of refused
 // ops, such as a warm-up, is a run of one key, and its squares would report a
@@ -123,6 +147,24 @@ struct IterationDetector {
     // A period is refuted after this many breaks.
     static constexpr uint32_t BREAKS_TO_REFUTE = 2;
 
+    // The newest marks of each kind that the detector holds.  A boundary at a
+    // mark tests the others as the start of its iteration.
+    static constexpr uint32_t MARKS_HELD = 8;
+
+    // The kind of a mark of the front end: the first op after the entry of a
+    // forward, or the first op of an iteration.
+    enum class MarkKind : uint8_t {
+        forward_entry = 0,
+        iteration_entry = 1,
+    };
+
+    // The source of a boundary, from the weakest to the strongest.
+    enum class BoundarySource : uint8_t {
+        periodicity = 0,
+        forward_mark = 1,
+        iteration_mark = 2,
+    };
+
     // A divergence at another op lifts a refutation by a divergence at most
     // this many times.  Two events that repeat at two ops, such as a log
     // every 10 iterations and a save every 7, refute and lift the two periods
@@ -175,6 +217,62 @@ struct IterationDetector {
         ::fixy::FixedArray<uint8_t, 6> pad{};
     };
 
+    // The marks of one kind: the newest MARKS_HELD absolute indices of
+    // check(), in the order of their arrival, which is increasing.  The
+    // positions go at each restart.  The widest gap, whether a mark came, and
+    // whether a window of a mark repeated in its body stay until reset().
+    class MarkTrack {
+    public:
+        // Adds a mark after the newest one.  The widest gap is the widest
+        // distance between two held marks that follow each other.  O(MARKS_HELD).
+        void add(uint64_t mark) noexcept {
+            marks_.set(Slot::check(next_).expect("the next slot of the marks is below MARKS_HELD"), mark);
+            next_ = (next_ + 1) % MARKS_HELD;
+            if (count_ < MARKS_HELD) ++count_;
+            is_seen_ = true;
+            for (uint32_t age = 1; age < count_; ++age)
+                widest_gap_ = ::fixy::max(widest_gap_, at_age(age - 1) - at_age(age));
+        }
+
+        // The held mark that is age marks older than the newest one.
+        [[nodiscard]] uint64_t at_age(uint32_t age) const noexcept {
+            CRUCIBLE_PRE(age < count_);
+            return marks_.at(Slot::check((next_ + MARKS_HELD - 1 - age) % MARKS_HELD)
+                                 .expect("a slot modulo MARKS_HELD is below MARKS_HELD"));
+        }
+
+        [[nodiscard]] uint32_t count() const noexcept { return count_; }
+        [[nodiscard]] bool holds(uint64_t mark) const noexcept {
+            for (uint32_t age = 0; age < count_; ++age) {
+                if (at_age(age) == mark) return true;
+            }
+            return false;
+        }
+        [[nodiscard]] uint64_t widest_gap() const noexcept { return widest_gap_; }
+        [[nodiscard]] bool is_seen() const noexcept { return is_seen_; }
+        [[nodiscard]] bool names_no_phase() const noexcept { return names_no_phase_; }
+
+        // A window of a mark of the kind repeated in its body.
+        void refuse_phase() noexcept { names_no_phase_ = true; }
+
+        // Forgets the positions, which a restart makes stale.
+        void forget_positions() noexcept {
+            marks_ = decltype(marks_){};
+            count_ = 0;
+            next_ = 0;
+        }
+
+    private:
+        using Slot = ::fixy::Index<MARKS_HELD>;
+        ::fixy::FixedArray<uint64_t, MARKS_HELD> marks_{};
+        uint64_t widest_gap_ = 0;
+        uint32_t count_ = 0;
+        uint32_t next_ = 0;
+        bool is_seen_ = false;
+        bool names_no_phase_ = false;
+        ::fixy::FixedArray<uint8_t, 6> pad_{};
+    };
+
     // True while a period is accepted.
     bool confirmed = false;
 
@@ -210,11 +308,15 @@ struct IterationDetector {
     // Absolute index of the next op that check() receives.
     uint64_t pos_ = 0;
 
-    // Absolute index of the newest op that starts a forward of a wrapped
-    // module (note_forward_entry), or no value since the last restart.  The
-    // index can be ahead of pos_, because the producer runs ahead of the
-    // detector.
-    ::fixy::Option<uint64_t> forward_entry_{};
+    // The marks of each kind (note_mark).  A mark can be ahead of pos_,
+    // because the producer runs ahead of the detector.
+    MarkTrack forward_marks_{};
+    MarkTrack iteration_marks_{};
+
+    // The source whose boundaries the detector takes, and the source of the
+    // newest boundary that it reported.
+    BoundarySource source_ = BoundarySource::periodicity;
+    BoundarySource boundary_source_ = BoundarySource::periodicity;
 
     // The absolute index past the newest op that is not an opaque op, or
     // zero when no such op arrived since the last restart.
@@ -267,28 +369,49 @@ struct IterationDetector {
         return check_searching_(alloc, key);
     }
 
-    // Notes the newest op that starts a forward of a wrapped module.  Both
-    // counts are counts of the recorded stream: next_op is the stream index
-    // of the op that check() receives next, and entry is the stream index of
-    // the marked op.  A mark before the last restart names no op of the
-    // history, and gives no value.  O(1).
+    // Notes the newest mark of a kind.  Both counts are counts of the
+    // recorded stream: next_op is the stream index of the op that check()
+    // receives next, and entry is the stream index of the marked op.  A mark
+    // before the last restart names no op of the history, and a mark at or
+    // before the newest mark of its kind is no new mark.  So the caller can
+    // give the newest mark before each op.  O(MARKS_HELD).
     //
     // The front end marks the first op that it gives after the entry of the
-    // forward.  The ops of a nest come in post-order (OpDepth), so that op is
-    // the first op of the span of the first op of depth zero of the forward,
-    // also when the op itself is nested.  The span of an op of depth zero is
-    // the op and each op that it runs, and a boundary at the start of a span
-    // cuts no nest.  So a phase at the mark starts the iteration at the entry
-    // of the forward, and the first op of the region is the first op of a
-    // span.
-    void note_forward_entry(uint64_t next_op, uint64_t entry) noexcept {
-        if (entry >= next_op) {
-            forward_entry_ = ::fixy::Option<uint64_t>::some(pos_ + (entry - next_op));
-            return;
+    // forward, or after the step of an optimizer.  The ops of a nest come in
+    // post-order (OpDepth), so that op is the first op of the span of the
+    // first op of depth zero after the mark, also when the op itself is
+    // nested.  The span of an op of depth zero is the op and each op that it
+    // runs, and a boundary at the start of a span cuts no nest.  So a
+    // boundary at a mark starts the iteration there, and the first op of the
+    // region is the first op of a span.
+    //
+    // A mark of a stronger source than the source of the detector takes over
+    // at once.  A mark of the source is the next test of a boundary when no
+    // test waits.  A test waits for an earlier mark whose window is not
+    // complete, or for the predicted boundary of an accepted period, and each
+    // test that ends names the next one (try_marked_boundary_).
+    void note_mark(MarkKind kind, uint64_t next_op, uint64_t entry) noexcept {
+        const uint64_t behind = next_op > entry ? next_op - entry : 0;
+        if (behind > pos_) return;
+        const uint64_t mark = entry >= next_op ? pos_ + (entry - next_op) : pos_ - behind;
+        MarkTrack& track = track_of_(kind);
+        if (track.count() != 0 && mark <= track.at_age(0)) return;
+        track.add(mark);
+        const BoundarySource source = source_of_(kind);
+        if (source > source_ && is_live_(track)) {
+            source_ = source;
+            drop_period_();
+            next_boundary_ = kNoBoundary;
         }
-        const uint64_t behind = next_op - entry;
-        forward_entry_ = behind <= pos_ ? ::fixy::Option<uint64_t>::some(pos_ - behind) : ::fixy::Option<uint64_t>{};
+        if (source != source_ || mark + K <= pos_) return;
+        if (next_boundary_ == kNoBoundary) next_boundary_ = mark;
     }
+
+    // The source of the newest boundary that check() reported.
+    [[nodiscard]] BoundarySource boundary_source() const noexcept { return boundary_source_; }
+
+    // The source whose boundaries the detector takes now.
+    [[nodiscard]] BoundarySource source() const noexcept { return source_; }
 
     // The oldest op that a future report of a boundary can put in its
     // iteration, as an absolute index of check().
@@ -299,19 +422,33 @@ struct IterationDetector {
     // starts at s - P, at or after (s + base_) / 2.  While a period holds,
     // the next iteration starts at next_boundary_ - period_.  The period can
     // still break and give the search back the same history, so the result
-    // is the smaller of the two.  A change to the rule that accepts a period
-    // must change this function too.
+    // is the smaller of the two.  A boundary at a later mark claims the
+    // iteration from an earlier held mark of its kind, so each held mark of
+    // the history bounds the result too.  A change to the rule that accepts a
+    // period must change this function too.  O(MARKS_HELD).
     [[nodiscard]] uint64_t oldest_claimable() const noexcept {
         const uint64_t newest_start = pos_ > K ? pos_ - K : 0;
-        const uint64_t search_floor = newest_start > base_ ? base_ + (newest_start - base_) / 2 : base_;
-        if (period_ == 0) return search_floor;
-        const uint64_t next_iteration = next_boundary_ - period_;
-        return next_iteration < search_floor ? next_iteration : search_floor;
+        uint64_t oldest = newest_start > base_ ? base_ + (newest_start - base_) / 2 : base_;
+        if (period_ != 0 && next_boundary_ != kNoBoundary) oldest = ::fixy::min(oldest, next_boundary_ - period_);
+        const auto bound_by = [this, &oldest](MarkTrack const& track) noexcept {
+            for (uint32_t age = 0; age < track.count(); ++age) {
+                const uint64_t mark = track.at_age(age);
+                if (mark >= base_) oldest = ::fixy::min(oldest, mark);
+            }
+        };
+        bound_by(forward_marks_);
+        bound_by(iteration_marks_);
+        return oldest;
     }
 
-    // Clears everything, the refuted periods included.
+    // Clears everything, the refuted periods and the facts of the marks
+    // included.
     void reset() {
         restart_();
+        forward_marks_ = MarkTrack{};
+        iteration_marks_ = MarkTrack{};
+        source_ = BoundarySource::periodicity;
+        boundary_source_ = BoundarySource::periodicity;
         refuted_count_ = 0;
         refuted_next_ = 0;
         refuted_ = decltype(refuted_){};
@@ -343,8 +480,13 @@ struct IterationDetector {
     // before it broke published a region, and the divergence is its second
     // strike. That is the layer square a replay diverged from.  Its
     // refutation also keeps divergent_op.
+    //
+    // A period of a mark is no candidate of a refutation: the mark is a fact
+    // of the program, and the square of the next boundary proves the period
+    // again.
     void restart_after_divergence(OpKey divergent_op) {
-        const bool diverged_at_this_period = period_ != 0 && current_period_reported_ && periods_reported_ == 1;
+        const bool diverged_at_this_period = source_ == BoundarySource::periodicity && period_ != 0
+                                          && current_period_reported_ && periods_reported_ == 1;
         if (diverged_at_this_period && phase_is_unique) {
             lift_refutations_of_root_(divergent_op);
             refute_accepted_by_divergence_(divergent_op);
@@ -429,6 +571,20 @@ private:
         if (signature_len.get() < K) signature_len.bump();
         if (signature_len.get() < K) return false;
 
+        // A source of marks that stopped gives the boundaries to the next
+        // live source.  The table of the periodicity search holds no window
+        // of the time of the marks, so a switch to that search builds it.
+        // The build takes the window of this op, so the op tests nothing more.
+        const BoundarySource source = strongest_live_source_();
+        if (source != source_) {
+            switch_source_(alloc, source);
+            if (source_ == BoundarySource::periodicity) return false;
+        }
+        if (source_ != BoundarySource::periodicity) {
+            if (op_index + 1 == next_boundary_ + K) return try_marked_boundary_(alloc);
+            return false;
+        }
+
         if (period_ != 0) {
             if (op_index + 1 == next_boundary_ + K) return verify_boundary_(alloc);
             return false;
@@ -461,7 +617,7 @@ private:
     // newest of its fingerprint, so the table holds only windows of the
     // history.  Complexity: O(1) for each dropped op.
     void forget_before_(uint64_t new_base) {
-        if (period_ == 0) {
+        if (is_searching_periods_()) {
             for (uint64_t start = base_; start < new_base; ++start) {
                 if (start + K <= pos_) table_remove_newest_(window_fingerprint_(start), start);
             }
@@ -488,9 +644,10 @@ private:
         prefix_sums_ = std::move(prefix_sums);
         earlier_links_ = std::move(earlier_links);
         // The windows that start before the window of the op at pos_ are
-        // complete.  While a period holds, the detector does not update the
-        // table, and a break builds it for the ring of that time.
-        if (period_ == 0) rebuild_table_(alloc, new_capacity * 2, pos_ + 1 > K ? pos_ + 1 - K : 0);
+        // complete.  While a period holds, or a source of marks gives the
+        // boundaries, the detector does not update the table, and the end of
+        // either builds it for the ring of that time.
+        if (is_searching_periods_()) rebuild_table_(alloc, new_capacity * 2, pos_ + 1 > K ? pos_ + 1 - K : 0);
     }
 
     void append_(::foundation::effects::Alloc alloc, uint64_t key) {
@@ -628,9 +785,13 @@ private:
         periods_reported_ = 0;
         current_period_reported_ = false;
         pos_ = 0;
-        forward_entry_ = ::fixy::Option<uint64_t>{};
+        // The positions of the marks name the old history.  The source stays:
+        // while its marks keep their rate, the search of periods takes no
+        // boundary from a stream that its marks cut (strongest_live_source_).
+        forward_marks_.forget_positions();
+        iteration_marks_.forget_positions();
         last_real_op_end_ = 0;
-        next_boundary_ = 0;
+        next_boundary_ = kNoBoundary;
         base_ = 0;
         // The ring keeps its slots, and the empty history makes each one
         // dead.  The table keeps its slots, and each slot becomes empty.
@@ -820,8 +981,9 @@ private:
     // each copy of the root, P / r times.  Each copy is the same ops, so the
     // phase is unique when its window occurs once in each copy of the root.
     //
-    // A mark of the entry of a forward (note_forward_entry) names the phase
-    // when its window occurs no more often than the rarest window.  The
+    // The newest forward mark (note_mark) names the phase when its window
+    // occurs no more often than the rarest window.  The search runs with a
+    // forward mark only when its kind names no phase or stopped.  The
     // stream repeats with period P, so the phase of the mark is its distance
     // from the body modulo P, also for a mark before or after the body.  The
     // front end folds the mark into the key of the op (the guard word of the
@@ -837,7 +999,8 @@ private:
         const uint32_t root = root_length_(start, period);
         const uint64_t no_phase = length;
         uint64_t marked_phase = no_phase;
-        for (const uint64_t entry : forward_entry_) {
+        if (forward_marks_.count() != 0) {
+            const uint64_t entry = forward_marks_.at_age(0);
             marked_phase = entry >= body_begin ? (entry - body_begin) % length
                                                : (length - 1) - ((body_begin - entry - 1) % length);
         }
@@ -878,8 +1041,10 @@ private:
         return false;
     }
 
-    // Runs when the op at next_boundary_ + K - 1 arrives.
+    // Runs when the op at next_boundary_ + K - 1 arrives.  A boundary of a
+    // source of marks is a test at the mark there (try_marked_boundary_).
     [[nodiscard]] bool verify_boundary_(::foundation::effects::Alloc alloc) {
+        if (source_ != BoundarySource::periodicity) return try_marked_boundary_(alloc);
         const uint64_t boundary = next_boundary_;
         const bool holds = is_square_(boundary, period_) && windows_equal_(boundary - period_, boundary, K);
         if (holds) return fire_();
@@ -899,6 +1064,7 @@ private:
             current_period_reported_ = true;
             ++periods_reported_;
         }
+        boundary_source_ = source_;
         last_completed_len = period_;
         // The K ops just received belong to the next iteration, so the
         // counter restarts at K.  This is a rewind from an arbitrary larger
@@ -919,6 +1085,130 @@ private:
     void trim_(uint64_t new_base) {
         if (new_base <= base_) return;
         forget_before_(new_base);
+    }
+
+    // The value of next_boundary_ with no boundary ahead: no op index reaches
+    // it plus K - 1.
+    static constexpr uint64_t kNoBoundary = ~uint64_t{0} - K;
+
+    [[nodiscard]] MarkTrack& track_of_(MarkKind kind) noexcept {
+        return kind == MarkKind::iteration_entry ? iteration_marks_ : forward_marks_;
+    }
+    [[nodiscard]] MarkTrack& track_of_(BoundarySource source) noexcept {
+        return source == BoundarySource::iteration_mark ? iteration_marks_ : forward_marks_;
+    }
+
+    [[nodiscard]] static constexpr BoundarySource source_of_(MarkKind kind) noexcept {
+        return kind == MarkKind::iteration_entry ? BoundarySource::iteration_mark : BoundarySource::forward_mark;
+    }
+
+    // True while the periodicity search keeps the window table: no period
+    // holds, and no source of marks gives the boundaries.
+    [[nodiscard]] bool is_searching_periods_() const noexcept {
+        return period_ == 0 && source_ == BoundarySource::periodicity;
+    }
+
+    // True while a kind of mark can give boundaries: a mark of it came, no
+    // window of its marks repeated in its body, and its newest mark, or the
+    // last restart when it has no mark since, is at most twice its widest gap
+    // old.  With no gap known the bound is MAX_PERIOD.
+    [[nodiscard]] bool is_live_(MarkTrack const& track) const noexcept {
+        if (!track.is_seen() || track.names_no_phase()) return false;
+        uint64_t since = pos_;
+        if (track.count() != 0) since = track.at_age(0) >= pos_ ? 0 : pos_ - track.at_age(0);
+        const uint64_t bound = track.widest_gap() == 0 ? uint64_t{MAX_PERIOD} : 2 * track.widest_gap();
+        return since <= bound;
+    }
+
+    [[nodiscard]] BoundarySource strongest_live_source_() const noexcept {
+        if (is_live_(iteration_marks_)) return BoundarySource::iteration_mark;
+        if (is_live_(forward_marks_)) return BoundarySource::forward_mark;
+        return BoundarySource::periodicity;
+    }
+
+    void drop_period_() noexcept {
+        period_ = 0;
+        confirmed = false;
+        phase_is_unique = false;
+    }
+
+    // Gives the boundaries to the source to.  No period of the old source
+    // carries over.  The periodicity search builds its table from the
+    // history, the window of the newest op included.  A source of marks
+    // tests its oldest held mark whose window is not complete next.
+    // O(history) for a switch to the search, O(MARKS_HELD) else.
+    CRUCIBLE_COLD void switch_source_(::foundation::effects::Alloc alloc, BoundarySource to) {
+        source_ = to;
+        drop_period_();
+        next_boundary_ = kNoBoundary;
+        if (to == BoundarySource::periodicity) {
+            rebuild_table_(alloc, keys_.size() * 2, pos_ + 1 > K ? pos_ + 1 - K : 0);
+            return;
+        }
+        next_boundary_ = next_mark_from_(track_of_(to), 0);
+    }
+
+    // The oldest held mark of the track at or after the index from, whose
+    // window is not complete, or kNoBoundary.  The walk goes from the newest
+    // mark to the oldest one.  O(MARKS_HELD).
+    [[nodiscard]] uint64_t next_mark_from_(MarkTrack const& track, uint64_t from) const noexcept {
+        uint64_t next = kNoBoundary;
+        for (uint32_t age = 0; age < track.count(); ++age) {
+            const uint64_t mark = track.at_age(age);
+            if (mark >= from && mark + K > pos_) next = mark;
+        }
+        return next;
+    }
+
+    // True when the window at mark occurs in the body [mark - period, mark)
+    // only at its start, the copy of the period before it.  O(period).
+    [[nodiscard]] bool is_window_unique_in_body_(uint64_t mark, uint64_t period) const noexcept {
+        for (uint64_t start = mark - period + 1; start < mark; ++start) {
+            if (windows_equal_(start, mark, K)) return false;
+        }
+        return true;
+    }
+
+    // Tests a boundary at the mark of next_boundary_, at the op that ends its
+    // window.  Each earlier held mark of the kind, the nearest first, names a
+    // period, and the first one whose square ends at the mark and whose body
+    // holds an op that is not opaque fires.  A new period needs a window at
+    // the mark that occurs once in its body, or the kind names no phase until
+    // reset(), and the next source takes the boundaries.  A predicted
+    // boundary with no mark there, and a mark with no square, drop the
+    // period, and the oldest later mark of the kind whose window is not
+    // complete is the next test.  O(MARKS_HELD) fingerprint compares, and
+    // O(P) for a new period.
+    [[nodiscard]] CRUCIBLE_COLD bool try_marked_boundary_(::foundation::effects::Alloc alloc) {
+        MarkTrack& track = track_of_(source_);
+        const uint64_t mark = next_boundary_;
+        if (track.holds(mark)) {
+            for (uint32_t age = 0; age < track.count(); ++age) {
+                const uint64_t earlier = track.at_age(age);
+                if (earlier >= mark) continue;
+                const uint64_t period = mark - earlier;
+                if (period > MAX_PERIOD || mark < base_ + 2 * period) break;
+                if (period < K || !has_real_op_since_(mark - period) || !is_square_(mark, period)) continue;
+                if (period != period_ && !is_window_unique_in_body_(mark, period)) {
+                    track.refuse_phase();
+                    switch_source_(alloc, strongest_live_source_());
+                    return false;
+                }
+                if (period != period_) {
+                    period_ = ::fixy::narrow<uint32_t>(period).expect("a period is at most MAX_PERIOD");
+                    period_body_sum_ = window_sum_(mark - period, mark);
+                    period_root_ = period_;
+                    period_root_sum_ = period_body_sum_;
+                    current_period_reported_ = false;
+                }
+                confirmed = true;
+                phase_is_unique = true;
+                return fire_();
+            }
+        }
+        drop_period_();
+        next_boundary_ = next_mark_from_(track, mark + 1);
+        return false;
     }
 
     // The ring of the history: the key of the op at index p, the prefix
