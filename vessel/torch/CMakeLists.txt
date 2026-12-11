@@ -117,6 +117,20 @@ set_target_properties(crucible_vessel PROPERTIES
 #
 set(TORCH_DIR "" CACHE PATH "The directory with torch/include and torch/lib of the patched PyTorch (DispatchKey::Crucible)")
 
+# A find_library result and the interpreter of the vessel tests stay in the
+# cache, so a later configure with a different TORCH_DIR would keep the
+# libraries and the Python of the earlier one.  CRUCIBLE_TORCH_DIR_OF_CACHE
+# holds the TORCH_DIR of the last lookup.  When TORCH_DIR differs, the five
+# entries go, and the lookups below and in test/CMakeLists.txt find them in
+# the new TORCH_DIR.
+if(NOT "${TORCH_DIR}" STREQUAL "${CRUCIBLE_TORCH_DIR_OF_CACHE}")
+    foreach(_torch_cached IN ITEMS TORCH_LIB C10_LIB TORCH_CPU_LIB TORCH_PYTHON_LIB CRUCIBLE_VESSEL_PYTHON)
+        unset(${_torch_cached} CACHE)
+    endforeach()
+    set(CRUCIBLE_TORCH_DIR_OF_CACHE "${TORCH_DIR}" CACHE INTERNAL
+        "The TORCH_DIR of the cached libraries of PyTorch and of the interpreter of the vessel tests")
+endif()
+
 if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # register.cpp holds one unboxed recording kernel per ATen operator and the
     # boxed fallback keeps catching everything no kernel claims, so the two
