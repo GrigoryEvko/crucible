@@ -697,10 +697,8 @@ template <eff::IsCtx Ctx>
                                          ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
                                          CpuIndex cpu) noexcept
     -> ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno> {
-    for (std::uint16_t const core : ::foundation::core::narrow<std::uint16_t>(cpu.raw())) {
-        if (core <= AffinityMask::kMaxCore) {
-            return apply_affinity_to_mask(ctx, read_key, set_key, AffinityMask::single(core));
-        }
+    for (AffinityMask const& mask : ::foundation::algebra::lattices::mask_of_cpu(cpu)) {
+        return apply_affinity_to_mask(ctx, read_key, set_key, mask);
     }
     return ::foundation::core::err(::foundation::os::Errno::einval);
 }
