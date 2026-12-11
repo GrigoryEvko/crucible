@@ -7,6 +7,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/Pipeline.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ByteSeal.h>
@@ -17,6 +19,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/SchedWords.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Region.h>
 
@@ -24,6 +27,8 @@
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+
+#include "../door_keys.h"
 
 namespace {
 
@@ -98,51 +103,6 @@ namespace {
     limit.rlim_max = RLIM_INFINITY;
     return ::setrlimit(RLIMIT_AS, &limit) == 0;
 }
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the kernel reports and sets the scheduling policy of the calling thread")
-#include <sched.h>
-
-namespace {
-
-// The policy of the calling thread, as the kernel reports it.
-[[nodiscard]] int policy_of_calling_thread() noexcept { return ::sched_getscheduler(0); }
-
-// Sets the policy of the calling thread, with the priority that a real-time
-// policy takes and zero for each other policy.  True when the kernel took it.
-[[nodiscard]] bool set_policy_of_calling_thread(int policy, int priority) noexcept {
-    ::sched_param parameter{};
-    parameter.sched_priority = priority;
-    return ::sched_setscheduler(0, policy, &parameter) == 0;
-}
-
-// Raises the soft limit of the real-time priority to 1, when the hard limit
-// lets it.  True when the process may then take SCHED_FIFO at priority 1.
-[[nodiscard]] bool raise_real_time_limit() noexcept {
-    ::rlimit limit{};
-    if (::getrlimit(RLIMIT_RTPRIO, &limit) != 0) return false;
-    if (limit.rlim_cur >= 1) return true;
-    if (limit.rlim_max < 1) return false;
-    limit.rlim_cur = 1;
-    return ::setrlimit(RLIMIT_RTPRIO, &limit) == 0;
-}
-
-// Pins the calling thread to the CPU it runs on.  True when the kernel took
-// the pin.
-[[nodiscard]] bool pin_to_current_cpu() noexcept {
-    int const cpu = ::sched_getcpu();
-    if (cpu < 0) return false;
-    ::cpu_set_t set{};
-    CPU_SET(static_cast<std::size_t>(cpu), &set);
-    return ::sched_setaffinity(0, sizeof(set), &set) == 0;
-}
-
-constexpr int kPolicyOther = SCHED_OTHER;
-constexpr int kPolicyFifo = SCHED_FIFO;
-constexpr int kPolicyBatch = SCHED_BATCH;
-constexpr int kPolicyIdle = SCHED_IDLE;
 
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -656,19 +616,53 @@ void test_a_partial_start_gives_each_body_back() {
         ::foundation::core::TextView{"the partial start gave each body back, and no body ran"});
 }
 
+// The policy word of sched_getattr for a policy of foundation/os/SchedWords.h.
+[[nodiscard]] constexpr std::uint32_t policy_word(int policy) noexcept {
+    return ::fixy::wrapping_narrow<std::uint32_t>(policy);
+}
+
+constexpr std::uint32_t kPolicyOther = policy_word(::foundation::os::kSchedNormal);
+constexpr std::uint32_t kPolicyFifo = policy_word(::foundation::os::kSchedFifo);
+constexpr std::uint32_t kPolicyBatch = policy_word(::foundation::os::kSchedBatch);
+constexpr std::uint32_t kPolicyIdle = policy_word(::foundation::os::kSchedIdle);
+
+// The keys of the scheduling doors, from the grant set of the tests.
+constexpr auto kGetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_getattr>;
+constexpr auto kSetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_setattr>;
+constexpr auto kReadAffinity = crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>;
+constexpr auto kSetAffinity = crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>;
+
+// The policy word of the calling thread, as the scheduling door reads it.
+template <class Ctx>
+[[nodiscard]] std::uint32_t policy_of_calling_thread(Ctx const& ctx) noexcept {
+    return ::fixy::sched::read_sched_attributes(ctx, kGetAttr)
+        .expect("the thread reads its scheduling attributes")
+        .policy;
+}
+
+// Sets the policy of the calling thread, with the priority of a real-time
+// policy and zero for each other policy.  The error of the kernel, or Unit.
+[[nodiscard]] ::fixy::Result<::fixy::Unit, Errno> set_policy_of_calling_thread(WorkerCtx const& ctx,
+                                                                              std::uint32_t policy,
+                                                                              std::uint32_t priority) noexcept {
+    ::foundation::os::KernelSchedAttr attributes{};
+    attributes.policy = policy;
+    attributes.priority = priority;
+    return ::fixy::sched::apply_sched_attributes(ctx, kSetAttr, attributes);
+}
+
 // The start policy of each policy word of a starter: a real-time word gives
 // SCHED_OTHER, and each other word keeps the policy of the starter.
 void test_the_start_policy_of_each_starter_policy() {
-    using ::fixy::thread::detail::start_policy_of;
-    using ::fixy::thread::detail::StartPolicy;
+    using ::fixy::thread::start_policy_of;
+    using ::fixy::thread::StartPolicy;
     namespace os = ::foundation::os;
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedFifo)) == StartPolicy::ordinary);
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedRoundRobin))
-                             == StartPolicy::ordinary);
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedNormal)) == StartPolicy::inherit);
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedBatch)) == StartPolicy::inherit);
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedIdle)) == StartPolicy::inherit);
-    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedDeadline)) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(kPolicyFifo) == StartPolicy::ordinary);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(policy_word(os::kSchedRoundRobin)) == StartPolicy::ordinary);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(kPolicyOther) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(kPolicyBatch) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(kPolicyIdle) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(policy_word(os::kSchedDeadline)) == StartPolicy::inherit);
 }
 
 // The exit code of a child whose host gives no real-time policy.
@@ -695,12 +689,19 @@ template <class Body>
 // policy runs no such start, and the child gives kNoRealTimeRight.
 void test_a_real_time_starter_starts_ordinary_threads() {
     ::fixy::process::ChildReport const report = run_policy_child([] noexcept {
-        if (!raise_real_time_limit() || !set_policy_of_calling_thread(kPolicyFifo, 1)) {
+        WorkerCtx const ctx{eff::testing::bg()};
+        if (set_policy_of_calling_thread(ctx, kPolicyFifo, 1).is_err()) {
             ::fixy::process::exit_now(kTestRunner, kNoRealTimeRight);
         }
-        if (!pin_to_current_cpu()) ::foundation::core::fatal("the kernel refused the pin of the starter");
-        WorkerCtx const ctx{eff::testing::bg()};
-        auto const read_policy = []() noexcept { return policy_of_calling_thread(); };
+        AffinityMask const allowed =
+            ::fixy::sched::read_affinity(ctx, kReadAffinity).expect("the starter reads its CPUs");
+        // The child ends after the start, so the prior mask needs no restore.
+        ::fixy::sched::PriorAffinity const prior =
+            ::fixy::sched::apply_affinity_to_cpu(ctx, kReadAffinity, kSetAffinity,
+                                                 allowed.first().expect("the starter has a CPU"))
+                .expect("the kernel pins the starter to one CPU");
+        CRUCIBLE_FATAL_INVARIANT(prior.is_held());
+        auto const read_policy = [](auto const& body_ctx) noexcept { return policy_of_calling_thread(body_ctx); };
         auto [first, second, third, fourth] =
             ::fixy::thread::run_joined(ctx, ThreadOptions{}, auto{read_policy}, auto{read_policy}, auto{read_policy},
                                        auto{read_policy})
@@ -719,14 +720,12 @@ void test_a_real_time_starter_starts_ordinary_threads() {
 
 // A starter of the policy, which needs no right, starts two threads of that
 // policy.
-void expect_starter_keeps_policy(int policy) {
+void expect_starter_keeps_policy(std::uint32_t policy) {
     ::fixy::process::ChildReport const report = run_policy_child([policy] noexcept {
-        if (!set_policy_of_calling_thread(policy, 0)) {
-            ::foundation::core::fatal("the kernel refused a policy that needs no right");
-        }
-        auto const read_policy = []() noexcept { return policy_of_calling_thread(); };
-        auto [first, second] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{},
-                                                          auto{read_policy}, auto{read_policy})
+        WorkerCtx const ctx{eff::testing::bg()};
+        set_policy_of_calling_thread(ctx, policy, 0).expect("the kernel takes a policy that needs no right");
+        auto const read_policy = [](auto const& body_ctx) noexcept { return policy_of_calling_thread(body_ctx); };
+        auto [first, second] = ::fixy::thread::run_joined(ctx, ThreadOptions{}, auto{read_policy}, auto{read_policy})
                                    .expect("a starter of an ordinary policy starts two threads");
         bool const is_kept = first == policy && second == policy;
         ::fixy::process::exit_now(kTestRunner, is_kept ? std::uint8_t{0} : std::uint8_t{1});

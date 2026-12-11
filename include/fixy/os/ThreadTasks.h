@@ -365,6 +365,23 @@ struct ThreadOptions {
     ThreadPlacement placement = ThreadPlacement::SharedMask;
 };
 
+// How a new thread takes its scheduling policy (the scheduling policy).
+enum class StartPolicy : std::uint8_t {
+    // The policy and the priority of the starter.
+    inherit,
+    // SCHED_OTHER with the priority 0.
+    ordinary,
+};
+
+// The start policy of a new thread for the policy word of its starter, as
+// sched_getattr gives it (KernelSchedAttr of foundation/os/SchedWords.h).  A
+// real-time word gives ordinary, and each other word gives inherit.
+[[nodiscard]] constexpr StartPolicy start_policy_of(std::uint32_t starter_policy) noexcept {
+    bool const is_real_time = starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedFifo)
+                           || starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedRoundRobin);
+    return is_real_time ? StartPolicy::ordinary : StartPolicy::inherit;
+}
+
 // A context that may start threads: one that owns Bg or Init, over a source
 // from which a door mints the context of each child thread.
 template <typename Ctx>
@@ -408,23 +425,6 @@ struct thread_task {
     // The four bytes after the gate, so the task holds no padding byte.
     std::uint32_t pad = 0;
 };
-
-// How a new thread takes its scheduling policy (the scheduling policy).
-enum class StartPolicy : std::uint8_t {
-    // The policy and the priority of the starter.
-    inherit,
-    // SCHED_OTHER with the priority 0.
-    ordinary,
-};
-
-// The start policy of a new thread for the policy word of its starter, a word
-// of foundation/os/SchedWords.h.  A real-time word gives ordinary, and each
-// other word gives inherit.
-[[nodiscard]] constexpr StartPolicy start_policy_of(std::uint32_t starter_policy) noexcept {
-    bool const is_real_time = starter_policy == static_cast<std::uint32_t>(::foundation::os::kSchedFifo)
-                           || starter_policy == static_cast<std::uint32_t>(::foundation::os::kSchedRoundRobin);
-    return is_real_time ? StartPolicy::ordinary : StartPolicy::inherit;
-}
 
 // Starts one thread for each task with the options, runs each task on its
 // thread, and joins each thread before it returns (the errors).
