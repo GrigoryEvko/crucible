@@ -42,12 +42,19 @@
 //
 // CPUs and nodes
 //   A set of CPUs is an AffinityMask, so the probe reads a CPU id from 0 to
-//   AffinityMask::kMaxCore.  A CPU directory past it refuses the tree with
-//   the source CpuPastCapacity, and a list of a cache or of a node that names
-//   a CPU past it reads as a file that is not there.  A node id is a concrete
-//   NumaNodeId, from 0 to 253, and a node directory past it refuses the tree
-//   with the source NodePastCapacity.  A refused tree keeps the fallback
-//   values, and no fact of it is cut.
+//   AffinityMask::kMaxCore.  A CPU directory past it, and each list of the
+//   tree that names a CPU past it (an L3 cache, a node, the SMT siblings, the
+//   isolated and the nohz_full CPUs), refuses the tree with the source
+//   CpuPastCapacity.  A node id is a concrete NumaNodeId, from 0 to 253, and a
+//   node directory past it refuses the tree with the source
+//   NodePastCapacity.  The probe reads each list before it writes a fact, so
+//   a refused tree keeps the fallback values, and no fact of it is cut.
+//
+// Map of the CPUs
+//   The probe keeps the facts of each CPU that was online at the probe: its
+//   core, L3 group and package slots, its node and its isolation.  The map is
+//   a snapshot: a CPU that goes offline or online after the probe is not in
+//   it.
 //
 // CPUs of the process
 //   Linux keeps an affinity mask for each thread, and no mask for the
