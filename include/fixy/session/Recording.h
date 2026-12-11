@@ -98,8 +98,11 @@ class Recorded;
 template <typename T>
 inline constexpr SchemaHash default_schema_hash{detail::brand_erased_type_id(^^T)};
 
+// The hash of a protocol reads its binders by position (binders_by_position_t
+// of fixy/session/Protocol.h), so a rename of a binder changes no hash in a
+// log.
 template <typename T>
-inline constexpr StateHash default_proto_hash{detail::brand_erased_type_id(^^T)};
+inline constexpr StateHash default_proto_hash{detail::brand_erased_type_id(^^binders_by_position_t<T>)};
 
 namespace detail::recording {
 

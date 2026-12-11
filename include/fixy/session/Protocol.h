@@ -924,25 +924,40 @@ using dual_of_t = typename detail::dual_view<P>::type;
 //
 // A keyed Send and the Select of that one branch are one type, and so are
 // a keyed Recv and the Offer of that one branch with the note of its
-// sender.  canonical_t writes each such choice as its step, so two
-// spellings of one protocol have one canonical spelling.
+// sender.  canonical_t writes each such choice as its step, and it reads each
+// named binder by position (binders_by_position_t), so two spellings of one
+// protocol have one canonical spelling.
+//
+// binders_by_position_t names each Rec by its depth among the Rec above it,
+// and each Var by the depth of its binder (the de Bruijn level).  Two
+// protocols that differ only in the names of their binders are one protocol,
+// so each comparison and each digest of a protocol reads this spelling, and
+// a rename of a binder changes neither.  The diagnostics keep the names.
 
 namespace detail {
 
 template <typename P>
 struct canonical_of;
 
+template <typename P>
+struct binders_by_position_of {
+    using type = typename [:::fixy::session::transition::binders_by_position(protocol_registry, ^^P):];
+};
+
 }  // namespace detail
 
 template <typename P>
 using canonical_t = typename detail::canonical_of<P>::type;
+
+template <typename P>
+using binders_by_position_t = typename detail::binders_by_position_of<P>::type;
 
 namespace detail {
 
 // A node that the registry does not know keeps its spelling.
 template <typename P>
 consteval std::meta::info canonical_type_of() {
-    return ::fixy::session::transition::fold(protocol_registry, ^^P,
+    return ::fixy::session::transition::fold(protocol_registry, ^^binders_by_position_t<P>,
                                              ::fixy::session::transition::canonical_algebra{protocol_registry}, 0);
 }
 

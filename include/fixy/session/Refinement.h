@@ -255,6 +255,9 @@ struct type_graph {
     std::meta::info unregistered{};
     stack<built_node> built{};
     stack<std::size_t> binders{};
+    // The name of each binder of `binders`, at the same place, or null for a
+    // binder with no name.
+    stack<std::meta::info> binder_names{};
     stack<std::size_t> scratch{};
 };
 
@@ -263,6 +266,19 @@ consteval std::size_t add_to_graph(std::meta::info registry, type_graph& graph, 
 // The nearest binder above the node that the build is at, or npos.
 [[nodiscard]] consteval std::size_t nearest_binder(const type_graph& graph) {
     return graph.binders.top == 0 ? npos : graph.binders.items[graph.binders.top - 1];
+}
+
+// The binder that a back node binds: the nearest binder for a back node with
+// no name, and the nearest binder of its name for a named one, or npos.  The
+// edge of a back node names a node and no name, so two protocols that differ
+// only in the names of their binders have one graph.  Complexity: linear in
+// the binders above the node.
+[[nodiscard]] consteval std::size_t binder_of_back(const type_graph& graph, std::meta::info back_name) {
+    if (back_name == std::meta::info{}) return nearest_binder(graph);
+    for (std::size_t place = graph.binders.top; place > 0; --place) {
+        if (graph.binder_names.items[place - 1] == back_name) return graph.binders.items[place - 1];
+    }
+    return npos;
 }
 
 // The node that the graph holds for this identity, or npos.  Complexity:
@@ -412,7 +428,7 @@ consteval std::size_t add_to_graph(std::meta::info registry, type_graph& graph, 
         case shape_kind::terminal:
             break;
         case shape_kind::back:
-            made.next = nearest_binder(graph);
+            made.next = binder_of_back(graph, view.binder_name);
             break;
         case shape_kind::step:
         case shape_kind::wrapper:
@@ -421,8 +437,10 @@ consteval std::size_t add_to_graph(std::meta::info registry, type_graph& graph, 
             break;
         case shape_kind::binder:
             push(graph.binders, here);
+            push(graph.binder_names, view.binder_name);
             made.next = add_to_graph(registry, graph, view.next, false);
             --graph.binders.top;
+            --graph.binder_names.top;
             break;
         case shape_kind::choice: {
             const std::size_t base = graph.scratch.top;

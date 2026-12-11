@@ -1597,6 +1597,90 @@ struct canonical_algebra {
     consteval std::meta::info unregistered(const node& view, context) const { return view.type; }
 };
 
+// The name of the named binder at a depth, counted from the root of the
+// protocol: the first named binder on a path has the depth 0.
+template <std::size_t Depth>
+struct binder_level {};
+
+// The spelling of a protocol with its binders read by position (the de Bruijn
+// level of each binder).  Each named binder takes the name binder_level of its
+// depth among the named binders above it, and each named back node the name
+// of the level of its binder.  Two protocols that differ only in the names of
+// their binders have one spelling, so a comparison and a digest that read it
+// read each binder by position.  The spelling is itself well-formed when the
+// protocol is: no two binders on one path have one depth.  The protocol of a
+// named state is closed, so its binders count from its own root, and the
+// state keeps its name.  A back node whose binder the walk does not hold, as
+// in a protocol that is not well-formed, keeps its name.  The context is the
+// list of the names of the named binders above the node.
+struct binders_by_position_algebra {
+    using result = std::meta::info;
+    using context = std::meta::info;
+    std::meta::info registry{};
+
+    static consteval std::meta::info level_name(std::size_t depth) {
+        return std::meta::substitute(^^binder_level, {std::meta::reflect_constant(depth)});
+    }
+
+    template <class Child>
+    consteval std::meta::info terminal(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info back(const node& view, context names, const Child&) const {
+        if (view.binder_name == std::meta::info{}) return view.type;
+        std::size_t depth = 0;
+        for (const std::meta::info held : template_arguments_run(names)) {
+            if (std::meta::dealias(held) == view.binder_name)
+                return std::meta::substitute(view.entry.shape, {level_name(depth)});
+            ++depth;
+        }
+        return view.type;
+    }
+    // A payload that is a protocol is closed, so its binders count from its own
+    // root.
+    template <class Child>
+    consteval std::meta::info step(const node& view, context names, const Child& child) const {
+        if (view.entry.payload_is_protocol)
+            return std::meta::substitute(view.entry.shape,
+                                         {child(view.payload, no_binder_names), child(view.next, names)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, names));
+    }
+    template <class Child>
+    consteval std::meta::info choice(const node& view, context names, const Child& child) const {
+        stack<std::meta::info> mapped{};
+        for (const std::meta::info branch : view.branches)
+            push(mapped, child(branch, names));
+        return detail::rebuild_choice(registry, view, view.entry.shape, mapped);
+    }
+    template <class Child>
+    consteval std::meta::info binder(const node& view, context names, const Child& child) const {
+        if (view.binder_name == std::meta::info{})
+            return detail::rebuild_over(view, view.entry.shape, child(view.next, names));
+        const std::meta::info body = child(view.next, with_binder_name(names, view.binder_name));
+        return std::meta::substitute(view.entry.shape, {level_name(template_arguments_run(names).size()), body});
+    }
+    template <class Child>
+    consteval std::meta::info wrapper(const node& view, context names, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, names));
+    }
+    template <class Child>
+    consteval std::meta::info marker(const node& view, context names, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, names));
+    }
+    template <class Child>
+    consteval std::meta::info named(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    consteval std::meta::info unregistered(const node& view, context) const { return view.type; }
+};
+
+// The spelling of `type` with its binders read by position.  Complexity: one
+// fold, linear in the distinct nodes.
+[[nodiscard]] consteval std::meta::info binders_by_position(std::meta::info registry, std::meta::info type) {
+    return fold(registry, type, binders_by_position_algebra{registry}, no_binder_names);
+}
+
 // Sequential composition with a suffix: each terminal that does not
 // absorb its suffix becomes the suffix.  A back node stays, because it
 // marks a loop-back and not an end.

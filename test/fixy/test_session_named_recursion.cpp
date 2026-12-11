@@ -6,6 +6,8 @@
 #include <fixy/check/Check.h>
 #include <fixy/Ctx.h>
 #include <fixy/session/Protocol.h>
+#include <fixy/session/Recording.h>
+#include <fixy/session/Subtype.h>
 
 #include <type_traits>
 
@@ -74,6 +76,42 @@ static_assert(tr::unfold_of(^^s::combinators, ^^Two) == std::meta::dealias(^^Two
 // The unfold of a binder with no name stops at an inner binder, as before.
 using Plain = s::Loop<s::Recv<int, s::Loop<s::Send<int, s::Continue>>>>;
 static_assert(tr::unfold_of(^^s::combinators, ^^Plain) == ^^s::Recv<int, s::Loop<s::Send<int, s::Continue>>>);
+
+// Alpha-equivalence: two protocols that differ only in the names of their
+// binders are one protocol.  The spelling by position, the canonical
+// spelling, the dual check, the refinement and the hash of a log read each
+// binder by its position.
+struct Ping {};
+struct Pong {};
+using TwoRenamed =
+    s::Rec<Ping, s::Recv<int, s::Rec<Pong, s::Select<s::Send<int, s::Var<Pong>>, s::Send<bool, s::Var<Ping>>>>>>;
+using TwoRenamedDual =
+    s::Rec<Ping, s::Send<int, s::Rec<Pong, s::Offer<s::Recv<int, s::Var<Pong>>, s::Recv<bool, s::Var<Ping>>>>>>;
+static_assert(!std::is_same_v<Two, TwoRenamed>);
+static_assert(std::is_same_v<s::binders_by_position_t<Two>, s::binders_by_position_t<TwoRenamed>>);
+static_assert(
+    std::is_same_v<
+        s::binders_by_position_t<Two>,
+        s::Rec<tr::binder_level<0>,
+               s::Recv<int, s::Rec<tr::binder_level<1>, s::Select<s::Send<int, s::Var<tr::binder_level<1>>>,
+                                                                  s::Send<bool, s::Var<tr::binder_level<0>>>>>>>>);
+static_assert(std::is_same_v<s::canonical_t<Two>, s::canonical_t<TwoRenamed>>);
+static_assert(s::is_well_formed_v<s::binders_by_position_t<Two>>, "the spelling by position is well-formed");
+// A role written with Ping and Pong faces its peer written with Outer and
+// Inner.
+static_assert(s::is_dual_v<TwoRenamed, TwoDual> && s::is_dual_v<Two, TwoRenamedDual>);
+// Swapping the names of the two binders is another protocol: the Var of the
+// inner loop then names the outer one.
+using TwoSwapped =
+    s::Rec<Inner, s::Recv<int, s::Rec<Outer, s::Select<s::Send<int, s::Var<Inner>>, s::Send<bool, s::Var<Outer>>>>>>;
+static_assert(!std::is_same_v<s::binders_by_position_t<Two>, s::binders_by_position_t<TwoSwapped>>);
+static_assert(!s::is_dual_v<TwoSwapped, TwoDual>);
+// The refinement relates the two spellings both ways.
+static_assert(s::is_subtype_sync_v<Two, TwoRenamed> && s::is_subtype_sync_v<TwoRenamed, Two>);
+static_assert(!s::is_subtype_sync_v<Two, TwoSwapped>);
+// The hash of a protocol in a log does not change with a rename of a binder.
+static_assert(s::default_proto_hash<Two> == s::default_proto_hash<TwoRenamed>);
+static_assert(s::default_proto_hash<Two> != s::default_proto_hash<TwoSwapped>);
 
 }  // namespace test_session_named_recursion_types
 
