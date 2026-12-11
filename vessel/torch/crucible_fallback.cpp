@@ -1379,11 +1379,6 @@ namespace crucible::vessel::replay {
         && now.device_idx == recorded.device_idx && now.layout == recorded.layout;
 }
 
-// True when two records describe one layout at one storage offset.
-[[nodiscard]] static bool has_same_place(crucible::TensorMeta const& now, crucible::TensorMeta const& held) noexcept {
-    return has_same_layout(now, held) && now.storage_offset == held.storage_offset;
-}
-
 // Where the value of one argument of a schema comes from in the record.
 enum class ArgumentSource : uint8_t {
     // The next input record.
@@ -1559,16 +1554,33 @@ inline constexpr uint32_t kTagFloat = 1;
 inline constexpr uint32_t kTagBool = 2;
 inline constexpr uint32_t kTagNone = 3;
 
+// The place of a tensor that a call of a plan checks: the rank, the sizes,
+// the strides, the storage offset, the element type, the device and the
+// layout, each as the integer of its PyTorch enum.  The check reads them from
+// the TensorImpl with no record of the tensor.
+struct TensorPlace {
+    ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> sizes{};
+    ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> strides{};
+    int64_t storage_offset = 0;
+    uint8_t ndim = 0;
+    int8_t dtype = 0;
+    int8_t device_type = 0;
+    int8_t device_index = 0;
+    int8_t layout = 0;
+    uint8_t pad0 = 0;
+    uint16_t pad1 = 0;
+};
+
 // The source of the tensor of an external slot at each call: the tensor at
 // position in the block of the call.  A position below n_bound is a
 // parameter or a buffer of the bound module, and each other position a tensor
-// argument of the forward.  layout is the record of the tensor at the
-// prepare.  storage is the storage of a bound source at the prepare, and an
-// argument has none.
+// argument of the forward.  place is the place of the tensor at the prepare.
+// storage is the storage of a bound source at the prepare, and an argument
+// has none.
 struct SlotSource {
     uint32_t slot = 0;
     uint32_t position = 0;
-    crucible::TensorMeta layout{};
+    TensorPlace place{};
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
 };
 
@@ -1628,6 +1640,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a regio
     return fill_meta(meta, tensor_of_call(block, position));
 }
 
+// The key of the address of the first byte of the storage of a tensor, or
+// none for a tensor with no storage.  The key reads no byte of the storage.
+[[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_of(c10::TensorImpl const& impl) {
+    if (!impl.has_storage()) return ::fixy::none;
+    return ::fixy::some(::fixy::mint_address_key(impl.storage().data()));
+}
+
 // The key of the address of the first byte of the storage of the tensor at
 // position in the block of a call, which the replay binds an external slot to
 // (CrucibleContext::bind_external_read_), or none for a tensor with no
@@ -1635,9 +1654,42 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a regio
 [[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_at(CrucibleReplayArgs const& block,
                                                                        uint32_t position) {
     const at::Tensor tensor = tensor_of_call(block, position);
+    return storage_key_of(*tensor.unsafeGetTensorImpl());
+}
+
+// The place of the tensor at position in the block of a call, into place.
+// False for a rank past kMaxTensorNDim.  Linear in the rank.
+[[nodiscard]] static bool fill_place_at(TensorPlace& place, CrucibleReplayArgs const& block, uint32_t position) {
+    const at::Tensor tensor = tensor_of_call(block, position);
     c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
-    if (!impl.has_storage()) return ::fixy::none;
-    return ::fixy::some(::fixy::mint_address_key(impl.storage().data()));
+    CRUCIBLE_LET_ELSE(ndim, ::fixy::narrow<uint8_t>(impl.dim()), false);
+    if (ndim > crucible::kMaxTensorNDim) return false;
+    place.ndim = ndim;
+    for (uint8_t axis = 0; axis < ndim; ++axis) {
+        const auto lane = ::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap");
+        place.sizes.set(lane, impl.size(axis));
+        place.strides.set(lane, impl.stride(axis));
+    }
+    place.storage_offset = impl.storage_offset();
+    place.dtype = static_cast<int8_t>(impl.dtype().toScalarType());
+    place.device_type = static_cast<int8_t>(impl.device_type());
+    place.device_index = impl.device().index();
+    place.layout = static_cast<int8_t>(impl.layout());
+    return true;
+}
+
+// True when a tensor has the place.  Linear in the rank.
+[[nodiscard]] static bool has_place(c10::TensorImpl const& impl, TensorPlace const& place) {
+    if (impl.dim() != place.ndim || impl.storage_offset() != place.storage_offset
+        || static_cast<int8_t>(impl.dtype().toScalarType()) != place.dtype
+        || static_cast<int8_t>(impl.device_type()) != place.device_type || impl.device().index() != place.device_index
+        || static_cast<int8_t>(impl.layout()) != place.layout)
+        return false;
+    for (uint8_t axis = 0; axis < place.ndim; ++axis) {
+        const auto lane = ::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap");
+        if (impl.size(axis) != place.sizes.at(lane) || impl.stride(axis) != place.strides.at(lane)) return false;
+    }
+    return true;
 }
 
 // The key of an address that the Vigil gives for an external slot
@@ -1891,17 +1943,44 @@ struct ReplayKernels {
     return kernels;
 }
 
+// The table takes the tensor of each source of a call, and true, when each
+// source has the place of the prepare and each bound source the storage of
+// the prepare.  Else the table holds no tensor, and false.  Each tensor takes
+// one reference.  Linear in the sources and their ranks.
+[[nodiscard]] static bool bind_call_sources(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
+                                            CrucibleReplayArgs const& block) {
+    for (SlotSource const& source : sources) {
+        at::Tensor tensor = tensor_of_call(block, source.position);
+        c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
+        bool is_bindable = has_place(impl, source.place);
+        for (::fixy::AddressKey const& held : source.storage) {
+            is_bindable =
+                is_bindable && storage_key_of(impl).is_some_and([&held](::fixy::AddressKey const& key) noexcept {
+                    return key == held;
+                });
+        }
+        if (!is_bindable) {
+            for (at::Tensor& bound : kernels.table)
+                bound.reset();
+            return false;
+        }
+        kernels.table[source.slot] = std::move(tensor);
+    }
+    return true;
+}
+
 // The ops of a plan, at the CPU key, with the Crucible key excluded, so no
 // op of the replay reaches the Vigil.  The table takes the tensor of each
-// source first.  The output takes the first output of the last op.  The table
-// and the stack drop each tensor at the end, so the plan holds none between
-// two calls.  An error of PyTorch leaves them full, and the caller drops the
-// plan.  The prepare checked each slot against the size of the table.
-// Linear in the sources, the ops and the arguments of each.
+// source first, and a source that left the place or the storage of the
+// prepare gives BINDING with no op run.  The output takes the first output of
+// the last op.  The table and the stack drop each tensor at the end, so the
+// plan holds none between two calls.  An error of PyTorch leaves them full,
+// and the caller drops the plan.  The prepare checked each slot against the
+// size of the table.  Linear in the sources, the ops and the arguments of
+// each.
 [[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
                                           CrucibleReplayArgs const& block) {
-    for (SlotSource const& source : sources)
-        kernels.table[source.slot] = tensor_of_call(block, source.position);
+    if (!bind_call_sources(kernels, sources, block)) return CRUCIBLE_REPLAY_BINDING;
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     ::fixy::Option<uint32_t> last_slot{::fixy::none};
@@ -2033,15 +2112,17 @@ static void drop_plan(CrucibleHandle handle) noexcept {
             if (matches == 0) return CRUCIBLE_REPLAY_BINDING;
             if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
             crucible::TensorMeta layout{};
+            TensorPlace place{};
             if (!fill_meta_at(layout, block, found)
-                || !has_same_layout(layout, pod.input_metas.at(input_index(position))))
+                || !has_same_layout(layout, pod.input_metas.at(input_index(position)))
+                || !fill_place_at(place, block, found))
                 return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < block.n_bound;
             if (!is_bound) is_arg_used.set(found - block.n_bound, uint8_t{1});
             bound.sources.set(bound.count,
                               SlotSource{.slot = slot,
                                          .position = found,
-                                         .layout = layout,
+                                         .place = place,
                                          .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
                                                              : ::fixy::Option<::fixy::AddressKey>{::fixy::none}});
             ++bound.count;
@@ -2054,25 +2135,6 @@ static void drop_plan(CrucibleHandle handle) noexcept {
         if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
     }
     out = std::move(bound);
-    return CRUCIBLE_REPLAY_DONE;
-}
-
-// DONE when each source of a call has the layout of the prepare, and each
-// bound source the storage of the prepare, else BINDING.  Linear in the
-// sources and their ranks.
-[[nodiscard]] static uint32_t check_sources(::fixy::View<SlotSource const> sources, CrucibleReplayArgs const& block) {
-    for (SlotSource const& source : sources) {
-        crucible::TensorMeta now{};
-        if (!fill_meta_at(now, block, source.position) || !has_same_place(now, source.layout))
-            return CRUCIBLE_REPLAY_BINDING;
-        for (::fixy::AddressKey const& held : source.storage) {
-            const bool is_same_storage =
-                storage_key_at(block, source.position).is_some_and([&held](::fixy::AddressKey const& key) noexcept {
-                    return key == held;
-                });
-            if (!is_same_storage) return CRUCIBLE_REPLAY_BINDING;
-        }
-    }
     return CRUCIBLE_REPLAY_DONE;
 }
 
@@ -2115,8 +2177,6 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (!is_same_dispatch_state(read_dispatch_state(), plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
-    const uint32_t checked = check_sources(sources, block);
-    if (checked != CRUCIBLE_REPLAY_DONE) return checked;
     return run_kernels(plan.kernels, sources, block);
 }
 

@@ -462,6 +462,11 @@ class ReplayOutcome(enum.IntEnum):
     AMBIGUOUS = 9
 
 
+# Each outcome at the index of its value, for the read of an outcome on each
+# replayed forward with no enum lookup.  The values run from 0 with no gap.
+REPLAY_OUTCOMES: tuple[ReplayOutcome, ...] = tuple(sorted(ReplayOutcome))
+
+
 class CrucibleReplayArgs(ctypes.Structure):
     """The arguments of crucible_dispatch_replay_region, in the layout of CrucibleReplayArgs of vessel_api.h.
 
@@ -487,10 +492,11 @@ class ReplayBlock:
 
     words holds the address of each parameter and buffer, which the wrap pins
     by identity, and then the address of each tensor argument, which each
-    call writes.  block points at words, so the two live together.
+    call writes.  block points at words, so the two live together.  reference
+    is the one byref of block that each call passes.
     """
 
-    __slots__ = ("block", "words", "n_bound")
+    __slots__ = ("block", "words", "n_bound", "reference")
 
     def __init__(self, handle: int, bound: list[Any], n_args: int) -> None:
         """Make the block of handle for the parameters and buffers bound and n_args tensor arguments."""
@@ -499,6 +505,7 @@ class ReplayBlock:
         self.words = (ctypes.c_void_p * max(n_tensors, 1))(*[tensor._cdata for tensor in bound])
         self.block = CrucibleReplayArgs(handle=handle, tensors=ctypes.cast(self.words, ctypes.POINTER(ctypes.c_void_p)),
                                         output=None, n_tensors=n_tensors, n_bound=self.n_bound)
+        self.reference = ctypes.byref(self.block)
 
     def set_call(self, args: Any, output: Any) -> None:
         """Write the tensor arguments of one call, and the output tensor or None for a prepare.  O(arguments)."""
@@ -647,6 +654,10 @@ class HandleStatus(enum.IntEnum):
     NOT_REPLAYING = 6
     # PyTorch raised an error in an entry of the dispatch library, and crucible_dispatch_last_error gives its text.
     FOREIGN_ERROR = 7
+
+
+# The status LIVE as a plain int, which a hot caller compares with no enum lookup.
+HANDLE_LIVE = int(HandleStatus.LIVE)
 
 
 class TlsMode(enum.IntEnum):
@@ -2218,6 +2229,23 @@ class _DispatchLib:
                     "crucible_dispatch_replay_region")
         return ReplayOutcome(block.outcome)
 
+    def replay_planned(self, planned: ReplayBlock) -> ReplayOutcome:
+        """Run one forward through the plan of the active region with the block of a plan (replay_block).
+
+        The call passes the one byref of the block, and it reads the outcome
+        from REPLAY_OUTCOMES with no enum lookup, because the wrap calls it on
+        each replayed forward.
+
+        Raises:
+            RuntimeError: If PyTorch raised an error in a kernel
+            CrucibleHandleError: If the library refuses the handle
+            ValueError: If the library refuses the block
+        """
+        status = self._gil_lib.crucible_dispatch_replay_region(planned.reference)
+        if status != HANDLE_LIVE:
+            self._check(status, "crucible_dispatch_replay_region")
+        return REPLAY_OUTCOMES[planned.block.outcome]
+
     def replay_region(self, handle: int, bound: list[Any], args: list[Any], output: Any) -> ReplayOutcome:
         """Run one forward through the plan of the active region, with a block of this call (replay_block).
 
@@ -2746,7 +2774,7 @@ class CrucibleNative:
             with torch._C._ExcludeDispatchKeyGuard(crucible_keys):
                 output = torch.empty(0)
             block.set_call(args, output)
-            outcome = dispatch.replay_block(block.block)
+            outcome = dispatch.replay_planned(block)
             outcomes[outcome] += 1
             if outcome == ReplayOutcome.DONE:
                 return output
