@@ -4503,6 +4503,7 @@ fixy_test(test_session_named_state)
 fixy_test(test_session_named_recursion)
 fixy_test(test_session_label_number)
 fixy_test(test_session_versioned)
+fixy_test(test_session_hello)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")

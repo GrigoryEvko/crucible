@@ -1909,6 +1909,9 @@ inline constexpr StatedZero kZeros[] = {
      "the versions that a versioned protocol speaks: the value of a Versioned, which holds two numbers and makes no "
      "claim"},
     {^^::fixy::session::Versioned, kProtocol},
+    {^^::fixy::session::HelloFrame,
+     "what a hello frame says: two versions and a digest, which the hello exchange reads before a session, never a "
+     "template argument of a kernel signature"},
     {^^::fixy::session::Named, kProtocol},
     {^^::fixy::session::Crash,
      "the crash label of a session protocol: no endpoint sends it, an Offer receives it when a peer crashes, and "
