@@ -552,7 +552,7 @@ struct GuardInputCountField final {};
 struct GuardScalarCountField final {};
 struct GuardTagsField final {};
 struct GuardDataSlotsField final {};
-struct GuardFreeBitField final {};
+struct GuardForwardEntryField final {};
 struct GuardDepthField final {};
 
 }  // namespace side
@@ -563,18 +563,25 @@ inline constexpr uint32_t kGuardDataBits = crucible::kScalarSlots;
 
 // The header of the guard word: the input count in bits 0 to 15, the scalar
 // count in bits 16 to 31, the tags of the stored slots in bits 32 to 41, the
-// data slots in bits 42 to 46, a free bit that stays zero, and the depth in
-// bits 48 to 63.  The tags and the data slots have the layout of the word of
-// ScalarSlotKinds.
+// data slots in bits 42 to 46, the mark of the entry of a forward in bit 47
+// (ForwardEntry of crucible/Types.h), and the depth in bits 48 to 63.  The
+// tags and the data slots have the layout of the word of ScalarSlotKinds.  No
+// reader takes the header back out of the word: the replay, the alignment,
+// the detector, the region store and the Cipher compare the whole word.
 using GuardHeader = ::fixy::PackedWord<
     uint64_t, ::fixy::BitField<side::GuardInputCountField, 16>, ::fixy::BitField<side::GuardScalarCountField, 16>,
     ::fixy::BitField<side::GuardTagsField, kGuardTagBits>, ::fixy::BitField<side::GuardDataSlotsField, kGuardDataBits>,
-    ::fixy::BitField<side::GuardFreeBitField, 16 - kGuardTagBits - kGuardDataBits>,
+    ::fixy::BitField<side::GuardForwardEntryField, 16 - kGuardTagBits - kGuardDataBits>,
     ::fixy::BitField<side::GuardDepthField, 16>>;
 
+// The mark of the entry of a forward sets bit 47 of the header.  The first
+// op after the entry of a forward of a wrapped module thus has a guard word
+// of its own, so the window of the detector at that op is unique, and the
+// foreground aligns a region that starts there at one place.
 [[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
                                                             crucible::TraceRing::Entry const& entry,
-                                                            crucible::OpDepth depth) noexcept {
+                                                            crucible::OpDepth depth,
+                                                            crucible::ForwardEntry forward_entry) noexcept {
     // The slots past the count hold zero, and their tags and data bits are
     // zero.  The masks keep each bit of a slot past the count out of the word
     // all the same.  Each mask has the width of the stored slots, which is
@@ -593,6 +600,7 @@ using GuardHeader = ::fixy::PackedWord<
                                 .with_fitting<side::GuardDepthField>(depth.raw())
                                 .with_low_bits<side::GuardTagsField>(tags)
                                 .with_low_bits<side::GuardDataSlotsField>(data_bits)
+                                .with_low_bits<side::GuardForwardEntryField>(::fixy::bit_cast<uint8_t>(forward_entry))
                                 .bits();
 
     uint64_t word = ::foundation::reflect::combine_ids(kGuardSeed, header);

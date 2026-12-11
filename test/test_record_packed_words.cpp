@@ -238,8 +238,9 @@ void test_overflow_placement_word() {
 
 // The header of the guard word: the input count in bits 0 to 15, the scalar
 // count in bits 16 to 31, the tags of the stored slots from bit 32, the data
-// slots from bit 42, and the depth in bits 48 to 63.  The guard word folds the
-// header with its seed, and then each stored scalar, with zero for a data slot.
+// slots from bit 42, the mark of the entry of a forward at bit 47, and the
+// depth in bits 48 to 63.  The guard word folds the header with its seed, and
+// then each stored scalar, with zero for a data slot.
 void test_guard_header_word() {
     crucible::vessel::ScalarArgs<false> scalars{};
     scalars.push(9, ScalarType2::INT, crucible::ScalarRole::STRUCTURAL);
@@ -256,9 +257,20 @@ void test_guard_header_word() {
     expected = combine_ids(expected, 9);
     expected = combine_ids(expected, 0);
     expected = combine_ids(expected, 1);
-    const crucible::ShapeHash guard = crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{},
-                                                                           entry, crucible::OpDepth{uint16_t{0xFFFF}});
+    const crucible::ShapeHash guard =
+        crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
+                                             crucible::OpDepth{uint16_t{0xFFFF}}, crucible::ForwardEntry::Inside);
     CRUCIBLE_TEST_ASSERT(kTest, guard.raw() == expected && "the layout of the header of the guard word moved");
+
+    uint64_t marked = combine_ids(crucible::vessel::kGuardSeed, 0xFFFF882400030002ULL);
+    marked = combine_ids(marked, 9);
+    marked = combine_ids(marked, 0);
+    marked = combine_ids(marked, 1);
+    const crucible::ShapeHash marked_guard =
+        crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
+                                             crucible::OpDepth{uint16_t{0xFFFF}}, crucible::ForwardEntry::Starts);
+    CRUCIBLE_TEST_ASSERT(kTest, marked_guard.raw() == marked
+                                    && "the mark of the entry of a forward is not bit 47 of the header");
     ::fixy::check::pass(kTest, "  test_guard_header_word: PASSED\n");
 }
 

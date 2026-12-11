@@ -210,6 +210,12 @@ struct IterationDetector {
     // Absolute index of the next op that check() receives.
     uint64_t pos_ = 0;
 
+    // Absolute index of the newest op that starts a forward of a wrapped
+    // module (note_forward_entry), or no value since the last restart.  The
+    // index can be ahead of pos_, because the producer runs ahead of the
+    // detector.
+    ::fixy::Option<uint64_t> forward_entry_{};
+
     // The absolute index past the newest op that is not an opaque op, or
     // zero when no such op arrived since the last restart.
     uint64_t last_real_op_end_ = 0;
@@ -259,6 +265,29 @@ struct IterationDetector {
             return false;
         }
         return check_searching_(alloc, key);
+    }
+
+    // Notes the newest op that starts a forward of a wrapped module.  Both
+    // counts are counts of the recorded stream: next_op is the stream index
+    // of the op that check() receives next, and entry is the stream index of
+    // the marked op.  A mark before the last restart names no op of the
+    // history, and gives no value.  O(1).
+    //
+    // The front end marks the first op that it gives after the entry of the
+    // forward.  The ops of a nest come in post-order (OpDepth), so that op is
+    // the first op of the span of the first op of depth zero of the forward,
+    // also when the op itself is nested.  The span of an op of depth zero is
+    // the op and each op that it runs, and a boundary at the start of a span
+    // cuts no nest.  So a phase at the mark starts the iteration at the entry
+    // of the forward, and the first op of the region is the first op of a
+    // span.
+    void note_forward_entry(uint64_t next_op, uint64_t entry) noexcept {
+        if (entry >= next_op) {
+            forward_entry_ = ::fixy::Option<uint64_t>::some(pos_ + (entry - next_op));
+            return;
+        }
+        const uint64_t behind = next_op - entry;
+        forward_entry_ = behind <= pos_ ? ::fixy::Option<uint64_t>::some(pos_ - behind) : ::fixy::Option<uint64_t>{};
     }
 
     // The oldest op that a future report of a boundary can put in its
@@ -599,6 +628,7 @@ private:
         periods_reported_ = 0;
         current_period_reported_ = false;
         pos_ = 0;
+        forward_entry_ = ::fixy::Option<uint64_t>{};
         last_real_op_end_ = 0;
         next_boundary_ = 0;
         base_ = 0;
@@ -790,14 +820,30 @@ private:
     // each copy of the root, P / r times.  Each copy is the same ops, so the
     // phase is unique when its window occurs once in each copy of the root.
     //
+    // A mark of the entry of a forward (note_forward_entry) names the phase
+    // when its window occurs no more often than the rarest window.  The
+    // stream repeats with period P, so the phase of the mark is its distance
+    // from the body modulo P, also for a mark before or after the body.  The
+    // front end folds the mark into the key of the op (the guard word of the
+    // vessel), so the window of the mark occurs once in each body, and the
+    // foreground aligns at one place.  A mark whose window repeats names no
+    // phase, and the rule of the rarest window holds.
+    //
     // Complexity: O(P), once per accepted period.  The body is out of line,
     // so the loop of the search holds no loop of the phase.
     [[nodiscard]] CRUCIBLE_COLD bool accept_(uint64_t start, Period period, uint64_t body_sum) {
         const uint64_t length = period.value();
         const uint64_t body_begin = start - length;
         const uint32_t root = root_length_(start, period);
-        uint32_t best_phase = 0;
+        const uint64_t no_phase = length;
+        uint64_t marked_phase = no_phase;
+        for (const uint64_t entry : forward_entry_) {
+            marked_phase = entry >= body_begin ? (entry - body_begin) % length
+                                               : (length - 1) - ((body_begin - entry - 1) % length);
+        }
+        uint64_t best_phase = 0;
         uint64_t best_count = ~uint64_t{0};
+        uint64_t marked_count = ~uint64_t{0};
         for (uint32_t phase = 0; phase < length; ++phase) {
             const uint64_t window_start = body_begin + phase;
             uint64_t link = earlier_links_.at_masked(window_start);
@@ -807,10 +853,15 @@ private:
                 ++copies;
                 link = earlier_links_.at_masked(link - 1);
             }
+            if (phase == marked_phase) marked_count = copies;
             if (copies < best_count) {
                 best_count = copies;
                 best_phase = phase;
             }
+        }
+        if (marked_phase != no_phase && marked_count <= best_count) {
+            best_count = marked_count;
+            best_phase = marked_phase;
         }
 
         period_ = period.value();

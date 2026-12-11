@@ -410,25 +410,30 @@ void test_built_device_has_one_host_index() {
     return scalars;
 }
 
-// The guard word of an op with the inputs, the scalars and the depth.
+// The guard word of an op with the inputs, the scalars, the depth and the mark
+// of the entry of a forward.
 [[nodiscard]] crucible::ShapeHash guard_word_of(::fixy::View<const crucible::TensorMeta> inputs,
-                                                ScalarArgs<false> const& scalars, uint16_t depth = 0) {
+                                                ScalarArgs<false> const& scalars, uint16_t depth = 0,
+                                                crucible::ForwardEntry forward_entry = crucible::ForwardEntry::Inside) {
     TraceRing::Entry entry{};
     entry.num_inputs = ::fixy::narrow<uint16_t>(inputs.size()).expect("a test op has few inputs");
     write_scalar_slots(entry, scalars);
-    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth});
+    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth}, forward_entry);
 }
 
-// The guard word of an op with the two inputs, the scalars and the depth.
+// The guard word of an op with the two inputs, the scalars, the depth and the
+// mark of the entry of a forward.
 [[nodiscard]] crucible::ShapeHash guard_word_of(crucible::TensorMeta const& first, crucible::TensorMeta const& second,
-                                                ScalarArgs<false> const& scalars, uint16_t depth = 0) {
+                                                ScalarArgs<false> const& scalars, uint16_t depth = 0,
+                                                crucible::ForwardEntry forward_entry = crucible::ForwardEntry::Inside) {
     const ::fixy::FixedArray<crucible::TensorMeta, 2> inputs{first, second};
-    return guard_word_of(inputs.view(), scalars, depth);
+    return guard_word_of(inputs.view(), scalars, depth, forward_entry);
 }
 
 // The guard word of an op with no input and the scalar slots of entry.
 [[nodiscard]] crucible::ShapeHash guard_word_of(TraceRing::Entry const& entry) {
-    return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{});
+    return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
+                              crucible::ForwardEntry::Inside);
 }
 
 // Each field that changes the computation of the op changes its guard word.
@@ -494,6 +499,13 @@ void test_guard_word_reads_each_field_of_the_computation() {
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, one_scalar(1, ScalarType2::FLOAT)) == base)
                              && "the tag moves the word");
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 1) == base) && "the depth moves the word");
+    // The first op after the entry of a forward has a word of its own, at each
+    // depth, so a window of the detector at it is unique.
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 0, crucible::ForwardEntry::Starts) == base)
+                             && "the mark of the entry of a forward moves the word");
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 1, crucible::ForwardEntry::Starts)
+                               == guard_word_of(vector, matrix, alpha_one, 1))
+                             && "the mark moves the word of a nested op");
 
     // An absent optional is the value zero with the tag NONE, and the integer
     // zero has the tag INT.  An op with no scalar has one slot less.

@@ -1110,6 +1110,9 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
+                const ::fixy::Option<uint64_t> forward_entry = reset.forward_entry();
+                for (const uint64_t marked_op : forward_entry)
+                    state.detector.note_forward_entry(state.stream_ops, marked_op);
                 ++state.stream_ops;
 
                 state.pending_ops.push(

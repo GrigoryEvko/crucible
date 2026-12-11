@@ -1433,10 +1433,15 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // The tail goes to the Vigil first, and the door always calls its body,
     // so the dispatch below takes the tail.
     give_recorded_tail(vigil.op_record_stack(fg), recording);
+    // The mark of the entry of a forward goes to the first op that reaches
+    // the Vigil after it.  The op ran before this point, so each op that it
+    // ran reached the Vigil first.  The build below can run twice for one op
+    // (dispatch_built_op), so the take stays out of it.
+    const crucible::ForwardEntry forward_entry = vigil.take_forward_entry(fg);
     crucible::with_recorded_source<Capacity>(
         recording.take_slots(), recording.counted(),
-        [&held = ::fixy::as_const(recording), schema_hash, op_flags,
-         depth](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
+        [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth,
+         forward_entry](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
             built.schema_hash = schema_hash;
             built.op_flags = op_flags;
             write_recorded_scalars(built, held);
@@ -1444,7 +1449,7 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
             // the door wrote, and the records of the inputs.  The records hold
             // the inputs as they were before the operation ran, and no
             // operation of the redispatch wrote them.
-            built.shape_hash = compute_shape_hash(inputs, built, depth);
+            built.shape_hash = compute_shape_hash(inputs, built, depth, forward_entry);
         },
         // dispatch_built_op takes the context of the Vigil's producer claim.
         // recording_vigil confirmed that this thread can take the claim.  A

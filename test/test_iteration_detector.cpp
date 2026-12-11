@@ -507,6 +507,88 @@ void test_repeated_layers_recorded_mlp() {
     ::fixy::check::pass(kTest, "  test_repeated_layers_mlp:        PASSED ({} early boundaries)\n", wrong);
 }
 
+// How the stream of a test of the mark gives the point of the mark to the
+// detector.
+enum class MarkTiming : std::uint8_t {
+    // The point of the newest forward that started, at or before the op.
+    Behind,
+    // The point of the next forward, ahead of the op, as from a producer that
+    // runs ahead of the detect stage.
+    Ahead,
+};
+
+// The boundaries of iterations copies of body, with the mark of the entry of
+// a forward at op 0 of each copy.  The detector reads the mark before each op,
+// as the detect stage does.
+[[nodiscard]] Boundaries feed_with_marks(IterationDetector& detector, ::fixy::View<Op const> body,
+                                         Iterations iterations, MarkTiming timing) {
+    Boundaries boundaries{};
+    const uint64_t length = body.size();
+    const uint64_t total = uint64_t{std::to_underlying(iterations)} * length;
+    for (uint64_t op_index = 0; op_index < total; ++op_index) {
+        const uint64_t started = op_index - op_index % length;
+        detector.note_forward_entry(op_index, timing == MarkTiming::Behind ? started : started + length);
+        const uint32_t position =
+            ::fixy::narrow<uint32_t>(op_index % length).expect("a position in a body of 46 ops fits 32 bits");
+        const Op op = op_at(body, BodyOffset{position});
+        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+            static_cast<void>(boundaries.append(Boundary{op_index, detector.last_completed_len})
+                                  .expect("the boundaries of one feed fit kBoundaryCapacity"));
+    }
+    return boundaries;
+}
+
+// The recorded MLP with the mark of the entry of a forward on its first op.
+// The ops of a nest come in post-order, so the first op of the forward is the
+// as_strided at depth 2 that opens the span of the first linear, a nested op.
+// The front end folds the mark into its guard word, which the shape stands for
+// here.
+[[nodiscard]] ::fixy::FixedList<Op, kMlpOps> marked_mlp_body() {
+    const auto plain = inference_mlp_body();
+    ::fixy::FixedList<Op, kMlpOps> marked{};
+    bool is_first = true;
+    for (const Op op : plain) {
+        const Op kept = is_first ? Op{op.schema, op.shape ^ 0x8000000000000000ULL} : op;
+        static_cast<void>(marked.append(kept).expect("the MLP has 46 ops"));
+        is_first = false;
+    }
+    return marked;
+}
+
+// A mark of the entry of a forward names the phase of the period: the
+// iteration starts at the first op of the forward, a nested op, and not at
+// the rarest window of the head layer (phase 32 with no mark).  The mark
+// folds into the key of the op, so its window occurs once in each period,
+// and the foreground aligns at one place.  A mark ahead of the detector and a
+// mark behind it name one phase.
+void test_forward_entry_mark_names_the_phase() {
+    const auto body = marked_mlp_body();
+    const ::fixy::FixedArray<MarkTiming, 2> timings{MarkTiming::Behind, MarkTiming::Ahead};
+    for (const MarkTiming timing : timings) {
+        IterationDetector d;
+        const Boundaries boundaries = feed_with_marks(d, body.view(), Iterations{30}, timing);
+        assert_settles_on(boundaries, Period{46}, TailCount{20});
+        CRUCIBLE_TEST_ASSERT(kTest, d.phase_is_unique);
+        const uint64_t iteration_start = boundary_at(boundaries, boundaries.size() - 1).op_index + 1 - K;
+        CRUCIBLE_TEST_ASSERT(kTest, iteration_start % 46 == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_forward_entry_mark_phase:   PASSED\n");
+}
+
+// A mark whose key the front end did not fold has the window of each hidden
+// layer, which repeats in the period.  It names no phase, and the rule of the
+// rarest window holds, so the foreground cannot align at a hidden layer.
+void test_a_mark_with_a_repeated_window_names_no_phase() {
+    const auto body = inference_mlp_body();
+    IterationDetector d;
+    const Boundaries boundaries = feed_with_marks(d, body.view(), Iterations{30}, MarkTiming::Behind);
+    assert_settles_on(boundaries, Period{46}, TailCount{20});
+    CRUCIBLE_TEST_ASSERT(kTest, d.phase_is_unique);
+    const uint64_t iteration_start = boundary_at(boundaries, boundaries.size() - 1).op_index + 1 - K;
+    CRUCIBLE_TEST_ASSERT(kTest, iteration_start % 46 == 32);
+    ::fixy::check::pass(kTest, "  test_mark_with_repeated_window:  PASSED\n");
+}
+
 void test_refuted_period_survives_divergence_restart() {
     // What the runtime does: the detector accepts the layer square, the
     // foreground replays it, diverges at the head layer and restarts the
@@ -999,6 +1081,8 @@ int main() {
     test_broken_period_is_refuted();
     test_sub_period_signature_mlp_aten_level();
     test_repeated_layers_recorded_mlp();
+    test_forward_entry_mark_names_the_phase();
+    test_a_mark_with_a_repeated_window_names_no_phase();
     test_refuted_period_survives_divergence_restart();
     test_divergence_after_a_second_period_refutes_nothing();
     test_gap_in_the_recording_does_not_refute();
@@ -1016,6 +1100,6 @@ int main() {
     test_a_run_of_opaque_ops_gives_no_period();
     test_reset_clears_everything();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 23 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 25 groups, all passed\n");
     return 0;
 }

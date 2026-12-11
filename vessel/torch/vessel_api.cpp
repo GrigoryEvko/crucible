@@ -382,11 +382,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // trust ladder then refuses the op.
 [[nodiscard]] static crucible::ShapeHash guard_word_of(crucible::TraceRing::Entry const& entry,
                                                        ::fixy::View<const crucible::TensorMeta> records,
-                                                       crucible::OpDepth depth) noexcept {
+                                                       crucible::OpDepth depth,
+                                                       crucible::ForwardEntry forward_entry) noexcept {
     const size_t input_count = ::fixy::min(size_t{entry.num_inputs}, records.size());
     return crucible::vessel::compute_shape_hash(
         records.window(0, input_count).expect("the count of the inputs is at most the count of the records"), entry,
-        depth);
+        depth, forward_entry);
 }
 
 // The answer of an entry of a dispatch on the Vigil of a handle: the answer
@@ -442,6 +443,9 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
     const crucible::OpDepth depth = record_stack.depth();
+    // The mark of the entry of a forward goes to the first op that reaches
+    // the Vigil after it, as on the other two record paths.
+    const crucible::ForwardEntry forward_entry = vigil.take_forward_entry(fg);
     // The arm dispatches to the Vigil, which the store check of a frame door
     // refuses as a capture, so the frame is a foreign frame of the C entry.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the frame of a C entry lends its slots to the decode and the dispatch")
@@ -451,13 +455,13 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
             return crucible::vessel::decode_ffi_records(metas_typed, std::move(slots))
                 .match(
                     [&] [[gnu::always_inline]] (auto records) noexcept {
-                        const crucible::TraceRing::SealedEntry sealed{::fixy::build_sealed, [&]() noexcept {
-                                                                          crucible::TraceRing::Entry built{};
-                                                                          fill(built);
-                                                                          built.shape_hash = guard_word_of(
-                                                                              built, records.view(), depth);
-                                                                          return built;
-                                                                      }};
+                        const crucible::TraceRing::SealedEntry sealed{
+                            ::fixy::build_sealed, [&]() noexcept {
+                                crucible::TraceRing::Entry built{};
+                                fill(built);
+                                built.shape_hash = guard_word_of(built, records.view(), depth, forward_entry);
+                                return built;
+                            }};
                         return crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(sealed), std::move(records))
                             .match(
                                 [&] [[gnu::always_inline]] (crucible::ValidatedOp op) noexcept {

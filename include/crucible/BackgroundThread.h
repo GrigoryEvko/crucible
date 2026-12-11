@@ -1649,6 +1649,14 @@ public:
         reset_.request_numerics(ops_before, numerics);
     }
 
+    // The stream point of the newest op that starts a forward of a wrapped
+    // module: the count of the ops that the producer put into the trace ring
+    // before it.  The detect stage gives the newest point to the detector
+    // before each op (IterationDetector::note_forward_entry), and the
+    // detector takes the phase of an accepted period from it.  A mark is no
+    // reset: the detector keeps its ops and its history.
+    void note_forward_entry(uint64_t ops_before) const noexcept { reset_.note_forward_entry(ops_before); }
+
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 
     // The op of the last restart request.
@@ -1668,6 +1676,9 @@ private:
     //     handle while no pipeline runs.
     //   - divergent_op_: the op of the last restart request.  The producer
     //     writes it.
+    //   - forward_entry_: the point of the newest mark of the entry of a
+    //     forward.  The producer writes it, and the detect stage reads it
+    //     before each op.
     //   - applied_: the point of the last reset that the detect stage applied.
     //     The detect stage writes it (the writer of a counter of
     //     fixy/Mutation.h), with the proof that its stage token makes.
@@ -1698,6 +1709,17 @@ private:
         // Stopped handle.
         void set_numerics(FoldableNumericsHash numerics) const noexcept { numerics_.store_release(numerics.value()); }
 
+        // The cell holds the point plus one, so zero is no mark, and a mark at
+        // the first op of the stream is one.
+        void note_forward_entry(uint64_t ops_before) const noexcept {
+            (void)forward_entry_.try_advance(ops_before + 1);
+        }
+        [[nodiscard]] ::fixy::Option<uint64_t> forward_entry() const noexcept {
+            const uint64_t word = forward_entry_.get();
+            if (word == 0) return ::fixy::Option<uint64_t>{};
+            return ::fixy::Option<uint64_t>::some(word - 1);
+        }
+
         [[nodiscard]] StreamPoint requested() const noexcept { return requested_.get(); }
         [[nodiscard]] IterationDetector::OpKey divergent_op() const noexcept { return divergent_op_.load_acquire(); }
         [[nodiscard]] StreamPoint applied() const noexcept { return applied_.get(); }
@@ -1725,6 +1747,9 @@ private:
         // with the checked mint, one time for each reset that it applies.
         mutable ::fixy::Atomic<NumericsHash> numerics_{kDefaultNumerics.value()};
         mutable ::fixy::Atomic<IterationDetector::OpKey> divergent_op_{IterationDetector::OpKey{}};
+        // The newest mark of the entry of a forward, plus one, or zero with no
+        // mark.  The producer writes it.
+        mutable ::fixy::AtomicMonotonic<uint64_t> forward_entry_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
         struct AppliedWriter final {};
         ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =
             ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>>(

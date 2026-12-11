@@ -900,6 +900,11 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     if (is_mutable) flags = flags.with_mutable();
     if (dispatch_keys.has(c10::DispatchKey::Python)) flags = flags.with_torch_function();
 
+    // The mark of the entry of a forward goes to the first op that reaches
+    // the Vigil after it.  The ops that the redispatch ran reached the Vigil
+    // before this op, so the take comes after the redispatch.
+    const crucible::ForwardEntry forward_entry = vigil.take_forward_entry(fg);
+
     // The entry is built in the storage of its seal, so no code writes it
     // after the checks of the ladder.  The records of the inputs hold the
     // inputs as they were before the redispatch, and no operation of the
@@ -912,7 +917,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
             built.num_outputs = counts.outputs;
             built.op_flags = flags;
             crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.overflow);
-            built.shape_hash = compute_shape_hash(first_records(metas, counts.inputs), built, depth);
+            built.shape_hash = compute_shape_hash(first_records(metas, counts.inputs), built, depth, forward_entry);
             return built;
         }};
 
