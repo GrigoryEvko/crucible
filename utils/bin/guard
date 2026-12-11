@@ -42,6 +42,7 @@ SUBCOMMANDS = {
     "check": ("assay.guard.check", "give the findings of rules and judge them: guard check --rule ID [ARG]..."),
     "witness": ("assay.guard.witness", "run rules on their plants and controls: guard witness --rule ID..."),
     "write": ("assay.guard.write", "write the ledger of one rule: guard write --rule ID [--raise | --admit]"),
+    "admit": ("assay.guard.admit", "write the rows of the opt-out regions of a path: guard admit --rule quarantine"),
     "list": ("assay.guard.listing", "print the rules, or the ledger rows of one file: guard list [--path FILE]"),
     "explain": ("assay.guard.explain", "print one rule and its section of misc/GUIDE.md: guard explain RULE"),
     "warnings": ("assay.guard.warnings", "print the warnings directory of a build: guard warnings BUILD_DIR"),
