@@ -282,7 +282,9 @@
 //     function to its initializer one time.  A call of the strict family, of
 //     a checked, wrapping or saturating form, or of each other function is
 //     no sum, so it gives no finding.  A constant operand, as in count * 8 or
-//     cursor + 1, gives no finding: its bound is in the source.  A sum of 32
+//     cursor + 1, gives no finding: its bound is in the source.  The walk
+//     reads the other operand of such a sum or product, so (a + b) * 4 counts,
+//     and so does a * 8 + b * 4, which the front end folds to (a * 2 + b) * 4.  A sum of 32
 //     bits gives no finding, because the conversion to the size happens
 //     after the sum.  The walk reads the pattern of a template and each body
 //     that is no template.  It does not read a local that is not const, a
@@ -2598,7 +2600,12 @@ tree local_initializer_of(tree node, const BodyWalk& walk) {
 
 // The operator of NODE when it is a sum or a product of an unsigned type of
 // 64 bits with no constant operand, through the conversions of the argument
-// and one const local of the function, or null (the raw sizes).
+// and one const local of the function, or null (the raw sizes).  A sum or a
+// product with one constant operand gives the operator of its other operand.
+// So (a + b) * 4 counts, and so does a sum of products such as a * 8 + b * 4,
+// which the front end folds to (a * 2 + b) * 4.  A size times a constant
+// alone, such as a * 4, gives null.  Complexity: one step for each sum and
+// product of the argument.
 const char* raw_size_operation(tree node, const BodyWalk& walk, bool is_local_read) {
     node = without_conversions(node);
     if (node == NULL_TREE) {
@@ -2613,8 +2620,15 @@ const char* raw_size_operation(tree node, const BodyWalk& walk, bool is_local_re
         || !TYPE_UNSIGNED(type) || TYPE_PRECISION(type) != 64) {
         return nullptr;
     }
-    if (is_constant_operand(TREE_OPERAND(node, 0)) || is_constant_operand(TREE_OPERAND(node, 1))) {
+    tree left = TREE_OPERAND(node, 0);
+    tree right = TREE_OPERAND(node, 1);
+    bool const is_left_constant = is_constant_operand(left);
+    bool const is_right_constant = is_constant_operand(right);
+    if (is_left_constant && is_right_constant) {
         return nullptr;
+    }
+    if (is_left_constant || is_right_constant) {
+        return raw_size_operation(is_left_constant ? right : left, walk, is_local_read);
     }
     return code == PLUS_EXPR ? "+" : "*";
 }

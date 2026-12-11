@@ -11,9 +11,11 @@
 # mint_square gives no finding.  The opt-out region turns its product into
 # opted-out (48).  The constructor of a count of elements or of bytes from its
 # number is a size door, so a product as the number of an ElementCount counts
-# at a door that takes the count (62) and in a template body (66), with no
-# size-door row.  A product with a constant operand gives no finding (69).  A
-# sum as the number of a ByteCount counts too (70).  In the mode error, each
+# at a door that takes the count (63) and in a template body (67), with no
+# size-door row.  A product with a constant operand gives no finding (70).  A
+# sum as the number of a ByteCount counts too (71), also under a constant
+# factor (73), and a size times a constant alone gives no finding (75).  In
+# the mode error, each
 # finding outside the region is an error that names the strict forms.
 
 compile report src/sizes.cpp
@@ -31,9 +33,10 @@ finding report quarantine raw-size-arithmetic src/sizes.cpp:35:53 | fixy::mint_r
 finding report quarantine raw-size-arithmetic src/sizes.cpp:36:58 | fixy::Slot::check (+)
 finding report quarantine raw-size-arithmetic src/sizes.cpp:37:33 | fixy::Table::operator[] (+)
 finding report quarantine raw-size-arithmetic src/sizes.cpp:43:34 | fixy::mint_room (*)
-finding report quarantine raw-size-arithmetic src/sizes.cpp:62:80 | foundation::core::Quantity (*)
-finding report quarantine raw-size-arithmetic src/sizes.cpp:66:53 | foundation::core::Quantity (*)
-finding report quarantine raw-size-arithmetic src/sizes.cpp:70:116 | foundation::core::Quantity (+)
+finding report quarantine raw-size-arithmetic src/sizes.cpp:63:80 | foundation::core::Quantity (*)
+finding report quarantine raw-size-arithmetic src/sizes.cpp:67:53 | foundation::core::Quantity (*)
+finding report quarantine raw-size-arithmetic src/sizes.cpp:71:116 | foundation::core::Quantity (+)
+finding report quarantine raw-size-arithmetic src/sizes.cpp:73:78 | foundation::core::Quantity (+)
 finding report quarantine opted-out src/sizes.cpp:48:53 | raw-size-arithmetic fixy::mint_room (*)
 finding report quarantine region src/sizes.cpp:47:1 | PROBE: the test wraps a count
 

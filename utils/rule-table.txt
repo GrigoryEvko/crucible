@@ -244,8 +244,9 @@
 #       FUNCTION takes a size or an index as its argument at POSITION.  The
 #       arguments count from 0, and the object of a member function is no
 #       argument.  A sum or a product of an unsigned type of 64 bits with no
-#       constant operand as that argument, also through conversions and one
-#       const local, is the kind raw-size-arithmetic of the rule quarantine
+#       constant operand as that argument, also under a constant term or
+#       factor, through conversions and one const local, is the kind
+#       raw-size-arithmetic of the rule quarantine
 #       in a quarantined file (utils/tools/quarantine/expression.cpp, the raw
 #       sizes).  The index of a subscript of a class of a base file is such an
 #       argument with no row.  FUNCTION is a qualified name with no template

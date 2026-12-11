@@ -27,9 +27,12 @@ using Sizes = ::fixy::FixedArray<std::size_t, 3>;
     auto const rows = ::fixy::strict_mul(sizes.at(::fixy::index<0>()), sizes.at(::fixy::index<1>()));
     std::size_t const length = sizes.at(::fixy::index<2>());
     auto const count = ::fixy::strict_mul(rows, length);
-    std::size_t const reach = (sizes.at(::fixy::index<0>()) - 1) * first_strides.at(::fixy::index<0>())
-                            + (sizes.at(::fixy::index<1>()) - 1) * first_strides.at(::fixy::index<1>())
-                            + (length - 1) * first_strides.at(::fixy::index<2>()) + 1;
+    using Size = ::fixy::Strict<std::size_t>;
+    Size const one{std::size_t{1}};
+    std::size_t const reach = ((Size{sizes.at(::fixy::index<0>())} - one) * Size{first_strides.at(::fixy::index<0>())}
+                               + (Size{sizes.at(::fixy::index<1>())} - one) * Size{first_strides.at(::fixy::index<1>())}
+                               + (Size{length} - one) * Size{first_strides.at(::fixy::index<2>())} + one)
+                                  .raw();
     auto const value_of = [](std::size_t position) noexcept { return static_cast<int>(position); };
     ::fixy::HeapArray<int> const first =
         ::fixy::mint_heap_array_with<int>(alloc, ::fixy::ElementCount{reach}, value_of);

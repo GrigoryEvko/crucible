@@ -947,9 +947,39 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
     for (const crucible::TraceEntry& te : region.ops.view()) {
         if (te.num_tail_scalars() != 0) ++num_tails;
     }
-    const size_t file_bytes = crucible::TRACE_HEADER_BYTES + size_t{num_ops} * sizeof(crucible::TraceOpRecord)
-                            + size_t{total_metas} * crucible::TRACE_META_BYTES + crucible::TRACE_TAIL_COUNT_BYTES
-                            + size_t{num_tails} * crucible::TRACE_TAIL_BYTES + sizeof(uint32_t) + name_bytes;
+    // The counts come from the trace, so the size of the image takes the
+    // checked forms.  A size that does not fit gives no image, and the export
+    // writes no file (is_written 0).  No trace reaches that arm: the three
+    // counts are uint32_t and each record is at most TRACE_META_BYTES, so the
+    // records stay below 2^42 bytes, and each name adds at most kNameHead and
+    // a length of 16 bits to the tables of a fixed capacity.  The check below
+    // computes that bound with the checked forms, so a larger record or a larger
+    // cap of a schema table that breaks it fails the build.
+    constexpr auto kFixedBytes = crucible::TRACE_HEADER_BYTES + crucible::TRACE_TAIL_COUNT_BYTES + sizeof(uint32_t);
+    static_assert(
+        [] consteval {
+            constexpr uint64_t kLargestCount = 0xFFFFFFFF;
+            constexpr uint64_t kLargestName = 0xFFFF;
+            constexpr uint64_t kNames = uint64_t{crucible::SCHEMA_TABLE_CAP} + crucible::LATE_SCHEMA_TABLE_CAP;
+            CRUCIBLE_LET_ELSE(largest_ops,
+                              ::fixy::checked_mul(kLargestCount, uint64_t{sizeof(crucible::TraceOpRecord)}), false);
+            CRUCIBLE_LET_ELSE(largest_metas, ::fixy::checked_mul(kLargestCount, crucible::TRACE_META_BYTES), false);
+            CRUCIBLE_LET_ELSE(largest_tails, ::fixy::checked_mul(kLargestCount, crucible::TRACE_TAIL_BYTES), false);
+            CRUCIBLE_LET_ELSE(largest_names, ::fixy::checked_mul(kNames, uint64_t{kNameHead} + kLargestName), false);
+            CRUCIBLE_LET_ELSE(largest_records, ::fixy::checked_add(largest_ops, largest_metas), false);
+            CRUCIBLE_LET_ELSE(largest_body, ::fixy::checked_add(largest_records, largest_tails), false);
+            CRUCIBLE_LET_ELSE(largest_named, ::fixy::checked_add(largest_body, largest_names), false);
+            return ::fixy::checked_add(largest_named, uint64_t{kFixedBytes}).is_some();
+        }(),
+        "the largest image of a trace must fit in 64 bits: uint32 counts of ops, metas and tails, and the names of "
+        "both schema tables at their caps");
+    CRUCIBLE_LET_ELSE(op_bytes, ::fixy::checked_mul(size_t{num_ops}, sizeof(crucible::TraceOpRecord)), ::fixy::none);
+    CRUCIBLE_LET_ELSE(meta_bytes, ::fixy::checked_mul(size_t{total_metas}, crucible::TRACE_META_BYTES), ::fixy::none);
+    CRUCIBLE_LET_ELSE(tail_bytes, ::fixy::checked_mul(size_t{num_tails}, crucible::TRACE_TAIL_BYTES), ::fixy::none);
+    CRUCIBLE_LET_ELSE(record_bytes, ::fixy::checked_add(op_bytes, meta_bytes), ::fixy::none);
+    CRUCIBLE_LET_ELSE(body_bytes, ::fixy::checked_add(record_bytes, tail_bytes), ::fixy::none);
+    CRUCIBLE_LET_ELSE(named_bytes, ::fixy::checked_add(body_bytes, name_bytes), ::fixy::none);
+    CRUCIBLE_LET_ELSE(file_bytes, ::fixy::checked_add(named_bytes, kFixedBytes), ::fixy::none);
 
     // The cursor writes each byte of the image one time, in order, through the
     // write lease of a new buffer.  The mint ends the process when the writer

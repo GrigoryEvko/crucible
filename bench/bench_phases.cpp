@@ -538,9 +538,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // the bytes of the runs.
         constexpr ::fixy::ArenaBlockSize kRunAlignments{
             Bytes{alignof(TraceEntry) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)}};
-        const size_t run_bytes = size_t{count} * sizeof(TraceEntry) + size_t{total_scalars} * sizeof(int64_t)
-                               + size_t{total_inputs} * sizeof(OpIndex)
-                               + (size_t{total_inputs} + total_outputs) * sizeof(SlotId);
+        using Size = ::fixy::Strict<size_t>;
+        const size_t run_bytes =
+            (Size{size_t{count}} * Size{sizeof(TraceEntry)} + Size{size_t{total_scalars}} * Size{sizeof(int64_t)}
+             + Size{size_t{total_inputs}} * Size{sizeof(OpIndex)}
+             + (Size{size_t{total_inputs}} + Size{size_t{total_outputs}}) * Size{sizeof(SlotId)})
+                .raw();
         ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena =
             ::fixy::mint_box<::fixy::BumpArena<DagArena>>(A, kRunAlignments.plus(Bytes{run_bytes}));
         // The runs come from the arena in the frame of its Box.  The frame
