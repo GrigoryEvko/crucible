@@ -3,8 +3,8 @@
 format 1
 rule narrowing-cast
 bench/ | float-to-integer | 107 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
-bench/ | sign-change | 35 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
-bench/ | width-cut | 68 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
+bench/ | sign-change | 27 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
+bench/ | width-cut | 65 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
 include/crucible/ | sign-change | 11 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/ | width-cut | 35 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/cntp/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
@@ -19,17 +19,14 @@ include/crucible/perf/detail/ | width-cut | 1 | - | the product headers pack has
 include/crucible/topology/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | width-cut | 15 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
-include/crucible/warden/ | sign-change | 8 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
-include/crucible/warden/ | width-cut | 4 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
+include/crucible/warden/ | sign-change | 3 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/fixy/ | width-cut | 16 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/check/ | width-cut | 1 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/concurrent/ | sign-change | 1 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/concurrent/ | width-cut | 3 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | float-to-integer | 3 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | sign-change | 12 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/os/ | sign-change | 10 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/os/ | width-cut | 3 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
+include/fixy/os/ | sign-change | 9 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
+include/fixy/os/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | sign-change | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | width-cut | 10 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/foundation/algebra/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
@@ -51,9 +48,8 @@ src/ | width-cut | 7 | - | the sources give integers to system calls and to the 
 src/cntp/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/cntp/ | width-cut | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/fixy/check/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/fixy/concurrent/ | width-cut | 2 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/fixy/os/ | sign-change | 16 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/fixy/os/ | width-cut | 15 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/fixy/os/ | sign-change | 14 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/fixy/os/ | width-cut | 13 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | sign-change | 7 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | width-cut | 9 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
@@ -63,18 +59,17 @@ src/foundation/os/ | sign-change | 35 | - | the sources give integers to system 
 src/foundation/os/ | width-cut | 15 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/perf/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/topology/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/warden/ | sign-change | 7 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 test/ | float-to-integer | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/ | sign-change | 72 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/ | sign-change | 67 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ | width-cut | 88 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ct/ | width-cut | 7 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | float-to-integer | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | sign-change | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/fixy/ | width-cut | 167 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/fixy/ | width-cut | 166 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | sign-change | 121 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | width-cut | 530 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/ | sign-change | 3 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/fuzz/boundary/harnesses/ | sign-change | 5 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/fuzz/boundary/harnesses/ | sign-change | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | width-cut | 9 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/property/ | sign-change | 11 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/property/ | width-cut | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle

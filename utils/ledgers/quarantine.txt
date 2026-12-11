@@ -221,17 +221,11 @@ include/fixy/fp/ | replace-pending:<cmath> | 1 | - | -
 include/fixy/handle/ | base-std-entity | 2 | - | -
 include/fixy/handle/ | base-std-object | 1 | - | -
 include/fixy/handle/ | replace-pending:<array> | 1 | - | -
-include/fixy/os/ | base-std-entity | 61 | - | -
-include/fixy/os/ | base-std-object | 30 | - | -
-include/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
+include/fixy/os/ | base-std-entity | 14 | - | -
+include/fixy/os/ | base-std-object | 2 | - | -
 include/fixy/os/ | replace-pending:<array> | 1 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
 include/fixy/os/ | replace-pending:<limits> | 1 | - | -
-include/fixy/os/ | replace-pending:<optional> | 1 | - | -
-include/fixy/os/ | replace-pending:<span> | 1 | - | -
-include/fixy/os/ | replace-pending:<string> | 1 | - | -
-include/fixy/os/ | replace-pending:<string_view> | 1 | - | -
-include/fixy/os/ | replace-pending:<vector> | 1 | - | -
 include/fixy/session/ | base-c-library-call | 51 | - | -
 include/fixy/session/ | base-std-entity | 308 | - | -
 include/fixy/session/ | base-std-object | 116 | - | -
@@ -256,7 +250,7 @@ include/foundation/ | replace-pending:<bit> | 2 | - | -
 include/foundation/ | replace-pending:<cstring> | 1 | - | -
 include/foundation/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/algebra/ | base-std-entity | 12 | - | -
-include/foundation/algebra/lattices/ | base-std-entity | 49 | - | -
+include/foundation/algebra/lattices/ | base-std-entity | 33 | - | -
 include/foundation/algebra/lattices/ | base-std-object | 39 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<array> | 4 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<functional> | 1 | - | -
@@ -299,10 +293,9 @@ include/foundation/reflect/ | replace-pending:<string> | 2 | - | -
 include/foundation/reflect/ | replace-pending:<string_view> | 4 | - | -
 include/foundation/reflect/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/reflect/ | replace-pending:<vector> | 2 | - | -
-src/fixy/os/ | base-std-entity | 149 | - | -
-src/fixy/os/ | base-std-object | 57 | - | -
+src/fixy/os/ | base-std-entity | 58 | - | -
+src/fixy/os/ | base-std-object | 26 | - | -
 src/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
-src/fixy/os/ | replace-pending:<string> | 1 | - | -
 src/fixy/os/ | replace-pending:<string_view> | 1 | - | -
 src/fixy/os/ | replace-pending:<vector> | 1 | - | -
 src/foundation/ | base-std-entity | 7 | - | -
@@ -396,7 +389,7 @@ test/dag_neg/ | opted-out | 1 | PROBE: the fixture reads a typed result into a r
 test/dag_neg/ | region | 2 | PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it | -
 test/dag_neg/ | region | 1 | PROBE: the fixture reads a typed result into a raw pointer | -
 test/fixy/ | c-array-object | 57 | - | -
-test/fixy/ | c-library-call | 883 | - | -
+test/fixy/ | c-library-call | 881 | - | -
 test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 7 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
@@ -516,8 +509,8 @@ test/fixy/ | region | 8 | PROBE: two parameters get one unique view to read its 
 test/fixy/ | region | 1 | PROBE: two threads with no happens-before edge, and a close of the C library | -
 test/fixy/ | replace-pending:<limits> | 20 | - | -
 test/fixy/ | replace-pending:std::bit_cast | 12 | - | -
-test/fixy/ | std-entity | 1819 | - | -
-test/fixy/ | std-object | 590 | - | -
+test/fixy/ | std-entity | 1700 | - | -
+test/fixy/ | std-object | 574 | - | -
 test/fixy/neg/ | c-array-object | 25 | - | -
 test/fixy/neg/ | c-library-call | 2 | - | -
 test/fixy/neg/ | detail-use | 365 | - | each fixture uses a private name of the base for its probe, such as a check, a private constructor, the context witness, the state of an owner core in the witness of the core, or a name of fixy::mmap::detail that a gate of a map reads: the classes region_gates_, atom_parts_ and modifier_parts_, the list region_modifiers and the function region_modifiers_of_, which the six fixtures neg_os_mmap_forged_region_gate, neg_os_mmap_forged_file_region_gate, neg_os_mmap_forged_pack_prot, neg_os_mmap_forged_pack_share, neg_os_mmap_forged_pack_modifier and neg_os_mmap_forged_pack_modifier_list name because an explicit specialization names what it forges. The three fixtures neg_sess_loop_frame_* name the loop frame of fixy::session::detail and its rebind, because the frame is the form that they refuse, and the two witness fixtures of the traced child and the syscall stop name the ptrace key of fixy::process::detail that their constructors take, and the witness fixture of the owner door futex key names that key of fixy::spin::detail, and the witness fixture of MappingReleaseKey names that source of the key of munmap of fixy::mmap::detail, and the witness fixture of ShutDownKey names that source of the key of shutdown of fixy::net::detail, because the direct construction of each of the three sources is the form that it refuses. The fixture neg_sess_ctx_with_session_body_mints_its_own_brand names the bg witness of the fixtures and brand_ctx_t of fixy::session::detail, because it forges a first handle under the brand of its own body
@@ -887,12 +880,12 @@ vessel/torch/ | opted-out | 5 | ABI: PyTorch gives the operator name in two std:
 vessel/torch/ | opted-out | 4 | ABI: PyTorch reports an error with a C++ exception, and a C entry gives a status | the C entries of the dispatch library catch each error of PyTorch at their boundary (run_foreign_call) and give the text through crucible_dispatch_last_error
 vessel/torch/ | opted-out | 45 | ABI: a C entry takes and gives the raw pointers of the C caller | the C entries of the vessel and the helpers that type their handle and meta array take and give the raw pointers of the C ABI, which ctypes passes.  answer_in_replay writes the address of crucible_output_ptr and crucible_input_ptr through the out pointer of the C caller
 vessel/torch/ | opted-out | 6 | ABI: a Recording takes the tensors of an operator of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
-vessel/torch/ | opted-out | 32 | ABI: ctypes binds these entries by name, so they take and give only C types | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage.  The eager word and the text of the last error of PyTorch leave the dispatch library through out pointers of the C caller
+vessel/torch/ | opted-out | 35 | ABI: ctypes binds these entries by name, so they take and give only C types | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage.  The eager word and the text of the last error of PyTorch leave the dispatch library through out pointers of the C caller.  dispatch_api.h declares the three C entries of the replay: prepare, replay and drop
 vessel/torch/ | opted-out | 12 | ABI: ctypes reads the name and the value of each mode of the TLS state of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
 vessel/torch/ | opted-out | 3110 | ABI: each entry names an operator struct of at::_ops of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
 vessel/torch/ | opted-out | 85 | ABI: fill_meta reads a tensor through the API of PyTorch | make_described_meta and the zero fill of fill_meta each take the at::Tensor of a recorded operator: the value door of a slot builds the meta of the tensor in its place, with one zero fill on the record path.  The entry guard of fill_zeroed_meta asks PyTorch whether the tensor is nested, has symbolic sizes or is an inference tensor, so the record never calls an accessor that throws
 vessel/torch/ | opted-out | 1 | ABI: the C caller owns the Vigil, so a static slot keeps its BoxWord as bits | the C handle table of the foreign ABI
-vessel/torch/ | opted-out | 47 | ABI: the C entries give ctypes the TLS state of PyTorch and the names of the schemas | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts.  The C handle table of the foreign ABI gives the TLS state the checked word of a handle.  The eager word and the text of the last error of PyTorch leave through out pointers of the C caller
+vessel/torch/ | opted-out | 49 | ABI: the C entries give ctypes the TLS state of PyTorch and the names of the schemas | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts.  The C handle table of the foreign ABI gives the TLS state the checked word of a handle.  The eager word and the text of the last error of PyTorch leave through out pointers of the C caller.  The two replay entries check the pointer of the CrucibleReplayArgs block of the C caller with as_array_typed
 vessel/torch/ | opted-out | 31 | ABI: the CPU allocator of PyTorch is a class with virtual functions | GenerationAllocator overrides the virtual functions of c10::Allocator: 12 uses of a c10 name or of std::construct_at, 8 objects of a c10 type, 8 raw pointers, the raw function pointer of the deleter and 2 casts of std::bit_cast
 vessel/torch/ | opted-out | 3 | ABI: the TLS state of PyTorch holds the handle as the bits of its context | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp), which the reduce of the vessel build counts.  The C handle table of the foreign ABI keeps the word of a handle in the TLS state
 vessel/torch/ | opted-out | 1 | ABI: the address of the operator name of PyTorch keys the cache | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
@@ -924,6 +917,7 @@ vessel/torch/ | opted-out | 10 | ABI: the read takes one boxed value of PyTorch 
 vessel/torch/ | opted-out | 3 | ABI: the read takes the address of a StorageImpl that the C caller gives | the GIL entries of the dispatch library: the proof of the GIL asks the interpreter through a weak C symbol, and the read of a storage takes the address that ctypes gives
 vessel/torch/ | opted-out | 8 | ABI: the reader asks the context of PyTorch for the precision and the TF32 bits | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
 vessel/torch/ | opted-out | 30 | ABI: the record reads the arguments and the results of an operator of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
+vessel/torch/ | opted-out | 125 | ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch | the replay of crucible_fallback.cpp reads TensorImpl, GradMode, InferenceMode and autocast, the c10 types and arguments of each schema, the operator name and findSchema, and IValue, Scalar, c10::List and FunctionSchema to build each stack, and it runs each kernel with the dispatch key guard and redispatchBoxed.  The plan, the copy of the region, the binding, the storage pins and the compare of the dispatch state stand outside the region on base types
 vessel/torch/ | opted-out | 32 | ABI: the role reads the argument types of the schema of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open. The walk of stale-borrow reads data_arguments_of, where a copy of a c10 TypePtr shares ownership with its source and reads as a borrow of it.
 vessel/torch/ | opted-out | 30 | ABI: the tool reads the layout of the C structs that ctypes mirrors | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors and the type of each C entry by reflection, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage
 vessel/torch/ | opted-out | 65 | ABI: the witnesses name the parameter types of the operators of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
@@ -976,6 +970,7 @@ vessel/torch/ | region | 1 | ABI: the read takes one boxed value of PyTorch | a 
 vessel/torch/ | region | 2 | ABI: the read takes the address of a StorageImpl that the C caller gives | the GIL entries of the dispatch library: the proof of the GIL asks the interpreter through a weak C symbol, and the read of a storage takes the address that ctypes gives
 vessel/torch/ | region | 1 | ABI: the reader asks the context of PyTorch for the precision and the TF32 bits | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
 vessel/torch/ | region | 1 | ABI: the record reads the arguments and the results of an operator of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
+vessel/torch/ | region | 1 | ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch | the replay of crucible_fallback.cpp, one region for the kernel calls of a plan
 vessel/torch/ | region | 1 | ABI: the role reads the argument types of the schema of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
 vessel/torch/ | region | 1 | ABI: the tool reads the layout of the C structs that ctypes mirrors | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage
 vessel/torch/ | region | 1 | ABI: the witnesses name the parameter types of the operators of PyTorch | a finding of a unit that only the vessel build compiles (crucible_fallback.cpp, storage_generation.cpp and the shards of register.cpp), which the reduce of the vessel build counts since the vessel step checks this rule; the review of the finding is open
