@@ -252,6 +252,21 @@ void a_step_that_goes_backward_ends_the_process() {
     CRUCIBLE_TEST_ASSERT(kTest, log.size() == 2 && log.back().step_id().raw() == 5);
 }
 
+// A log goes on from a snapshot: an event whose step the caller chose moves
+// the step counter, so the next live event takes the step after it.  A counter
+// that stayed behind stamped a step below the snapshot, and the order of the
+// log then ended the process.
+void a_live_step_follows_a_snapshot_step() {
+    s::SessionEventLog log{s::SessionTagId{9}};
+    s::SessionEventWriter writer = s::mint_session_event_writer(test_alloc(), log);
+    writer.record(s::SessionEvent::cipher_event(s::SessionOp::StorePending, s::StepId{5},
+                                                s::StateHash{std::uint64_t{0}}, s::CipherEventOrder{std::uint64_t{1}}));
+    writer.record_now(s::SessionEvent::close(kLeft, kSink));
+    writer.record_now(s::SessionEvent::close(kLeft, kSink));
+    CRUCIBLE_TEST_ASSERT(kTest, log.size() == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, log[1].step_id().raw() == 6 && log[2].step_id().raw() == 7);
+}
+
 // The writer that a call gives back by reference.  The rule use-after-move does
 // not read through it, so a test reaches a moved-from writer.
 [[nodiscard]] s::SessionEventWriter& through(s::SessionEventWriter& writer) noexcept { return writer; }
@@ -316,6 +331,7 @@ int main() {
     two_threads_read_one_finished_log();
     a_thread_reads_a_log_beside_its_writer();
     a_step_that_goes_backward_ends_the_process();
+    a_live_step_follows_a_snapshot_step();
     an_append_through_a_moved_writer_ends_the_process();
     a_read_past_the_events_ends_the_process();
     a_merge_keeps_the_order_of_the_arguments_for_one_step();

@@ -949,6 +949,16 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
         events_.append(proof, allocation, event);
     }
 
+    // Appends an event whose step the caller chose, and moves the step counter
+    // to that step, so the next record_now stamps the step after it.  The
+    // order of the log holds the counter at or above each step before it, so
+    // the counter does not go backward.
+    void record_at_(writer_proof_ const& proof, ::foundation::core::Alloc allocation,
+                    SessionEvent const& event) noexcept {
+        record_(proof, allocation, event);
+        last_step_.store_release(proof, event.step_id_.raw());
+    }
+
     // Stamps the event of the caller with the next step and the session, and
     // appends it.
     void record_now_(writer_proof_ const& proof, ::foundation::core::Alloc allocation, SessionEvent& event) noexcept {
@@ -1088,10 +1098,11 @@ public:
     }
 
     // Appends an event whose step the caller chose, for a replay from a
-    // snapshot.  The step must not go backward.
+    // snapshot.  The step must not go backward.  The next record_now stamps
+    // the step after it, so a log goes on from a snapshot with live steps.
     void record(SessionEvent event) noexcept {
         CRUCIBLE_FATAL_INVARIANT(log_ != nullptr);
-        log_->record_(SessionEventLog::writer_proof_{}, allocation_, event);
+        log_->record_at_(SessionEventLog::writer_proof_{}, allocation_, event);
     }
 };
 
