@@ -34,6 +34,7 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
+#include <ATen/ScalarOps.h>
 #include <ATen/autocast_mode.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/core/ivalue.h>
@@ -1625,6 +1626,20 @@ inline constexpr uint32_t kTagFloat = 1;
 inline constexpr uint32_t kTagBool = 2;
 inline constexpr uint32_t kTagNone = 3;
 
+// True when the input at position of an op is a wrapped number: a Python
+// number that PyTorch wraps into a CPU tensor of rank zero, such as the 2.0 of
+// x * 2.0.  Its record has no data address (describe_wrapped_number of
+// record_kernel.h), so the plan gives it no slot.  The record puts its value
+// in a data scalar slot at the place of the argument (push_wrapped_number),
+// and the replay builds the wrapped number from that slot (walk_arguments).
+// A tensor of no element has no data address either, but its rank is at
+// least one.
+[[nodiscard]] static bool is_wrapped_input(RecordedOpPod const& pod, uint32_t position) noexcept {
+    crucible::TensorMeta const& meta = pod.input_metas.at(input_index(position));
+    return !crucible::SlotId::from_raw(pod.inputs.at(input_index(position))).is_valid() && meta.ndim == 0
+        && meta.data_ptr.is_none();
+}
+
 // The place of a tensor that a call of a plan checks: the rank, the sizes,
 // the strides, the storage offset, the element type, the device and the
 // layout, each as the integer of its PyTorch enum.  The check reads them from
@@ -1849,11 +1864,14 @@ struct DispatchState {
 }
 
 // The walk of the arguments of a schema over the records of one op.  It
-// gives each argument in order: put_tensor(slot) for a tensor, and
-// put_value(value) for a scalar, a list of integers or an absent optional.
-// It gives false for an argument that the records do not hold.  An optional
-// tensor is present when the records hold one input for each optional tensor
-// of the schema, and absent, as a NONE slot, when they hold none.
+// gives each argument in order: put_tensor(slot) for a tensor,
+// put_wrapped(scalar) for a tensor that is a wrapped number
+// (is_wrapped_input), and put_value(value) for a scalar, a list of integers or
+// an absent optional.  A wrapped number takes its input and the next scalar
+// slot, which holds its value.  The walk gives false for an argument that the
+// records do not hold.  An optional tensor is present when the records hold
+// one input for each optional tensor of the schema, and absent, as a NONE
+// slot, when they hold none.
 //
 // The record flattens a list of integers into one INT slot for each element,
 // with no length.  The length that a schema states, such as int[2], binds no
@@ -1863,15 +1881,19 @@ struct DispatchState {
 // padding and dilation, is refused, because the slots cannot tell where one
 // list ends.  An absent optional list takes one NONE slot.  Linear in the
 // arguments of the schema and the scalar slots.
-template <class PutTensor, class PutValue>
+template <class PutTensor, class PutWrapped, class PutValue>
 [[nodiscard]] static bool walk_arguments(RecordedOpPod const& pod, c10::FunctionSchema const& schema,
-                                         PutTensor&& put_tensor, PutValue&& put_value) {
+                                         PutTensor&& put_tensor, PutWrapped&& put_wrapped, PutValue&& put_value) {
     const uint32_t input_count = pod.num_inputs;
     const uint32_t scalar_count = pod.num_scalars;
     uint32_t required_tensors = 0;
     uint32_t optional_tensors = 0;
     uint32_t fixed_slots = 0;
     uint32_t lists = 0;
+    // The value of each wrapped number takes one scalar slot.
+    for (uint32_t position = 0; position < input_count; ++position) {
+        if (is_wrapped_input(pod, position)) ++fixed_slots;
+    }
     for (c10::Argument const& argument : schema.arguments()) {
         const ArgumentPlan plan = plan_of(argument);
         if (plan.source == ArgumentSource::Refused) return false;
@@ -1899,8 +1921,24 @@ template <class PutTensor, class PutValue>
         if (plan.source == ArgumentSource::Tensor
             || (plan.source == ArgumentSource::OptionalTensor && are_optionals_present)) {
             if (next_input >= input_count) return false;
-            put_tensor(pod.inputs.at(input_index(next_input)));
+            if (!is_wrapped_input(pod, next_input)) {
+                put_tensor(pod.inputs.at(input_index(next_input)));
+                ++next_input;
+                continue;
+            }
             ++next_input;
+            if (next_scalar >= scalar_count) return false;
+            const uint32_t tag = scalar_tag_at(pod, next_scalar);
+            const int64_t value = pod.scalars.at(scalar_index(next_scalar));
+            ++next_scalar;
+            if (tag == kTagInt)
+                put_wrapped(c10::Scalar{value});
+            else if (tag == kTagFloat)
+                put_wrapped(c10::Scalar{::fixy::bit_cast<double>(value)});
+            else if (tag == kTagBool)
+                put_wrapped(c10::Scalar{value != 0});
+            else
+                return false;
             continue;
         }
         if (plan.source == ArgumentSource::IntegerList
@@ -1991,7 +2029,8 @@ struct ReplayKernels {
         if (!handle.has_value()) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
         c10::FunctionSchema const& schema = handle->schema();
         const bool is_complete = walk_arguments(
-            pod, schema, [](uint32_t /*slot*/) noexcept {}, [](c10::IValue const& /*value*/) noexcept {});
+            pod, schema, [](uint32_t /*slot*/) noexcept {}, [](c10::Scalar const& /*value*/) noexcept {},
+            [](c10::IValue const& /*value*/) noexcept {});
         if (!is_complete || schema.returns().size() != pod.num_outputs) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
     return CRUCIBLE_REPLAY_DONE;
@@ -2119,6 +2158,11 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
                                                    .slot = slot});
                     call.stack.emplace_back();
                 },
+                // The build of a wrapped number calls no op of the dispatcher,
+                // so no op of the build reaches the Vigil.  The kernels read the
+                // tensor and write no byte of it, so each call takes the one
+                // tensor of the plan.
+                [&call](c10::Scalar const& value) { call.stack.emplace_back(at::native::wrapped_scalar_tensor(value)); },
                 [&call](c10::IValue value) { call.stack.push_back(std::move(value)); });
             CRUCIBLE_FATAL_INVARIANT(is_built);
             for (uint32_t position = 0; position < pod.num_outputs; ++position)
@@ -2276,6 +2320,8 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     ::fixy::HeapArray<uint8_t> is_arg_used = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n_args}, uint8_t{0});
     for (RecordedOpPod const& pod : region.ops) {
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+            // A wrapped number has no slot: the kernel holds its value.
+            if (is_wrapped_input(pod, position)) continue;
             const uint32_t slot = pod.inputs.at(input_index(position));
             if (is_marked(is_held, slot)) continue;
             if (pod.external.at(input_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
@@ -2339,6 +2385,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (!region.has_plan || region.ops.size() == 0) return CRUCIBLE_REPLAY_NO_REGION;
     for (RecordedOpPod const& pod : region.ops) {
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+            if (is_wrapped_input(pod, position)) continue;
             if (pod.inputs.at(input_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
         }
         for (uint32_t position = 0; position < pod.num_outputs; ++position) {
