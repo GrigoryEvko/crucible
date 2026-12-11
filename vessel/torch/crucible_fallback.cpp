@@ -1398,6 +1398,10 @@ enum class ArgumentSource : uint8_t {
     Bool,
     // A scalar slot of any tag but NONE.
     Scalar,
+    // One scalar slot of the tag INT for each element: the record flattens a
+    // list of integers, such as the size of a view or the normalized shape
+    // of a layer norm (extract_inputs).
+    IntegerList,
     // A kind that the record does not hold.
     Refused,
 };
@@ -1679,17 +1683,22 @@ struct DispatchState {
     if (kind == c10::TypeKind::FloatType) return ArgumentSource::Float;
     if (kind == c10::TypeKind::BoolType) return ArgumentSource::Bool;
     if (kind == c10::TypeKind::NumberType) return ArgumentSource::Scalar;
+    if (kind == c10::TypeKind::ListType) {
+        const c10::TypeKind element = type.castRaw<c10::ListType>()->getElementType()->kind();
+        if (element == c10::TypeKind::IntType || element == c10::TypeKind::SymIntType)
+            return ArgumentSource::IntegerList;
+    }
     return ArgumentSource::Refused;
 }
 
 [[nodiscard]] static ArgumentPlan plan_of(c10::Argument const& argument) noexcept {
     c10::Type const& type = *argument.real_type();
-    if (type.kind() != c10::TypeKind::OptionalType) return ArgumentPlan{.source = plain_source_of(type)};
-    c10::Type const& element = *type.castRaw<c10::OptionalType>()->getElementType();
-    const ArgumentSource inner = plain_source_of(element);
-    if (inner == ArgumentSource::Tensor)
+    const bool is_optional = type.kind() == c10::TypeKind::OptionalType;
+    c10::Type const& payload = is_optional ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
+    const ArgumentSource source = plain_source_of(payload);
+    if (source == ArgumentSource::Tensor && is_optional)
         return ArgumentPlan{.source = ArgumentSource::OptionalTensor, .is_optional = true};
-    return ArgumentPlan{.source = inner, .is_optional = true};
+    return ArgumentPlan{.source = source, .is_optional = is_optional};
 }
 
 // The operator of the op, or none when its name is in no schema table or
@@ -1708,11 +1717,19 @@ struct DispatchState {
 
 // The walk of the arguments of a schema over the records of one op.  It
 // gives each argument in order: put_tensor(slot) for a tensor, and
-// put_value(value) for a scalar or an absent optional.  It gives false for an
-// argument that the records do not hold.  An optional tensor is present when
-// the records hold one input for each optional tensor of the schema, and
-// absent, as a NONE slot, when they hold none.  Linear in the arguments of
-// the schema.
+// put_value(value) for a scalar, a list of integers or an absent optional.
+// It gives false for an argument that the records do not hold.  An optional
+// tensor is present when the records hold one input for each optional tensor
+// of the schema, and absent, as a NONE slot, when they hold none.
+//
+// The record flattens a list of integers into one INT slot for each element,
+// with no length.  The length that a schema states, such as int[2], binds no
+// caller: sum takes int[1] dim and a list of two dims.  So the walk takes at
+// most one list for each schema, and the list takes the slots that the other
+// arguments leave.  A schema with two lists, such as conv1d with its stride,
+// padding and dilation, is refused, because the slots cannot tell where one
+// list ends.  An absent optional list takes one NONE slot.  Linear in the
+// arguments of the schema and the scalar slots.
 template <class PutTensor, class PutValue>
 [[nodiscard]] static bool walk_arguments(RecordedOpPod const& pod, c10::FunctionSchema const& schema,
                                          PutTensor&& put_tensor, PutValue&& put_value) {
@@ -1720,16 +1737,27 @@ template <class PutTensor, class PutValue>
     const uint32_t scalar_count = pod.num_scalars;
     uint32_t required_tensors = 0;
     uint32_t optional_tensors = 0;
+    uint32_t fixed_slots = 0;
+    uint32_t lists = 0;
     for (c10::Argument const& argument : schema.arguments()) {
         const ArgumentPlan plan = plan_of(argument);
         if (plan.source == ArgumentSource::Refused) return false;
         if (plan.source == ArgumentSource::Tensor) ++required_tensors;
         if (plan.source == ArgumentSource::OptionalTensor) ++optional_tensors;
+        if (plan.source == ArgumentSource::IntegerList) ++lists;
+        if (plan.source != ArgumentSource::Tensor && plan.source != ArgumentSource::OptionalTensor
+            && plan.source != ArgumentSource::IntegerList)
+            ++fixed_slots;
     }
     if (input_count < required_tensors) return false;
     const uint32_t present = input_count - required_tensors;
     if (present != 0 && present != optional_tensors) return false;
     const bool are_optionals_present = present != 0;
+    if (lists > 1) return false;
+    // An absent optional tensor takes one NONE slot.
+    if (!are_optionals_present) fixed_slots += optional_tensors;
+    if (fixed_slots > scalar_count) return false;
+    const uint32_t list_length = scalar_count - fixed_slots;
 
     uint32_t next_input = 0;
     uint32_t next_scalar = 0;
@@ -1740,6 +1768,18 @@ template <class PutTensor, class PutValue>
             if (next_input >= input_count) return false;
             put_tensor(pod.inputs.at(input_index(next_input)));
             ++next_input;
+            continue;
+        }
+        if (plan.source == ArgumentSource::IntegerList
+            && !(plan.is_optional && next_scalar < scalar_count && scalar_tag_at(pod, next_scalar) == kTagNone)) {
+            if (list_length > scalar_count - next_scalar) return false;
+            c10::List<int64_t> elements;
+            for (uint32_t element = 0; element < list_length; ++element) {
+                if (scalar_tag_at(pod, next_scalar) != kTagInt) return false;
+                elements.push_back(pod.scalars.at(scalar_index(next_scalar)));
+                ++next_scalar;
+            }
+            put_value(c10::IValue{std::move(elements)});
             continue;
         }
         if (next_scalar >= scalar_count) return false;
@@ -1774,6 +1814,7 @@ template <class PutTensor, class PutValue>
                 break;
             case ArgumentSource::Tensor:
             case ArgumentSource::OptionalTensor:
+            case ArgumentSource::IntegerList:
             case ArgumentSource::Refused:
             default:
                 return false;

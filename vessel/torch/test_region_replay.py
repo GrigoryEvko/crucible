@@ -24,8 +24,16 @@ the same order on one thread:
                BINDING, and gives the eager result
     grad       the entry refuses grad mode with the outcome GRAD_MODE, and the
                wrapped forward under grad mode runs eagerly
-    refused    a region with an op of a list argument (permute) gives the
-               prepare outcome ARGUMENT_KIND and runs eagerly
+    lists      a model of linear, layer norm, permute and reshape, each op
+               with one list of integers, gives the bits of the eager forward
+               with DONE
+    two lists  conv1d takes three lists of integers in four slots, which fit
+               the entry.  The record holds no length of a list, so the slots
+               cannot tell where one list ends: the prepare gives
+               ARGUMENT_KIND, and the forward runs eagerly
+    refused    a region with an op of more scalars than an entry holds
+               (conv2d, seven integers) gives the prepare outcome
+               ARGUMENT_KIND and runs eagerly
     storage    a parameter whose storage changes after the verify (.data of a
                copy) gives BINDING, and the forward runs eagerly with the new
                weights
@@ -164,16 +172,53 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
-REFUSED = PRELUDE + """
-class Permuted(nn.Module):
+LISTS = PRELUDE + """
+class Lists(nn.Module):
     def __init__(self):
         super().__init__()
         self.inner = nn.Linear(16, 16)
+        self.norm = nn.LayerNorm(16)
     def forward(self, x):
-        return self.inner(x).permute(1, 0)
+        y = self.norm(self.inner(x)).relu()
+        return y.permute(0, 2, 1).reshape(y.shape[0], -1)
 
-model = Permuted().eval()
-inputs = torch.randn(8, 16)
+model = Lists().eval()
+inputs = torch.randn(2, 4, 16)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        replayed = model(inputs)
+    print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+TWO_LISTS = PRELUDE + """
+# conv1d takes three lists of one integer each (stride, padding, dilation) and
+# groups: four slots, which fit the entry.  The record holds no length of a
+# list, so the slots cannot tell where one list ends, and the prepare refuses
+# the op.  This refusal keeps two calls that split the same slots another way
+# from replaying as one.
+model = nn.Sequential(nn.Conv1d(4, 8, kernel_size=3, padding=1), nn.ReLU()).eval()
+inputs = torch.randn(2, 4, 16)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    with torch.no_grad():
+        result = model(inputs)
+    print(f"the prepare gives ARGUMENT_KIND: {ctx.prepare_outcomes[ReplayOutcome.ARGUMENT_KIND] >= 1}", flush=True)
+    print(f"no replay ran: {ctx.replay_outcomes[ReplayOutcome.DONE] == 0}", flush=True)
+    print(f"the refused region gives the eager result: {torch.equal(result, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+REFUSED = PRELUDE + """
+model = nn.Sequential(nn.Conv2d(3, 4, kernel_size=3, padding=1), nn.ReLU()).eval()
+inputs = torch.randn(2, 3, 8, 8)
 with torch.no_grad():
     eager = model(inputs)
 with CrucibleNative() as ctx:
@@ -343,6 +388,10 @@ CASES = {
                             "the replay gives the bits of eager: True")),
     "shape": (SHAPE, ("the outcome is BINDING: True", "another shape gives the eager result: True")),
     "grad": (GRAD, ("the entry refuses grad mode: True", "grad mode runs eagerly: True")),
+    "lists": (LISTS, ("the session replays: True", "the outcome is DONE: True",
+                      "the replay gives the bits of eager: True")),
+    "two lists": (TWO_LISTS, ("the prepare gives ARGUMENT_KIND: True", "no replay ran: True",
+                              "the refused region gives the eager result: True")),
     "refused": (REFUSED, ("the prepare gives ARGUMENT_KIND: True", "no replay ran: True",
                           "the refused region gives the eager result: True")),
     "storage": (STORAGE, ("the outcome is BINDING: True", "no replay ran: True",
