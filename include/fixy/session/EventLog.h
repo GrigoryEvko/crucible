@@ -92,9 +92,11 @@
 // a store.
 //
 // merge_session_logs reads the logs of a run as one sequence: by step id,
-// and for one step id in the order of the logs in its arguments.  It reads one
+// and for one step id in the order of the logs in its arguments, or in a View
+// of their prefixes for a count of logs that the run knows.  It reads one
 // prefix of each log, so the sequence depends on the events of the prefixes and
-// on no schedule of the threads after them.
+// on no schedule of the threads after them.  A loser tree takes ceil(log2 k)
+// compares for each event of k logs.
 
 #include <fixy/Mutation.h>
 #include <fixy/session/CrashCause.h>
@@ -1127,59 +1129,136 @@ void mint_session_event_writer(::foundation::core::Alloc, SessionEventLog&&) noe
 
 namespace detail::event_log {
 
-// The events of one log that a merge reads: one prefix of the log, and the
-// position of its next event.
-class MergedLog final {
-    SessionEventLog::events_type events_;
-    std::size_t next_ = 0;
+// The head of one log in a merge: the step of its next event, the place of
+// that event, and the count of the events of the prefix that the merge reads.
+struct MergeHead {
+    StepId step{std::uint64_t{0}};
+    std::size_t next = 0;
+    std::size_t count = 0;
 
-public:
-    explicit MergedLog(const SessionEventLog& log) noexcept : events_{log.events()} {}
-
-    [[nodiscard]] std::size_t size() const noexcept { return events_.size(); }
-    [[nodiscard]] bool has_current() const noexcept { return next_ != events_.size(); }
-    // The next event of the log, which the merge has not taken.
-    [[nodiscard]] const SessionEvent& current() const noexcept {
-        return *events_.get(next_).expect("a merge reads the next event of a log that has one");
-    }
-    void step() noexcept { ++next_; }
+    [[nodiscard]] constexpr bool has_event() const noexcept { return next != count; }
 };
+
+// True when the head of the log at place left goes before the head of the
+// log at place right: a log with no event goes last, the least step goes
+// first, and a tie of steps keeps the earlier log.  The order is total, so a
+// merge by it is the merge of a scan that takes the first least head.
+[[nodiscard]] constexpr bool goes_first(MergeHead const& left_head, std::size_t left, MergeHead const& right_head,
+                                        std::size_t right) noexcept {
+    if (!left_head.has_event()) return false;
+    if (!right_head.has_event()) return true;
+    if (StepIdLess{}(left_head.step, right_head.step)) return true;
+    if (StepIdLess{}(right_head.step, left_head.step)) return false;
+    return left < right;
+}
+
+// The head of a log at the place next of its prefix.  The merge reads the
+// event after the head only when that log wins again, about k events later in
+// a merge of k logs.  So the head asks the cache for the two lines of that
+// event now, and the later read of the event and of its step finds them.  An
+// event takes 72 bytes, so it can lie on two lines.  The hint changes no
+// value.
+[[nodiscard]] inline MergeHead head_at(SessionEventLog::events_type const& log, std::size_t next) noexcept {
+    MergeHead head{StepId{std::uint64_t{0}}, next, log.size()};
+    if (!head.has_event()) return head;
+    head.step = log.get(next).expect("a head with an event lies in its prefix")->step_id();
+    if (next + 1 < head.count) {
+        SessionEvent const& after = *log.get(next + 1).expect("the event after a head lies in its prefix");
+        ::foundation::core::prefetch<::foundation::core::PrefetchAccess::read, 3>(after);
+        ::foundation::core::prefetch_byte<::foundation::core::PrefetchAccess::read, 3, sizeof(SessionEvent) - 1>(after);
+    }
+    return head;
+}
 
 }  // namespace detail::event_log
 
-// The events of `first` and `rest` as one sequence: by step id, and for
-// one step id in the order of the logs in the arguments.  Each log has one
-// writer and steps that do not decrease, so the sequence depends on no
-// schedule of the threads.  The merge reads one prefix of each log at its
-// start, so a writer can append to its log at the same time, and the sequence
-// does not hold the events of those appends.  The events take one allocation.
-// Each argument after the first is a log too: the list of the logs below
-// refuses another type.  Complexity: O(n * k) for n events in k logs.
+// The events of the prefixes of some logs as one sequence: by step id, and for
+// one step id in the order of the prefixes.  Each log has one writer and steps
+// that do not decrease, so the sequence depends on no schedule of the threads.
+// The caller reads each prefix (events() of each log) before the merge, so a
+// writer can append to its log at the same time, and the sequence does not
+// hold the events of those appends.
+//
+// The merge plays a loser tree (Knuth, TAOCP vol. 3, 5.4.1) over the k logs.
+// Each inner node holds the log that lost the match at the node, and the root
+// gives the log whose head goes first (goes_first).  The tree takes the event
+// of that log and plays the next head of the log up the path of its leaf, one
+// match at each node.  goes_first is a total order, so each output is the
+// least head, as a scan of each head gives it.
+//
+// The events take one allocation, and the heads and the nodes take three more,
+// each of O(k).  The array builds each event in its place, so no event is
+// written two times.  Complexity: O(k) for the build, and ceil(log2 k)
+// matches for each of the n events.
+[[nodiscard]] inline ::foundation::core::HeapArray<SessionEvent>
+merge_session_logs(::foundation::core::Alloc allocation,
+                   ::foundation::core::View<SessionEventLog::events_type const> logs) noexcept {
+    using detail::event_log::MergeHead;
+    std::size_t const log_count = logs.size();
+    std::size_t total = 0;
+    ::foundation::core::HeapArray<MergeHead> heads = ::foundation::core::mint_heap_array_with<MergeHead>(
+        allocation, ::foundation::core::ElementCount{log_count}, [&logs, &total](std::size_t place) noexcept {
+            MergeHead const head =
+                detail::event_log::head_at(*logs.get(place).expect("a place of a head names a log"), 0);
+            total += head.count;
+            return head;
+        });
+    if (total == 0) {
+        return ::foundation::core::mint_heap_array(allocation, ::foundation::core::ElementCount{0},
+                                                   SessionEvent::close(no_role, no_role));
+    }
+
+    auto const head_of = [&heads](std::size_t log) noexcept -> MergeHead const& {
+        return *heads.get(log).expect("a log of the tree has a head");
+    };
+    // The winner of each node of the build: the leaf of log i at k + i, and
+    // each inner node at 1 to k - 1, whose two children are 2 * node and
+    // 2 * node + 1.  The loser of each inner node stays in losers.
+    ::foundation::core::HeapArray<std::size_t> winners = ::foundation::core::mint_heap_array(
+        allocation, ::foundation::core::ElementCount{2 * log_count}, std::size_t{0});
+    ::foundation::core::HeapArray<std::size_t> losers =
+        ::foundation::core::mint_heap_array(allocation, ::foundation::core::ElementCount{log_count}, std::size_t{0});
+    for (std::size_t log = 0; log < log_count; ++log)
+        winners.set(log_count + log, log);
+    for (std::size_t node = log_count - 1; node >= 1; --node) {
+        std::size_t const left = *winners.get(2 * node).expect("a child of an inner node lies in the build");
+        std::size_t const right = *winners.get(2 * node + 1).expect("a child of an inner node lies in the build");
+        bool const is_left_first = detail::event_log::goes_first(head_of(left), left, head_of(right), right);
+        winners.set(node, is_left_first ? left : right);
+        losers.set(node, is_left_first ? right : left);
+    }
+    std::size_t winner = *winners.get(1).expect("the root of the build lies in it");
+
+    // The array builds each event in its place, in the order of the places,
+    // so each call takes the event of the winner and plays the next head of
+    // the winner up the path of its leaf.
+    return ::foundation::core::mint_heap_array_with<SessionEvent>(
+        allocation, ::foundation::core::ElementCount{total},
+        [&logs, &heads, &losers, &winner, &head_of, log_count](std::size_t /*place*/) noexcept {
+            MergeHead const taken = head_of(winner);
+            SessionEventLog::events_type const& log = *logs.get(winner).expect("the winner names a log");
+            SessionEvent const event = *log.get(taken.next).expect("the winner of the tree has an event");
+            heads.set(winner, detail::event_log::head_at(log, taken.next + 1));
+            for (std::size_t node = (winner + log_count) / 2; node >= 1; node /= 2) {
+                std::size_t const held = *losers.get(node).expect("a node of a path lies in the tree");
+                if (detail::event_log::goes_first(head_of(held), held, head_of(winner), winner)) {
+                    losers.set(node, winner);
+                    winner = held;
+                }
+            }
+            return event;
+        });
+}
+
+// The events of `first` and `rest` as one sequence, as the merge of their
+// prefixes gives it, in the order of the arguments.  Each argument after the
+// first is a log too: the list of the prefixes below refuses another type.
 template <typename... Rest>
 [[nodiscard]] ::foundation::core::HeapArray<SessionEvent>
-merge_session_logs(::foundation::core::Alloc allocation, const SessionEventLog& first, const Rest&... rest) {
-    constexpr std::size_t log_count = 1 + sizeof...(Rest);
-    detail::event_log::MergedLog logs[log_count] = {detail::event_log::MergedLog{first},
-                                                    detail::event_log::MergedLog{rest}...};
-    std::size_t total = 0;
-    for (const detail::event_log::MergedLog& log : logs)
-        total += log.size();
-    ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
-        allocation, ::foundation::core::ElementCount{total}, SessionEvent::close(no_role, no_role));
-    for (std::size_t place = 0; place < total; ++place) {
-        // The first log, in the order of the arguments, whose next event has
-        // the least step.  A tie keeps the earlier log.
-        std::size_t chosen = log_count;
-        for (std::size_t index = 0; index < log_count; ++index) {
-            if (!logs[index].has_current()) continue;
-            const StepId step = logs[index].current().step_id();
-            if (chosen == log_count || StepIdLess{}(step, logs[chosen].current().step_id())) chosen = index;
-        }
-        const SessionEvent& merged = logs[chosen].current();
-        events.set(place, merged);
-        logs[chosen].step();
-    }
-    return events;
+merge_session_logs(::foundation::core::Alloc allocation, const SessionEventLog& first, const Rest&... rest) noexcept {
+    ::foundation::core::FixedArray<SessionEventLog::events_type, 1 + sizeof...(Rest)> const prefixes{first.events(),
+                                                                                                     rest.events()...};
+    return merge_session_logs(allocation, prefixes.view());
 }
 
 }  // namespace fixy::session

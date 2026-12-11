@@ -4589,6 +4589,9 @@ fixy_neg_compile_test(neg_sess_replay_crash_watched_inner
 # threads record into two logs, and the merge of the two logs gives the
 # same sequence on each run.  The tsan preset runs the same test.
 fixy_test(test_session_event_log_writers)
+# The merge of 1, 8 and 224 logs by the loser tree gives the bits of a scan
+# that takes the first least head for each event.
+fixy_test(test_session_event_log_merge)
 # The shared lanes of a session event: an accessor reads its lane only for a
 # kind that has its reading, and a read for another kind ends the process.
 fixy_test(test_session_event_lanes)
