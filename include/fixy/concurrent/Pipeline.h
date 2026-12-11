@@ -751,9 +751,10 @@ template <class Ctx>
 // can repin a running thread, and a stage minted under the foreground context
 // runs its worker unpinned rather than under a context it does not hold.  No
 // background context is built from nothing here, because that is a forgery.
-// A stage with no CPU does nothing, and a refused pin is tolerated.
+// A stage with no CPU does nothing, and a refused pin is tolerated.  The pin
+// runs one time at the start of a stage thread, so the function is cold.
 template <class Ctx>
-void pin_current_pipeline_thread_(Ctx const& ctx, ::foundation::core::Option<::fixy::CpuIndex> cpu) noexcept {
+CRUCIBLE_COLD void pin_current_pipeline_thread_(Ctx const& ctx, ::foundation::core::Option<::fixy::CpuIndex> cpu) noexcept {
     if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<Ctx>) {
         for (::fixy::CpuIndex const claimed : cpu) {
             static_cast<void>(::fixy::sched::apply_affinity_to_cpu(
