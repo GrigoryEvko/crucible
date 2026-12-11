@@ -6569,6 +6569,11 @@ foreach(_cpu RANGE 4 7)
 endforeach()
 fixy_test(test_stage_cpus)
 target_compile_definitions(test_stage_cpus PRIVATE STAGE_CPUS_SYSFS_ROOT="${_stage_cpus_root}")
+# No stage of a threaded run claims the CPU of the producer that feeds the
+# run, on the same planted tree, and a host with no CPU beside the producer
+# leaves the stages unpinned.
+fixy_test(test_stage_placement)
+target_compile_definitions(test_stage_placement PRIVATE STAGE_CPUS_SYSFS_ROOT="${_stage_cpus_root}")
 # A claim of the CPUs of a run is the one owner of its CPUs: it has no copy,
 # and no code outside a claim gives a CPU back to the table.
 fixy_neg_compile_test(neg_stage_cpu_claim_copy

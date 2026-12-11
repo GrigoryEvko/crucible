@@ -129,10 +129,13 @@ using ParkAtOnce = ::fixy::concurrent::SpinThenPark<0>;
 }
 
 // The idle state of one stage: the end of the spin since the last work, the
-// bound of the next sleep, and the longest sleep.
+// bound of the next sleep, and the longest sleep.  A stage that may share its
+// CPU with another thread (BackgroundThread::can_stages_spin_) skips the spin
+// and sleeps or parks at once.
 class StageIdle {
 public:
-    explicit StageIdle(uint64_t max_sleep_nanos) noexcept : max_sleep_nanos_{max_sleep_nanos} {}
+    StageIdle(uint64_t max_sleep_nanos, bool can_spin) noexcept
+        : max_sleep_nanos_{max_sleep_nanos}, can_spin_{can_spin} {}
 
     // The stage found work.
     void reset() noexcept {
@@ -165,6 +168,7 @@ private:
     // poll after the end of the budget parks or sleeps, until the stage finds
     // work again.
     [[nodiscard]] bool should_spin_(auto const& ctx) noexcept {
+        if (!can_spin_) return false;
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         if (!is_spinning_) {
@@ -188,7 +192,16 @@ private:
     ::fixy::time::SpinDeadline spin_end_ = ::fixy::time::SpinDeadline::passed();
     uint64_t sleep_nanos_ = MIN_SLEEP_NANOS;
     uint64_t max_sleep_nanos_ = MIN_SLEEP_NANOS;
+    bool can_spin_ = false;
 };
+
+// Receives one item for a stage: with the spin of StagePolicy when the stage
+// has a CPU of its own, and with a park at once when it can share one.
+template <class Input>
+[[nodiscard]] auto receive_for_stage(auto const& ctx, Input& input, bool can_spin) noexcept {
+    if (can_spin) return input.template receive_waiting<StagePolicy>(ctx);
+    return input.template receive_waiting<ParkAtOnce>(ctx);
+}
 
 // Loop of the Vigil.  The foreground records each op into the trace ring,
 // the four stages make the regions of the ops, and the publish stage counts
@@ -283,25 +296,35 @@ namespace {
 }
 
 // Pushes the Box into the channel of the producer.  While the channel is full,
-// the call waits by StagePolicy until the next stage receives.  The next stage
-// ends only at the end of its stream, and only this producer ends that stream.
-// So a refused push means that the next stage is gone while the stream is open,
-// and the process ends.
+// the call waits until the next stage receives: by StagePolicy when the stage
+// has a CPU of its own, and with a park at once when it can share one.  A full
+// channel means that the next stage has work, and on a shared CPU a spin
+// would take the time of that next stage.  The next stage ends only at the end
+// of its stream, and only this producer ends that stream.  So a refused push
+// means that the next stage is gone while the stream is open, and the process
+// ends.
 template <class Producer, class T>
-void push_item(auto const& ctx, Producer& producer, ::fixy::Box<T>&& item) noexcept {
-    producer.template push_waiting<StagePolicy>(ctx, std::move(item))
-        .match([](::fixy::Unit /*pushed*/) noexcept {},
-               [](::fixy::concurrent::PushRefused<::fixy::Box<T>> /*refused*/) noexcept {
-                   ::fixy::fatal("a stage of the pipeline closed its input before the end of the stream");
-               });
+void push_item(auto const& ctx, Producer& producer, ::fixy::Box<T>&& item, bool can_spin) noexcept {
+    const auto end_on_refusal = [](auto pushed) noexcept {
+        std::move(pushed).match([](::fixy::Unit /*pushed*/) noexcept {},
+                                [](::fixy::concurrent::PushRefused<::fixy::Box<T>> /*refused*/) noexcept {
+                                    ::fixy::fatal("a stage of the pipeline closed its input before the end of the "
+                                                  "stream");
+                                });
+    };
+    if (can_spin) {
+        end_on_refusal(producer.template push_waiting<StagePolicy>(ctx, std::move(item)));
+        return;
+    }
+    end_on_refusal(producer.template push_waiting<ParkAtOnce>(ctx, std::move(item)));
 }
 
 // Pushes the item of maybe as push_item does, or nothing for no item.  The
 // producer is a parameter, so no body captures a linear end of a stage.
 template <class Producer, class T>
-void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe) noexcept {
+void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe, bool can_spin) noexcept {
     CRUCIBLE_LET_ELSE(item, std::move(maybe), );
-    push_item(ctx, producer, std::move(item));
+    push_item(ctx, producer, std::move(item), can_spin);
 }
 
 // The step of the loop of a stage after one receive: the next receive, a
@@ -1009,7 +1032,8 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
 
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
     ::fixy::Box<BgTraceBatch> batch = ::fixy::mint_box<BgTraceBatch>(alloc);
-    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::RING_MAX_SLEEP_NANOS};
+    const bool can_spin = owner.can_stages_spin_.load_acquire();
+    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::RING_MAX_SLEEP_NANOS, can_spin};
 
     // A stop request does not wake a sleep of this stage, so the stage reads
     // the request at the end of its sleep, at most RING_MAX_SLEEP_NANOS later.
@@ -1038,13 +1062,13 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         }
         idle.reset();
 
-        detail::bg_pipeline::push_item(ctx, out, std::move(batch));
+        detail::bg_pipeline::push_item(ctx, out, std::move(batch), can_spin);
         batch = ::fixy::mint_box<BgTraceBatch>(alloc);
     }
 
     auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
     if (count > 0) {
-        detail::bg_pipeline::push_item(ctx, out, std::move(filled));
+        detail::bg_pipeline::push_item(ctx, out, std::move(filled), can_spin);
     }
 
     std::move(out).close(ctx);
@@ -1074,12 +1098,14 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     // captures a writer, and no body stores a borrow of the batch.  The owner
     // is no argument: it holds erased callables, which no gate of a frame
     // reads through.
-    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log](Input& input, Output& sink) noexcept {
+    const bool can_spin = owner.can_stages_spin_.load_acquire();
+    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, can_spin](Input& input,
+                                                                                   Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
-        CRUCIBLE_LET_ELSE(batch, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
-        const auto detect_rows = [&stage, &ctx, alloc, log](auto rows, ResetCells& reset,
-                                                            ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                                            DetectState& state, Output& output) noexcept {
+        CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
+        const auto detect_rows = [&stage, &ctx, alloc, log, can_spin](auto rows, ResetCells& reset,
+                                                                      ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                                                      DetectState& state, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
@@ -1098,7 +1124,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                     (void)iterations.bump();
                     detail::bg_pipeline::push_some(
                         ctx, output,
-                        state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage)));
+                        state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage)),
+                        can_spin);
                 }
                 state.drop_unclaimable_ops(stage);
             }
@@ -1123,7 +1150,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             .boundaries = detect.detector.boundaries_detected.get(),
             .period = detect.detector.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
 
-        detail::bg_pipeline::push_item(ctx, sink, detect.make_commit_work(stage, alloc, op_count));
+        detail::bg_pipeline::push_item(ctx, sink, detect.make_commit_work(stage, alloc, op_count), can_spin);
         return StageStep::Next;
     };
     while (detect_next(in, out) == StageStep::Next) {}
@@ -1144,9 +1171,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // the body captures no linear end.  The receive waits for a work or for
     // the end of the stream, and it wakes the detect stage when that stage
     // waits for room.
-    const auto build_next = [&owner, &build, &ctx](Input& input, Output& sink) noexcept {
+    const bool can_spin = owner.can_stages_spin_.load_acquire();
+    const auto build_next = [&owner, &build, &ctx, can_spin](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
-        CRUCIBLE_LET_ELSE(item, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
+        CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         // The stage takes the work out of its Box, so it holds the work alone.
         BgBuildWork const work = std::move(item).consume();
 
@@ -1164,7 +1192,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
                                                                    .tail_floor = work.tail_floor},
                                           .reset_point = work.reset_point};
                 });
-            detail::bg_pipeline::push_item(ctx, sink, std::move(marker));
+            detail::bg_pipeline::push_item(ctx, sink, std::move(marker), can_spin);
             return StageStep::Next;
         }
 
@@ -1224,7 +1252,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         } else {
             (void)owner.works_built_.bump();
         }
-        detail::bg_pipeline::push_some(ctx, sink, std::move(publish));
+        detail::bg_pipeline::push_some(ctx, sink, std::move(publish), can_spin);
         return StageStep::Next;
     };
     while (build_next(in, out) == StageStep::Next) {}
@@ -1240,7 +1268,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
-    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::MAILBOX_MAX_SLEEP_NANOS};
+    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::MAILBOX_MAX_SLEEP_NANOS,
+                                        owner.can_stages_spin_.load_acquire()};
 
     const auto publish_message = [&owner, &idle, &ctx](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
@@ -1328,6 +1357,17 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     rank_ = target.rank;
     world_size_ = target.world_size;
     device_capability_ = target.device_capability;
+    // The start runs on the thread that records into the ring, so the CPU of
+    // this read is the CPU of the producer.  The read gives the CPU of this
+    // moment only: a producer with a wide mask can move later onto the CPU of
+    // a stage, and no stage then leaves that CPU.
+    producer_cpus_ = ::foundation::algebra::lattices::AffinityMask{};
+    for (::fixy::sched::CpuIndex const cpu : ::fixy::sched::read_current_cpu(startup)) {
+        for (uint16_t const core : ::fixy::narrow<uint16_t>(cpu.raw())) {
+            if (core <= ::foundation::algebra::lattices::AffinityMask::kMaxCore)
+                producer_cpus_ = ::foundation::algebra::lattices::AffinityMask::single(core);
+        }
+    }
     rearm_stop_();
     bool const is_first_start = !pipeline_state_.has_started;
     pipeline_state_.has_started = true;
@@ -1471,13 +1511,17 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[4].capacity == Pipeline::GraphPublishChannel::channel_capacity;
         }());
 
+        // No stage pins to the CPU of the producer.  The answer of the spin
+        // goes out before the stage threads start, so each stage reads it.
+        can_stages_spin_.store_release(decltype(pipeline)::has_cpu_for_each_stage(ctx, producer_cpus_));
+
         // The pipeline is the background of the process, and it has no other
         // arm, so a stage thread that did not start ends the process here.
         // Each stage thread takes its name at its start.
         typename decltype(pipeline)::thread_names_type const stage_names{drain_thread_name, detect_thread_name,
                                                                          build_thread_name, publish_thread_name};
         std::move(pipeline)
-            .run(ctx, stage_names)
+            .run_avoiding(ctx, producer_cpus_, stage_names)
             .match([](::fixy::Unit /*ran*/) noexcept {},
                    [](::foundation::os::Errno /*refused*/) noexcept {
                        ::fixy::fatal("the background pipeline could not start its stage threads");

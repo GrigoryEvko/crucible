@@ -689,6 +689,39 @@ enum class PipelineDispatchKind : std::uint8_t {
     ThreadPerStage,
 };
 
+// The mask that the stages of a run take their CPUs from: the mask of the
+// caller with no CPU of avoided.  avoided holds the CPUs of the threads that
+// feed the run, its producers.  A stage pinned to the CPU of a producer takes
+// the time of the producer each time that it wakes, so no stage pins there.
+// A mask that held only avoided CPUs gives the empty mask, and each stage of
+// the run then runs unpinned.  The mask is read only through its doors, one
+// CPU at a time.  Complexity: O(AffinityMask::kBits * AffinityMask::kWords),
+// once for each run.
+[[nodiscard]] constexpr ::foundation::algebra::lattices::AffinityMask
+stage_mask_avoiding(::foundation::algebra::lattices::AffinityMask const& allowed,
+                    ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    using ::foundation::algebra::lattices::AffinityMask;
+    AffinityMask kept{};
+    for (uint16_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
+        if (allowed.contains(cpu) && !avoided.contains(cpu))
+            kept = AffinityLattice::join(kept, AffinityMask::single(cpu));
+    }
+    return kept;
+}
+
+// True when the mask of a run, with no CPU of avoided, holds a CPU for each
+// of Count stages.  When it does not, a stage of the run can be left unpinned
+// on a CPU that another thread uses, so the stages of such a run park with no
+// spin.  Another run can claim a CPU of the mask at the same time, so the
+// answer is a bound of the host, not a promise.
+template <std::size_t Count>
+[[nodiscard]] constexpr bool
+holds_cpu_for_each_stage(::foundation::algebra::lattices::AffinityMask const& allowed,
+                         ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+    return stage_mask_avoiding(allowed, avoided).popcount() >= Count;
+}
+
 namespace detail {
 
 // The system calls of the pins of the stages: the read of the affinity mask
@@ -822,12 +855,23 @@ public:
     template <class Ctx>
         requires CtxStartsStageThreads<Ctx>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run_stages(Ctx const& ctx, thread_names_type const& names) && noexcept {
+    run_stages(Ctx const& ctx, thread_names_type const& names,
+               ::foundation::algebra::lattices::AffinityMask const& avoided) && noexcept {
         if (will_run_inline()) {
             std::move(*this).run_inline_(ctx, std::index_sequence_for<Stages...>{});
             return ::foundation::core::Unit{};
         }
-        return std::move(*this).run_threaded_(ctx, names, std::index_sequence_for<Stages...>{});
+        return std::move(*this).run_threaded_(ctx, names, avoided, std::index_sequence_for<Stages...>{});
+    }
+
+    // True when a threaded run on the caller, with no stage on a CPU of
+    // avoided, has a CPU for each stage (holds_cpu_for_each_stage).  The
+    // caller asks before the run, on the thread that starts the run.
+    template <class Ctx>
+        requires CtxStartsStageThreads<Ctx>
+    [[nodiscard]] static bool
+    has_cpu_for_each_stage(Ctx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+        return holds_cpu_for_each_stage<arity>(caller_affinity_(ctx), avoided);
     }
 
 private:
@@ -878,10 +922,11 @@ private:
         std::move(stage).run(*source.ctx);
     }
 
-    // The CPUs come from the mask of the caller at each run, and each stage
-    // claims its CPU in the table of the process (fixy/concurrent/
-    // StageCpus.h).  Two runs at the same time then pin no two stages to one
-    // CPU, and a mask that the caller sets after the first run still applies.
+    // The CPUs come from the mask of the caller at each run, with no CPU of
+    // avoided, and each stage claims its CPU in the table of the process
+    // (fixy/concurrent/StageCpus.h).  Two runs at the same time then pin no
+    // two stages to one CPU, no stage pins to a CPU of avoided, and a mask
+    // that the caller sets after the first run still applies.
     // The run gives its CPUs back after the join.  The threads start and join
     // in src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
     // stages wait on each other, so the run gives the error of a stage thread
@@ -889,11 +934,14 @@ private:
     // case.
     template <class Ctx, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run_threaded_(Ctx const& ctx, thread_names_type const& names, std::index_sequence<Is...>) && noexcept {
+    run_threaded_(Ctx const& ctx, thread_names_type const& names,
+                  ::foundation::algebra::lattices::AffinityMask const& avoided,
+                  std::index_sequence<Is...>) && noexcept {
         // The cache clusters come from the topology that the load of the host
         // facts keeps.  Before the load no cluster orders the CPUs, and the
         // stages take the CPUs of the mask in their order.
-        ::foundation::algebra::lattices::AffinityMask const allowed = caller_affinity_(ctx);
+        ::foundation::algebra::lattices::AffinityMask const allowed =
+            stage_mask_avoiding(caller_affinity_(ctx), avoided);
         StageCpuClaim<sizeof...(Is)> affinity_cpus = ParallelismRule::with_host_topology(
             [&allowed](::fixy::topology::Topology const& host) noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(*process_stage_cpu_claims(), allowed, host.cache_clusters());
@@ -981,6 +1029,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using runner_type::has_cpu_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;
@@ -1004,7 +1053,17 @@ public:
         requires CtxFitsPipeline<RunCtx, Stages...>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names);
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {});
+    }
+
+    // As run, and no stage pins to a CPU of avoided: the CPUs of the threads
+    // that feed the run.
+    template <::foundation::effects::IsCtx RunCtx>
+        requires CtxFitsPipeline<RunCtx, Stages...>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run_avoiding(RunCtx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided,
+                 thread_names_type const& names = thread_names_type{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided);
     }
 
 private:
@@ -1060,6 +1119,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using runner_type::has_cpu_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;
@@ -1081,7 +1141,16 @@ public:
         requires CtxFitsPipelineDag<RunCtx, graph_type>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names);
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {});
+    }
+
+    // As run, and no stage pins to a CPU of avoided.
+    template <::foundation::effects::IsCtx RunCtx>
+        requires CtxFitsPipelineDag<RunCtx, graph_type>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run_avoiding(RunCtx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided,
+                 thread_names_type const& names = thread_names_type{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided);
     }
 
 private:

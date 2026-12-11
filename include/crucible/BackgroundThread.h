@@ -41,6 +41,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -858,10 +859,22 @@ private:
     ::fixy::Ref<TraceRingSide> const ring_;
     ::fixy::Ref<MetaLogSide> const meta_log_;
 
-    // A start writes the three before it starts the pipeline thread.
+    // A start writes the four before it starts the pipeline thread.
     int32_t rank_ = -1;
     int32_t world_size_ = 0;
     DeviceCapability device_capability_{};
+    // The CPU of the thread that started the pipeline, the producer of the
+    // ring, as the start read it, or the empty mask when the kernel gave no
+    // CPU.  No stage pins to it, because a stage that wakes on the CPU of the
+    // producer takes its time from each op that the producer records.
+    ::foundation::algebra::lattices::AffinityMask producer_cpus_{};
+
+    // True when the pipeline has a CPU of its own for each stage, beside the
+    // producer, so an idle stage spins for SPIN_BUDGET before it parks.  When
+    // it is false, a stage can share a CPU with another thread, and an idle
+    // stage parks with no spin.  The pipeline thread writes it before it
+    // starts the stage threads, and each stage thread reads it.
+    ::fixy::Atomic<bool> can_stages_spin_{false};
 
     // The tail of the ring at the construction: the count of the ops that
     // the ring gave to an earlier consumer, such as an earlier
