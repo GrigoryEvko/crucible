@@ -11,6 +11,7 @@
 #include "../harness.h"
 
 #include <fixy/os/CpuList.h>
+#include <fixy/os/CpuPinned.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
