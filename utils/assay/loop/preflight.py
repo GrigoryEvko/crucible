@@ -79,6 +79,12 @@ The cost
     rebase changed too.
 
 The disk
+    A run that makes each build directory of its plan from nothing needs a
+    lot of disk.  On 2026-12-12, a run of a change of the plugin built all 9
+    configurations in fresh build directories of one tree, and the tree then
+    held 40 GB.  The bench and fuzz build alone held 8.6 GiB, and the vessel
+    build 2.0 GiB.  Check the free space of the disk before the first run in
+    a tree, and run --prune when the work is done.
     The run writes a line with the size of each build directory of its
     plan, and it marks each one that it configured.  The state file of the
     work directory keeps each build directory that a run made and the time

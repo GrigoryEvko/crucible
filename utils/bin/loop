@@ -71,7 +71,10 @@ SUBCOMMANDS = {
     "bench": ("assay.loop.bench", "build and run benches on an isolated core: loop bench [TARGET]... [-- ARG...]"),
     "fuzz": ("assay.loop.fuzz", "run an AFL++ campaign: loop fuzz BUILD_DIR OUT_DIR HARNESS CPU_LIST SECONDS"),
     "land": ("assay.loop.land", "land a change on main by compare-and-swap: loop land -m TEXT --patch FILE --"),
-    "preflight": ("assay.loop.preflight", "run the plan of the gate here, with no commit: loop preflight [-j N]"),
+    "preflight": (
+        "assay.loop.preflight",
+        "run the plan of the gate here, with no commit (a fresh run of each build needs about 40 GB): loop preflight",
+    ),
     "merge-file": ("assay.loop.merge", None),
     "heavy": ("assay.loop.heavy", "run one command under the lock of the heavy steps: loop heavy -- COMMAND..."),
     "plan": ("assay.loop.plan", "print each item of the plan with its tier and its entry: loop plan [--build-dir DIR]"),
