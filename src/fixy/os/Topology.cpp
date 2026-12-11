@@ -165,7 +165,7 @@ struct Digits {
 // the searches of the Region family, which call no function of the C
 // library.
 [[nodiscard]] base_core::TextView text_of(std::string_view text) noexcept {
-    return base_core::mint_foreign_text(text.data(), text.size()).characters();
+    return base_core::mint_foreign_text(text.data(), base_core::ElementCount{text.size()}).characters();
 }
 
 // The core of a CPU id, or no value for an id that no AffinityMask holds.
