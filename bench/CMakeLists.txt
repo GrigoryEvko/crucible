@@ -317,7 +317,9 @@ add_custom_command(TARGET bench_alloc_fast_paths POST_BUILD
           -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
   VERBATIM)
 crucible_bench(bench_decide_compile_time)
-crucible_bench(bench_dispatch)
+# Two cores: the measuring thread, and the pipeline of each Vigil (make_vigil of
+# bench_dispatch.cpp), whose five threads share the second core.
+crucible_bench(bench_dispatch CORES 2)
 # A row of bench_dispatch calls crucible_dispatch_op_ex, the C entry of the
 # extended dispatch, as a ctypes caller reaches it.
 target_link_libraries(bench_dispatch PRIVATE crucible_vessel)

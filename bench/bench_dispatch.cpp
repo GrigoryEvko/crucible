@@ -36,6 +36,21 @@ namespace {
 // Vigil take that context from the test door.
 constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
 
+// The cores of a run (bench/bench_harness.h).  The measuring thread of each
+// row takes the core of slot 0.  A Vigil starts its pipeline thread and its
+// four stages with the core of slot 1 as their mask, so no thread of the
+// pipeline shares the core of the measuring thread.  A thread that starts on
+// an isolated core stays on the core of the thread that started it: a Vigil
+// made on the measuring core keeps its pipeline there, and the harness marks
+// each record row not valid, because the pipeline takes that core for
+// milliseconds of the sampled loop.  bench/CMakeLists.txt states CORES 2.  A
+// run with no claim, such as the run of ctest, has no core for slot 1, and
+// the pipeline keeps the affinity of the process.
+[[nodiscard]] Vigil make_vigil(crucible::warden::CpuSet const& pipeline_cores) {
+    return bench::run_on_cores(
+        pipeline_cores, [] { return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}); });
+}
+
 // The most records of each kind of an op of this file: one input and one
 // output.
 constexpr uint32_t kRecordCeiling = 1;
@@ -315,8 +330,8 @@ struct CompiledVigil {
     Ops ops;
     Cycle cycle;
 
-    explicit CompiledVigil(InputSource source) noexcept
-        : vigil{mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})},
+    CompiledVigil(InputSource source, crucible::warden::CpuSet const& pipeline_cores) noexcept
+        : vigil{make_vigil(pipeline_cores)},
           unexpected_results{setup_compiled_vigil(vigil, source)},
           ops{make_compiled_ops(source)},
           cycle{cycle_of(ops)} {}
@@ -346,8 +361,10 @@ struct CompiledWithOutput {
     VigilFgCtx fg;
     OpSlot slot;
 
-    CompiledWithOutput() noexcept
-        : compiled{InputSource::PreviousOutput}, fg{compiled.vigil.mint_producer_context()}, slot{::fixy::index<0>()} {}
+    explicit CompiledWithOutput(crucible::warden::CpuSet const& pipeline_cores) noexcept
+        : compiled{InputSource::PreviousOutput, pipeline_cores},
+          fg{compiled.vigil.mint_producer_context()},
+          slot{::fixy::index<0>()} {}
 };
 
 // The benches below measure a plan for one CPU device with no distribution,
@@ -449,6 +466,8 @@ int main() {
     bench::print_system_info();
     bench::elevate_priority();
     const bench::JsonTail json = bench::env_json();
+    // The cores of the pipeline of each Vigil, read before the first Run (make_vigil).
+    const crucible::warden::CpuSet pipeline_cores = bench::Cores::of_calling_thread().from_slot(bench::ThreadSlot{1});
 
     bench::print("=== dispatch ===\n");
     bench::print("  sizeof(Vigil)            : {} B\n", sizeof(Vigil));
@@ -557,7 +576,7 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil vigil = make_vigil(pipeline_cores);
         CRUCIBLE_BENCH_CHECK(setup_compiled_vigil(vigil) == 0);
         return bench::run("Vigil::is_compiled() [true]", [&] {
             bench::do_not_optimize(vigil);
@@ -659,7 +678,7 @@ int main() {
     // The seal of a copy of the entry with the hash is the one cost that this
     // adds.
     bench::add_report(reports, [&] {
-        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil vigil = make_vigil(pipeline_cores);
         uint64_t refused = 0;
         uint64_t tick = 0;
         auto report = bench::Run("Vigil::record_op (0 metas, profiler hook)")
@@ -678,7 +697,7 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil vigil = make_vigil(pipeline_cores);
         auto d = make_op(0, 1);
         uint64_t refused = 0;
         uint64_t tick = 0;
@@ -704,7 +723,7 @@ int main() {
     // stays below the room of the ring, so no body meets a full ring.  The
     // count of RECORD answers shows that the Vigil stayed in the RECORD mode.
     bench::add_report(reports, [&] {
-        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil vigil = make_vigil(pipeline_cores);
         auto d = make_op(0, 1);
         uint64_t recorded = 0;
         uint64_t tick = 0;
@@ -731,7 +750,7 @@ int main() {
     // schema hash that no other body gives, so the Vigil stays in the RECORD
     // mode, and the run stays below the room of the ring.
     bench::add_report(reports, [&] {
-        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        Vigil vigil = make_vigil(pipeline_cores);
         ::foundation::core::WindowStack<TensorMeta, 2> slots{};
         uint64_t recorded = 0;
         uint64_t tick = 0;
@@ -770,7 +789,9 @@ int main() {
     bench::add_report(reports, [&] {
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bench calls the C entries of the vessel with the arrays of a caller")
         CrucibleHandle handle = 0;
-        CRUCIBLE_BENCH_CHECK(crucible_create(0, &handle) == CRUCIBLE_HANDLE_LIVE);
+        // The Vigil of the handle starts its pipeline on the core of slot 1, as make_vigil does.
+        CRUCIBLE_BENCH_CHECK(bench::run_on_cores(pipeline_cores, [&handle] { return crucible_create(0, &handle); })
+                             == CRUCIBLE_HANDLE_LIVE);
         ::fixy::FixedArray<CrucibleMeta, 2> records{};
         for (::fixy::Index<2> position : ::fixy::FixedArray<CrucibleMeta, 2>::indices()) {
             CrucibleMeta record{};
@@ -842,7 +863,9 @@ int main() {
     // frame of main.
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
-            []() noexcept { return CompiledAtSlot{CompiledVigil{InputSource::PreviousOutput}, ::fixy::index<0>()}; },
+            [&pipeline_cores]() noexcept {
+                return CompiledAtSlot{CompiledVigil{InputSource::PreviousOutput, pipeline_cores}, ::fixy::index<0>()};
+            },
             [](CompiledAtSlot& row) noexcept {
                 const OpData& d = row.compiled.cycle.at(row.slot);
                 auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
@@ -855,7 +878,7 @@ int main() {
 
     bench::add_report(reports, [&] {
         auto home =
-            bench::build_row_home([]() noexcept { return CompiledWithOutput{}; },
+            bench::build_row_home([&pipeline_cores]() noexcept { return CompiledWithOutput{pipeline_cores}; },
                                   [](CompiledWithOutput& row) noexcept {
                                       const OpData& d = row.compiled.cycle.at(row.slot);
                                       auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
@@ -873,7 +896,9 @@ int main() {
     // end of that run the body dispatches the last op too.
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
-            []() noexcept { return CompiledAtLead{CompiledVigil{InputSource::PreviousOutput}, ::fixy::index<0>()}; },
+            [&pipeline_cores]() noexcept {
+                return CompiledAtLead{CompiledVigil{InputSource::PreviousOutput, pipeline_cores}, ::fixy::index<0>()};
+            },
             [](CompiledAtLead& row) noexcept {
                 const OpData& d = row.compiled.cycle.at(row.slot);
                 auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
@@ -891,14 +916,14 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto home = bench::build_row_home([]() noexcept { return CompiledVigil{InputSource::PreviousOutput}; },
-                                          [](CompiledVigil& row) noexcept {
-                                              for (const OpData& d : row.cycle) {
-                                                  auto r =
-                                                      row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                                                  bench::do_not_optimize(r);
-                                              }
-                                          });
+        auto home = bench::build_row_home(
+            [&pipeline_cores]() noexcept { return CompiledVigil{InputSource::PreviousOutput, pipeline_cores}; },
+            [](CompiledVigil& row) noexcept {
+                for (const OpData& d : row.cycle) {
+                    auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+                    bench::do_not_optimize(r);
+                }
+            });
         CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
         return bench::run("dispatch_op [full 8-op iteration]", *home);
     }());
@@ -908,7 +933,9 @@ int main() {
     // of the position from the guard to the result.
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
-            []() noexcept { return CompiledAtSlot{CompiledVigil{InputSource::PreviousOutput}, ::fixy::index<0>()}; },
+            [&pipeline_cores]() noexcept {
+                return CompiledAtSlot{CompiledVigil{InputSource::PreviousOutput, pipeline_cores}, ::fixy::index<0>()};
+            },
             [](CompiledAtSlot& row) noexcept {
                 const OpData& d = row.compiled.cycle.at(row.slot);
                 const DispatchResult r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
@@ -927,7 +954,9 @@ int main() {
     // region has one external slot for each parameter.
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
-            []() noexcept { return CompiledAtSlot{CompiledVigil{InputSource::Parameter}, ::fixy::index<0>()}; },
+            [&pipeline_cores]() noexcept {
+                return CompiledAtSlot{CompiledVigil{InputSource::Parameter, pipeline_cores}, ::fixy::index<0>()};
+            },
             [](CompiledAtSlot& row) noexcept {
                 const OpData& d = row.compiled.cycle.at(row.slot);
                 auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
@@ -940,14 +969,14 @@ int main() {
     }());
 
     bench::add_report(reports, [&] {
-        auto home = bench::build_row_home([]() noexcept { return CompiledVigil{InputSource::Parameter}; },
-                                          [](CompiledVigil& row) noexcept {
-                                              for (const OpData& d : row.cycle) {
-                                                  auto r =
-                                                      row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                                                  bench::do_not_optimize(r);
-                                              }
-                                          });
+        auto home = bench::build_row_home(
+            [&pipeline_cores]() noexcept { return CompiledVigil{InputSource::Parameter, pipeline_cores}; },
+            [](CompiledVigil& row) noexcept {
+                for (const OpData& d : row.cycle) {
+                    auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+                    bench::do_not_optimize(r);
+                }
+            });
         CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
         CRUCIBLE_BENCH_CHECK(count_external_slots(home->state.vigil) == NUM_OPS - 1);
         return bench::run("dispatch_op [8-op iteration, external reads]", *home);
@@ -970,7 +999,7 @@ int main() {
         if (const int c = bench::env_core(); c >= 0) (void)r.core(c);
         uint32_t unexpected_results = 0;
         auto report = r.samples(100).warmup(2).batch(1).measure([&] {
-            Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+            Vigil vigil = make_vigil(pipeline_cores);
             unexpected_results += setup_compiled_vigil(vigil);
             for (uint32_t i = 0; i < 3; i++) {
                 auto d = make_op(10, i);
