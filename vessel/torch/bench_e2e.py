@@ -674,19 +674,23 @@ def arm_compiled(kind: str, runs: int, count: int) -> dict:
             "vigil": last_state}
 
 
-def arm_replay(kind: str, runs: int, count: int) -> dict:
+def arm_replay(kind: str, runs: int, count: int, follow_every: int | None = None) -> dict:
     """The replay of each forward through the kernels of ATen, with no Python between the ops of the region.
 
     As the arm COMPILED, with the forward of the model wrapped by
     CrucibleNative.enable_region_replay from the attach on.  The wrap
     replays the whole region in one call of the dispatch library.  Only a
     forward under no_grad replays, so the arm runs only for the workload
-    mlp_infer.
+    mlp_infer.  follow_every is the every of the sampled follow
+    (ReplayFollow), or None for its default, so a row gives the cost of the
+    follows at one N.
     """
     if kind != "mlp_infer":
         return {"arm": "REPLAY", "workload": kind, "attached": True,
                 "unavailable": "a region replay runs only for a forward under no_grad (mlp_infer)"}
-    from crucible_native import ReplayOutcome
+    from crucible_native import ReplayFollow, ReplayOutcome
+
+    follow = ReplayFollow() if follow_every is None else ReplayFollow(every=follow_every)
 
     model, optimizer, step = build_workload(kind)
     clock = time.perf_counter_ns
@@ -702,7 +706,7 @@ def arm_replay(kind: str, runs: int, count: int) -> dict:
             attaches += 1
             # The wrap marks the entry of each forward before the Vigil forms
             # its region, so the region starts at the forward.
-            ctx.enable_region_replay(model)
+            ctx.enable_region_replay(model, follow)
             if not pump_until_replaying(ctx, step, 30.0):
                 last_state = vigil_state(ctx)
                 continue
@@ -725,6 +729,7 @@ def arm_replay(kind: str, runs: int, count: int) -> dict:
             "measured": across_runs(per_run),
             "attaches": attaches,
             "replayed_forwards": replayed,
+            "follow": {"first": follow.first, "every": follow.every},
             "lost_time": lost.report(),
             "vigil": last_state}
 
@@ -1034,8 +1039,11 @@ def host_fingerprint() -> dict:
 # Arm process
 # =====================================================================
 
-def run_one_arm(kind: str, name: str, runs: int, count: int) -> dict:
-    """Run one (workload, arm) pair in this process and return its report."""
+def run_one_arm(kind: str, name: str, runs: int, count: int, follow_every: int | None = None) -> dict:
+    """Run one (workload, arm) pair in this process and return its report.
+
+    follow_every reaches only the arm REPLAY (arm_replay).
+    """
     import torch
 
     if not time.get_clock_info("perf_counter").monotonic:
@@ -1045,7 +1053,8 @@ def run_one_arm(kind: str, name: str, runs: int, count: int) -> dict:
     torch.set_num_threads(1)
     pin_main_thread()
 
-    report = ARMS[name](kind, runs, count)
+    report = (arm_replay(kind, runs, count, follow_every) if name == "replay"
+              else ARMS[name](kind, runs, count))
     report["host"] = host_fingerprint()
     return report
 
@@ -1418,6 +1427,8 @@ def main() -> int:
                         help="skip the paired size sweep")
     parser.add_argument("--sweep-only", action="store_true",
                         help="run the paired size sweep and print it, write nothing")
+    parser.add_argument("--follow-every", type=int, default=None,
+                        help="the calls between two sampled follows of the arm REPLAY (ReplayFollow.every)")
     args = parser.parse_args()
 
     if args.sweep_size:
@@ -1435,7 +1446,7 @@ def main() -> int:
     if args.arm:
         kind = args.workload or "mlp_train"
         count = args.iterations or ITERATIONS[kind]
-        report = run_one_arm(kind, args.arm, args.runs, count)
+        report = run_one_arm(kind, args.arm, args.runs, count, args.follow_every)
         print(json.dumps(report) if args.emit_json
               else json.dumps(report, indent=2))
         return 0
