@@ -1217,6 +1217,14 @@ PROBES: tuple[Probe, ...] = (
         branches=True,
     ),
     Probe("option_is_some_and", "is_some_and of an Option is the code of the borrow match whose empty arm gives false"),
+    Probe(
+        "option_owning_is_some_and",
+        "is_some_and of an owning Option is the test of the tag, a plain step up of the lend count of the slot with "
+        "its test of the largest count, the test of the address of the Box, the read and a plain step down.  It has "
+        "no locked instruction, as the raw match of an optional of a unique_ptr has none",
+        checks=("fatal",),
+        branches=True,
+    ),
     Probe("option_is_none_or", "is_none_or of an Option is the code of the borrow match whose empty arm gives true"),
     Probe(
         "option_as_ref",

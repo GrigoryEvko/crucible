@@ -1484,6 +1484,16 @@ namespace {
                         []() noexcept { return false; });
 }
 
+// is_some_and of an owning Option: the borrow match counts its lend in the
+// plain lend count of the slot, with no locked instruction.
+[[gnu::used]] bool option_owning_is_some_and(fixy::Option<fixy::Box<Payload>> const& option,
+                                             std::uint32_t limit) noexcept {
+    return option.is_some_and([limit](fixy::Box<Payload> const& boxed) noexcept {
+        return foundation::core::with_view(boxed,
+                                           [limit](Payload const& payload) noexcept { return payload.value < limit; });
+    });
+}
+
 [[gnu::used]] bool option_is_none_or(fixy::Option<std::uint32_t> const& option, std::uint32_t limit) noexcept {
     return option.is_none_or([limit](std::uint32_t const& slot) noexcept { return slot < limit; });
 }
@@ -2808,6 +2818,11 @@ struct RawByteWindow final {
 }
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }
+
+[[gnu::used]] bool option_owning_is_some_and_raw(std::optional<std::unique_ptr<Payload>> const& option,
+                                                 std::uint32_t limit) noexcept {
+    return option.has_value() && (*option)->value < limit;
+}
 
 // The raw holder of an object of the whole process: its storage and the
 // address of the object in it.

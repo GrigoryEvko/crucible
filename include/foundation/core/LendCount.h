@@ -52,10 +52,11 @@
 //   A plain count takes plain steps, for an owner with one owner thread.  Two
 //   frame doors of such an owner on two threads race on the count.  An atomic
 //   count takes relaxed atomic steps, so two threads can lend one owner at one
-//   time, as two borrow matches of one sum do.  Each atomic step is a raw door
-//   of the Atomic family (foundation/core/AtomicWord.h), so a model check of
-//   the family reaches the count.  A step in a constant evaluation is plain for
-//   each kind.
+//   time.  The lend count of an owning sum of foundation/core/Choice.h is
+//   plain, because one thread at a time matches such a sum.  Each atomic step
+//   is a raw door of the Atomic family (foundation/core/AtomicWord.h), so a
+//   model check of the family reaches the count.  A step in a constant
+//   evaluation is plain for each kind.
 //
 // Width of the word
 //   A count of one or two bytes ends the process at the lend past its largest

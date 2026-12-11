@@ -1994,10 +1994,16 @@ struct NoPayload final {};
 //     LendCount of one byte (SumLends), in each build, also one without the
 //     plugin.  A write that ends the payload while the count is not zero ends
 //     the process, in each build.  The count is mutable, because a match takes
-//     a const reference, and its steps are atomic (LendCountStep::atomic), so two
-//     threads can match one sum.  It holds 255 lends, and one more ends the
-//     process.  A plain or a niche sum has no destructor, so its match counts
-//     no lend (NoLendCount).
+//     a const reference.  Its steps are plain (LendCountStep::plain), because
+//     one thread at a time matches an owning sum:
+//       - The sum is not Shareable, because of the mutable count, so no
+//         second thread reads it through a reference to const.
+//       - The one class of the product that states synchronized{} and holds
+//         an owning sum, BackgroundThread, holds it in a ProofCell of
+//         fixy/handle/ProofCell.h, whose doors take the proof of the publish
+//         stage.
+//     It holds 255 lends, and one more ends the process.  A plain or a niche
+//     sum has no destructor, so its match counts no lend (NoLendCount).
 
 [[noreturn]] CRUCIBLE_COLD inline void report_lent_write_() noexcept {
     fatal("a write ends the payload of a sum while a borrow match lends that payload to an arm, or while the code of "
@@ -2005,7 +2011,7 @@ struct NoPayload final {};
 }
 
 // The lend count of an owning sum, in one byte of its slot.
-using SumLends = LendCount<unsigned char, LendCountStep::atomic>;
+using SumLends = LendCount<unsigned char, LendCountStep::plain>;
 
 [[noreturn]] CRUCIBLE_COLD inline void report_full_fill_() noexcept {
     fatal("Option::fill got a full Option, and a fill would drop the payload that it holds");
