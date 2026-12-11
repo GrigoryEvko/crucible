@@ -403,9 +403,28 @@ private:
 // of the owner, as for OpenRing.
 class OpenLog final {
 public:
-    // The log starts at the index start.
-    explicit OpenLog(MetaIndex start = MetaIndex{0}) noexcept
-        : local_{::foundation::effects::testing::test().alloc, ::fixy::WideStart::check_below_limit(start.raw())} {}
+    // The log starts at the index start, and holds the records of the budget.
+    explicit OpenLog(MetaIndex start = MetaIndex{0}, ::fixy::ByteCount budget = MetaLog::DEFAULT_BUDGET) noexcept
+        : local_{::foundation::effects::testing::test().alloc, ::fixy::WideStart::check_below_limit(start.raw()),
+                 budget} {}
+
+    // The provisioner of the log, on the side of the consumer.
+    void provision() noexcept {
+        local_.with_consumer([](MetaLog::Consumer& end) noexcept { MetaLog::provision(end); });
+    }
+    // The trim of the log, on the side of the producer.
+    [[nodiscard]] uint64_t trim() noexcept {
+        return local_.with_producer([](MetaLog::Producer& end) noexcept { return MetaLog::trim(end); });
+    }
+    [[nodiscard]] uint64_t populate_refusals() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.populate_refusals(); });
+    }
+    [[nodiscard]] uint64_t late_segments() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.late_segments(); });
+    }
+    [[nodiscard]] uint64_t capacity() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.capacity(); });
+    }
 
     [[nodiscard]] MetaIndex try_append(MetaRun metas) noexcept {
         return local_.with_producer(

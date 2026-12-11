@@ -29,7 +29,7 @@ int main() {
     ::foundation::linear::drop(std::move(tokens.at(::foundation::core::index<0>())));
     ::fixy::concurrent::with_consumer(
         log, std::move(tokens.at(::foundation::core::index<1>())), [](auto consumer) noexcept -> void {
-            consumer.advance_tail(::fixy::WideStep<::crucible::MetaLog::CAPACITY>::check_within_bound(10));
+            consumer.advance_tail(::fixy::WideStep<::crucible::MetaLog::MAX_CAPACITY>::check_within_bound(10));
             ::foundation::linear::drop(std::move(consumer).release());
         });
     return 0;

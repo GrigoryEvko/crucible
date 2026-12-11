@@ -1882,6 +1882,13 @@ public:
     // marker after the release of the records.
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
+    // The provisioner of the metadata log (MetaLog::provision): it makes the
+    // segments ahead of the head resident.  The publish stage calls it at
+    // each commit marker after the notify, so a flush does not wait on the
+    // kernel.  The proof shows that the caller is the publish stage, the
+    // thread of the consumer end.
+    void provision_meta_log(PublishStage const& stage) CRUCIBLE_NO_THREAD_SAFETY;
+
     // Makes the RegionNode and the memory plan of the region, publishes the
     // region and gives its memory to the region store.  The context of the
     // publish stage allocates the node and the plan, and is handed to the

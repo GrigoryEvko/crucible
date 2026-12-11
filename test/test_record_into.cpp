@@ -149,11 +149,11 @@ void test_full_log_records_the_op_with_no_index() {
         ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{kFillRecords}, crucible::TensorMeta{});
     crucible::MetaRun const records = crucible::mint_checked_meta_run(run.view());
     log.with_producer([records](MetaLog::Producer& end) noexcept {
-        for (uint32_t i = 0; i < MetaLog::CAPACITY / kFillRecords; ++i)
+        for (uint32_t i = 0; i < MetaLog::DEFAULT_CAPACITY / kFillRecords; ++i)
             CRUCIBLE_TEST_ASSERT(kTest, MetaLog::try_append(end, records).is_valid());
     });
     CRUCIBLE_TEST_ASSERT(kTest, log.with_owner([](MetaLog const& owner) noexcept { return owner.size().peek(); })
-                                    == MetaLog::CAPACITY);
+                                    == MetaLog::DEFAULT_CAPACITY);
 
     const OpMetas metas{};
     CRUCIBLE_TEST_ASSERT(kTest, record(ring, log, entry_with_two_tensors(0x500), metas)

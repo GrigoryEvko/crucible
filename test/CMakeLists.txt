@@ -2693,9 +2693,8 @@ crucible_neg_compile_test(neg_trace_graph_assign_over_built
 # ─── ValidMetaAppendCount negative-compile fixtures ──────────────────
 #
 # The count that MetaLog::try_append takes has a Refined bound at
-# MetaLog::CAPACITY (1 << 20 = 1,048,576 records, 176 MiB).
-# An append of more than CAPACITY records can never succeed, because one
-# batch larger than the whole ring has no place to go.  The alias
+# kMetaLogCapacity (1 << 20 = 1,048,576 records, 176 MiB), the largest run
+# of one append.  A larger count is no run of an append.  The alias
 # ValidMetaAppendCount holds the bound in its type.  mint_refined is its
 # one checked door, and in a constant evaluation a count above the bound
 # makes the check trap.
@@ -2703,11 +2702,11 @@ crucible_neg_compile_test(neg_trace_graph_assign_over_built
 # Each fixture mints through the predicate and the value type of the
 # alias itself, and each regex names the value that the mint refused:
 #   * neg_metalog_append_count_above_max is the boundary edge
-#     (CAPACITY + 1).  It fails if the bound widens by one or more.
+#     (kMetaLogCapacity + 1).  It fails if the bound widens by one or more.
 #   * neg_metalog_append_count_uint32_max is the wide miss (UINT32_MAX).
 #     It fails if the bound is removed.
 crucible_neg_compile_test(neg_metalog_append_count_above_max
-    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<1048576>\\(\\), unsigned int>\\(\\(\\(\\(unsigned int\\)crucible::MetaLog::CAPACITY\\) \\+ 1\\)\\)."
+    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<1048576>\\(\\), unsigned int>\\(\\(\\(\\(unsigned int\\)crucible::kMetaLogCapacity\\) \\+ 1\\)\\)."
     "__builtin_trap\\(\\). is not a constant expression"
     "in expansion of macro .CRUCIBLE_PRE.")
 crucible_neg_compile_test(neg_metalog_append_count_uint32_max
@@ -5510,7 +5509,7 @@ crucible_neg_compile_test(neg_meta_run_checked_door_of_a_fixed_view
     "no matching function for call to .mint_checked_meta_run\\(FourRecords&\\)."
     "the expression .Extent == foundation::core::dynamic_extent \\[with Extent = 4\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_meta_run_checked_door_of_writable_records
-    "no matching function for call to .mint_checked_meta_run\\(foundation::core::View<crucible::TensorMeta, 18446744073709551615>&\\)."
+    "no matching function for call to .mint_checked_meta_run\\(foundation::core::View<crucible::TensorMeta(, 18446744073709551615)?>&\\)."
     "types .const crucible::TensorMeta. and .crucible::TensorMeta. have incompatible cv-qualifiers")
 crucible_neg_compile_test(neg_meta_log_append_of_a_plain_view
     "neg_meta_log_append_of_a_plain_view\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const foundation::core::View<const crucible::TensorMeta>. to .crucible::MetaRun."

@@ -322,7 +322,7 @@ public:
 
         template <typename Body>
             requires std::is_invocable_v<Body&, const value_type&>
-        [[nodiscard]] std::uint32_t drain(Body&& body, std::uint32_t max_items = ::crucible::MetaLog::CAPACITY) {
+        [[nodiscard]] std::uint32_t drain(Body&& body, std::uint32_t max_items = ::crucible::MetaLog::MAX_CAPACITY) {
             const ::crucible::MetaLogConsumerView log = ch_->log_.consumer_side().owner_view();
             const ::crucible::MetaIndex t = released_();
             const std::uint64_t available = log->total_produced().raw() - t.raw();

@@ -159,8 +159,8 @@ void test_log_that_fills_is_released_again() {
     CRUCIBLE_TEST_ASSERT(kTest, refused_ops > 0 && "the prefix did not fill the metadata log");
     const uint32_t iterations = iterations_of_loop_to_region(vigil);
     CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after a full metadata log published no region");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.meta_log_size().peek() < MetaLog::CAPACITY / 2 && "the log stayed full after the loop");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_size().peek() < MetaLog::DEFAULT_CAPACITY / 2
+                                    && "the log stayed full after the loop");
 }
 
 // Ops that never occur again give no period.  The detect stage holds only the

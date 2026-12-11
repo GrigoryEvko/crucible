@@ -106,14 +106,14 @@ void record(crucible::Vigil& vigil, uint32_t iter, uint32_t op_idx) {
 void write_over_each_slot(crucible::Vigil& vigil) {
     constexpr uint16_t kRecords = 16;
     constexpr uint64_t kBatch = 4096;
-    constexpr uint64_t kMaxOps = uint64_t{4} * crucible::MetaLog::CAPACITY / kRecords;
+    constexpr uint64_t kMaxOps = uint64_t{4} * crucible::MetaLog::DEFAULT_CAPACITY / kRecords;
     ::fixy::FixedList<crucible::TensorMeta, kRecords> records{};
     for (uint16_t record_index = 0; record_index < kRecords; ++record_index)
         (void)records.append(meta_at(overwrite_ptr(), 3)).expect("the list holds kRecords records");
     const crucible::SealedRecords<kRecords> chunk{std::move(records)};
     const uint64_t first = vigil.meta_log_total_produced().raw();
     uint64_t op = 0;
-    while (vigil.meta_log_total_produced().raw() - first < crucible::MetaLog::CAPACITY) {
+    while (vigil.meta_log_total_produced().raw() - first < crucible::MetaLog::DEFAULT_CAPACITY) {
         CRUCIBLE_TEST_ASSERT(kTest, op < kMaxOps && "the log took too few records over the ops");
         crucible::TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0xF000000 + op};

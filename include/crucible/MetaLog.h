@@ -34,6 +34,7 @@
 #include <fixy/concurrent/SpscEnds.h>
 #include <fixy/os/Pages.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/ReservedRing.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -54,7 +55,8 @@ namespace crucible {
     return position.raw() >= bound.raw();
 }
 
-// The count of the records that the metadata log holds (MetaLog::CAPACITY).
+// The largest count of the records of one append, and the capacity of a log
+// of the default budget (MetaLog::DEFAULT_CAPACITY).
 inline constexpr uint32_t kMetaLogCapacity = uint32_t{1} << 20;
 
 // The extent of a View of records that the door of a fixed extent takes: at
@@ -158,7 +160,8 @@ concept MetaLogConsumerViewArg = std::is_same_v<View, MetaLogConsumerView>;
 // not release when its mint read the two counters: each position from start
 // up to the end of the run.  Only mint_published_run makes a run, so each
 // door that reads a slot of the log takes one, and no raw index reads a slot
-// past the head or before the tail.  The run holds at most CAPACITY records.
+// past the head or before the tail.  The run holds at most the capacity of
+// the log, which is at most MetaLog::MAX_CAPACITY records.
 //
 // The mint reads the tail at one instant.  Only the consumer moves the tail,
 // so the run stays unreleased while the consumer thread holds it.  A stage
@@ -185,7 +188,7 @@ public:
     [[nodiscard]] constexpr uint32_t count() const noexcept {
         const uint64_t records = end_.raw() - start_.raw();
         [[assume(records <= kMetaLogCapacity)]];
-        return ::fixy::narrow<uint32_t>(records).expect("a published run holds at most CAPACITY records");
+        return ::fixy::narrow<uint32_t>(records).expect("a published run holds at most MAX_CAPACITY records");
     }
 
     // True when the position names a record of the run.  O(1).
@@ -215,8 +218,41 @@ private:
 // it meets an operation that had tensors and no index, which discards the
 // whole iteration. A full buffer costs the iteration, not one node.
 struct CRUCIBLE_OWNER MetaLog {
-    static constexpr uint32_t CAPACITY = kMetaLogCapacity;
-    static constexpr uint32_t MASK = CAPACITY - 1;
+    // The capacity of a log of the default budget: 2^20 records of 176
+    // bytes, 176 MiB.
+    static constexpr uint32_t DEFAULT_CAPACITY = kMetaLogCapacity;
+    // The largest capacity of a log.  It bounds each step of the counters,
+    // because a step is at most the capacity of its log.
+    static constexpr uint32_t MAX_CAPACITY = uint32_t{1} << 24;
+    // The records of one segment: the unit that the provisioner makes
+    // resident (provision).  A segment of 176-byte records is 11 MiB, a
+    // whole count of pages.
+    static constexpr uint64_t SEGMENT_RECORDS = uint64_t{1} << 16;
+    // The smallest capacity: two segments.
+    static constexpr uint64_t MIN_CAPACITY = 2 * SEGMENT_RECORDS;
+    // The lead of the provisioner: it makes resident each segment up to
+    // PROVISION_LEAD segments past the segment of the head that it reads.
+    static constexpr uint64_t PROVISION_LEAD = 2;
+    // The segments past the segment of the head that a trim keeps.  It is at
+    // least PROVISION_LEAD, so no populate reaches a segment that a trim takes
+    // (trim).
+    static constexpr uint64_t SPARE_SEGMENTS = 2;
+    // The segments that the constructor makes resident: the segment of the
+    // start and the PROVISION_LEAD segments after it, as the provisioner
+    // would make them, at most the segments of the ring.
+    static constexpr uint64_t FIRST_SEGMENTS = PROVISION_LEAD + 1;
+    // The budget of a log that names none: the bytes of DEFAULT_CAPACITY
+    // records.
+    static constexpr ::fixy::ByteCount DEFAULT_BUDGET{uint64_t{DEFAULT_CAPACITY} * sizeof(TensorMeta)};
+
+    // The capacity of a log of a budget: the largest power of two of records
+    // whose bytes fit the budget, at least MIN_CAPACITY and at most
+    // MAX_CAPACITY.  The log refuses each record past it, so a refusal follows
+    // from the budget alone.
+    [[nodiscard]] static constexpr uint64_t capacity_of(::fixy::ByteCount budget) noexcept {
+        uint64_t const floor = ::fixy::bit_floor(budget.raw() / sizeof(TensorMeta));
+        return ::fixy::clamp(floor, ::fixy::bounds<MIN_CAPACITY, uint64_t{MAX_CAPACITY}>());
+    }
 
     // The count of the records of the tail ring (crucible/ScalarTail.h): the
     // data scalars of an op past its inline slots.  Only an op of more than
@@ -246,8 +282,9 @@ struct CRUCIBLE_OWNER MetaLog {
     //
     // own_head is the copy of the head of the producer: the value of head_
     // after each publish.  It is a wide counter that starts at the start of
-    // the log and steps by the records of one append, at most CAPACITY, so a
-    // publish moves it forward with no compare.  cached_tail is the view of
+    // the log and steps by the records of one append, at most the capacity of
+    // the log, so a publish moves it forward with no compare.  cached_tail is
+    // the view of
     // the producer of tail_, refreshed only when it shows a full buffer.  A
     // stale view can only under-report free space, so acting on it is safe.
     // Monotonic holds the direction, because a view that moved backwards is a
@@ -256,21 +293,32 @@ struct CRUCIBLE_OWNER MetaLog {
     // own_tail_head and cached_tails_released are the same pair for the tail
     // ring.  The head of the tails steps by one tail.
     struct alignas(64) producer_state {
-        ::fixy::WideMonotonic<CAPACITY> own_head = ::fixy::mint_wide_monotonic<CAPACITY>();
+        ::fixy::WideMonotonic<MAX_CAPACITY> own_head = ::fixy::mint_wide_monotonic<MAX_CAPACITY>();
         ::fixy::Monotonic<uint64_t> cached_tail = ::fixy::mint_monotonic<uint64_t>(0);
         ::fixy::WideMonotonic<1> own_tail_head = ::fixy::mint_wide_monotonic<1>();
         ::fixy::Monotonic<uint64_t> cached_tails_released = ::fixy::mint_monotonic<uint64_t>(0);
     };
     // own_tail is the copy of the tail of the consumer: the value of tail_
     // after each release.  It is a wide counter that starts at the start of
-    // the log and steps by the records of one release, at most CAPACITY, so a
-    // release moves it forward with no compare.  Only the two writes of
-    // TailCell write tail_, each takes the consumer end, and each writes the
-    // copy too.  So the copy holds the value of tail_.
+    // the log and steps by the records of one release, at most the capacity
+    // of the log, so a release moves it forward with no compare.  Only the two
+    // writes of TailCell write tail_, each takes the consumer end, and each
+    // writes the copy too.  So the copy holds the value of tail_.
     // own_tails_released is the same copy for the release of the tail ring.
+    //
+    // next_segment, stop_segment and trims_seen are the state of the
+    // provisioner (provision), which the thread of the consumer runs.  The
+    // provisioner makes resident each segment from next_segment up to
+    // stop_segment, each a count of segments from the first record that the
+    // log held.  stop_segment is one lap of the ring past the first segment
+    // that had no frame, so the provisioner stops when each slot is
+    // resident.  trims_seen is the count of trims that the provisioner read.
     struct alignas(64) consumer_state {
-        ::fixy::WideMonotonic<CAPACITY> own_tail = ::fixy::mint_wide_monotonic<CAPACITY>();
+        ::fixy::WideMonotonic<MAX_CAPACITY> own_tail = ::fixy::mint_wide_monotonic<MAX_CAPACITY>();
         ::fixy::WideMonotonic<TAIL_CAPACITY> own_tails_released = ::fixy::mint_wide_monotonic<TAIL_CAPACITY>();
+        uint64_t next_segment = 0;
+        uint64_t stop_segment = 0;
+        uint64_t trims_seen = 0;
     };
 
     // The two ends of a log.  The side doors below are the only doors that
@@ -299,7 +347,7 @@ private:
 
         // The release of step records: the copy steps by the step, and the
         // counter takes the copy with a release store, with no compare.
-        void publish(Consumer& consumer, ::fixy::WideStep<CAPACITY> step) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        void publish(Consumer& consumer, ::fixy::WideStep<MAX_CAPACITY> step) noexcept CRUCIBLE_NO_THREAD_SAFETY {
             check_copy_(consumer);
             value_.advance_sole_writer_by_wide_step(prove_tail_writer_(), consumer.state_.own_tail, step);
             check_copy_(consumer);
@@ -344,7 +392,7 @@ private:
     // that the log held, and a MetaIndex is such a count.  The counters have
     // 64 bits.  At 2^32 records a 32-bit counter wraps to zero, and the
     // contract of the counter stops the process.  A large model reaches that
-    // count in hours.  The slot of a record is its count masked by MASK.
+    // count in hours.  The slot of a record is its count modulo the capacity.
     alignas(64)::fixy::AtomicMonotonic<uint64_t, head_writer> head_ =
         ::fixy::mint_atomic_monotonic<uint64_t, head_writer>(0);
 
@@ -354,14 +402,60 @@ private:
     // (first_consumer_state).  No thread writes it after the construction.
     ::fixy::WideStart start_ = ::fixy::WideStart::zero();
 
-    // The buffer of the CAPACITY records, at the alignment of a huge page.
-    // Its count is in its type, so a masked slot and the window of a run of
-    // an append have no check that the optimizer keeps.  An indexed access on
-    // the hot path is one load of the base of the buffer from this object.
-    // The producer writes a run through the frame door of the buffer, and the
-    // consumer reads through its View of the const records.  The buffer does
-    // not move, and it holds its storage until the end of the log.
-    ::fixy::FixedHeapArray<TensorMeta, CAPACITY, crucible::warden::kHugePageBytes> records_;
+    // The slots of the records: one reservation of the bytes of the capacity
+    // (foundation/alloc/ReservedRing.h).  The producer copy-constructs each
+    // record into its slot, and the consumer reads a window of the published
+    // records.  The ring does not move, and it holds its range until the end
+    // of the log.
+    //
+    // Residency and the hot path
+    //   No page of the ring has a frame at the construction, apart from the
+    //   segment of the start and the PROVISION_LEAD segments after it, which
+    //   the constructor makes resident as the provisioner would (FIRST_
+    //   SEGMENTS).  The first lap then takes no fault until the head passes
+    //   them.  The provisioner on the thread of the consumer makes each later
+    //   segment resident before the producer reaches it (provision).  It runs
+    //   at each commit marker of the background, and it keeps
+    //   PROVISION_LEAD segments resident past the segment of the head.  When
+    //   it is late, an append takes the first-touch fault of each new page of
+    //   its run.  Such a fault is a stay in the kernel on the hot path: about
+    //   0.6 us, and under the memory pressure of the host it can wait on the
+    //   reclaim of pages.  The rule of the hot path forbids a wait that can
+    //   block.  The log takes this exception for determinism: a log of fixed
+    //   pages refuses records when a provisioner is late, so two runs of one
+    //   program would record and compile different iterations.  This log
+    //   refuses a record only at its capacity, which its budget gives.  So the
+    //   records, and the regions that the background builds from them,
+    //   follow from the program and the budget alone.  The provisioner counts
+    //   each segment that the producer reached before it was resident
+    //   (late_segments), so a report shows the cost.
+    //
+    //   No page goes back to the kernel at a release of the consumer: the
+    //   producer can write each slot below the tail plus the capacity, so a
+    //   decommit on the thread of the consumer races an append.  Only trim,
+    //   which takes the producer end, gives frames back.  Without a trim the
+    //   residency grows to the high-water mark of the log.
+    ::foundation::alloc::ReservedRing<TensorMeta, MetaLog> records_;
+
+    // The capacity of the ring, a power of two.  The append reads it from
+    // this object, one load next to the load of the ring.
+    uint64_t capacity_ = 0;
+
+    // The count of the segments that the producer reached before the
+    // provisioner made them resident.  The consumer thread is the one writer.
+    alignas(64)::fixy::AtomicMonotonic<uint64_t> late_segments_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
+    // The count of the populates that the kernel refused with an Errno, apart
+    // from the kernel below 5.14, whose segments late_segments counts.  The
+    // constructor and then the consumer thread write it.
+    ::fixy::AtomicMonotonic<uint64_t> populate_refusals_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
+    // The count of the trims, and the first segment that the newest trim
+    // took, as a count of segments from the first record that the log held.
+    // The producer thread is the one writer of the two (trim), and the
+    // provisioner reads them.
+    alignas(64)::fixy::AtomicMonotonic<uint64_t> trims_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> trim_point_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
     alignas(64) TailCell tail_{::fixy::WideStart::zero()};
 
@@ -380,72 +474,155 @@ private:
 
 public:
     // The caller gives the allocation capability of its context for the
-    // buffer of the records.  The log is empty, and its first record takes
-    // the index zero.
-    explicit MetaLog(::foundation::effects::Alloc allocation) : MetaLog{allocation, ::fixy::WideStart::zero()} {}
+    // records.  The log is empty, it holds the records of DEFAULT_BUDGET, and
+    // its first record takes the index zero.
+    explicit MetaLog(::foundation::effects::Alloc allocation)
+        : MetaLog{allocation, ::fixy::WideStart::zero(), DEFAULT_BUDGET} {}
 
-    // The log is empty, and its first record takes the index start.  A test
-    // puts the counters near the end of the buffer, or near the wrap of 32
-    // bits, with it.  A WideStart is below 2^62, which its one door from a
-    // value checks one time, so each append of the log steps with no compare.
-    MetaLog(::foundation::effects::Alloc allocation, ::fixy::WideStart start)
+    // The log is empty, it holds the records of the budget (capacity_of), and
+    // its first record takes the index start.  A test puts the counters near
+    // the end of the ring, or near the wrap of 32 bits, with it.  A WideStart
+    // is below 2^62, which its one door from a value checks one time, so each
+    // append of the log steps with no compare.  The host that cannot reserve
+    // the address space of the budget ends the process, as an allocation of
+    // the records would.
+    MetaLog(::foundation::effects::Alloc allocation, ::fixy::WideStart start, ::fixy::ByteCount budget = DEFAULT_BUDGET)
         : head_{::fixy::mint_atomic_monotonic<uint64_t, head_writer>(start.value())},
           start_{start},
-          records_{::fixy::mint_fixed_heap_array<TensorMeta, CAPACITY, crucible::warden::kHugePageBytes>(allocation,
-                                                                                                         TensorMeta{})},
+          records_{::foundation::alloc::mint_reserved_ring<TensorMeta, MetaLog>(
+                       ::fixy::ElementCount{capacity_of(budget)}, ::fixy::ElementCount{SEGMENT_RECORDS})
+                       .expect("the host reserves the address space of the records of the metadata log")},
+          capacity_{records_.capacity()},
           tail_{start},
           tails_{::fixy::mint_fixed_heap_array<ScalarTail, TAIL_CAPACITY>(allocation, ScalarTail{})} {
-        // The allocation faults the whole buffer in here rather than one page
-        // at a time under the recording thread.
-        //
-        // TensorMeta is 176 bytes and CAPACITY is 1<<20, so this is
-        // 184,549,376 bytes, or 45,056 pages of 4 KiB. Left untouched, every
-        // one of them is a first-touch fault taken by whichever append
-        // reaches it. Measured on this buffer: an append on the first lap
-        // costs 25-31 ns against 5.1-5.6 ns once the page is resident, the
-        // faulting 4.1% of appends put the first lap's p99 at 534-703 ns,
-        // and each fault runs about 580 ns.
-        //
-        // The first lap is not a startup transient. SD 1.5's U-Net appends
-        // 81,532 records for each iteration, which is 7.78% of CAPACITY, so
-        // the lap spans roughly 13 iterations — exactly the window in which
-        // the detector is deciding whether to compile and the phase timings
-        // are being taken. Paying it here costs 28.6-30.6 ms in a
-        // constructor that is already cold and already asks the allocator
-        // for 176 MiB, and it makes the first recorded op cost the same as
-        // the millionth.
-        //
-        // Measured end to end: constructing a Vigil, which builds one of
-        // these, goes from 0.9 ms to 37.8 ms.
-        //
-        // Each record is a copy of TensorMeta{}, not a zero byte. TensorMeta
-        // is trivially copyable, which is what lets try_append copy its
-        // bytes, but it carries member initializers, so a zero byte is not
-        // its default value.
+        // The first segments become resident here, before any producer, so
+        // the first appends take no fault (residency and the hot path).  The
+        // rest of the ring costs no frame until the provisioner reaches it.
+        for (uint64_t offset = 0; offset < first_segments_(); ++offset)
+            populate_(start.value() / SEGMENT_RECORDS + offset);
 
-        // Registering the region records it in a process-wide table. It
-        // issues no system call, so despite the flag below nothing here
-        // asks for huge pages, and on a host with
-        // transparent_hugepage=madvise — the common setting, and this
-        // one — the buffer gets 4 KiB pages: measured AnonHugePages is 0 kB
-        // and THPeligible is 0, so khugepaged will not collapse it later
-        // either. The huge-page alignment of the buffer is necessary for the
-        // advice and not sufficient on its own.
-        //
-        // The advice itself lives in warden::Hardening::hint_hugepage, which
-        // only a benchmark that opts into a hardening policy ever reaches.
-        // It is deliberately not called here: with defrag=madvise an advised
-        // region enters direct compaction at fault time, and on a fragmented
-        // host that turned this construction into a 2,724 ms stall in
-        // measurement. Trading a bounded 30 ms for an unbounded multi-second
-        // one is not a trade a runtime constructor can make. MADV_COLLAPSE,
-        // which puts the stall where the caller chooses, is the shape to
-        // reach for if huge pages are wanted later.
-        crucible::warden::register_hot_region(::fixy::pages::storage_of(records_.view()),
+        // Registering the region records it in a process-wide table, and it
+        // issues no system call.  The log asks for no huge pages: with
+        // defrag=madvise an advised region enters direct compaction at fault
+        // time, and on a fragmented host that stalled for seconds.
+        crucible::warden::register_hot_region(::fixy::pages::storage_of(records_.storage()),
                                               crucible::warden::RegionShape::stable);
     }
 
-    ~MetaLog() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(records_.view())); }
+    ~MetaLog() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(records_.storage())); }
+
+    // The count of the records that the log holds.
+    [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }
+
+    // The count of the segments that the producer reached before the
+    // provisioner made them resident.  The foreground reads it for a report.
+    [[nodiscard]] uint64_t late_segments() const noexcept { return late_segments_.get(); }
+
+    // The count of the populates that the kernel refused with an Errno.  A
+    // kernel below 5.14 refuses none: its segments fault in at their first
+    // touch, and late_segments counts them.
+    [[nodiscard]] uint64_t populate_refusals() const noexcept { return populate_refusals_.get(); }
+
+    // The provisioner: makes resident each segment from the segment of the
+    // tail up to PROVISION_LEAD past the segment of the head, each segment
+    // one time, and counts the segments that the producer reached first.  The
+    // thread of the consumer runs it, at each commit marker of the
+    // background.  It writes no slot, so it runs beside the producer
+    // (residency and the hot path).  A segment before the segment of the tail
+    // holds only released records, so the provisioner passes it with no
+    // populate.  Complexity: one load of the head, and one call of the kernel
+    // for each new segment, at most the segments of the ring for each lap.
+    static void provision(Consumer& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *consumer.owner_;
+        consumer_state& state = consumer.state_;
+        // A trim took the frames of the segments from its point back, so the
+        // provisioner starts again there, for one more lap.  The acquire of
+        // the count makes the point of that trim visible.
+        uint64_t const trims = log.trims_.get();
+        if (trims != state.trims_seen) {
+            state.trims_seen = trims;
+            state.next_segment = log.trim_point_.get();
+            state.stop_segment = state.next_segment + log.records_.segment_count();
+        }
+        // The thread of the consumer moves the tail, so its own copy is the
+        // tail, and no release moves it during this call.
+        uint64_t const tail_segment = state.own_tail.get() / SEGMENT_RECORDS;
+        uint64_t const head = log.head_.get();
+        uint64_t const head_segment = head / SEGMENT_RECORDS;
+        while (state.next_segment < state.stop_segment && state.next_segment <= head_segment + PROVISION_LEAD) {
+            // A head past the first record of the segment means that the
+            // producer wrote into the segment before this populate.
+            if (head > state.next_segment * SEGMENT_RECORDS) (void)log.late_segments_.bump();
+            // The two bounds of the target that trim relies on: at or past the
+            // segment of the tail, and at most PROVISION_LEAD past the head.
+            if (state.next_segment >= tail_segment) log.populate_(state.next_segment);
+            ++state.next_segment;
+        }
+    }
+
+    // The trim: gives the frames of each segment that holds no live record
+    // back to the kernel, and gives the count of those segments.  A long log
+    // keeps the residency of its largest burst otherwise, until its end.
+    // The trim keeps the segments from the segment of the tail through the
+    // segment of the head, and SPARE_SEGMENTS past it for the next appends.
+    //
+    // The two conditions of a decommit hold by the type and by the state that
+    // the door reads, not by a rule for the caller:
+    //   - No writer is in a segment of the trim.  The door takes the producer
+    //     end, which the one producer holds, so no append runs during the
+    //     trim.  Each later append writes at the head, in a kept segment.
+    //   - No reader holds a record of a segment of the trim.  A reader reads
+    //     slots only through a PublishedRun, which mint_published_run gives
+    //     only for a run at or after the tail, and the consumer moves the
+    //     tail past a run only after its copy (release_to).  The door loads
+    //     the tail with an acquire, so each run that a reader still reads
+    //     lies at or after that tail, in a kept segment, and each copy of a
+    //     released run happened before the decommit.
+    //
+    // No populate of the provisioner meets a decommit of the trim in one
+    // segment.  The trim takes the segments from H + SPARE_SEGMENTS + 1 up to
+    // T + segment_count(), where H and T are the segments of the head and of
+    // the tail that it reads.  These segments go round the ring, so a slot of
+    // one of them is also the slot of a segment below T.  The provisioner
+    // populates a segment s only from the segment of its own tail C up to
+    // the segment of the head that it reads plus PROVISION_LEAD:
+    //   - The head stays at H during the trim, because the trim holds the
+    //     producer end.  A head that the provisioner reads before the trim is
+    //     at most H too.  So s <= H + PROVISION_LEAD, which is below the
+    //     first trimmed segment, because SPARE_SEGMENTS >= PROVISION_LEAD.
+    //   - The consumer moves the tail only between two calls of the
+    //     provisioner, and the trim reads a tail that the consumer stored.  So
+    //     T <= C <= s, and s is no segment below T.
+    // A populate that runs before the trim only gives frames that the trim
+    // takes back, and one that runs after it makes a trimmed segment
+    // resident again.  The provisioner then starts again at the point of the
+    // trim (provision).  The result counts the segments that went back to the
+    // kernel.  Complexity: one call of the kernel for each trimmed segment, at
+    // most segment_count() calls.
+    [[nodiscard]] static uint64_t trim(Producer& producer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *producer.owner_;
+        uint64_t const head = producer.state_.own_head.get();
+        uint64_t const tail = log.tail_.get();
+        uint64_t const segments = log.records_.segment_count();
+        uint64_t const first_kept = tail / SEGMENT_RECORDS;
+        uint64_t const first_trimmed = head / SEGMENT_RECORDS + SPARE_SEGMENTS + 1;
+        if (first_trimmed - first_kept >= segments) return 0;
+        // A segment that the kernel refused keeps its frames and its bytes, and
+        // counts in no trim.
+        uint64_t trimmed = 0;
+        for (uint64_t segment = first_trimmed; segment < first_kept + segments; ++segment) {
+            ::fixy::Result<uint64_t, ::foundation::os::DecommitRefusal> const released =
+                log.records_.decommit_segment(log.segment_slot_(segment));
+            trimmed +=
+                released.match([](uint64_t /*bytes*/) noexcept { return uint64_t{1}; },
+                               [](::foundation::os::DecommitRefusal /*refusal*/) noexcept { return uint64_t{0}; });
+        }
+        // The point goes out before the count, and the release of the count
+        // carries it to the provisioner.
+        static_cast<void>(log.trim_point_.try_advance(first_trimmed));
+        static_cast<void>(log.trims_.bump());
+        return trimmed;
+    }
 
     MetaLog(const MetaLog&) = delete("SPSC buffer is pinned to producer/consumer thread pair");
     MetaLog& operator=(const MetaLog&) = delete("SPSC buffer is pinned to producer/consumer thread pair");
@@ -457,22 +634,27 @@ public:
     // gives its producer that position.  The split of a log runs one time,
     // after its construction and before either end goes to its thread.
     [[nodiscard]] static producer_state first_producer_state(MetaLog const& log) noexcept {
-        return producer_state{.own_head = ::fixy::mint_wide_monotonic<CAPACITY>(log.start_),
+        return producer_state{.own_head = ::fixy::mint_wide_monotonic<MAX_CAPACITY>(log.start_),
                               .cached_tail = ::fixy::mint_monotonic<uint64_t>(log.start_.value())};
     }
 
     // The first state of the consumer end: the start of the log, where the
     // constructor put the tail.
     [[nodiscard]] static consumer_state first_consumer_state(MetaLog const& log) noexcept {
-        return consumer_state{.own_tail = ::fixy::mint_wide_monotonic<CAPACITY>(log.start_)};
+        // The constructor made the first segments resident (first_segments_).
+        uint64_t const first = log.start_.value() / SEGMENT_RECORDS;
+        return consumer_state{.own_tail = ::fixy::mint_wide_monotonic<MAX_CAPACITY>(log.start_),
+                              .next_segment = first + log.first_segments_(),
+                              .stop_segment = first + log.records_.segment_count()};
     }
 
     // Appends a run of metadata records and returns the index of the first,
-    // or no index if the buffer is full or the run is empty.  The producer
-    // end proves the one writer of the counter and of the slots it is about
-    // to fill, which the thread-safety analysis cannot express, so it is
-    // suppressed here.  The publish loads nothing from the head.  The run
-    // holds at most CAPACITY records (MetaRun), so the append checks no count.
+    // or no index if the log is full or the run is empty.  The producer end
+    // proves the one writer of the counter and of the slots it is about to
+    // fill, which the thread-safety analysis cannot express, so it is
+    // suppressed here.  The publish loads nothing from the head.  A run longer
+    // than the capacity of the log fails the test of the room, so the log
+    // refuses it.
     [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
@@ -610,15 +792,15 @@ public:
     // a tail past the head would give the producer slots that it did not
     // write, and the next drain would read slots that no producer published.
     // The step from the tail to the
-    // floor is then at least one, and at most CAPACITY, because the log
-    // holds at most CAPACITY records from the tail to the head.  No load
-    // shows that second bound to the compiler, so the door of the step
-    // checks it, one compare.  Complexity: O(1).
+    // floor is then at least one, and at most the capacity, because the log
+    // holds at most its capacity of records from the tail to the head.  No
+    // load shows that second bound to the compiler, so the door of the step
+    // checks it against MAX_CAPACITY, one compare.  Complexity: O(1).
     static void release_to(Consumer& consumer, MetaIndex floor) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         const MetaIndex tail = released(consumer);
         if (is_at_or_after(tail, floor)) return;
         CRUCIBLE_FATAL_INVARIANT(is_at_or_after(produced(consumer), floor));
-        advance_tail_(consumer, ::fixy::WideStep<CAPACITY>::check_within_bound(floor.raw() - tail.raw()));
+        advance_tail_(consumer, ::fixy::WideStep<MAX_CAPACITY>::check_within_bound(floor.raw() - tail.raw()));
     }
 
     // Empties the log: each counter and each copy of a counter go back to
@@ -643,6 +825,13 @@ public:
         state.own_tail_head.reset_under_quiescence(::fixy::WideStart::zero());
         state.cached_tails_released.reset_under_quiescence();
         consumer.state_.own_tails_released.reset_under_quiescence(::fixy::WideStart::zero());
+        // The head goes back to zero, and a trim can have taken the frames of
+        // any segment, so the provisioner starts again at the first segment,
+        // for one lap.  The count of trims stays, and trims_seen keeps it.
+        log.trim_point_.reset_under_quiescence();
+        consumer.state_.trims_seen = log.trims_.get();
+        consumer.state_.next_segment = 0;
+        consumer.state_.stop_segment = log.records_.segment_count();
         // The resets above state each counter, so the check is an oracle of
         // the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
@@ -661,12 +850,15 @@ public:
         CRUCIBLE_PRE(dst.size() == run.count());
         if (dst.size() == 0) return;
         const MetaIndex start = run.start();
-        const uint32_t count = static_cast<uint32_t>(dst.size());
-        const ::fixy::View<TensorMeta const> ring = records_.view();
-        const uint32_t start_pos = static_cast<uint32_t>(start.raw() & MASK);
-        const uint32_t first_chunk = (count <= CAPACITY - start_pos) ? count : CAPACITY - start_pos;
-        copy_records_(dst, 0, ring, start_pos, first_chunk);
-        copy_records_(dst, first_chunk, ring, 0, count - first_chunk);
+        const uint64_t count = dst.size();
+        const uint64_t first_chunk = first_part_(start.raw(), count);
+        ::fixy::copy(dst.window(0, first_chunk).expect("the records fit in the destination of the copy"),
+                     records_.window(start.raw(), first_chunk))
+            .expect("the two windows of the copy hold the same count");
+        ::fixy::copy(
+            dst.window(first_chunk, count - first_chunk).expect("the records fit in the destination of the copy"),
+            records_.window(start.raw() + first_chunk, count - first_chunk))
+            .expect("the two windows of the copy hold the same count");
         // The first and the last record of the copy are the records at the
         // two ends of the run.  A start without the mask, or a split of the
         // run at the wrong slot, puts a different record at one end.
@@ -683,17 +875,13 @@ public:
         CRUCIBLE_PRE(dst.size() == run.count());
         if (dst.size() == 0) return;
         const MetaIndex start = run.start();
-        const uint32_t count = static_cast<uint32_t>(dst.size());
-        const uint32_t start_pos = static_cast<uint32_t>(start.raw() & MASK);
-        const uint32_t first_chunk = (count <= CAPACITY - start_pos) ? count : CAPACITY - start_pos;
-        dst = ::fixy::reborrow(std::move(dst), [this, start_pos, first_chunk, count](auto lent) noexcept {
-            const ::fixy::View<TensorMeta const> ring = records_.view();
+        const uint64_t count = dst.size();
+        const uint64_t first_chunk = first_part_(start.raw(), count);
+        dst = ::fixy::reborrow(std::move(dst), [this, start, first_chunk, count](auto lent) noexcept {
             auto [front, back] = ::fixy::split_at(std::move(lent), first_chunk).expect("the first part fits the run");
-            ::fixy::copy(std::move(front),
-                         ring.window(start_pos, first_chunk).expect("the records of the copy are slots of the buffer"))
+            ::fixy::copy(std::move(front), records_.window(start.raw(), first_chunk))
                 .expect("the two windows of the copy hold the same count");
-            ::fixy::copy(std::move(back),
-                         ring.window(0, count - first_chunk).expect("the records of the copy are slots of the buffer"))
+            ::fixy::copy(std::move(back), records_.window(start.raw() + first_chunk, count - first_chunk))
                 .expect("the two windows of the copy hold the same count");
         });
         // The checks of the form above, through a read of the run.
@@ -712,14 +900,12 @@ public:
     // has no write.
     void copy_run(PublishedRun run, ::fixy::ArenaWriteLease<TensorMeta>& dst) const CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(dst.remaining() == run.count());
-        const uint32_t count = run.count();
+        const uint64_t count = run.count();
         if (count == 0) return;
-        const uint32_t start_pos =
-            ::fixy::narrow<uint32_t>(run.start().raw() & MASK).expect("a masked slot is below the capacity");
-        const uint32_t first_chunk = (count <= CAPACITY - start_pos) ? count : CAPACITY - start_pos;
-        const ::fixy::View<TensorMeta const> ring = records_.view();
-        dst.put_run(ring.window(start_pos, first_chunk).expect("the records of the copy are slots of the buffer"));
-        dst.put_run(ring.window(0, count - first_chunk).expect("the records of the copy are slots of the buffer"));
+        const uint64_t start = run.start().raw();
+        const uint64_t first_chunk = first_part_(start, count);
+        dst.put_run(records_.window(start, first_chunk));
+        dst.put_run(records_.window(start + first_chunk, count - first_chunk));
     }
 
     // Copies the record at the position index of the published run, with the
@@ -729,15 +915,11 @@ public:
         return record_at_(index.raw());
     }
 
-    // True when the record lies in the buffer of the log, such as for a test
-    // that no op of a built graph points into the log.  The test compares
-    // addresses only (offset_of of foundation/core/Region.h), and it gives no
-    // reference into a slot, because the producer writes a new record into a
-    // slot after its release.
-    [[nodiscard]] bool holds_record(TensorMeta const& record) const noexcept {
-        const ::fixy::View<TensorMeta const> ring = records_.view();
-        return ::foundation::core::offset_of(ring, record).is_some();
-    }
+    // True when the record lies in a slot of the log, such as for a test that
+    // no op of a built graph points into the log.  The test compares
+    // addresses only, and it gives no reference into a slot, because the
+    // producer writes a new record into a slot after its release.
+    [[nodiscard]] bool holds_record(TensorMeta const& record) const noexcept { return records_.holds(record); }
 
     // The two counters are read at different instants while both threads run,
     // so the difference is a snapshot of a value that was never simultaneously
@@ -746,11 +928,12 @@ public:
     // The function reads the tail first.  The head that it reads next is at
     // least that tail, and the difference does not wrap.  The tail can move
     // between the two reads, and the difference is then larger than the log
-    // holds.  The result stops at CAPACITY.
+    // holds.  The result stops at the capacity, which is at most
+    // MAX_CAPACITY, so it fits 32 bits.
     [[nodiscard]] ::fixy::Stale<uint32_t> size() const CRUCIBLE_NO_THREAD_SAFETY {
         const uint64_t tail_seen = tail_.get();
         const uint64_t live = head_.get() - tail_seen;
-        return ::fixy::Stale<uint32_t>::at_infinity(static_cast<uint32_t>(live < CAPACITY ? live : CAPACITY));
+        return ::fixy::Stale<uint32_t>::at_infinity(static_cast<uint32_t>(live < capacity_ ? live : capacity_));
     }
 
     // The position past the last record that the producer published, with
@@ -790,24 +973,25 @@ private:
     friend ::fixy::Option<PublishedRun> mint_published_run(View view, MetaIndex start, MetaIndex end) noexcept;
 
     // Releases the step records after the tail.  The step is at least one
-    // record and at most CAPACITY, so the release moves the tail forward with
-    // no compare, and it loads nothing from tail (the wide counter of
+    // record and at most MAX_CAPACITY, so the release moves the tail forward
+    // with no compare, and it loads nothing from tail (the wide counter of
     // fixy/Mutation.h).  The door is private, because a step compares
     // nothing with the head: release_to checks the floor and then calls it.
     // A release of a run follows the copy of the run in the program order of
     // the consumer, and the release store of tail carries that order to the
     // producer.
-    static void advance_tail_(Consumer& consumer, ::fixy::WideStep<CAPACITY> step) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    static void advance_tail_(Consumer& consumer, ::fixy::WideStep<MAX_CAPACITY> step) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         consumer.owner_->tail_.publish(consumer, step);
     }
 
     // A run that fill_run_ wrote: the index of its first record, and its
     // count as the step of the wide copy of the head.  fill_run_ is the one
     // place that makes such a step, from a count that its test of zero and
-    // the type of its run (MetaRun) bound to 1 thru CAPACITY.
+    // the type of its run (MetaRun) bound to 1 thru kMetaLogCapacity.
     struct FilledRun {
         MetaIndex start{};
-        ::fixy::WideStep<CAPACITY> step = ::fixy::WideStep<CAPACITY>::one();
+        ::fixy::WideStep<MAX_CAPACITY> step = ::fixy::WideStep<MAX_CAPACITY>::one();
     };
 
     // Writes the run of records at the head, and gives its run, or no value
@@ -817,16 +1001,12 @@ private:
     // run.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<FilledRun> fill_run_(producer_state& state, MetaRun run)
         CRUCIBLE_NO_THREAD_SAFETY {
-        // The count and the positions below have the width of a View count
-        // (64 bits on each supported platform), so the test of the run and
-        // the check of each window compare the same values, and the
-        // optimizer removes the checks.  The run holds at most CAPACITY
-        // records (MetaRun), so the window of the second run of a wrap fits.
-        // The assume states that bound on the count that the windows and the
-        // step below read, so the optimizer folds their checks.
+        // The run holds at most kMetaLogCapacity records (MetaRun).  The
+        // assume states that bound on the count that the step below reads, so
+        // the optimizer folds its check.
         const ::fixy::View<const TensorMeta> metas = run.view();
         const uint64_t n = metas.size();
-        [[assume(n <= CAPACITY)]];
+        [[assume(n <= kMetaLogCapacity)]];
         if (n == 0) [[unlikely]]
             return ::fixy::none;
 
@@ -834,39 +1014,24 @@ private:
 
         // A private view that says there is room is always right, because the
         // real counter only ever frees more. Only the other answer needs the
-        // cross-core read.
-        if (h - state.cached_tail.get() + n > CAPACITY) [[unlikely]] {
+        // cross-core read.  A run longer than the capacity fails both tests.
+        if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
             state.cached_tail.advance(tail_.get());
-            if (h - state.cached_tail.get() + n > CAPACITY) [[unlikely]] {
+            if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
                 return ::fixy::none;
             }
         }
 
-        const uint64_t start_pos = h & MASK;
+        // The ring copy-constructs each record into its slot, and a run past
+        // the end of the slots wraps to the first slot.
+        records_.put_run(h, metas);
 
-        if (n <= CAPACITY - start_pos) [[likely]] {
-            write_records_(start_pos, metas, 0, n);
-        } else {
-            // The run wraps the end of the buffer, so it splits in two.
-            const uint64_t first_chunk = CAPACITY - start_pos;
-            write_records_(start_pos, metas, 0, first_chunk);
-            write_records_(0, metas, first_chunk, n - first_chunk);
-        }
-
-        // One record spans three cache lines, hence three prefetches. The
-        // sizes, the strides and the data pointer start at the offsets 0, 64
-        // and 128 of a record. Issuing them before the publishing store
-        // rather than after gives them the whole of the caller's remaining
-        // work to complete in. The prefetch itself has no bearing on when
-        // the copy above becomes visible.  Each prefetch prepares a write, and
-        // the locality 3 keeps the line in each level of the cache.
-        {
-            const TensorMeta& next_record = record_at_(h + n);
-            constexpr ::fixy::PrefetchAccess write_access = ::fixy::PrefetchAccess::write;
-            ::fixy::prefetch<write_access, 3>(next_record.sizes);
-            ::fixy::prefetch<write_access, 3>(next_record.strides);
-            ::fixy::prefetch<write_access, 3>(next_record.data_ptr);
-        }
+        // A record spans three cache lines, so the ring asks for each line of
+        // the next slot.  Issuing them before the publishing store rather than
+        // after gives them the whole of the caller's remaining work to
+        // complete in.  The prefetch itself has no bearing on when the copy
+        // above becomes visible.
+        records_.prefetch_slot<::fixy::PrefetchAccess::write>(h + n);
 
         const MetaIndex result{h};
         // The index is the one from before the publish. The one after it
@@ -874,35 +1039,45 @@ private:
         // would skip the block.  The construction states it, so the check is
         // an oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, result.raw() == h);
-        // n is at least one after the test of zero and at most CAPACITY by
-        // the type of the run, so the check of the step folds away.
+        // n is at least one after the test of zero and at most
+        // kMetaLogCapacity by the type of the run, so the check of the step
+        // folds away.
         return ::fixy::Option<FilledRun>::some(
-            FilledRun{.start = result, .step = ::fixy::WideStep<CAPACITY>::check_within_bound(n)});
+            FilledRun{.start = result, .step = ::fixy::WideStep<MAX_CAPACITY>::check_within_bound(n)});
     }
 
-    // The record in the slot of index: the index masked by MASK.  The mask
-    // keeps the slot below CAPACITY, so the check of the slot folds away.
-    [[nodiscard]] TensorMeta const& record_at_(uint64_t index) const noexcept {
-        return records_.at(::fixy::Index<CAPACITY>::check(index & MASK).expect("a masked slot is below the capacity"));
+    // The record in the slot of index, which a published run holds.
+    [[nodiscard]] TensorMeta const& record_at_(uint64_t index) const noexcept { return records_.at(index); }
+
+    // The count of the records of a run of count records from start that lie
+    // before the end of the slots: the first part of a copy of the run.
+    [[nodiscard]] uint64_t first_part_(uint64_t start, uint64_t count) const noexcept {
+        const uint64_t room = capacity_ - (start & (capacity_ - 1));
+        return count <= room ? count : room;
     }
 
-    // Copies the count records of src from src_at into the buffer from at,
-    // through the value door of the buffer.  The caller gives two windows that
-    // fit, and the count of the buffer is in its type, so the optimizer
-    // removes each check of a window.
-    CRUCIBLE_INLINE void write_records_(uint64_t at, ::fixy::View<TensorMeta const> src, uint64_t src_at,
-                                        uint64_t count) noexcept {
-        records_.copy_window(at, src.window(src_at, count).expect("the records of the copy are records of the run"))
-            .expect("the records fit in the buffer");
+    // Makes the segment resident, as a count of segments from the first
+    // record that the log held, and counts a refusal of the kernel.
+    void populate_(uint64_t segment) noexcept {
+        ::fixy::Result<::foundation::os::PopulateKind, ::foundation::os::Errno> const answer =
+            records_.populate_segment(segment_slot_(segment));
+        answer.match([](::foundation::os::PopulateKind /*kind*/) noexcept {},
+                     [&refusals = populate_refusals_](::foundation::os::Errno /*refusal*/) noexcept {
+                         static_cast<void>(refusals.bump());
+                     });
     }
 
-    // Copies the count records of src from src_at into dst from dst_at.  Each
-    // caller gives two windows that fit.
-    static void copy_records_(::fixy::View<TensorMeta> dst, uint32_t dst_at, ::fixy::View<TensorMeta const> src,
-                              uint32_t src_at, uint32_t count) noexcept {
-        ::fixy::copy(dst.window(dst_at, count).expect("the records fit in the destination of the copy"),
-                     src.window(src_at, count).expect("the records of the copy are slots of the buffer"))
-            .expect("the two windows of the copy hold the same count");
+    // The segment of the ring that holds the records of the segment count
+    // segment from the first record that the log held.
+    [[nodiscard]] uint64_t segment_slot_(uint64_t segment) const noexcept {
+        return segment & (records_.segment_count() - 1);
+    }
+
+    // The count of the segments that the constructor makes resident:
+    // FIRST_SEGMENTS, at most the segments of the ring.
+    [[nodiscard]] uint64_t first_segments_() const noexcept {
+        uint64_t const segments = records_.segment_count();
+        return FIRST_SEGMENTS < segments ? FIRST_SEGMENTS : segments;
     }
 };
 
@@ -911,7 +1086,7 @@ private:
 // head first and the tail next, each with an acquire.  The head only grows,
 // so each record before the head that it read stays published.  The tail
 // that it reads next is at most the head at that instant, so the run holds
-// at most CAPACITY records.  The two counters move on other threads, so the
+// at most the capacity of the log.  The two counters move on other threads, so the
 // check runs at run time, one time for each run.  Complexity: O(1).
 template <class View>
     requires MetaLogConsumerViewArg<View>
@@ -922,12 +1097,13 @@ template <class View>
     return ::fixy::some(MetaLog::run_of_(start, end));
 }
 
-// An append count that has already been checked against the capacity. Asking
-// for more records than the buffer holds is not a transient failure that a
-// retry clears: no state of the consumer can ever satisfy it, so the request
-// is refused rather than looping. A caller that establishes the bound once at
-// a boundary can carry this instead of re-checking at every layer.
-using ValidMetaAppendCount = ::fixy::Refined<::fixy::bounded_above<MetaLog::CAPACITY>, uint32_t>;
+// An append count that has already been checked against the largest run of
+// one append (kMetaLogCapacity). Asking for more records than that is not a
+// transient failure that a retry clears: no state of the consumer can ever
+// satisfy it, so the request is refused rather than looping. A caller that
+// establishes the bound once at a boundary can carry this instead of
+// re-checking at every layer.
+using ValidMetaAppendCount = ::fixy::Refined<::fixy::bounded_above<kMetaLogCapacity>, uint32_t>;
 
 [[nodiscard, gnu::const]] inline constexpr uint32_t make_meta_append_count(ValidMetaAppendCount raw) noexcept {
     return raw.value();

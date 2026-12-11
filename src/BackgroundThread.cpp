@@ -690,6 +690,10 @@ void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex met
     meta_log_->with_end(stage, [meta_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_to(log, meta_floor); });
 }
 
+void BackgroundThread::provision_meta_log(PublishStage const& stage) {
+    meta_log_->with_end(stage, [](MetaLog::Consumer& log) noexcept { MetaLog::provision(log); });
+}
+
 void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_floor) {
     meta_log_->with_end(stage,
                         [tail_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_tails_to(log, tail_floor); });
@@ -1279,6 +1283,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // that parks.  With no flush that parks, the notify is one
                     // fence and one load.
                     owner.processed_events_.notify_all(ctx);
+                    owner.provision_meta_log(PublishStage{});
                     return StageStep::Next;
                 });
     };

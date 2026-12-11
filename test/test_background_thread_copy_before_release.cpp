@@ -64,7 +64,7 @@ constexpr uint32_t kRecordsPerOp = crucible::kMaxOpRecords;
 constexpr uint32_t kOpsPerIteration = 8;
 
 // The records of the run fill the log two times.
-constexpr uint32_t kOpsPerLap = MetaLog::CAPACITY / kRecordsPerOp;
+constexpr uint32_t kOpsPerLap = MetaLog::DEFAULT_CAPACITY / kRecordsPerOp;
 constexpr uint32_t kLaps = 2;
 constexpr uint32_t kOps = kLaps * kOpsPerLap;
 
@@ -262,7 +262,7 @@ int main() {
         });
 
     CRUCIBLE_TEST_ASSERT(kTest, full_waits > 0 && "the producer never met a full log");
-    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_produced() == MetaIndex{uint64_t{kLaps} * MetaLog::CAPACITY});
+    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_produced() == MetaIndex{uint64_t{kLaps} * MetaLog::DEFAULT_CAPACITY});
     CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_released() == rig.log_total_produced()
                                     && "the floor of the last commit marker did not release each record");
     CRUCIBLE_TEST_ASSERT(kTest, check.wrong_ops.load_acquire() == 0

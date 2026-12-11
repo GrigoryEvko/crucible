@@ -165,8 +165,8 @@ int main() {
 
     bench::print("=== meta_log ===\n");
     bench::print("  TensorMeta size: {} bytes (expect 168)\n", sizeof(TensorMeta));
-    bench::print("  MetaLog capacity: {} entries (~{} MB)\n\n", MetaLog::CAPACITY,
-                 (static_cast<size_t>(MetaLog::CAPACITY) * sizeof(TensorMeta)) / (1024 * 1024));
+    bench::print("  MetaLog capacity: {} entries (~{} MB)\n\n", MetaLog::DEFAULT_CAPACITY,
+                 MetaLog::DEFAULT_BUDGET.raw() / (1024 * 1024));
 
     // Reusable test data in stack-frame storage. MetaLog::try_append
     // copies the records of its View into the log, so the source lives only

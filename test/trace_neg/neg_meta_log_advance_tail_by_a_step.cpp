@@ -12,7 +12,7 @@
 void step_the_tail(::crucible::MetaLog::Consumer& consumer) noexcept;
 
 void step_the_tail(::crucible::MetaLog::Consumer& consumer) noexcept {
-    ::crucible::MetaLog::advance_tail_(consumer, ::fixy::WideStep<::crucible::MetaLog::CAPACITY>::one());
+    ::crucible::MetaLog::advance_tail_(consumer, ::fixy::WideStep<::crucible::MetaLog::MAX_CAPACITY>::one());
 }
 
 int main() { return 0; }
