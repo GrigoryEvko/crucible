@@ -228,10 +228,13 @@ struct GrantKeySlot {
 template <::fixy::atom::syscall::SyscallId... Calls>
 concept GrantCallSet = sizeof...(Calls) > 0 && (PrimitiveCall<Calls> && ...) && detail::are_distinct_calls_<Calls...>();
 
-// True when Calls is a set of calls, and the effect row of the context Ctx
-// admits the row of the atom of each of them.
+// True when Calls is a set of calls, Ctx is a context, and the effect row of
+// Ctx admits the row of the atom of each call.  The fold over the calls
+// requires a context too, but a fold states nothing for an empty pack, so the
+// concept states IsCtx itself.
 template <class Ctx, ::fixy::atom::syscall::SyscallId... Calls>
-concept ContextAdmitsCallSet = GrantCallSet<Calls...> && (ContextAdmitsCall<Calls, Ctx> && ...);
+concept ContextAdmitsCallSet =
+    GrantCallSet<Calls...> && ::foundation::effects::IsCtx<Ctx> && (ContextAdmitsCall<Calls, Ctx> && ...);
 
 template <::fixy::atom::syscall::SyscallId... Calls>
     requires GrantCallSet<Calls...>

@@ -89,18 +89,18 @@
 //       noexcept      a noexcept specification that is not noexcept(false)
 //       constraint    a mint that is a template has a constraint: a concept
 //                     on a template parameter, or a requires-clause
-//       context fit   a mint that takes a context first, `Ctx const&` or
-//                     `CtxT const&`, has a
-//                     constraint that names that context.  The concept
-//                     IsExecCtx on the parameter is its shape, and no gate
+//       context fit   a mint that takes a context first has a constraint
+//                     that names that context.  The concept IsCtx on the
+//                     parameter is its shape, and no gate
 //     The facts constexpr and projection are no axis.  constexpr is 1 for
 //     constexpr or consteval, and projection is 1 when the body is a borrow
 //     projection: one return that calls mint_view with this.  A mint that
 //     allocates or reads runtime state has no constexpr, and
 //     -Winvalid-constexpr refuses an incorrect constexpr (section XXI).
 //     The shape of a mint is member for a member function that is not static,
-//     ctx when its first parameter is a reference to a const context (a type
-//     named Ctx, or a template parameter that IsExecCtx constrains), and token
+//     ctx when its first parameter is a reference to a const context (a
+//     template parameter that the constraints of the mint require to satisfy
+//     IsCtx, directly or through the definition of a concept), and token
 //     otherwise.  The entity of each line is the qualified name of the mint
 //     with the types of its parameters (function_signature).
 //
@@ -1153,7 +1153,7 @@ bool is_borrow_projection(tree body) {
 
 // ── The rule mint ───────────────────────────────────────────────────────
 
-constexpr const char* kExecCtxConcept = "IsExecCtx";
+constexpr const char* kContextConcept = "IsCtx";
 
 // True when FUNCTION is a mint: a function named mint_ and more, with no
 // trailing underscore, that is not deleted.  A function that only a friend
@@ -1206,8 +1206,8 @@ bool has_noexcept(tree function) {
     return purpose != NULL_TREE && purpose != boolean_false_node;
 }
 
-// The name of the concept of the constraint CONSTRAINT, such as IsExecCtx for
-// the check IsExecCtx<Ctx>, or an empty text.
+// The name of the concept of the constraint CONSTRAINT, such as IsCtx for
+// the check IsCtx<CtxT>, or an empty text.
 std::string concept_name(tree constraint) {
     if (constraint == NULL_TREE || TREE_CODE(constraint) != TEMPLATE_ID_EXPR) {
         return {};
@@ -1239,11 +1239,64 @@ tree parameter_entry(tree parameters, tree type) {
     return NULL_TREE;
 }
 
-bool is_named(tree type, const char* name) {
-    for (tree candidate : {type, TYPE_MAIN_VARIANT(type)}) {
-        tree type_decl = TYPE_NAME(candidate);
-        if (type_decl != NULL_TREE && TREE_CODE(type_decl) == TYPE_DECL
-            && identifier_text(DECL_NAME(type_decl)) == name) {
+// True when ARGUMENT is the template type parameter PARAMETER: the same
+// index at the same level.
+bool is_same_parameter(tree argument, tree parameter) {
+    return argument != NULL_TREE && parameter != NULL_TREE && TREE_CODE(argument) == TEMPLATE_TYPE_PARM
+        && TREE_CODE(parameter) == TEMPLATE_TYPE_PARM && TEMPLATE_TYPE_IDX(argument) == TEMPLATE_TYPE_IDX(parameter)
+        && TEMPLATE_TYPE_LEVEL(argument) == TEMPLATE_TYPE_LEVEL(parameter);
+}
+
+// The bound on the depth of the concepts that requires_context reads.  A
+// concept that reaches the context deeper than this gives no shape.
+constexpr int kContextConceptDepth = 16;
+
+// True when each type that satisfies CONSTRAINT for PARAMETER satisfies the
+// concept IsCtx: CONSTRAINT holds IsCtx<PARAMETER> as a conjunct, or holds a
+// concept-id that passes PARAMETER to a concept whose definition does, to
+// the depth DEPTH.  A disjunction, a requires-expression and an argument
+// other than the bare parameter give no answer, so the walk reads them as
+// false.  Complexity: linear in the size of the definitions that it reads.
+bool requires_context(tree constraint, tree parameter, int depth) {
+    if (constraint == NULL_TREE || constraint == error_mark_node || depth > kContextConceptDepth) {
+        return false;
+    }
+    constraint = tree_strip_any_location_wrapper(constraint);
+    if (TREE_CODE(constraint) == TRUTH_ANDIF_EXPR) {
+        return requires_context(TREE_OPERAND(constraint, 0), parameter, depth)
+            || requires_context(TREE_OPERAND(constraint, 1), parameter, depth);
+    }
+    if (TREE_CODE(constraint) != TEMPLATE_ID_EXPR) {
+        return false;
+    }
+    tree target = TREE_OPERAND(constraint, 0);
+    if (target != NULL_TREE && TREE_CODE(target) == OVERLOAD) {
+        target = OVL_FIRST(target);
+    }
+    tree arguments = TREE_OPERAND(constraint, 1);
+    if (target == NULL_TREE || TREE_CODE(target) != TEMPLATE_DECL || arguments == NULL_TREE
+        || TREE_CODE(arguments) != TREE_VEC) {
+        return false;
+    }
+    tree definition = DECL_TEMPLATE_RESULT(target);
+    if (definition == NULL_TREE || TREE_CODE(definition) != CONCEPT_DECL) {
+        return false;
+    }
+    if (identifier_text(DECL_NAME(target)) == kContextConcept) {
+        return TREE_VEC_LENGTH(arguments) > 0 && is_same_parameter(TREE_VEC_ELT(arguments, 0), parameter);
+    }
+    tree own = INNERMOST_TEMPLATE_PARMS(DECL_TEMPLATE_PARMS(target));
+    for (int index = 0; index < TREE_VEC_LENGTH(arguments) && own != NULL_TREE && index < TREE_VEC_LENGTH(own);
+         ++index) {
+        if (!is_same_parameter(TREE_VEC_ELT(arguments, index), parameter)) {
+            continue;
+        }
+        tree entry = TREE_VEC_ELT(own, index);
+        tree declared = entry != NULL_TREE && entry != error_mark_node ? TREE_VALUE(entry) : NULL_TREE;
+        if (declared == NULL_TREE || TREE_CODE(declared) != TYPE_DECL) {
+            continue;
+        }
+        if (requires_context(DECL_INITIAL(definition), TREE_TYPE(declared), depth + 1)) {
             return true;
         }
     }
@@ -1251,7 +1304,10 @@ bool is_named(tree type, const char* name) {
 }
 
 // The context type of a mint whose first parameter is a reference to a const
-// context, or NULL (the rulemint).  The type of the function gives the
+// context, or NULL (the rulemint).  The first parameter is a context when its
+// type is a template parameter that the constraints of the mint require to
+// satisfy IsCtx: a shorthand constraint, a requires-clause of the template
+// head, or a trailing requires-clause.  The type of the function gives the
 // parameter, and each declaration of the function shares that type.
 tree context_type(tree function, tree parameters) {
     tree first = FUNCTION_FIRST_USER_PARMTYPE(function);
@@ -1261,10 +1317,15 @@ tree context_type(tree function, tree parameters) {
         return NULL_TREE;
     }
     tree context = TYPE_MAIN_VARIANT(TREE_TYPE(type));
-    tree entry = parameter_entry(parameters, context);
-    bool is_shaped = entry != NULL_TREE && concept_name(TEMPLATE_PARM_CONSTRAINTS(entry)) == kExecCtxConcept;
-    bool is_context_name = is_named(TREE_TYPE(type), "Ctx") || is_named(TREE_TYPE(type), "CtxT");
-    return is_shaped || is_context_name ? context : NULL_TREE;
+    if (parameter_entry(parameters, context) == NULL_TREE) {
+        return NULL_TREE;
+    }
+    tree info = get_constraints(function);
+    bool is_context = parameters != NULL_TREE && requires_context(TEMPLATE_PARMS_CONSTRAINTS(parameters), context, 0);
+    if (!is_context && info != NULL_TREE && TREE_CODE(info) == CONSTRAINT_INFO) {
+        is_context = requires_context(CI_DECLARATOR_REQS(info), context, 0);
+    }
+    return is_context ? context : NULL_TREE;
 }
 
 tree find_type(tree* node_pointer, int*, void* data) {
@@ -1304,13 +1365,13 @@ void clause_conjuncts(tree constraint, const std::unordered_set<tree>& shorthand
 }
 
 // True when a constraint of the mint FUNCTION gates its CONTEXT: a concept
-// other than IsExecCtx on the context parameter, or a requires-clause that
+// other than IsCtx on the context parameter, or a requires-clause that
 // names the context.
 bool is_context_gated(tree function, tree parameters, tree context) {
     tree entry = parameter_entry(parameters, context);
     if (entry != NULL_TREE) {
         std::string constraint_concept = concept_name(TEMPLATE_PARM_CONSTRAINTS(entry));
-        if (!constraint_concept.empty() && constraint_concept != kExecCtxConcept) {
+        if (!constraint_concept.empty() && constraint_concept != kContextConcept) {
             return true;
         }
     }

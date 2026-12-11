@@ -3,10 +3,10 @@
 namespace foundation::effects {
 
 template <class T>
-inline constexpr bool is_exec_ctx_v = false;
+inline constexpr bool is_ctx_v = false;
 
 template <class Cap, class Row>
-class ExecCtx {};
+class Ctx {};
 
 template <class Wide, class Narrow>
 struct is_planted_gate {

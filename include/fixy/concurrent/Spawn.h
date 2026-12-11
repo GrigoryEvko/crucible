@@ -384,6 +384,7 @@ inline constexpr bool no_callable_throws_v = !(::fixy::type_tree_contains_throws
 // children and of the decayed bodies.
 template <typename Ctx, typename Parent, typename Brand, typename ChildrenPack, typename CallablesPack>
 concept CtxFitsSpawn = ::foundation::reflect::PackType<ChildrenPack> && ::foundation::reflect::PackType<CallablesPack>
+                    && ::foundation::effects::IsCtx<Ctx>
                     && detail::spawn_fits(^^Ctx, ^^Parent, ^^Brand, ^^ChildrenPack, ^^CallablesPack);
 
 // The gate of the door of a test (design note 4): the gate of mint_spawn,

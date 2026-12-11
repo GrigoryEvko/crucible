@@ -3,7 +3,7 @@
 namespace plant {
 
 template <typename>
-concept IsExecCtx = true;
+concept IsCtx = true;
 template <typename>
 concept CtxFitsPlant = true;
 template <typename>
@@ -24,12 +24,12 @@ inline Thing mint_bare(Thing) { return {}; }
 template <unsigned long Count>
 [[nodiscard]] constexpr Thing mint_sized(Thing) noexcept { return {}; }
 
-// IsExecCtx gives the shape of the parameter, and it gates no context.
-template <IsExecCtx C>
+// IsCtx gives the shape of the parameter, and it gates no context.
+template <IsCtx C>
 [[nodiscard]] constexpr Thing mint_shape_only(C const&) noexcept { return {}; }
 
 // The clause names the surface and not the context.
-template <Surface S, IsExecCtx C>
+template <Surface S, IsCtx C>
     requires Surface<S>
 [[nodiscard]] constexpr Thing mint_surface_only(C const&) noexcept { return {}; }
 
@@ -37,11 +37,11 @@ template <Surface S, IsExecCtx C>
 namespace other {
 struct Ctx {};
 }  // namespace other
-template <Surface S, IsExecCtx Ctx>
+template <Surface S, IsCtx Ctx>
     requires CtxFitsPlant<other::Ctx>
 [[nodiscard]] constexpr Thing mint_scoped_ctx_name(Ctx const&) noexcept { return {}; }
 
-// A context of a function that is no template has no constraint.
+// A function that is no template has no constraint, so it has no context.
 [[nodiscard]] constexpr Thing mint_plain_ctx(Ctx const&) noexcept { return {}; }
 
 // A member of the object is not the object, and the body is no borrow projection.

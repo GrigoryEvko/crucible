@@ -70,27 +70,27 @@ finding spliced home outside-home src/spliced.cpp:8:8 | fixy::retag_policy
 error spliced src/spliced.cpp:8 | quarantine: outside-home fixy::retag_policy;
 compile orphan_variable src/orphan_variable.cpp mode=error specialization-home=on
 exit orphan_variable fail
-finding orphan_variable specialization-home specialization src/orphan_variable.cpp:6:35 | foundation::effects::is_exec_ctx_v
-finding orphan_variable specialization-home specialization src/orphan_variable.cpp:8:42 | foundation::effects::is_exec_ctx_v
-finding orphan_variable specialization-home specialization src/orphan_variable.cpp:11:35 | foundation::effects::is_exec_ctx_v
-error orphan_variable src/orphan_variable.cpp:6 | this file specializes the template 'foundation::effects::is_exec_ctx_v' outside its home
-error orphan_variable src/orphan_variable.cpp:8 | this file specializes the template 'foundation::effects::is_exec_ctx_v' outside its home
-error orphan_variable src/orphan_variable.cpp:11 | this file specializes the template 'foundation::effects::is_exec_ctx_v' outside its home
+finding orphan_variable specialization-home specialization src/orphan_variable.cpp:6:35 | foundation::effects::is_ctx_v
+finding orphan_variable specialization-home specialization src/orphan_variable.cpp:8:42 | foundation::effects::is_ctx_v
+finding orphan_variable specialization-home specialization src/orphan_variable.cpp:11:35 | foundation::effects::is_ctx_v
+error orphan_variable src/orphan_variable.cpp:6 | this file specializes the template 'foundation::effects::is_ctx_v' outside its home
+error orphan_variable src/orphan_variable.cpp:8 | this file specializes the template 'foundation::effects::is_ctx_v' outside its home
+error orphan_variable src/orphan_variable.cpp:11 | this file specializes the template 'foundation::effects::is_ctx_v' outside its home
 compile orphan_class src/orphan_class.cpp mode=error specialization-home=on
 exit orphan_class fail
-finding orphan_class specialization-home specialization src/orphan_class.cpp:13:40 | foundation::effects::ExecCtx
+finding orphan_class specialization-home specialization src/orphan_class.cpp:13:40 | foundation::effects::Ctx
 finding orphan_class specialization-home specialization src/orphan_class.cpp:14:40 | foundation::algebra::Graded
 finding orphan_class specialization-home specialization src/orphan_class.cpp:15:24 | foundation::effects::is_planted_gate
 finding orphan_class home outside-home src/orphan_class.cpp:16:43 | foundation::contracts::armed_cell
 finding orphan_class specialization-home specialization src/orphan_class.cpp:18:24 | foundation::effects::is_planted_gate
-error orphan_class src/orphan_class.cpp:13 | this file specializes the template 'foundation::effects::ExecCtx' outside its home
+error orphan_class src/orphan_class.cpp:13 | this file specializes the template 'foundation::effects::Ctx' outside its home
 error orphan_class src/orphan_class.cpp:14 | this file specializes the template 'foundation::algebra::Graded' outside its home
 error orphan_class src/orphan_class.cpp:15 | this file specializes the template 'foundation::effects::is_planted_gate' outside its home
 error orphan_class src/orphan_class.cpp:16 | quarantine: outside-home foundation::contracts::armed_cell;
 error orphan_class src/orphan_class.cpp:18 | this file specializes the template 'foundation::effects::is_planted_gate' outside its home
 compile orphan_macro src/orphan_macro.cpp mode=error specialization-home=on
 exit orphan_macro fail
-finding orphan_macro specialization-home specialization src/orphan_macro.cpp:9:1 | foundation::effects::is_exec_ctx_v
-finding orphan_macro specialization-home specialization src/orphan_macro.cpp:10:1 | foundation::effects::is_exec_ctx_v
-error orphan_macro src/orphan_macro.cpp:9 | this file specializes the template 'foundation::effects::is_exec_ctx_v' outside its home
-error orphan_macro src/orphan_macro.cpp:10 | this file specializes the template 'foundation::effects::is_exec_ctx_v' outside its home
+finding orphan_macro specialization-home specialization src/orphan_macro.cpp:9:1 | foundation::effects::is_ctx_v
+finding orphan_macro specialization-home specialization src/orphan_macro.cpp:10:1 | foundation::effects::is_ctx_v
+error orphan_macro src/orphan_macro.cpp:9 | this file specializes the template 'foundation::effects::is_ctx_v' outside its home
+error orphan_macro src/orphan_macro.cpp:10 | this file specializes the template 'foundation::effects::is_ctx_v' outside its home

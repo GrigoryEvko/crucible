@@ -3,9 +3,9 @@
 namespace control {
 
 template <typename>
-concept IsExecCtx = true;
-template <typename>
-concept CtxFitsControl = true;
+concept IsCtx = true;
+template <typename T>
+concept CtxFitsControl = IsCtx<T>;
 template <typename, typename>
 concept FitsCtx = true;
 template <typename>
@@ -13,7 +13,7 @@ concept Surface = true;
 struct Thing {};
 
 // The clause names the context.
-template <Surface S, IsExecCtx C>
+template <Surface S, IsCtx C>
     requires FitsCtx<S, C>
 [[nodiscard]] constexpr Thing mint_ctx_in_clause(C const&) noexcept { return {}; }
 
@@ -25,14 +25,14 @@ template <CtxFitsControl Ctx>
 [[nodiscard]] constexpr Thing mint_token(Thing) noexcept { return {}; }
 
 // An rvalue reference to a context is no context shape.
-template <IsExecCtx Ctx>
+template <IsCtx Ctx>
 [[nodiscard]] constexpr Thing mint_rvalue_ctx(Ctx const&&) noexcept { return {}; }
 
 // The attribute of a declaration counts for the definition.
-template <IsExecCtx C>
+template <IsCtx C>
     requires CtxFitsControl<C>
 [[nodiscard]] constexpr Thing mint_declared_first(C const&, int) noexcept;
-template <IsExecCtx C>
+template <IsCtx C>
     requires CtxFitsControl<C>
 constexpr Thing mint_declared_first(C const&, int) noexcept { return {}; }
 
@@ -56,7 +56,7 @@ struct Templated {
 
 // A static member template takes its shape from its parameters.
 struct Lattice {
-    template <IsExecCtx C>
+    template <IsCtx C>
         requires CtxFitsControl<C>
     [[nodiscard]] static constexpr Thing mint_from_image(C const&, int) noexcept { return {}; }
 };
