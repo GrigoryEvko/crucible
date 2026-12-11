@@ -41,11 +41,12 @@
 //
 // CPUs and nodes
 //   A set of CPUs is an AffinityMask, so the probe reads a CPU id from 0 to
-//   AffinityMask::kMaxCore.  A list or a directory that names a CPU past it
-//   reads as a file that is not there, as on a host with more CPUs than a
-//   mask holds.  A node id is a concrete NumaNodeId, from 0 to 253, and a tree
-//   that names a node past it gives no NUMA facts: the topology then holds
-//   one node.
+//   AffinityMask::kMaxCore.  A CPU directory past it refuses the tree with
+//   the source CpuPastCapacity, and a list of a cache or of a node that names
+//   a CPU past it reads as a file that is not there.  A node id is a concrete
+//   NumaNodeId, from 0 to 253, and a node directory past it refuses the tree
+//   with the source NodePastCapacity.  A refused tree keeps the fallback
+//   values, and no fact of it is cut.
 //
 // CPUs of the process
 //   Linux keeps an affinity mask for each thread, and no mask for the
