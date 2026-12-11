@@ -7,6 +7,7 @@
 
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/FpMode.h>
 #include <foundation/os/FpControl.h>
 
@@ -138,11 +139,49 @@ void test_the_epoch_of_the_innermost_scope() {
 
 }  // namespace
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a write of the FP control register from outside the base, as foreign code makes")
+
+namespace {
+
+// Sets flush to zero in the register of the calling thread, as an op of a
+// foreign library does, with no scope of the base.
+[[gnu::noipa]] void set_flush_to_zero_from_outside() noexcept {
+#if defined(__x86_64__)
+    __builtin_ia32_ldmxcsr(__builtin_ia32_stmxcsr() | (1U << 15));
+#else
+    std::uint64_t value = 0;
+    asm volatile("mrs %0, fpcr" : "=r"(value));
+    value |= std::uint64_t{1} << 24;
+    asm volatile("msr fpcr, %0" : : "r"(value) : "memory");
+#endif
+}
+
+}  // namespace
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+namespace {
+
+// A foreign write under a scope of the mode of the caller ends with the
+// scope: the register holds the mode of before after the end.
+void test_a_foreign_write_ends_with_the_scope() {
+    core::FpMode const before = os::FpControlWord::read().mode();
+    CRUCIBLE_FATAL_INVARIANT(before == core::kFpModeIeee);
+    os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const&) noexcept {
+        set_flush_to_zero_from_outside();
+        CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() != core::kFpModeIeee);
+    });
+    CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeIeee);
+}
+
+}  // namespace
+
 int main() {
     test_each_mode_comes_back();
     test_the_kernel_gives_the_bits_of_each_mode();
     test_a_subnormal_input_reads_as_zero();
     test_the_rounding_of_each_direction();
     test_the_epoch_of_the_innermost_scope();
+    test_a_foreign_write_ends_with_the_scope();
     return 0;
 }

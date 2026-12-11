@@ -46,9 +46,10 @@
 //
 // Cost
 //   A write of MXCSR can serialize the FP pipeline, so a scope writes the
-//   register only when the mode of the register differs from its mode.
-//   bench/bench_fp_control.cpp measures one read, and a scope that writes
-//   nothing and a scope that writes two times.
+//   register only when the mode of the register differs from its mode.  Its
+//   end reads the register one time, and writes it only when the control
+//   differs from the word of before.  bench/bench_fp_control.cpp measures one
+//   read, and a scope that writes nothing and a scope that writes two times.
 //
 // The register is a state of the thread.  GCC does not model it: with no
 // -frounding-math, GCC can move an FP operation across a write.  A caller
@@ -212,6 +213,17 @@ public:
     // The bits of the register, for a report.
     [[nodiscard]] constexpr std::uint64_t bits() const noexcept { return bits_; }
 
+    // True when the two words agree in each bit apart from the sticky
+    // exception flags of x86_64, which an FP operation sets.  FPCR of aarch64
+    // holds no such flag, so there each bit counts.
+    [[nodiscard]] constexpr bool has_same_control(FpControlWord const& other) const noexcept {
+#if defined(__x86_64__)
+        return (bits_ & ~detail::kMxcsrFlags) == (other.bits_ & ~detail::kMxcsrFlags);
+#else
+        return bits_ == other.bits_;
+#endif
+    }
+
     [[nodiscard]] friend constexpr bool operator==(FpControlWord, FpControlWord) noexcept = default;
 
 private:
@@ -278,12 +290,17 @@ public:
 
     // The frame of with_fp_scope ends the scopes of a thread in the reverse
     // order of their start, so the test builds hold the order as an oracle.
+    // The end reads the register, and it writes the word of before when the
+    // register holds another control (has_same_control).  So a write of
+    // foreign code under the scope ends with the scope, also when the mode
+    // of before is Mode.  When the register holds the control of before, the
+    // end writes nothing, and the sticky flags that the body raised stay.
     ~FpScope() noexcept {
         if constexpr (::foundation::has_test_oracles) {
             CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
         }
         detail::fp_scope_epoch_of_thread = previous_epoch_;
-        if (previous_word_.mode() != Mode) write_(previous_word_);
+        if (!FpControlWord::read().has_same_control(previous_word_)) write_(previous_word_);
     }
 
     // The epoch of this scope, unique in the process.
