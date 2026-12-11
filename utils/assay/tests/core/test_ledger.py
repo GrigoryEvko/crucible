@@ -611,8 +611,8 @@ def merge_cases(expect: Expect, table: dict[str, rule_registry.Rule]) -> None:
         count, (base, reasons, reasons.replace("kind | 6", "kind | 7")), "x", rule_ledger.EqualChange.SUM
     )
     expect(
-        "in the mode SUM, two reasons of one summed key join, ours first, and one changed reason stays",
-        "a.py | kind | 11 | - | one reason.  a different reason" in (joined.text or "")
+        "in the mode SUM, two reasons of one summed key join in their sorted order, and one changed reason stays",
+        "a.py | kind | 11 | - | a different reason.  one reason" in (joined.text or "")
         and "a.py | kind | 9 | - | one reason" in (same_reason.text or ""),
     )
     admit = table["admit-rule"]

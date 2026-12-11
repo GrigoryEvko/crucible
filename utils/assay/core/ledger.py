@@ -170,8 +170,9 @@ The merge
     composition of two requests of the gate reads them as two changes
     (SUM): two requests that each raise a row from 1 to 2 need the row 3.
     In the mode SUM, the merged row of two summed counts whose reasons the
-    two sides change differently holds the two reasons, ours first
-    (joined_reason()).  The rows then compose with no conflict.
+    two sides change differently holds the two reasons in their sorted
+    order (merged_reason()), so the merge does not depend on which side is
+    ours.  The rows then compose with no conflict.
 
     A row of a max ledger keeps the largest value of its item: a write of
     the policy max lowers no kept value and removes no row (the write of
@@ -858,14 +859,20 @@ def row_counts(entries: RowSides) -> tuple[int, int, int] | None:
     return base_count, ours_count, theirs_count
 
 
-def joined_reason(ours: str, theirs: str) -> str:
-    """Return the reason of a summed count row whose reasons the two sides change differently: ours, then theirs.
+def joined_reason(first: str, second: str) -> str:
+    """Return two reasons as one text: the first, then the second.  A reason that is empty gives no part."""
+    if not first or not second:
+        return first or second
+    return f"{first.rstrip('.')}.  {second}"
 
-    A side with no reason gives no part (the merge).
+
+def merged_reason(ours: str, theirs: str) -> str:
+    """Return the reason of a summed count row whose reasons the two sides change differently (the merge).
+
+    The two reasons join in their sorted order, so the merge does not depend on which side is ours.
     """
-    if not ours or not theirs:
-        return ours or theirs
-    return f"{ours.rstrip('.')}.  {theirs}"
+    first, second = sorted((ours, theirs))
+    return joined_reason(first, second)
 
 
 def summed_entry(key: Key, entries: RowSides, where: str, equal: EqualChange) -> Entry | None:
@@ -886,7 +893,7 @@ def summed_entry(key: Key, entries: RowSides, where: str, equal: EqualChange) ->
     except LedgerError:
         if equal != EqualChange.SUM:
             raise
-        reason = joined_reason(ours_reason, theirs_reason)
+        reason = merged_reason(ours_reason, theirs_reason)
     count = ours_count + theirs_count - base_count
     return Entry(key, count, reason) if count > 0 else None
 
@@ -957,7 +964,7 @@ def merge(
     A text of None is a ledger with no file.  `equal` tells how two sides that change one count to one value merge.
 
     Raises:
-        LedgerError: If a text does not read, ours is not in the form of render(), or the two sides conflict
+        LedgerError: If a text does not read, ours or theirs is not in the form of render(), or the two sides conflict
 
     Complexity: O(r log r) for r rows of the three ledgers.
     """
@@ -968,6 +975,8 @@ def merge(
     base, ours, theirs = ledgers
     if texts[1] is not None and render(ours) != texts[1]:
         raise LedgerError(f"{shown} of the main branch is not in the form that the writer of the ledger gives")
+    if texts[2] is not None and render(theirs) != texts[2]:
+        raise LedgerError(f"{shown} of the change is not in the form that the writer of the ledger gives")
     comment = three_way(base.comment, ours.comment, theirs.comment, f"the head comment of {shown}")
     reasons: list[PrefixReason] = []
     base_reasons, ours_reasons, theirs_reasons = (

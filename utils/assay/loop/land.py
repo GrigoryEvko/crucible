@@ -63,7 +63,10 @@ Merge
     (merged_patch()).  git builds the base of each file from the blobs that
     the patch names, and the result of the patch on that base.  Ours is the
     copy of the composition.  A file that ours did not change takes the
-    result of the patch, and a file that the two sides changed merges:
+    result of the patch, and a file that the two sides changed merges by
+    merged_file() of assay.loop.merge, which the merge driver of git calls
+    too (merged_entry()).  So a rebase and the composition agree on each
+    file:
       * A ledger of a rule of the registry of the composition merges by its
         rows (the merge of assay.core.ledger).  When two changes of one count
         merge by a sum, the merged count can be too high.  The gate then runs
@@ -72,7 +75,7 @@ Merge
         so it merges by a sum too (EqualChange.SUM of assay.core.ledger).
         Two requests that each raise a row from 1 to 2 then compose to 3, on
         the branch, on the stack and in each commit of a series.  Two
-        different reasons of such a row join.  The one exception is a patch
+        different reasons of such a row join in their sorted order.  The one exception is a patch
         of a request of --patch that ours holds whole, file for file: its
         commit landed already, so it changes nothing (HeldPatch.LANDED).  A
         commit of a series is never such a commit, because the series
@@ -86,13 +89,15 @@ Merge
         the build of the composed tree, and it folds the file into the last
         commit (the built files of assay.loop.gate).
       * The registry merges by its lines, and on a conflict by its rows
-        (merged_registry()).  The key of a row is its first two words, such
-        as `rule must-consume`.  The places of the rows merge with each row
-        read as its key, and each row that the two sides change merges by
-        its fields.  A list of a field, such as kinds=A,B, keeps the adds and
-        the removes of each side, and a text cell merges by its words.  Two
+        (merged_registry() of assay.loop.merge).  The key of a row is its
+        first two words, such as `rule must-consume`.  The places of the rows
+        merge with each row read as its key, and each row that the two sides
+        change merges by its fields.  A list of a field, such as kinds=A,B,
+        keeps the adds and the removes of each side, and two adds at one
+        place keep their sorted order.  A text cell merges by its words.  Two
         requests that each add a kind to one rule and a sentence to its text
         then compose.  Two changes of one word or of one value conflict.
+      * test/layer/walk-checks.txt merges by the rows of its check files.
       * Each other file merges by its lines with `git merge-file`.
     Two changes of one line, one side that adds or removes a file that the
     other side changes, and a merge of a ledger that conflicts each refuse
@@ -838,6 +843,7 @@ from assay.core.exit import ExitCode
 from assay.loop import gate, heavy
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
+from assay.loop import merge as file_merge
 from assay.loop.derive import witness_fixtures
 
 # The refusals of the compare-and-swap before the batch stops, and the range of the random pause after one (the
@@ -983,11 +989,6 @@ FLAKY_MARK = "loop land: FLAKY, "
 LEDGER_LEAD = (
     "loop land: REJECTED, the build gives a count above a row of a ledger, so the gate refuses after one red run"
 )
-# The directory of the ledgers and their suffix (the merge).
-LEDGER_PREFIX = "utils/ledgers/"
-LEDGER_SUFFIX = ".txt"
-# The first words of a row of the registry, whose first two words are its key (the merge).
-REGISTRY_ROW_WORDS = ("rule", "path")
 # The ledger of the rule quarantine, the kinds of its rows of an opt-out region, and the cells of such a row (the
 # admitted rows).
 QUARANTINE_LEDGER = "utils/ledgers/quarantine.txt"
@@ -1749,197 +1750,45 @@ def ledger_rules(root: Path, scratch: Path) -> dict[str, rule_registry.Rule]:
         text = blob_text(root, entry)
     except LandError:
         return {}
-    if text is None:
-        return {}
-    registry, problems = rule_registry.examine(text)
-    if problems:
-        return {}
-    return {rule_id: rule for rule_id, rule in registry.rules.items() if rule.policy != rule_registry.Policy.NONE}
+    return file_merge.ledger_rules(text)
 
 
-def merged_ledger(
+def merged_entry(
     root: Path,
-    rule: rule_registry.Rule,
     path: str,
     sides: tuple[git.TreeEntry | None, ...],
+    rules: Mapping[str, rule_registry.Rule],
     equal: rule_ledger.EqualChange,
 ) -> tuple[git.TreeEntry | None, bool]:
-    """Return the entry of a ledger that two changes of one base merge to, and tell if a count merged by a sum.
+    """Return the entry that two changes of one file merge to, and tell if a count merged by a sum (the merge).
 
-    `equal` tells how two sides that change one count to one value merge (the merge).
-
-    Raises:
-        LandError: If the merge of the ledger conflicts (the merge of assay.core.ledger)
-    """
-    texts = (blob_text(root, sides[0]), blob_text(root, sides[1]), blob_text(root, sides[2]))
-    try:
-        merged = rule_ledger.merge(rule, texts, path, equal)
-    except rule_ledger.LedgerError as problem:
-        raise LandError(str(problem)) from None
-    if merged.text is None:
-        return None, bool(merged.summed)
-    mode = sides[1] or sides[2] or sides[0]
-    name = git.hash_object(root, merged.text.encode("utf-8"))
-    return git.TreeEntry(mode.mode if mode is not None else git.PLAIN_FILE_MODE, "blob", name), bool(merged.summed)
-
-
-def merged_text(root: Path, path: str, sides: tuple[git.TreeEntry | None, ...]) -> git.TreeEntry:
-    """Return the entry of a file that two changes of one base merge to, by its lines (the merge).
+    merged_file() of assay.loop.merge merges the texts, as the merge driver of git does.  A ledger can have no file on
+    a side.  Each other file must be on each side as a file with one mode, or one mode that one side changes.
 
     Raises:
-        LandError: If one side adds, removes or changes the mode of the file differently, or the lines conflict
+        LandError: If one side adds or removes a file other than a ledger, the sides change a commit of a different
+            repository or the mode differently, a blob is not text of UTF-8, or the texts conflict
     """
     base, ours, theirs = sides
-    if base is None or ours is None or theirs is None:
-        raise LandError(f"{path}: one side adds or removes the file, and the other side changes it")
-    if git.GITLINK_MODE in (base.mode, ours.mode, theirs.mode):
-        raise LandError(f"{path}: the two sides change a commit of a different repository")
+    is_ledger = file_merge.kind_of(path, rules) is file_merge.Kind.LEDGER
+    mode = (ours or theirs or base or git.TreeEntry(git.PLAIN_FILE_MODE, "blob", "")).mode
+    if not is_ledger:
+        if base is None or ours is None or theirs is None:
+            raise LandError(f"{path}: one side adds or removes the file, and the other side changes it")
+        if git.GITLINK_MODE in (base.mode, ours.mode, theirs.mode):
+            raise LandError(f"{path}: the two sides change a commit of a different repository")
+        try:
+            mode = rule_ledger.three_way(base.mode, ours.mode, theirs.mode, "the mode")
+        except rule_ledger.LedgerError:
+            raise LandError(f"{path}: the two sides change the mode differently") from None
+    texts = (blob_text(root, base), blob_text(root, ours), blob_text(root, theirs))
     try:
-        mode = rule_ledger.three_way(base.mode, ours.mode, theirs.mode, "the mode")
-    except rule_ledger.LedgerError:
-        raise LandError(f"{path}: the two sides change the mode differently") from None
-    name = git.merge_file(root, ours.name, base.name, theirs.name)
-    if name is None:
-        raise LandError(f"{path}: the two sides change the same lines")
-    return git.TreeEntry(mode, "blob", name)
-
-
-def merged_lines(root: Path, texts: tuple[str, str, str]) -> str | None:
-    """Merge the base, ours and theirs texts by their lines with `git merge-file`, or give None on a conflict."""
-    base, ours, theirs = (git.hash_object(root, text.encode("utf-8")) for text in texts)
-    name = git.merge_file(root, ours, base, theirs)
-    return None if name is None else (git.blobs(root, [name])[0] or b"").decode("utf-8")
-
-
-def merged_words(root: Path, texts: tuple[str, str, str]) -> str | None:
-    """Merge the base, ours and theirs copies of one text cell by their words, or give None on a conflict.
-
-    Each word goes on a line of its own, and a space between two spaces gives an empty word, so the join restores each
-    space of the text.
-    """
-    split = tuple("".join(f"{word}\n" for word in text.split(" ")) for text in texts)
-    merged = merged_lines(root, (split[0], split[1], split[2]))
-    return None if merged is None else " ".join(merged.split("\n")[:-1])
-
-
-def merged_set(texts: tuple[str, str, str]) -> str:
-    """Merge the base, ours and theirs copies of a list of names with commas: each side keeps its adds and removes.
-
-    An add of theirs goes after the name before it in theirs, or at the end.  Complexity: quadratic in the names.
-    """
-    base, ours, theirs = (text.split(",") for text in texts)
-    removed = (set(base) - set(ours)) | (set(base) - set(theirs))
-    result = [item for item in ours if item not in removed]
-    for index, item in enumerate(theirs):
-        if item in result or item in removed:
-            continue
-        before = theirs[index - 1] if index else ""
-        result.insert(result.index(before) + 1 if before in result else len(result), item)
-    return ",".join(result)
-
-
-def merged_row(root: Path, rows: tuple[str, str, str]) -> str:
-    """Merge three copies of one row of the registry by its fields (the merge).
-
-    A word KEY=VALUE merges by its value: a value of a list with commas merges by merged_set(), and a text cell after
-    a bar merges by its words.  Each other change of one field by the two sides is a conflict.
-
-    Raises:
-        LandError: If the two sides change one field differently, and the field merges by no rule of this function
-    """
-    base, ours, theirs = rows
-    if ours == base or ours == theirs:
-        return theirs if ours == base else ours
-    if theirs == base:
-        return ours
-    parts = [row.split(" | ") for row in rows]
-    if len({len(part) for part in parts}) != 1:
-        raise LandError(f"the two sides change the cells of the registry row {ours.split(' ', 2)[:2]} differently")
-    heads = [part[0].split(" ") for part in parts]
-    if len({tuple(words[:2]) for words in heads}) != 1:
-        raise LandError("the two sides change the key of a registry row")
-    # Each word KEY=VALUE maps KEY to "=VALUE", and a word with no sign maps to "", so a join gives the word back.
-    fields = [{word.partition("=")[0]: "".join(word.partition("=")[1:]) for word in words[2:]} for words in heads]
-    words = heads[1][:2]
-    shown = " ".join(words)
-    for key in dict.fromkeys([*fields[1], *fields[2]]):
-        sides = (fields[0].get(key), fields[1].get(key), fields[2].get(key))
-        if sides[1] == sides[0] or sides[1] == sides[2] or sides[2] == sides[0]:
-            value = sides[2] if sides[1] == sides[0] else sides[1]
-        elif all(side is not None and side.startswith("=") for side in sides) and "," in f"{sides[1]}{sides[2]}":
-            value = "=" + merged_set((str(sides[0])[1:], str(sides[1])[1:], str(sides[2])[1:]))
-        else:
-            raise LandError(f"the two sides change the field {key} of the registry row {shown} differently")
-        if value is not None:
-            words.append(f"{key}{value}")
-    cells: list[str] = []
-    for index in range(1, len(parts[1])):
-        copies = (parts[0][index], parts[1][index], parts[2][index])
-        if copies[1] == copies[0] or copies[1] == copies[2] or copies[2] == copies[0]:
-            cell: str | None = copies[2] if copies[1] == copies[0] else copies[1]
-        else:
-            cell = merged_words(root, copies)
-        if cell is None:
-            raise LandError(f"the two sides change the same words of a text of the registry row {shown}")
-        cells.append(cell)
-    return " | ".join([" ".join(words), *cells])
-
-
-def row_key(line: str) -> str:
-    """Return the key of a row of the registry, its first two words, or "" for a line that is no row (the merge)."""
-    words = line.split(" ", 2)
-    return f"{words[0]} {words[1]}" if len(words) == 3 and words[0] in REGISTRY_ROW_WORDS else ""
-
-
-def merged_registry(root: Path, texts: tuple[str, str, str]) -> str:
-    """Merge three copies of the registry by its rows: the place of each row by its key, and each row by its fields.
-
-    The merge of the places reads each row as its key, so two changes of one row do not conflict there.  A row that
-    one side removes and the other side changes is a conflict.  Complexity: linear in the lines, and one merge of the
-    fields for each row that the two sides change.
-
-    Raises:
-        LandError: If the places of the rows conflict, or a row does not merge (merged_row())
-    """
-    lines = [text.splitlines() for text in texts]
-    rows = [{row_key(line): line for line in side if row_key(line)} for side in lines]
-    for key, line in rows[0].items():
-        is_lost = key not in rows[1] and rows[2].get(key, line) != line
-        if is_lost or (key not in rows[2] and rows[1].get(key, line) != line):
-            raise LandError(
-                f"{rule_registry.REGISTRY_PATH}: one side removes the row {key}, and the other side changes it"
-            )
-    skeleton = tuple("".join(f"{row_key(line) or line}\n" for line in side) for side in lines)
-    merged = merged_lines(root, (skeleton[0], skeleton[1], skeleton[2]))
-    if merged is None:
-        raise LandError(f"{rule_registry.REGISTRY_PATH}: the two sides add, remove or move rows at the same place")
-    result: list[str] = []
-    for line in merged.splitlines():
-        copies = (rows[0].get(line), rows[1].get(line), rows[2].get(line))
-        if copies == (None, None, None):
-            result.append(line)
-            continue
-        present = [item for item in copies if item is not None]
-        if copies[0] is None and len(set(present)) > 1:
-            raise LandError(f"{rule_registry.REGISTRY_PATH}: the two sides add the row {line} differently")
-        result.append(merged_row(root, (copies[0] or present[0], copies[1] or present[0], copies[2] or present[0])))
-    return "".join(f"{line}\n" for line in result)
-
-
-def merged_registry_entry(root: Path, path: str, sides: tuple[git.TreeEntry | None, ...]) -> git.TreeEntry:
-    """Return the entry of the registry that two changes merge to: by its lines, else by its rows (the merge).
-
-    Raises:
-        LandError: If the lines conflict and the rows do not merge either
-    """
-    try:
-        return merged_text(root, path, sides)
-    except LandError as problem:
-        base, ours, theirs = (blob_text(root, entry) for entry in sides)
-        if base is None or ours is None or theirs is None or sides[1] is None:
-            raise problem from None
-        text = merged_registry(root, (base, ours, theirs))
-        return git.TreeEntry(sides[1].mode, "blob", git.hash_object(root, text.encode("utf-8")))
+        merged = file_merge.merged_file(root, path, texts, rules, equal)
+    except file_merge.MergeConflict as problem:
+        raise LandError(str(problem)) from None
+    if merged.text is None:
+        return None, merged.is_summed
+    return git.TreeEntry(mode, "blob", git.hash_object(root, merged.text.encode("utf-8"))), merged.is_summed
 
 
 def regenerated_witnesses(root: Path, scratch: Path) -> list[tuple[git.TreeEntry | None, str]]:
@@ -2025,8 +1874,7 @@ def merged_patch(root: Path, scratch: Path, patch: Path, problem: str, held: Hel
         if sides[1] == sides[0]:
             entries.append((sides[2], path))
             continue
-        stem = PurePosixPath(path).stem
-        rule = rules.get(stem) if path.startswith(LEDGER_PREFIX) and path.endswith(LEDGER_SUFFIX) else None
+        rule = file_merge.ledger_rule(path, rules)
         is_count_sum = (
             rule is not None and rule.policy == rule_registry.Policy.COUNT and equal == rule_ledger.EqualChange.SUM
         )
@@ -2039,16 +1887,12 @@ def merged_patch(root: Path, scratch: Path, patch: Path, problem: str, held: Hel
                 if sides[1] is None or sides[2] is None:
                     raise LandError(f"{path}: one side adds or removes the file, and the other side changes it")
                 built.append(path)
-            elif rule is not None:
-                entry, summed = merged_ledger(root, rule, path, sides, equal)
-                if entry == sides[1]:
+            else:
+                entry, summed = merged_entry(root, path, sides, rules, equal)
+                if rule is not None and entry == sides[1]:
                     continue
                 entries.append((entry, path))
                 is_summed = is_summed or summed
-            elif path == rule_registry.REGISTRY_PATH:
-                entries.append((merged_registry_entry(root, path, sides), path))
-            else:
-                entries.append((merged_text(root, path, sides), path))
             merged.append(path)
         except LandError as conflict:
             conflicts.append(str(conflict))

@@ -96,8 +96,24 @@ INVENTORY = "misc/mint-inventory.md"
 DEFAULT_BUILD = "build"
 # The HS14 floor (misc/GUIDE.md section XVIII): two negative-compile fixtures for each mint.
 HS14_FLOOR = 2
+# The start of an HS14 cell, and the mark of a count under the floor.
+HS14_PREFIX = "HS14: "
+HS14_MARK = " ⚠"
 # The cell of an axis that does not apply to the row.  "-" is a shortfall.
 NOT_APPLICABLE = "·"
+# The heading of a section, the head of the table of a section, the heading of the summary and the head of its table.
+SECTION_MARK = "## "
+ROW_HEAD = "| mint | site | nd | cx | ne | rq | cb | fit | HS14 |\n|---|---|---|---|---|---|---|---|---|\n"
+SUMMARY = "Summary"
+SUMMARY_HEAD = (
+    "| layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |\n|---|---|---|---|---|---|---|\n"
+)
+# The count of the cells of a row, and the place of the site, the shape (cb), the fit and the HS14 cell.
+ROW_CELLS = 9
+SITE_CELL = 1
+SHAPE_CELL = 6
+FIT_CELL = 7
+HS14_CELL = 8
 SUBSTRATE_ROOTS = ("include/foundation/", "include/fixy/")
 SUBSTRATE_TESTS = ("fixy", "foundation")
 FIXTURE_SUFFIXES = (".h", ".hpp", ".cpp", ".cc")
@@ -115,6 +131,18 @@ BUILD_FILE_SUFFIX = ".cmake"
 
 class InventoryError(Exception):
     """The inventory cannot be made: the build, the records or the ledger of the rule mint cannot be read."""
+
+
+@dataclass(frozen=True, slots=True)
+class ShownRow:
+    """One row of the inventory as text: its section and its nine cells (the shown rows).
+
+    rendered() writes the inventory from such rows, and shown_rows() reads them back.  The summary reads only these
+    cells, so the merge of assay.loop.merge renders a merged inventory with the writer of this module.
+    """
+
+    group: str
+    cells: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,7 +340,6 @@ def cells(row: Row) -> list[str]:
     else:
         rq = "- (pre)" if row.is_rq_carved else "-"
     fit = ("Y" if mint.is_gated else "-") if mint.shape == "ctx" else NOT_APPLICABLE
-    hs14 = f"HS14: {row.hs14}" + (" ⚠" if row.hs14 < HS14_FLOOR else "")
     return [
         f"`{row.label}`",
         f"`{row.mint.path}`",
@@ -322,8 +349,25 @@ def cells(row: Row) -> list[str]:
         rq,
         mint.shape,
         fit,
-        hs14,
+        hs14_cell(row.hs14),
     ]
+
+
+def hs14_cell(count: int) -> str:
+    """Return the HS14 cell of a count of fixtures, with the mark of a count under HS14_FLOOR."""
+    return f"{HS14_PREFIX}{count}" + (HS14_MARK if count < HS14_FLOOR else "")
+
+
+def hs14_count(cell: str) -> int:
+    """Return the count of fixtures of an HS14 cell.
+
+    Raises:
+        ValueError: If the cell is not in the form that hs14_cell() gives
+    """
+    count = int(cell.removeprefix(HS14_PREFIX).removesuffix(HS14_MARK))
+    if hs14_cell(count) != cell:
+        raise ValueError(f"the HS14 cell {cell!r} is not in the form of the writer")
+    return count
 
 
 HEADER = f"""\
@@ -372,29 +416,72 @@ that the axis does not apply to the row.
 
 def render(rows: Sequence[Row]) -> str:
     """Return the inventory as markdown.  It holds no time stamp, so two renders of one build are equal."""
+    return rendered([ShownRow(row.group, tuple(cells(row))) for row in rows])
+
+
+def rendered(rows: Sequence[ShownRow]) -> str:
+    """Return the inventory of some shown rows, in their sequence, with the summary that their cells give.
+
+    The family of a row comes from its site (family_of()).  A row of the shape ctx with no fit is a row whose fit cell
+    is not Y.  Complexity: linear in the rows.
+
+    Raises:
+        ValueError: If a row has no nine cells, or its HS14 cell is not in the form of hs14_cell()
+    """
     out = [HEADER]
     group = None
     for row in rows:
+        if len(row.cells) != ROW_CELLS:
+            raise ValueError(f"a row of the inventory has {len(row.cells)} cells and not {ROW_CELLS}")
         if row.group != group:
             group = row.group
-            out += [f"\n## {group}\n\n", "| mint | site | nd | cx | ne | rq | cb | fit | HS14 |\n"]
-            out.append("|---|---|---|---|---|---|---|---|---|\n")
-        out.append("| " + " | ".join(cells(row)) + " |\n")
-    out.append("\n## Summary\n\n")
-    out.append("| layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |\n")
-    out.append("|---|---|---|---|---|---|---|\n")
+            out += [f"\n{SECTION_MARK}{group}\n\n", ROW_HEAD]
+        out.append("| " + " | ".join(row.cells) + " |\n")
+    out += [f"\n{SECTION_MARK}{SUMMARY}\n\n", SUMMARY_HEAD]
     for family, label in (
         (CRUCIBLE, "crucible (`include/crucible/`)"),
         (SUBSTRATE, "substrate (`include/foundation/`, `include/fixy/`)"),
     ):
-        mine = [row for row in rows if row.family == family]
-        shapes = {shape: sum(row.mint.record.shape == shape for row in mine) for shape in ("ctx", "token", "member")}
-        unfit = sum(1 for row in mine if row.mint.record.shape == "ctx" and not row.mint.record.is_gated)
-        under = sum(1 for row in mine if row.hs14 < HS14_FLOOR)
+        mine = [row for row in rows if family_of(row.cells[SITE_CELL].strip("`")) == family]
+        shapes = {shape: sum(row.cells[SHAPE_CELL] == shape for row in mine) for shape in ("ctx", "token", "member")}
+        unfit = sum(1 for row in mine if row.cells[SHAPE_CELL] == "ctx" and row.cells[FIT_CELL] != "Y")
+        under = sum(1 for row in mine if hs14_count(row.cells[HS14_CELL]) < HS14_FLOOR)
         out.append(
             f"| {label} | {len(mine)} | {shapes['ctx']} | {shapes['token']} | {shapes['member']} | {unfit} | {under} |\n"
         )
     return "".join(out)
+
+
+def shown_rows(text: str) -> list[ShownRow]:
+    """Return the shown rows of an inventory text, in their sequence: the inverse of rendered().
+
+    The text must be what rendered() gives for these rows, byte for byte.  Complexity: linear in the text.
+
+    Raises:
+        ValueError: If the text does not start with HEADER, a line is not in the form of a section or a row, or
+            rendered() of the rows does not give the text again
+    """
+    if not text.startswith(HEADER):
+        raise ValueError("the inventory does not start with the header of the writer")
+    body = text.removeprefix(HEADER)
+    summary_at = body.find(f"\n{SECTION_MARK}{SUMMARY}\n")
+    if summary_at < 0:
+        raise ValueError("the inventory has no summary")
+    rows: list[ShownRow] = []
+    group: str | None = None
+    for line in body[:summary_at].splitlines():
+        if not line or line in ROW_HEAD.splitlines():
+            continue
+        if line.startswith(SECTION_MARK):
+            group = line.removeprefix(SECTION_MARK)
+            continue
+        cells_of_line = line.split(" | ")
+        if group is None or not line.startswith("| ") or not line.endswith(" |") or len(cells_of_line) != ROW_CELLS:
+            raise ValueError(f"the line {line!r} of the inventory is not a row of the writer")
+        rows.append(ShownRow(group, (cells_of_line[0][2:], *cells_of_line[1:-1], cells_of_line[-1][:-2])))
+    if rendered(rows) != text:
+        raise ValueError("the inventory is not what the writer gives for its rows")
+    return rows
 
 
 def drift(context: runner.PluginContext) -> list[check_report.Finding]:

@@ -2154,13 +2154,21 @@ def read_list(path: Path) -> ListRead:
     """
     if not path.is_file():
         return ListRead({}, (ListProblem(0, "no-list", "", f"{LIST} does not exist.  Run: {WRITE_COMMAND}"),))
+    return read_list_text(path.read_text(encoding="utf-8"))
+
+
+def read_list_text(text: str) -> ListRead:
+    """Read the text of the list: each row by its check file, and each problem of the list (read_list()).
+
+    Complexity: linear in the length of the text.
+    """
     rows: dict[str, ListRow] = {}
     problems: list[ListProblem] = []
     form = (
         f"A row is `<layer>/<path>.cpp | weight | namespace, ...`, and a weight is a number with one decimal or "
         f"{UNMEASURED}.  Run: {WRITE_COMMAND}"
     )
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, raw in enumerate(text.splitlines(), 1):
         entry = raw.strip()
         try:
             parsed = rows_grammar.parse(f"{entry}\n", LIST)
