@@ -30,6 +30,7 @@
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
+#include <fixy/handle/ProofCell.h>
 #include <fixy/handle/PublishCommit.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/ThreadTasks.h>
@@ -1394,16 +1395,21 @@ public:
 
 private:
     // The memory of each live region, in a SlotMap of PipelineLimits::region_store
-    // slots, which the constructor allocates.  Only the publish stage reads
-    // and writes it.  The sweep after each publish releases each region that
-    // no holder names.  A foreground that writes no holders keeps its regions,
-    // so the store can become full.  A publish into a full store sweeps it one
-    // time more, with fresh marks.  When no slot is free after that sweep, the
-    // publish discards its region and counts it in regions_dropped_full_.  Each
-    // later publish does the same sweep, so it has the same chance to free a
-    // slot.  A key of a region that the sweep released gives no value at a
-    // lookup, so no holder of a key reads freed memory.
-    ::fixy::SlotMap<RegionMemory, RegionStoreSlots, RegionStoreMember> region_store_;
+    // slots, which the constructor allocates.  The owner thread of the store
+    // is the publish stage: the store is in a ProofCell (fixy/handle/ProofCell.h),
+    // and each door of the cell takes the PublishStage proof, so only the
+    // publish stage reads and writes it.  So the borrow matches of the sums
+    // in the store take the plain lend steps of one thread.  The sweep after
+    // each publish releases each region that no holder names.  A foreground
+    // that writes no holders keeps its regions, so the store can become full.
+    // A publish into a full store sweeps it one time more, with fresh marks.
+    // When no slot is free after that sweep, the publish discards its region
+    // and counts it in regions_dropped_full_.  Each later publish does the same
+    // sweep, so it has the same chance to free a slot.  A key of a region that
+    // the sweep released gives no value at a lookup, so no holder of a key
+    // reads freed memory.
+    using RegionStore = ::fixy::SlotMap<RegionMemory, RegionStoreSlots, RegionStoreMember>;
+    ::fixy::handle::ProofCell<RegionStore, PublishStage> region_store_;
     // The key of the last published region, or none before the first publish.
     ::fixy::Option<RegionKey> last_published_{};
     uint64_t regions_dropped_full_ = 0;
@@ -1427,8 +1433,9 @@ private:
     };
 
     // True when each slot of the store holds a region.
-    [[nodiscard]] bool is_store_full_() const noexcept {
-        return region_store_.size() == region_store_.capacity().raw();
+    [[nodiscard]] bool is_store_full_(PublishStage const& stage) const noexcept {
+        return region_store_.with(
+            stage, [](RegionStore const& store) noexcept { return store.size() == store.capacity().raw(); });
     }
 
     // Releases each region of the store that no holder names, on the
@@ -1447,7 +1454,7 @@ private:
 
     // Lists the key of a region for the next sweep, unless the list holds it.
     // A key of a region that the store released lists nothing.
-    void list_for_sweep_(RegionKey key) noexcept;
+    void list_for_sweep_(PublishStage const& stage, RegionKey key) noexcept;
 
     // Puts a key after the last listed key.  The region of the key is listed.
     void append_swept_key_(RegionKey key) noexcept;
@@ -2004,15 +2011,17 @@ public:
         // two compares and the body.
         template <class Body>
             requires RegionReadBody<Body>
-        [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& /*stage*/, RegionKey key,
+        [[nodiscard]] RegionReadAnswer<Body> with_region(PublishStage const& stage, RegionKey key,
                                                          Body&& body) const noexcept {
             BackgroundThread const& owner = owner_;
-            const auto memory = owner.region_store_.get(key);
-            return memory.match(
-                [&body](auto const& found) noexcept {
-                    return answer_region_read(*found->published.region, static_cast<Body&&>(body));
-                },
-                []() noexcept { return RegionReadAnswer<Body>{}; });
+            return owner.region_store_.with(stage, [key, &body](RegionStore const& store) noexcept {
+                const auto memory = store.get(key);
+                return memory.match(
+                    [&body](auto const& found) noexcept {
+                        return answer_region_read(*found->published.region, static_cast<Body&&>(body));
+                    },
+                    []() noexcept { return RegionReadAnswer<Body>{}; });
+            });
         }
         template <class Body>
             requires(!RegionReadBody<Body>)

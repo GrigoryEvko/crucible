@@ -724,10 +724,10 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
 void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
                                       BuiltRegion::Parts built_parts, StreamPoint reset_point) {
-    if (is_store_full_()) [[unlikely]] {
+    if (is_store_full_(stage)) [[unlikely]] {
         sweep_regions_(stage, (*region_marks_)(PublishStage{}));
     }
-    if (is_store_full_()) [[unlikely]] {
+    if (is_store_full_(stage)) [[unlikely]] {
         ++regions_dropped_full_;
         return;
     }
@@ -783,22 +783,25 @@ void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage con
     // The test of a full store above runs before the build of the node, so
     // the insert finds a free slot.  A NoFreeSlot discards the region as the
     // test does, and the parts end here.
-    region_store_.insert_with_key(std::move(build_memory))
+    region_store_
+        .with(stage, [build = std::move(build_memory)](
+                         RegionStore& store) mutable noexcept { return store.insert_with_key(std::move(build)); })
         .match(
             [this, &ctx, &stage, &pushed_out](RegionKey key) noexcept {
                 // The arm writes this owner, so the match reads a copy of
                 // the key: the owner holds sums of the type of the key.
-                ::fixy::Option<RegionKey>{pushed_out}.match([this](RegionKey out) noexcept { list_for_sweep_(out); },
-                                                            [] noexcept {});
+                ::fixy::Option<RegionKey>{pushed_out}.match(
+                    [this, &stage](RegionKey out) noexcept { list_for_sweep_(stage, out); }, [] noexcept {});
                 append_swept_key_(key);
                 last_published_ = ::fixy::some(key);
 
                 // The callback gets a proof of its own, which dies with the
                 // call, and the record in the slot of the store, whose address
                 // it can keep while the store holds the region.
-                (*region_ready_)(
-                    ctx, PublishStage{},
-                    region_store_.get(key).expect("the insert above put the region in the store")->published);
+                region_store_.with(stage, [ready = region_ready_, &ctx, key](RegionStore& store) noexcept {
+                    (*ready)(ctx, PublishStage{},
+                             store.get(key).expect("the insert above put the region in the store")->published);
+                });
                 sweep_regions_(stage, (*region_marks_)(PublishStage{}));
             },
             [this](auto /*no_free_slot*/) noexcept { ++regions_dropped_full_; });
@@ -809,14 +812,17 @@ void BackgroundThread::append_swept_key_(RegionKey key) noexcept {
     ++swept_count_;
 }
 
-void BackgroundThread::list_for_sweep_(RegionKey key) noexcept {
-    region_store_.get(key).match(
-        [this, key](auto memory) noexcept {
-            if (memory->listing == SweepListing::listed) return;
-            memory->listing = SweepListing::listed;
-            append_swept_key_(key);
-        },
-        [] noexcept {});
+void BackgroundThread::list_for_sweep_(PublishStage const& stage, RegionKey key) noexcept {
+    bool const is_listed_now = region_store_.with(stage, [key](RegionStore& store) noexcept {
+        return store.get(key).match(
+            [](auto memory) noexcept {
+                if (memory->listing == SweepListing::listed) return false;
+                memory->listing = SweepListing::listed;
+                return true;
+            },
+            [] noexcept { return false; });
+    });
+    if (is_listed_now) append_swept_key_(key);
 }
 
 // The sweep releases a region when no holder names it.  The last published
@@ -863,11 +869,11 @@ void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks con
     // The arm writes this owner, so the match reads a copy of the key: the
     // owner holds sums of the type of the key.
     ::fixy::Option<RegionKey>{marks.handed}.match(
-        [this](RegionKey handed) noexcept {
+        [this, &stage](RegionKey handed) noexcept {
             const bool is_last_published =
                 last_published_.is_some_and([handed](RegionKey last) noexcept { return last == handed; });
             if (!is_last_published) [[unlikely]]
-                list_for_sweep_(handed);
+                list_for_sweep_(stage, handed);
         },
         [] noexcept {});
     uint32_t kept = 0;
@@ -883,35 +889,40 @@ void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks con
 }
 
 bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept {
-    auto memory = region_store_.get(key).expect("each listed key names a region of the store");
-    const bool is_queued = uncompiled_regions_.holds(stage, memory->queued);
-    switch (find_sweep_step_(stage, marks, key, *memory)) {
-        case SweepStep::Keep:
-            memory->left_generation = RegionMemory::NOT_LEFT;
-            return true;
-        case SweepStep::Wait:
-            return true;
-        case SweepStep::MarkLeft:
-            memory->left_generation = marks.foreground_generation;
-            if (!is_queued) return true;
-            // The queue holds the region, and the push that takes it out
-            // lists its key again.
-            memory->listing = SweepListing::unlisted;
-            return false;
-        case SweepStep::Settle:
-            // The push that takes the region out of the queue lists its key
-            // again.
-            memory->listing = SweepListing::unlisted;
-            return false;
-        case SweepStep::Release:
-            // The remove moves the memory of the region out of its slot, and
-            // the end of the moved memory releases the arena of the parts.
-            // Each key of the region then gives no value.
-            static_cast<void>(region_store_.remove(key));
-            return false;
-        default:
-            ::fixy::unreachable();
-    }
+    // The body reads the owner through a reference to const, so it writes no
+    // borrow of the store into the owner (the door of fixy/handle/ProofCell.h).
+    BackgroundThread const& owner = *this;
+    return region_store_.with(stage, [&owner, &stage, &marks, key](RegionStore& store) noexcept {
+        auto memory = store.get(key).expect("each listed key names a region of the store");
+        const bool is_queued = owner.uncompiled_regions_.holds(stage, memory->queued);
+        switch (owner.find_sweep_step_(stage, marks, key, *memory)) {
+            case SweepStep::Keep:
+                memory->left_generation = RegionMemory::NOT_LEFT;
+                return true;
+            case SweepStep::Wait:
+                return true;
+            case SweepStep::MarkLeft:
+                memory->left_generation = marks.foreground_generation;
+                if (!is_queued) return true;
+                // The queue holds the region, and the push that takes it out
+                // lists its key again.
+                memory->listing = SweepListing::unlisted;
+                return false;
+            case SweepStep::Settle:
+                // The push that takes the region out of the queue lists its
+                // key again.
+                memory->listing = SweepListing::unlisted;
+                return false;
+            case SweepStep::Release:
+                // The remove moves the memory of the region out of its slot,
+                // and the end of the moved memory releases the arena of the
+                // parts.  Each key of the region then gives no value.
+                static_cast<void>(store.remove(key));
+                return false;
+            default:
+                ::fixy::unreachable();
+        }
+    });
 }
 
 BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage const& stage, RegionMarks const& marks,
@@ -934,15 +945,16 @@ BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage cons
     return SweepStep::Release;
 }
 
-ConstRegionLink BackgroundThread::PublishStageView::keep_region(PublishStage const&, RegionKey key) noexcept {
-    const auto found = owner_.region_store_.get(key);
-    const ConstRegionLink kept = found.match(
-        [](auto memory) noexcept {
-            memory->left_generation = RegionMemory::NOT_LEFT;
-            return ConstRegionLink::some(memory->published.region);
-        },
-        []() noexcept -> ConstRegionLink { return ::fixy::none; });
-    owner_.list_for_sweep_(key);
+ConstRegionLink BackgroundThread::PublishStageView::keep_region(PublishStage const& stage, RegionKey key) noexcept {
+    const ConstRegionLink kept = owner_.region_store_.with(stage, [key](RegionStore& store) noexcept {
+        return store.get(key).match(
+            [](auto memory) noexcept {
+                memory->left_generation = RegionMemory::NOT_LEFT;
+                return ConstRegionLink::some(memory->published.region);
+            },
+            []() noexcept -> ConstRegionLink { return ::fixy::none; });
+    });
+    owner_.list_for_sweep_(stage, key);
     return kept;
 }
 
@@ -954,32 +966,39 @@ ConstRegionLink BackgroundThread::PublishStageView::keep_active_region(PublishSt
         []() noexcept -> ConstRegionLink { return ::fixy::none; });
 }
 
-bool BackgroundThread::PublishStageView::holds_region(PublishStage const&, RegionKey key) const noexcept {
+bool BackgroundThread::PublishStageView::holds_region(PublishStage const& stage, RegionKey key) const noexcept {
     BackgroundThread const& owner = owner_;
-    return owner.region_store_.get(key).is_some();
+    return owner.region_store_.with(stage,
+                                    [key](RegionStore const& store) noexcept { return store.get(key).is_some(); });
 }
 
-uint32_t BackgroundThread::PublishStageView::region_count(PublishStage const&) const noexcept {
+uint32_t BackgroundThread::PublishStageView::region_count(PublishStage const& stage) const noexcept {
     BackgroundThread const& owner = owner_;
-    return ::fixy::narrow<uint32_t>(owner.region_store_.size()).expect("the count of the store is a uint32_t");
+    return owner.region_store_.with(stage, [](RegionStore const& store) noexcept {
+        return ::fixy::narrow<uint32_t>(store.size()).expect("the count of the store is a uint32_t");
+    });
 }
 
-::fixy::Option<uint64_t> BackgroundThread::PublishStageView::left_generation_of(PublishStage const&,
+::fixy::Option<uint64_t> BackgroundThread::PublishStageView::left_generation_of(PublishStage const& stage,
                                                                                 RegionKey key) const noexcept {
     BackgroundThread const& owner = owner_;
-    return owner.region_store_.get(key).match(
-        [](auto memory) noexcept { return ::fixy::Option<uint64_t>::some(memory->left_generation); },
-        []() noexcept { return ::fixy::Option<uint64_t>{::fixy::none}; });
+    return owner.region_store_.with(stage, [key](RegionStore const& store) noexcept {
+        return store.get(key).match(
+            [](auto memory) noexcept { return ::fixy::Option<uint64_t>::some(memory->left_generation); },
+            []() noexcept { return ::fixy::Option<uint64_t>{::fixy::none}; });
+    });
 }
 
 ::fixy::Quantity<::fixy::unit::Byte, size_t>
-BackgroundThread::PublishStageView::region_bytes(PublishStage const&) const noexcept {
+BackgroundThread::PublishStageView::region_bytes(PublishStage const& stage) const noexcept {
     BackgroundThread const& owner = owner_;
-    ::fixy::Quantity<::fixy::unit::Byte, size_t> bytes{size_t{0}};
-    owner.region_store_.for_each_value([&bytes](RegionMemory const& memory) noexcept {
-        bytes = ::fixy::saturating_add(bytes, memory.parts.arena_bytes());
+    return owner.region_store_.with(stage, [](RegionStore const& store) noexcept {
+        ::fixy::Quantity<::fixy::unit::Byte, size_t> bytes{size_t{0}};
+        store.for_each_value([&bytes](RegionMemory const& memory) noexcept {
+            bytes = ::fixy::saturating_add(bytes, memory.parts.arena_bytes());
+        });
+        return bytes;
     });
-    return bytes;
 }
 
 template <class Input, class Output>

@@ -7048,6 +7048,21 @@ fixy_neg_compile_test(neg_handle_publish_commit_peek_outside_auth
   "is private within this context"
   "Publisher::Publisher\\(\\)")
 
+# The cell of one owner thread: each door takes the proof of that thread,
+# and the result of a body holds no borrow of the value.  The fixtures
+# refuse a door with the proof of another stage, and a body that gives a
+# reference to the value.
+fixy_test(test_handle_proof_cell)
+fixy_neg_compile_test(neg_handle_proof_cell_outside_proof
+  "no matching function for call to .fixy::handle::ProofCell<int, OwnerProof>::with"
+  "cannot convert .proof. \\(type .const OtherProof.\\) to type .const OwnerProof&.")
+fixy_neg_compile_test(neg_handle_proof_cell_body_stores_part
+  "no matching function for call to .fixy::handle::ProofCell<Tally, OwnerProof>::with"
+  "required for the satisfaction of .StoresNoBorrowOfPart<")
+fixy_neg_compile_test(neg_handle_proof_cell_result_borrows
+  "no matching function for call to .fixy::handle::ProofCell<int, OwnerProof>::with"
+  "required for the satisfaction of .ProofCellResult<")
+
 # The one-shot signal: a raise that arrives while the body runs is kept,
 # and several consumers never run two bodies for one raise.  A reset takes
 # a proof of quiescence that only the OwnerThread of the owner gives.  The

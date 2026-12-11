@@ -102,4 +102,17 @@ unsigned local_table() noexcept {
     return local.slots;
 }
 
+// A plain wrapper of one field, with no statement of synchronized{}, holds
+// the arena inside a different type.  Only a cell of one proven value holds
+// its value as the member.
+template <class T>
+struct PlainCell {
+    T value{};
+};
+
+struct PlainWrapped {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    PlainCell<Arena<Tag>> arena{};
+};
+
 }  // namespace planted

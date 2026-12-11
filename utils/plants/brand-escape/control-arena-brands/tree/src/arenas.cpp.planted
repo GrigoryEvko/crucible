@@ -49,4 +49,17 @@ unsigned local_carrier() noexcept {
     return kept.object == nullptr ? 0u : 1u;
 }
 
+// A cell of one proven value, with the shape of ProofCell: it states
+// synchronized{} and holds its value as its one field.  The member that holds
+// the cell holds the arena as its value, so it gives no line.
+template <class T>
+struct [[= ::foundation::transfer::synchronized{}]] ProvenCell {
+    T value{};
+};
+
+struct CellOwner {
+    struct [[= ::foundation::brand::arena_member_brand{}]] Tag final {};
+    ProvenCell<Arena<Tag>> arena{};
+};
+
 }  // namespace planted

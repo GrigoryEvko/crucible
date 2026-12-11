@@ -824,6 +824,10 @@ struct LinearNames {
     tree refers_unique = NULL_TREE;
     tree refers_deep = NULL_TREE;
     tree payload_cell = NULL_TREE;
+    // The statement of a class that two threads can write
+    // (include/foundation/Transfer.h): the mark of a cell of one proven value
+    // (the arena brands).
+    tree synchronized = NULL_TREE;
     tree drop_door = NULL_TREE;
     tree detach_door = NULL_TREE;
     tree scope_end_door = NULL_TREE;
@@ -6329,6 +6333,40 @@ void check_arena_object(tree decl, const std::string& entity, location_t locatio
     }
 }
 
+// The type of the value of a cell of one proven value, or TYPE itself for
+// each other type (the arena brands).  Such a cell states synchronized{} of
+// include/foundation/Transfer.h, each of its bases is an empty class, and it
+// has exactly one field, which is no reference, as ProofCell of
+// include/fixy/handle/ProofCell.h has.  The check of that statement proves
+// that each door of the cell takes a proof, and holds_one_proven_value_ of
+// include/foundation/core/TypeParts.h reads the same facts, so the member
+// check of the base and this rule read such a member alike.  A plain wrapper
+// of one field, with no statement, holds its field as a different type.
+tree proof_cell_value(tree type) {
+    tree bare = TYPE_MAIN_VARIANT(strip_top_quals(type));
+    if (!CLASS_TYPE_P(bare) || !COMPLETE_TYPE_P(bare)
+        || !carries_annotation(TYPE_ATTRIBUTES(bare), linear_names.synchronized, linear_names.transfer)) {
+        return type;
+    }
+    tree value = NULL_TREE;
+    for (tree field = TYPE_FIELDS(bare); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL) {
+            continue;
+        }
+        if (DECL_FIELD_IS_BASE(field)) {
+            if (!is_empty_class(TREE_TYPE(field))) {
+                return type;
+            }
+            continue;
+        }
+        if (value != NULL_TREE || TREE_TYPE(field) == NULL_TREE || TREE_CODE(TREE_TYPE(field)) == REFERENCE_TYPE) {
+            return type;
+        }
+        value = TREE_TYPE(field);
+    }
+    return value != NULL_TREE ? value : type;
+}
+
 // The checks of the members of the complete class TYPE (the arena brands).
 // A member that holds an arena of a member tag is that arena itself, its tag
 // is a nested class of TYPE, and no second member holds an arena of the same
@@ -6373,7 +6411,9 @@ void check_member_brands(tree type, const std::string& name) {
         }
         tree tag = member_arena_tag(arena);
         std::string tag_name = class_text(tag);
-        if (TYPE_MAIN_VARIANT(strip_top_quals(TREE_TYPE(member))) != arena) {
+        // A cell of one proven value holds its value as its one field, so the
+        // value counts as the member (proof_cell_value).
+        if (TYPE_MAIN_VARIANT(strip_top_quals(proof_cell_value(TREE_TYPE(member)))) != arena) {
             record_shape(Kind::brand_arena_member, location,
                          entity + ", the arena of the member tag " + tag_name + " inside a different type");
             named_tags.push_back(tag);
@@ -8720,6 +8760,7 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.refers_unique = get_identifier("refers_unique");
     linear_names.refers_deep = get_identifier("refers_deep");
     linear_names.payload_cell = get_identifier("payload_cell");
+    linear_names.synchronized = get_identifier("synchronized");
     linear_names.drop_door = get_identifier("drop_door");
     linear_names.detach_door = get_identifier("detach_door");
     linear_names.scope_end_door = get_identifier("scope_end_door");

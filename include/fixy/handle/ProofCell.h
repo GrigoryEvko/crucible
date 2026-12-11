@@ -1,0 +1,136 @@
+#pragma once
+
+// A value that only the holder of one thread proof reaches.
+//
+//   ProofCell<T, Proof>       the value T, which the thread that holds Proof owns
+//   cell.with(proof, body)    lends the value to body, for the holder of the proof
+//
+// Owner thread
+//   The owner thread of the value is the thread that holds the one object of
+//   Proof.  Proof is a token of one thread: it states thread_bound{} and
+//   not_shareable{}, and it is closed, so only the mint of its owner builds
+//   one, and no other thread reads it (the build of a token of
+//   foundation/Transfer.h).  Each door of the cell takes the proof.  So no
+//   door reaches the value on a second thread, and a lend count or a borrow
+//   match in the value takes the plain steps of one thread.  The class
+//   states synchronized{}: its value is a plain private part, and each door
+//   takes the proof, which the alias proof_type ties to the cell (the doors
+//   of a synchronized class).  A class that states synchronized{} holds
+//   state of one thread in such a cell, such as the region store of the
+//   publish stage of crucible/BackgroundThread.h.  The cell does not state
+//   synchronized_by_proof{} of foundation/core/TypeParts.h: a body can write
+//   a borrow that its caller gives into the value (the door), and that mark
+//   states that no door keeps such a borrow.
+//
+// The build
+//   The constructor takes no proof.  The owner builds the cell before any
+//   thread can reach it, as the owner builds an Atomic of its own
+//   (foundation/core/Atomic.h).  The cell does not copy and does not move,
+//   so its value stays in its place for its life.
+//
+// The door
+//   A body gets the value by reference for the time of the call, through
+//   call_lent of foundation/Linear.h, so it holds no linear value by value.
+//   No reference to the value or to a part of it leaves the door, by either
+//   route:
+//     - the result borrows no part of the value (BorrowsNoPart of
+//       foundation/core/Choice.h)
+//     - a capture of the body reaches no slot of a borrow whose target can be
+//       a part of the value (StoresNoBorrowOfPart of foundation/core/Choice.h).
+//       So `captured.slot = &value.part` does not compile
+//   The body can still write the value with data of its caller, such as a
+//   link into an arena that the value then holds, and it can write each
+//   capture with a borrow of an object outside the value.  The full store
+//   check of a frame door (StoresNoBorrowOutside of
+//   foundation/core/CaptureStore.h) refuses each such store, so the door
+//   takes the check of the parts of the value only.  Each door takes an
+//   lvalue cell.
+//   The door has no deleted twin: the check of a synchronized class refuses
+//   a deleted member function template, because it cannot read its
+//   parameters (the doors of a synchronized class of foundation/Transfer.h).
+//   So a body that fails a gate finds no door, and the diagnostic names the
+//   concept that failed.  Complexity: the cost of the body.
+
+#include <foundation/Linear.h>
+#include <foundation/Pinned.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/TypeParts.h>
+
+#include <type_traits>
+#include <utility>
+
+namespace fixy::handle {
+
+// A token of one thread: a class that states thread_bound{} and that no two
+// threads read (the owner thread).
+template <class Proof>
+concept ThreadProof =
+    std::is_class_v<Proof> && ::foundation::transfer::detail::states(^^Proof, ^^::foundation::transfer::thread_bound)
+    && !::foundation::transfer::Shareable<Proof>;
+
+// The value of a cell: an object that is not const, not volatile and no
+// array, and that ends with no exception.
+template <class T>
+concept ProofCellValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>
+                      && std::is_nothrow_destructible_v<T>;
+
+// A result of a door of the cell over a value of T: none, or a value that
+// borrows no part of T (BorrowsNoPart of foundation/core/Choice.h).  So no
+// reference to the value or to a part of it leaves the door.  A borrow of an
+// object outside the value passes, such as a link to a node in an arena that
+// the value holds through a pointer.
+template <class Result, class T>
+concept ProofCellResult = std::is_void_v<Result> || ::foundation::core::BorrowsNoPart<Result, T>;
+
+// A body of a door of the cell that gets Value, a reference to a value of T:
+// it holds no linear value by value, it ends with no exception, it stores no
+// borrow of T or of a part of T into a capture, and its result borrows no
+// part of T (the door).
+template <class Body, class Value>
+concept ProofCellBody = std::is_nothrow_invocable_v<Body&&, Value>
+                     && ProofCellResult<std::invoke_result_t<Body&&, Value>, std::remove_cvref_t<Value>>
+                     && ::foundation::linear::HoldsNoLinearValue<Body>
+                     && ::foundation::core::StoresNoBorrowOfPart<Body, std::remove_cvref_t<Value>>;
+
+template <ProofCellValue T, ThreadProof Proof>
+class[[= ::foundation::transfer::synchronized{}]] ProofCell final : ::foundation::Pinned<ProofCell<T, Proof>> {
+    T value_;
+
+    // The cell holds its value as its one member, and states synchronized{}:
+    // the fact by which the member check of a class and the rule
+    // brand-arena-member of the quarantine plugin read a member of the cell as
+    // its value (holds_one_proven_value_ of foundation/core/TypeParts.h).
+    // Each door asks it, when the class is complete.
+    static constexpr bool holds_its_one_value_ =
+        ::foundation::core::detail::holds_one_proven_value_(^^ProofCell<T, Proof>);
+
+public:
+    using value_type = T;
+    using proof_type = Proof;
+
+    // Takes the value, before any thread can reach the cell (the build).  The
+    // constructor is no template, because the check of a synchronized class
+    // reads each member function template as a door.
+    constexpr explicit ProofCell(T&& value) noexcept
+        requires std::is_nothrow_move_constructible_v<T>
+        : value_(std::move(value)) {}
+
+    // Lends the value to body, for the holder of the proof, and gives the
+    // result of body by value.  The door reads no byte of the proof.
+    template <class Body>
+        requires ProofCellBody<Body, T&> && holds_its_one_value_
+    constexpr auto with(Proof const& /*proof*/, Body&& body) & noexcept {
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), value_);
+    }
+
+    // Lends the value as const to body, for the holder of the proof, and gives
+    // the result of body by value.
+    template <class Body>
+        requires ProofCellBody<Body, T const&> && holds_its_one_value_
+    constexpr auto with(Proof const& /*proof*/, Body&& body) const& noexcept {
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), std::as_const(value_));
+    }
+};
+
+}  // namespace fixy::handle

@@ -72,14 +72,14 @@ fixy/Corpus.cpp | 3.1 | ::fixy::corpus, ::fixy::tags::secret_policy, unknown
 fixy/Fn.cpp | 2.8 | ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
 fixy/Machine.cpp | 0.0 | ::fixy::machine::no_edges, unknown
 fixy/Mutation.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/OwnedRegion.cpp | 0.5 | ::foundation::permissions::permission_rows, unknown
+fixy/OwnedRegion.cpp | 0.5 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
 fixy/PredicateImplies.cpp | 5.6 | ::fixy::refined::admitted_implications
 fixy/Reject.cpp | 2.6 | unknown
 fixy/Role.cpp | 1.8 | ::fixy::role, ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
 fixy/ScopedView.cpp | 0.0 | ::fixy::session::combinators
 fixy/Secret.cpp | 0.1 | ::fixy::tags::secret_policy, ::fixy::tags::secret_policy::admitted_policies
 fixy/SharedRegion.cpp | 0.1 | ::foundation::permissions::permission_rows
-fixy/Tagged.cpp | 0.3 | ::fixy::tags::admitted_retags, unknown
+fixy/Tagged.cpp | 0.3 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
 fixy/atoms/Barrier.cpp | 0.3 | ::fixy::atom::barrier, unknown
 fixy/atoms/Ctrl.cpp | 0.5 | ::fixy::atom::ctrl, unknown
 fixy/atoms/Dispatch.cpp | 0.1 | ::fixy::atom::dispatch, unknown
@@ -114,6 +114,7 @@ fixy/concurrent/SpscEnds.cpp | unmeasured | ::foundation::transfer::door_probe_c
 fixy/concurrent/Stage.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/Once.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/OneShotFlag.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/ProofCell.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/PublishCommit.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/PublishOnce.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/Published.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
@@ -145,11 +146,11 @@ foundation/core/Array.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, u
 foundation/core/Atomic.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/BumpArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Choice.cpp | unmeasured | unknown
-foundation/core/ClassFamily.cpp | unmeasured | unknown
+foundation/core/Choice.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/ClassFamily.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Columns.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Immortal.cpp | unmeasured | unknown
-foundation/core/KeyWalk.cpp | unmeasured | unknown
+foundation/core/Immortal.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/KeyWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LapSealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LendTable.cpp | unmeasured | ::foundation::alloc, ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
@@ -161,8 +162,8 @@ foundation/core/Region.cpp | 2.2 | ::foundation::transfer::door_probe_contexts, 
 foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/TypeParts.cpp | unmeasured | unknown
-foundation/core/TypeWalk.cpp | unmeasured | unknown
+foundation/core/TypeParts.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/TypeWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/diag/Catalog.cpp | 3.5 | ::foundation::diag
 foundation/diag/Insights.cpp | 0.6 | ::foundation::diag
 foundation/effects/Capability.cpp | 0.2 | ::foundation::effects::cap

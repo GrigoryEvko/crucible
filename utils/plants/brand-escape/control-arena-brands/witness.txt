@@ -1,6 +1,7 @@
 # A member tag that names its one member, a borrow of that arena in a
-# different class, an arena of a tag with no mark, and an epoch brand in a
-# carrier and in locals give no line, and the compile passes.
+# different class, an arena of a tag with no mark, an epoch brand in a carrier
+# and in locals, and a member arena in a cell of one proven value (62) give no
+# line, and the compile passes.
 
 compile arenas src/arenas.cpp linear-shapes=on
 flag arenas -freflection

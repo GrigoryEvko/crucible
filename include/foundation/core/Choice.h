@@ -1849,6 +1849,87 @@ concept BorrowsNoPart = HoldsNoBorrow<Given>
                      || detail::is_clear_named_root_<detail::ReachesPart, detail::EndList<Ends...>>(
                             ^^detail::borrow_root_t<Given>, detail::ReachesPart::owned);
 
+namespace detail {
+
+// Pushes the start node of one capture of a body for the walk of
+// stores_borrow_of_part_: a capture by reference in the region of its
+// target, and each other one owned, as stores_borrow_in_ reads it.  A capture
+// that holds no borrow slot in any region pushes nothing.
+consteval void push_capture_(StoreWalk& walk, std::meta::info declared) {
+    std::meta::info const type = ::foundation::reflect::bare_type(declared);
+    if (is_leaf_(type)) return;
+    if (is_class_or_union_(type) && std::meta::is_complete_type(type) && is_plain_class_(type)) return;
+    StoreRegion region = StoreRegion::owned;
+    if (std::meta::is_reference_type(declared)) {
+        bool const is_const = std::meta::is_const_type(std::meta::remove_reference(declared));
+        region = is_const ? StoreRegion::read_only : StoreRegion::writable;
+    }
+    walk.push(indirect_node_(type, region));
+}
+
+// True when a capture of the body reaches a borrow slot in the writable
+// region whose target can be a part of an end (StoresNoBorrowOfPart).  ends
+// is an EndList of the end types.  The store walk lists the target of each
+// such slot, and the test of ReachesPart reads each target: void, a byte, an
+// incomplete class, a slot with no target that the walk reads, and a type of
+// a part of an end, at a depth, are hits.  The walk reads a class of a body
+// that the caller names in the writable region, and each capture of a
+// closure as stores_borrow_outside_ reads it.  A class that shows no state
+// and is not empty is a hit, because the walk cannot read its captures.
+// Complexity: one store walk of the captures with each slot listed, and one
+// walk of each end for each listed target, at compile time only.
+[[nodiscard]] consteval bool stores_borrow_of_part_(std::meta::info body, BodyForm form, std::meta::info ends) {
+    std::meta::info const root = ::foundation::reflect::bare_type(body);
+    if (!std::meta::is_class_type(root)) return false;
+    StoreWalk walk;
+    bool const is_named_class = form == BodyForm::named && std::meta::has_identifier(root)
+                             && !std::meta::is_const_type(std::meta::dealias(body));
+    if (is_named_class) {
+        walk.push(indirect_node_(root, StoreRegion::writable));
+    } else {
+        std::meta::access_context const unchecked = std::meta::access_context::unchecked();
+        std::vector<std::meta::info> const bases = std::meta::bases_of(root, unchecked);
+        std::vector<std::meta::info> const members = std::meta::nonstatic_data_members_of(root, unchecked);
+        std::size_t const base_count = bases.size();
+        std::size_t const member_count = members.size();
+        if (base_count == 0 && member_count == 0 && !std::meta::has_template_arguments(root)
+            && !std::meta::is_empty_type(root)) {
+            return true;
+        }
+        for (std::size_t index = 0; index < base_count; ++index) {
+            push_capture_(walk, std::meta::type_of(bases[index]));
+        }
+        for (std::size_t index = 0; index < member_count; ++index) {
+            push_capture_(walk, std::meta::type_of(members[index]));
+        }
+    }
+    ::foundation::reflect::TypeNodeList targets;
+    if (!drain_slots_(walk, SlotPlan{.read = SlotRead::each}, targets)) return false;
+    ReachesPart const reaches{ends};
+    for (::foundation::reflect::TypeNode const& target : targets) {
+        if (target.type == std::meta::info{} || reaches.names_part_(target.type)) return true;
+    }
+    return false;
+}
+
+}  // namespace detail
+
+// A body of a door that lends it a value of each end type stores no borrow of
+// such a value, or of a part of it, outside the call.  Each borrow slot that a
+// capture reaches in the writable region names a target that can be no part
+// of an end (stores_borrow_of_part_).  So the body can write a borrow of an
+// object outside the ends into the value, such as a link into an arena that
+// the value holds through a pointer, and into a capture.  But no write puts a
+// reference to the value, or to a part of it, into an object that the caller
+// reads after the call.  StoresNoBorrowOutside refuses each borrow slot in the
+// writable region, and this concept refuses only the slots whose target can be
+// a part of an end.  Body is the type that the door deduces for its forwarding
+// parameter, so an lvalue reference names a body that the caller holds.
+template <class Body, class... Ends>
+concept StoresNoBorrowOfPart = !detail::stores_borrow_of_part_(
+    ^^std::remove_reference_t<Body>,
+    std::is_lvalue_reference_v<Body> ? detail::BodyForm::named : detail::BodyForm::unnamed, ^^detail::EndList<Ends...>);
+
 // A result of the body of a frame door (foundation/core/Frame.h): void, or a
 // value that holds no borrow, holds no value of the brand of the frame
 // (LeavesScope of foundation/core/ScopeMint.h) and fits a Record.  The door

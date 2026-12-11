@@ -68,6 +68,7 @@
 #include <fixy/fp/Polynomial.h>
 #include <fixy/GradedFacade.h>
 #include <fixy/handle/Once.h>
+#include <fixy/handle/ProofCell.h>
 #include <fixy/handle/PublishOnce.h>
 #include <fixy/handle/Published.h>
 #include <fixy/Insights.h>
@@ -2187,6 +2188,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::handle::PublishCommitCell,
      "a publication counter: its Tag names one pipeline and its WriteAuth one stage, it holds a count and not a "
      "value, and it is never a template argument of a kernel signature"},
+    {^^::fixy::handle::ProofCell,
+     "a cell of the state of one thread: its Proof names the owner thread, it does not copy and does not move, and "
+     "it is never a template argument of a kernel signature"},
 
     {^^::fixy::io::IoUringRing, kDescriptor},
     {^^::fixy::io::RingLayout, kPayload},

@@ -7,5 +7,6 @@ admit foundation::brand::branded_arena | the mark of an arena class whose first 
 admit foundation::brand::arena_member_brand | the mark of a member arena tag
 admit foundation::brand::epoch_brand | the mark of an epoch brand
 admit foundation::transfer::refers | the mark of a borrow
+admit foundation::transfer::synchronized | the statement of a class that two threads can write, such as a cell of one proven value
 
 quarantine src/
