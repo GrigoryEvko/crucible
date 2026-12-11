@@ -187,7 +187,7 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 // The kind of the storage of a dense tensor: Dense when the record path can
 // read its data address and its size with no throw and no change, and else the
 // reason.  The reads are flags of the c10::StorageImpl.
-[[nodiscard]] inline TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
     if (!impl.has_storage()) [[unlikely]]
         return TensorKind::NoStorage;
     c10::StorageImpl const& storage = *impl.unsafe_storage().unsafeGetStorageImpl();
@@ -203,7 +203,7 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 // The kind of a tensor, from flags only: one load of the key set, two bits of
 // the TensorImpl and four flags of its storage.  No read calls a virtual
 // function of a subclass or Python.  A null impl is no tensor.
-[[nodiscard]] inline TensorKind classify_tensor(c10::TensorImpl const& impl) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE TensorKind classify_tensor(c10::TensorImpl const& impl) noexcept {
     const c10::DispatchKeySet keys = impl.key_set();
     if ((keys - kDenseFunctionalityKeys).highestFunctionalityKey() != c10::DispatchKey::Undefined) [[unlikely]]
         return kind_of_other_keys(keys);
@@ -275,7 +275,7 @@ public:
     // offset, as data_impl of c10::TensorImpl computes it, with no mutable
     // read, so the read never materializes the storage.  Null for a tensor of
     // no element, whose storage can be null.
-    [[nodiscard]] void* data_address() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE void* data_address() const noexcept {
         CRUCIBLE_PRE(is_defined());
         if (impl_().is_empty()) return nullptr;
         const std::size_t offset_bytes =
@@ -350,7 +350,12 @@ private:
 // The proof that the record path can read tensor, or the kind of a refused
 // tensor.  An undefined tensor gives the kind Undefined, which reads nothing.
 // One classify_tensor.
-[[nodiscard]] inline auto mint_supported_tensor(at::Tensor const& tensor) noexcept {
+//
+// The mint runs for each tensor of each recorded op.  GCC keeps the mint and
+// data_address out of line in the kernels, and then each tensor pays a call
+// and a Result in memory.  So the mint, the classifier and data_address are
+// always inline.
+[[nodiscard]] CRUCIBLE_INLINE auto mint_supported_tensor(at::Tensor const& tensor) noexcept {
     using Minted = ::fixy::Result<SupportedTensor, TensorKind>;
     if (!tensor.defined()) return Minted{SupportedTensor{tensor, TensorKind::Undefined, false}};
     c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
