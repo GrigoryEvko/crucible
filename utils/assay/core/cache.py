@@ -45,7 +45,14 @@ The compiled modules
     so Python writes the compiled form of each module of the package there,
     and no __pycache__ directory goes into the tree.  Python names each
     compiled file after the absolute path of its source, so each checkout and
-    each work tree adds its own files.  hold_compiled_bound() holds the cache
+    each work tree adds its own files.  The loader of each master stamps the
+    compiled file of a module out of the installation of Python with the
+    CRC-32 and the size of its source.  A source with new bytes then compiles
+    again, also after a rewrite in the same second with the same size, such
+    as a move of the warm tree of the gate.  A process with no master, such
+    as `python3 -c`, keeps the stamp of the time of Python, and with it the
+    old form after such a rewrite.  The two stamps match only by a chance of
+    1 in 2**32, so a master compiles the form of such a process again.  hold_compiled_bound() holds the cache
     under its row of LIMITS: `guard check` calls it on each run, and it takes
     the eviction turn of the section below.  A removed file costs one compile of its
     module on the next import, so the eviction is safe at each time.

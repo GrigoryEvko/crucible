@@ -8,6 +8,10 @@ The master does four steps and no other step:
   2. It sets sys.pycache_prefix to the directory pycache in the cache root of
      assay.core.cache (THE ROOT), so no __pycache__ directory goes into the
      tree.  When CRUCIBLE_CACHE_DIR is "off", no compiled module is written.
+     The compiled form of a module out of the installation of Python holds
+     the CRC-32 and the size of its source, and not the time of the source
+     (_ContentStamped).  The stamp of Python holds the time in whole seconds,
+     so a rewrite in the same second with the same size reads the old form.
   3. It puts utils/ at the front of the module path.
   4. It finds the subcommand in SUBCOMMANDS, imports only the module of the
      subcommand, and calls the function main of that module with the words
@@ -32,6 +36,29 @@ else:
     sys.pycache_prefix = os.path.join(
         _CACHE_ROOT or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),
                                     "crucible"), "pycache")
+    import importlib.machinery
+    import zlib
+
+    class _ContentStamped(importlib.machinery.SourceFileLoader):
+        """Load a module whose compiled form holds the CRC-32 of its source in the place of the time of the source."""
+
+        def path_stats(self, path: str) -> dict[str, float]:
+            """Return the CRC-32 of the bytes of the source as its "mtime", and their count as its "size".
+
+            A module of the installation of Python keeps the stamp of Python, so the processes with no such loader
+            share its compiled form.
+            """
+            if path.startswith((sys.base_prefix + os.sep, sys.prefix + os.sep)):
+                return dict(super().path_stats(path))
+            with open(path, "rb") as source:
+                data = source.read()
+            return {"mtime": zlib.crc32(data), "size": len(data)}
+
+    sys.path_hooks.insert(0, importlib.machinery.FileFinder.path_hook(
+        (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
+        (_ContentStamped, importlib.machinery.SOURCE_SUFFIXES),
+        (importlib.machinery.SourcelessFileLoader, importlib.machinery.BYTECODE_SUFFIXES)))
+    sys.path_importer_cache.clear()
 _UTILS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if sys.path[:1] != [_UTILS]:
     sys.path.insert(0, _UTILS)

@@ -5,9 +5,30 @@ one line.  Exit 0 when each case holds, else 1.
 """
 
 import os
+import sys
+import tempfile
 from pathlib import Path
 
-from assay.core import cache, cache_root, testing
+from assay.core import cache, cache_root, proc, testing
+
+# The masters of utils/bin, which each set the compiled cache.
+MASTERS = ("guard", "loop", "setup")
+UTILS = Path(__file__).resolve().parents[3]
+# A child that runs the preamble of a master, or with "-" only sets the compiled cache, and then prints the label of
+# the planted module.  Its words: the master or "-", the directory of the module, and the compiled cache.
+CHILD = """
+import runpy, sys
+if sys.argv[1] == "-":
+    sys.pycache_prefix = sys.argv[3]
+else:
+    runpy.run_path(sys.argv[1], run_name="__mp_main__")
+sys.path.append(sys.argv[2])
+import planted_module
+print(planted_module.LABEL)
+"""
+# Two texts of the planted module with the same count of bytes.
+OLD_TEXT = 'LABEL = "old label"\n'
+NEW_TEXT = 'LABEL = "new label"\n'
 
 
 def root_cases(expect: testing.Expect) -> None:
@@ -51,6 +72,49 @@ def root_cases(expect: testing.Expect) -> None:
     )
 
 
+def label_of(master: str, source: Path, root: Path) -> str:
+    """Import the planted module in a child after the preamble of a master, or of "-", and return its label.
+
+    Raises:
+        proc.ToolFailed: If the child cannot start
+    """
+    environment = proc.environment({cache_root.ROOT_VARIABLE: str(root)})
+    words = [sys.executable, "-c", CHILD, master, str(source), str(root / cache.COMPILED_CACHE)]
+    completed = proc.run(proc.Command(words, timeout_s=proc.TOOL_S, env=environment))
+    return completed.stdout.decode("utf-8", errors="replace").strip() or completed.stderr.decode("utf-8", "replace")
+
+
+def rewritten_label(master: str) -> tuple[str, str]:
+    """Return the label of the planted module before and after a rewrite with the same size and the same time."""
+    with tempfile.TemporaryDirectory(prefix="cache-compiled-") as work_text:
+        source, root = Path(work_text) / "source", Path(work_text) / "root"
+        source.mkdir()
+        module = source / "planted_module.py"
+        module.write_text(OLD_TEXT, encoding="utf-8")
+        before = label_of(master, source, root)
+        stamp = module.stat().st_mtime_ns
+        module.write_text(NEW_TEXT, encoding="utf-8")
+        os.utime(module, ns=(stamp, stamp))
+        return before, label_of(master, source, root)
+
+
+def compiled_cases(expect: testing.Expect) -> None:
+    """Hold the key of the compiled cache: a source with new bytes, the same size and the same time compiles again."""
+    plain = rewritten_label("-")
+    expect(
+        f"with the stamp of Python, a source with new bytes, the same size and the same time gives the old compiled "
+        f"form: {plain}",
+        plain == ("old label", "old label"),
+    )
+    for name in MASTERS:
+        labels = rewritten_label(str(UTILS / "bin" / name))
+        expect(
+            f"after the preamble of {name}, such a source compiles again, because the stamp is the CRC-32 of the "
+            f"bytes of the source: {labels}",
+            labels == ("old label", "new label"),
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (root_cases,))
+    return testing.run(__name__.removeprefix("assay."), argv, (root_cases, compiled_cases))
