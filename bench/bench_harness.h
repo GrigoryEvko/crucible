@@ -105,6 +105,14 @@ namespace bench {
     return std::move(read).expect("the bench host names no CPU past the capacity of an affinity mask");
 }
 
+namespace detail {
+
+// The topology of the host that the host facts of the process keep, defined
+// below.  Its map gives the isolated CPUs and the SMT siblings of the host.
+[[nodiscard]] inline crucible::warden::TopologyRef harness_topology() noexcept;
+
+}  // namespace detail
+
 // ── Fenced RDTSC primitives ────────────────────────────────────────
 //
 // Intel's "How to Benchmark..." (2010) §3.2.1: LFENCE before RDTSC to
@@ -696,11 +704,12 @@ public:
 
     // The cores of the affinity of the calling thread, in the order of
     // CRUCIBLE_BENCH_CORE_ORDER.  Complexity: one read of procfs for the
-    // affinity, one for the order, and one of sysfs.
+    // affinity and one for the order.  The isolated CPUs come from the map of
+    // the topology of the host.
     [[nodiscard]] static Cores of_calling_thread() noexcept {
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
         return of(::fixy::side_as<side::AllowedCpus>(cpus_of_bench_host(crucible::warden::allowed_cpus(startup))),
-                  ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
+                  ::fixy::side_as<side::IsolatedCpus>((*detail::harness_topology()).isolated_cpus()),
                   read_core_order());
     }
 
@@ -888,15 +897,18 @@ public:
     }
 
     // The spread of the calling thread: the claim when its affinity holds an
-    // isolated CPU, else the topology of its affinity from sysfs.
-    // Complexity: one read of procfs, and one read of sysfs for each CPU.
+    // isolated CPU, else the topology of its affinity, with the SMT groups of
+    // the map of the topology of the host.  Complexity: one read of procfs.
     [[nodiscard]] static Spread of_calling_thread() noexcept {
         Cores const cores = Cores::of_calling_thread();
         if (cores.count() > 0) return of_claim(cores);
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+        crucible::warden::TopologyRef const topology = detail::harness_topology();
         return of_topology(cpus_of_bench_host(crucible::warden::allowed_cpus(startup)),
-                           [&startup](::fixy::CpuIndex cpu) noexcept {
-                               return cpus_of_bench_host(crucible::warden::smt_siblings(startup, cpu));
+                           [topology](::fixy::CpuIndex cpu) noexcept {
+                               return ::fixy::AffinityLattice::join(
+                                   (*topology).siblings_of(cpu),
+                                   ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(::fixy::AffinityMask{}));
                            });
     }
 
@@ -3702,10 +3714,9 @@ private:
         const ::fixy::Option<::fixy::CpuIndex> asked =
             (pin_mode_ == Pin::Explicit) ? core_ : ::fixy::Option<::fixy::CpuIndex>{};
         const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
-        const Cores cores =
-            Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
-                      ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
-                      read_core_order());
+        const Cores cores = Cores::of(
+            ::fixy::side_as<side::AllowedCpus>(allowed),
+            ::fixy::side_as<side::IsolatedCpus>((*detail::harness_topology()).isolated_cpus()), read_core_order());
         const ::fixy::Option<::fixy::CpuIndex> of_run = detail::core_of_run(cores, allowed, asked);
         for (::fixy::CpuIndex const named : asked) {
             if (of_run == asked) break;
@@ -3761,7 +3772,7 @@ private:
     [[nodiscard]] static PinResult fan_out_(const ::fixy::InitLoadCtx& startup) noexcept {
 #ifdef __linux__
         const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
-        const ::fixy::AffinityMask isolated = cpus_of_bench_host(crucible::warden::isolated_cpus(startup));
+        const ::fixy::AffinityMask isolated = (*detail::harness_topology()).isolated_cpus();
         // A CPU that the run can start on: an allowed CPU that isolcpus did
         // not isolate.
         const auto is_free = [&allowed, &isolated](::fixy::CpuIndex cpu) noexcept {
@@ -3906,10 +3917,9 @@ private:
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     ::fixy::report(Sink::Out, "  cpus:      {} online\n", crucible::warden::num_online_cpus(startup));
     const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
-    const Cores cores =
-        Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
-                  ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
-                  read_core_order());
+    const Cores cores = Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
+                                  ::fixy::side_as<side::IsolatedCpus>((*detail::harness_topology()).isolated_cpus()),
+                                  read_core_order());
     ::fixy::report(Sink::Out, "  core:      cpu{}, of the {} cpus of the affinity of the process\n",
                    printed_cpu(detail::core_of_run(cores, allowed, env_core())), allowed.popcount());
     if (cores.count() > 0) {

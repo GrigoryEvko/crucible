@@ -43,13 +43,6 @@ using ::fixy::topology::CpuPastCapacity;
     return ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
 }
 
-// The set of a read of a CPU list, or the empty set for the refusal of a
-// CPU past the capacity of a mask.  The choice of a CPU reads the lists of
-// the siblings and of the isolated CPUs only after allowed_cpus read the
-// host, and allowed_cpus refuses a host with such a CPU first.  So the
-// choice reads such a refusal as no fact.
-[[nodiscard]] AffinityMask cpus_or_none(CpuListRead read) noexcept { return std::move(read).value_or(AffinityMask{}); }
-
 // The characters of text with no newline or carriage return at its end.
 // Complexity: linear in the size of text.
 [[nodiscard]] constexpr ::fixy::TextView trim_line_end(::fixy::TextView text) noexcept {
@@ -94,16 +87,6 @@ using ::fixy::topology::CpuPastCapacity;
     return read_small_file(io, block, path.c_text(), text);
 }
 
-// The CPU list of the file at path, or the empty set when the file is
-// unreadable or holds no such list.
-[[nodiscard]] CpuListRead read_cpulist_file(IO io, Block block, AbsoluteCText path) noexcept {
-    SmallFileText text{};
-    if (!read_small_file(io, block, path, text)) {
-        return AffinityMask{};
-    }
-    return ::fixy::topology::parse_cpu_list(trim_line_end(text.view()));
-}
-
 }  // namespace
 
 // The count sums the widths of the entries of the list, so a host with more
@@ -143,18 +126,6 @@ CpuListRead cpus_of_affinity(IO io, Block block, ::fixy::Option<AffinityMask> ma
         return ::fixy::err(CpuPastCapacity{.cpu = CpuIndex{AffinityMask::kEndCore}});
     }
     return AffinityMask::range(0, ::fixy::wrapping_narrow<std::uint16_t>(online - 1));
-}
-
-CpuListRead read_isolated_cpus(IO io, Block block) noexcept {
-    return read_cpulist_file(io, block, "/sys/devices/system/cpu/isolated");
-}
-
-CpuListRead read_smt_siblings(IO io, Block block, CpuIndex cpu) noexcept {
-    SmallFileText text{};
-    if (!read_cpu_file(io, block, cpu, "/topology/thread_siblings_list", text)) {
-        return AffinityMask{};
-    }
-    return ::fixy::topology::parse_cpu_list(trim_line_end(text.view()));
 }
 
 bool read_is_p_core(IO io, Block block, CpuIndex cpu) noexcept {
@@ -217,8 +188,8 @@ std::uint64_t read_cpu_max_freq_khz(IO io, Block block, CpuIndex cpu) noexcept {
             if (exclude.value().holds(c)) continue;
             if (sel.avoid_smt_sibling) {
                 bool clash = false;
-                for (CpuIndex const s : cpus_or_none(read_smt_siblings(io, block, c))) {
-                    if (s != c && exclude.value().holds(s)) {
+                for (CpuIndex const s : (*topology).siblings_of(c)) {
+                    if (exclude.value().holds(s)) {
                         clash = true;
                         break;
                     }
@@ -228,7 +199,7 @@ std::uint64_t read_cpu_max_freq_khz(IO io, Block block, CpuIndex cpu) noexcept {
             std::int64_t score = 0;
             if (sel.prefer_p_core && read_is_p_core(io, block, c)) score += 4;
             // A CPU that no node of the topology holds is on no node.  The
-            // lookup is O(CPUs of the host).
+            // lookup is O(1), through the map of the topology.
             bool const is_on_hinted_node =
                 sel.numa_hint.is_some_and([topology, c](::fixy::topology::NumaNodeId hint) noexcept {
                     return node_of_cpu(topology, c).is_some_and([hint](::fixy::topology::NumaNodeId node) noexcept {
@@ -244,7 +215,7 @@ std::uint64_t read_cpu_max_freq_khz(IO io, Block block, CpuIndex cpu) noexcept {
             if (sel.avoid_cpu0) {
                 if (c == CpuIndex{0}) {
                     score -= 8;
-                } else if (cpus_or_none(read_smt_siblings(io, block, c)).holds(CpuIndex{0})) {
+                } else if ((*topology).siblings_of(c).holds(CpuIndex{0})) {
                     score -= 4;
                 }
             }
@@ -261,8 +232,7 @@ std::uint64_t read_cpu_max_freq_khz(IO io, Block block, CpuIndex cpu) noexcept {
 
     // The isolated CPUs that the task may run on come first.
     if (sel.prefer_isolcpu) {
-        AffinityMask const preferred =
-            ::fixy::AffinityLattice::meet(allowed.value(), cpus_or_none(read_isolated_cpus(io, block)));
+        AffinityMask const preferred = ::fixy::AffinityLattice::meet(allowed.value(), (*topology).isolated_cpus());
         if (!preferred.is_empty()) {
             ::fixy::Option<CpuIndex> pick = try_pool(preferred);
             if (pick.is_some()) return pick;

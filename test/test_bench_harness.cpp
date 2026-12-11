@@ -855,7 +855,7 @@ void test_run_pins_through_the_door_and_restores() {
 void test_fan_out_keeps_the_worker_affinity() {
     constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     const ::fixy::AffinityMask allowed = bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
-    const ::fixy::AffinityMask isolated = bench::cpus_of_bench_host(crucible::warden::isolated_cpus(startup));
+    const ::fixy::AffinityMask isolated = (*bench::detail::harness_topology()).isolated_cpus();
     std::size_t free_cpus = 0;
     for (const ::fixy::CpuIndex cpu : allowed) {
         if (!isolated.holds(cpu)) ++free_cpus;

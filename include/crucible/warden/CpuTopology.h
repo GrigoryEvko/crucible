@@ -36,7 +36,9 @@
 // The NUMA node of a CPU comes from the topology of fixy/os/Topology.h.  The
 // owner of the warden loads one topology with Topology::load at start-up and
 // lends it to each choice of a CPU, so the warden keeps no topology of its
-// own and reads no sysfs file for a node.
+// own.  The SMT siblings and the isolated CPUs come from the map of that
+// topology too (Topology::siblings_of and Topology::isolated_cpus), so one
+// code reads those files of sysfs.
 
 #include <fixy/Core.h>
 #include <fixy/os/CpuList.h>
@@ -159,8 +161,6 @@ template <class Ctx>
 [[nodiscard]] ::fixy::topology::CpuListRead read_allowed_cpus_of_thread(IO io, Block block) noexcept;
 [[nodiscard]] ::fixy::topology::CpuListRead
 cpus_of_affinity(IO io, Block block, ::fixy::Option<::foundation::algebra::lattices::AffinityMask> mask) noexcept;
-[[nodiscard]] ::fixy::topology::CpuListRead read_isolated_cpus(IO io, Block block) noexcept;
-[[nodiscard]] ::fixy::topology::CpuListRead read_smt_siblings(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
 [[nodiscard]] bool read_is_p_core(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
 [[nodiscard]] int read_numa_node_of_device(IO io, Block block,
                                            ::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept;
@@ -225,18 +225,6 @@ template <class Ctx>
     return detail::allowed_cpus_fallback(ctx);
 }
 
-// The CPUs the kernel command line has withheld from the scheduler.
-// Empty when no such argument was given.
-template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline ::fixy::topology::CpuListRead isolated_cpus(Ctx const& ctx) noexcept {
-    return detail::read_isolated_cpus(detail::io_of(ctx), detail::block_of(ctx));
-}
-
-template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline ::fixy::topology::CpuListRead smt_siblings(Ctx const& ctx, ::fixy::CpuIndex cpu) noexcept {
-    return detail::read_smt_siblings(detail::io_of(ctx), detail::block_of(ctx), cpu);
-}
-
 // On a hybrid part the core-type file reads "Core" for a performance
 // core and "Atom" for an efficiency core. A uniform part does not
 // publish the file at all, and its absence counts as a performance
@@ -268,8 +256,9 @@ template <::fixy::fs::CtxAdmitsFs Ctx>
 
 // No value when this task is allowed no CPU, or when allowed_cpus refuses
 // the host with CpuPastCapacity.  Each case is unrecoverable and means the
-// caller should refuse to start.  A NUMA hint of the selector reads the node
-// of each CPU from topology.
+// caller should refuse to start.  The choice reads the node, the SMT
+// siblings and the isolation of each CPU from the map of topology, which the
+// probe read one time, and no sysfs file of them.
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex>

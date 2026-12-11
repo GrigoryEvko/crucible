@@ -254,13 +254,12 @@ public:
         // A real-time class on a shared core starves everything else
         // that runs there, so it is skipped unless the core is
         // isolated.  The switch CRUCIBLE_WARDEN_FORCE=1 of the environment
-        // at the start of the process overrides this.  A refused list of the
-        // isolated CPUs counts as no isolated CPU.
+        // at the start of the process overrides this.  The isolated CPUs come
+        // from the map of the lent topology.
         bool realtime_allowed = true;
         for (::fixy::CpuIndex const pinned : g.pinned_cpu_) {
             if (p.hot_sched == SchedClass::Other) break;
-            const bool on_isolcpu = isolated_cpus(ctx).is_ok_and(
-                [pinned](::fixy::AffinityMask const& isolated) noexcept { return isolated.holds(pinned); });
+            const bool on_isolcpu = (*topology).isolated_cpus().holds(pinned);
             if (!on_isolcpu && !::fixy::env::switches()->is_warden_forced) {
                 ::fixy::report(::fixy::Sink::Err,
                                "[warden] CPU {} not isolated — skipping RT class "

@@ -725,6 +725,15 @@ crucible_planted_sysfs_cpu("${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}" 2 0 0 "0,2")
 crucible_planted_sysfs_cpu("${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}" 3 0 1 "1,3")
 crucible_planted_sysfs_cpu("${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}" 4 2 0 "4-5")
 crucible_planted_sysfs_cpu("${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}" 5 2 1 "4-5")
+# The two threads of each core of the package 0 are SMT siblings, and CPU 3 is
+# isolated.
+foreach(_sibling_pair "0;0,2" "2;0,2" "1;1,3" "3;1,3" "4;4" "5;5")
+  list(GET _sibling_pair 0 _sibling_cpu)
+  list(GET _sibling_pair 1 _sibling_list)
+  file(CONFIGURE OUTPUT "${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}/devices/system/cpu/cpu${_sibling_cpu}/topology/thread_siblings_list"
+       CONTENT "${_sibling_list}\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}/devices/system/cpu/isolated" CONTENT "3\n")
 file(CONFIGURE OUTPUT "${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}/devices/system/node/node0/cpulist" CONTENT "0-1\n")
 file(CONFIGURE OUTPUT "${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}/devices/system/node/node1/cpulist" CONTENT "2-3\n")
 file(CONFIGURE OUTPUT "${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}/devices/system/node/node3/cpulist" CONTENT "4-5\n")

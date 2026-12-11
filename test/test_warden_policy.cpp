@@ -157,7 +157,7 @@ constexpr ::fixy::FixedArray<std::uint64_t, 4096> kReadOnlyWords = make_read_onl
         }                                                                                                    \
     } while (0)
 
-void test_topology_basic() {
+void test_topology_basic(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
 
     const std::size_t n = num_online_cpus(kStartup);
@@ -169,9 +169,10 @@ void test_topology_basic() {
         CHECK(c.raw() < n + 1024, "allowed CPU out of plausible range");
     }
 
-    // The isolated set is legitimately empty on most systems, and a test
-    // host has no CPU past the capacity, so the read gives a set.
-    CHECK(isolated_cpus(kStartup).is_ok(), "the isolated CPUs read as a set");
+    // The isolated set is legitimately empty on most systems, and it holds
+    // only the online CPUs of the map.
+    CHECK(::fixy::AffinityLattice::leq((*topology).isolated_cpus(), (*topology).online_cpus()),
+          "the isolated CPUs are online CPUs of the map");
 
     // The result is discarded: the claim is only that probing a
     // non-hybrid CPU is safe.
@@ -180,10 +181,7 @@ void test_topology_basic() {
     }
 
     for (const ::fixy::CpuIndex c : allowed.first()) {
-        const ::fixy::AffinityMask sibs = smt_siblings(kStartup, c).expect("the siblings of a CPU of the test host");
-        if (!sibs.is_empty()) {
-            CHECK(sibs.holds(c), "thread_siblings must include the core itself");
-        }
+        CHECK(!(*topology).siblings_of(c).holds(c), "the siblings of a CPU leave out the CPU itself");
     }
 }
 
@@ -488,6 +486,33 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     CHECK(
         is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 0),
         "a hint of a node that the topology does not name gives no bonus");
+}
+
+// The choice of a hot CPU reads the SMT siblings and the isolated CPUs from
+// the map of the lent topology.  In the planted tree of two sockets, CPUs 0
+// and 2 are one core, and CPU 3 is isolated.  An excluded CPU 2 also excludes
+// its sibling CPU 0, and the isolated CPU 3 comes first when the selector
+// prefers isolcpus.
+void test_choice_reads_the_siblings_and_isolation_of_the_lent_topology() {
+    using namespace crucible::warden;
+
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::fixy::topology::Topology const planted = ::fixy::topology::Topology::probe_tree(test, TWO_PACKAGE_SYSFS_ROOT);
+    TopologyRef const lent = ::fixy::erase_brand(::fixy::to(planted));
+    CoreSelector sel{};
+    sel.prefer_isolcpu = false;
+    sel.prefer_p_core = false;
+    sel.avoid_smt_sibling = true;
+    sel.avoid_cpu0 = false;
+    auto const allowed_side = ::fixy::side_as<side::AllowedCpus>(::fixy::AffinityMask::range(0, 3));
+    auto const exclude_two = ::fixy::side_as<side::ExcludedCpus>(::fixy::AffinityMask::single(2));
+    CHECK(is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, exclude_two), 1),
+          "the sibling of an excluded CPU is no choice, so CPU 1 comes before CPU 0");
+    sel.prefer_isolcpu = true;
+    auto const no_exclusion = ::fixy::side_as<side::ExcludedCpus>(::fixy::AffinityMask{});
+    CHECK(
+        is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 3),
+        "the isolated CPU of the map comes first");
 }
 
 void test_policy_none_is_noop(crucible::warden::TopologyRef topology) {
@@ -897,7 +922,7 @@ int main() {
     ::fixy::topology::Topology const host = ::fixy::topology::Topology::load(kStartup);
     crucible::warden::TopologyRef const topology = ::fixy::erase_brand(::fixy::to(host));
 
-    test_topology_basic();
+    test_topology_basic(topology);
     test_allowed_cpus_reads_the_calling_thread();
     test_cpulist_parser();
     test_cpulist_parser_refuses_malformed_text();
@@ -909,6 +934,7 @@ int main() {
     test_core_selector_avoids_exclude(topology);
     test_warm_cpus_leave_out_the_hot_cpu(topology);
     test_choice_reads_the_node_of_the_lent_topology();
+    test_choice_reads_the_siblings_and_isolation_of_the_lent_topology();
     test_policy_none_is_noop(topology);
     test_policy_dev_quiet_pins_and_reverts(topology);
     test_revert_clears_observers(topology);
