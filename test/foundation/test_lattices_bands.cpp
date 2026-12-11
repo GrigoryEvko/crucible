@@ -835,6 +835,23 @@ void affinity_lattice_runs_at_run_time() {
     AffinityMask intersected = AffinityLattice::meet(AffinityMask::range(0, 127), AffinityMask::range(64, 191));
     CRUCIBLE_TEST_ASSERT(kTest, intersected.popcount() == 64);
 
+    // The walk gives the cores of the mask in increasing order: 0, 191 and
+    // 255 here, across three words.
+    AffinityMask const three = AffinityLattice::join(joined, core_255);
+    std::uint32_t walked = 0;
+    std::uint32_t sum = 0;
+    std::uint32_t next = 0;
+    for (std::uint16_t const core : three) {
+        CRUCIBLE_TEST_ASSERT(kTest, core >= next && three.contains(core));
+        next = std::uint32_t{core} + 1;
+        sum += core;
+        ++walked;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, walked == 3 && sum == 0 + 191 + 255);
+    for ([[maybe_unused]] std::uint16_t const core : bot) {
+        CRUCIBLE_TEST_ASSERT(kTest, false);
+    }
+
     using AffinityGraded = Graded<ModalityKind::Absolute, AffinityLattice, double>;
     AffinityGraded v{test_authority::key(), 3.14, AffinityMask::range(0, 31)};
     [[maybe_unused]] auto g = v.grade();

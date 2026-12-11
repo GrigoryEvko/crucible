@@ -80,6 +80,51 @@ struct AffinityMask {
         // file proves the count at the edges of each word and of the mask.
         return m;
     }
+
+    // The position past the last core, where a walk ends: kBits.
+    static constexpr std::uint16_t kEndCore = 1024;
+
+    // The position of a walk over the cores of a mask, in increasing order
+    // (begin and end below).  The cursor reads the mask that it names, so
+    // the mask lives for the walk.  A cursor stands on a core of the mask or
+    // on kEndCore: the constructor moves from to the first core of the mask
+    // at from or past it.
+    class Cursor {
+    public:
+        constexpr Cursor(AffinityMask const& mask, std::uint16_t from) noexcept
+            : mask_{&mask}, core_{mask.first_core_from_(from)} {}
+
+        [[nodiscard]] constexpr std::uint16_t operator*() const noexcept { return core_; }
+
+        constexpr Cursor& operator++() noexcept {
+            std::uint16_t next = core_;
+            ++next;
+            core_ = mask_->first_core_from_(next);
+            return *this;
+        }
+
+        [[nodiscard]] constexpr bool operator==(Cursor const& other) const noexcept { return core_ == other.core_; }
+
+    private:
+        AffinityMask const* mask_ = nullptr;
+        std::uint16_t core_ = kEndCore;
+    };
+
+    // The cores of the mask in increasing order, for a range-for:
+    // for (std::uint16_t core : mask).  Complexity: O(kBits) for the whole
+    // walk, one test of each core.
+    [[nodiscard]] constexpr Cursor begin() const noexcept { return Cursor{*this, 0}; }
+    [[nodiscard]] constexpr Cursor end() const noexcept { return Cursor{*this, kEndCore}; }
+
+private:
+    // The first core of the mask at from or past it, or kEndCore when the
+    // mask holds no such core.
+    [[nodiscard]] constexpr std::uint16_t first_core_from_(std::uint16_t from) const noexcept {
+        for (std::uint16_t core = from; core <= kMaxCore; ++core) {
+            if (contains(core)) return core;
+        }
+        return kEndCore;
+    }
 };
 
 struct AffinityLattice {
