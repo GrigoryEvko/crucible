@@ -122,6 +122,9 @@ out = sys.argv[sys.argv.index("-o") + 1]
 if mode == "sleep":
     open(out + ".started", "w").close()
     time.sleep(30)
+if mode == "workkill":
+    sum(range(20000000))
+    os.kill(os.getpid(), signal.SIGKILL)
 if mode == "limit":
     soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
     sys.stdout.write(f"tool cpu limit {soft} {hard}\\n")
@@ -148,7 +151,10 @@ with open(out, "wb") as handle:
 # the words of CCACHE_PREFIX in front of it.  A miss keeps a copy of the object in OBJECT.planted-cache, or in the file
 # of PLANTED_STORED, and a hit gives that copy.  A hit with no copy gives an object that no miss made.  With
 # CCACHE_RECACHE=1, each call is a miss, as in ccache.  With PLANTED_DIES=1, a miss ends on SIGINT after it keeps the
-# copy, as ccache does when an interrupt comes after its store.
+# copy, as ccache does when an interrupt comes after its store.  With PLANTED_TWICE=1, a miss first runs the compiler
+# in the mode workkill, which works and then ends on SIGKILL, and then runs it again, as ccache runs the compiler again
+# after a run that failed.  With PLANTED_STALE, a list of files with os.pathsep, a miss adds a full count to each file
+# before its compiler run, as a meter of an earlier step that a stop of the build left running does.
 PLANTED_CCACHE = """\
 import os, shutil, signal, subprocess, sys
 log = os.environ["CCACHE_STATSLOG"]
@@ -168,6 +174,11 @@ with open(log, "a") as handle:
     handle.write("# source.cpp\\nrecache\\n" if recache else "# source.cpp\\ncache_miss\\ndirect_cache_miss\\n")
 subprocess.call([sys.executable, "-c", "sum(range(300000))"])
 prefix = os.environ.get("CCACHE_PREFIX", "").split()
+for stale in filter(None, os.environ.get("PLANTED_STALE", "").split(os.pathsep)):
+    with open(stale, "a") as handle:
+        handle.write("900000000000 0\\n")
+if os.environ.get("PLANTED_TWICE") == "1":
+    subprocess.call([*prefix, *sys.argv[1:]], env=dict(os.environ, PLANTED_MODE="workkill"))
 status = subprocess.call([*prefix, *sys.argv[1:]])
 if status == 0:
     shutil.copyfile(out, stored)
@@ -357,10 +368,58 @@ def cost_of(record: dict[str, object]) -> dict[str, object]:
     return cost if isinstance(cost, dict) else {}
 
 
+def count_files(output: Path) -> list[Path]:
+    """Return each file of the counts of an output: the file of a step, with or without its process id."""
+    return sorted(output.parent.glob(f"{output.name}{cost_meter.COMPILER_COUNT_SUFFIX}*"))
+
+
 def last_finding(stderr: bytes) -> check_report.Finding | None:
     """Return the finding of the last line of standard error, or None."""
     lines = stderr.decode().splitlines()
     return check_report.parse_line(lines[-1]) if lines else None
+
+
+def run_killed_counts(bench: Bench, verdicts: Verdicts, full_count: object) -> None:
+    """The count of a miss whose ccache runs the compiler again after a killed run, or that a stale meter writes into.
+
+    Args:
+        bench: The bench
+        verdicts: The verdicts
+        full_count: The count of the compiler run of one full miss, or None on a host with no counter
+    """
+    expect = verdicts.expect
+    if not isinstance(full_count, int):
+        verdicts.lines.append("  skip the counts of a killed compiler run: this host gives no counter")
+        return
+    result = bench.launch([*bench.ccache, *bench.tool], PLANTED_HIT="0", PLANTED_TWICE="1")
+    count = cost_of(bench.record()).get(cost_record.COMPILER_COUNT_KEY)
+    expect(
+        f"a miss whose compiler run a signal ended, and that ccache runs again, counts only the full run "
+        f"({count} against {full_count} for one full run)",
+        result.exit == 0
+        and bench.record().get("result") == "built"
+        and isinstance(count, int)
+        and count < full_count * 2
+        and not count_files(bench.object),
+    )
+    stale = [
+        Path(f"{bench.object}{cost_meter.COMPILER_COUNT_SUFFIX}"),
+        Path(f"{bench.object}{cost_meter.COMPILER_COUNT_SUFFIX}.1"),
+    ]
+    result = bench.launch(
+        [*bench.ccache, *bench.tool], PLANTED_HIT="0", PLANTED_STALE=os.pathsep.join(str(path) for path in stale)
+    )
+    count = cost_of(bench.record()).get(cost_record.COMPILER_COUNT_KEY)
+    expect(
+        f"a meter of an earlier step that a stop of the build left running writes into the file of that step, and "
+        f"the count of this step stays the count of its own run ({count} against {full_count})",
+        result.exit == 0 and isinstance(count, int) and count < full_count * 2,
+    )
+    result = bench.launch([*bench.ccache, *bench.tool], PLANTED_HIT="0")
+    expect(
+        "the next compile of the output removes each file of the counts of an earlier step",
+        result.exit == 0 and not count_files(bench.object),
+    )
 
 
 def run_records(bench: Bench, verdicts: Verdicts) -> None:
@@ -434,8 +493,7 @@ def run_records(bench: Bench, verdicts: Verdicts) -> None:
         and "last_cost" not in hit
         and hit.get("output_bytes") == len(b"cached object"),
     )
-    count_file = Path(f"{bench.object}{cost_meter.COMPILER_COUNT_SUFFIX}")
-    expect("a ccache hit runs no meter and leaves no file of counts", not count_file.exists())
+    expect("a ccache hit runs no meter and leaves no file of counts", not count_files(bench.object))
     outer = bench.root / "outer.log"
     result = bench.launch([*bench.ccache, *bench.tool], PLANTED_HIT="0", CCACHE_STATSLOG=str(outer))
     expect(
@@ -458,7 +516,7 @@ def run_records(bench: Bench, verdicts: Verdicts) -> None:
         )
         and result.stdout == b"tool stdout\n"
         and result.stderr == b"tool stderr\n"
-        and not count_file.exists(),
+        and not count_files(bench.object),
     )
     result = bench.launch([*bench.ccache, *bench.tool], PLANTED_HIT="0", CCACHE_PREFIX=shutil.which("env") or "env")
     expect(
@@ -475,8 +533,9 @@ def run_records(bench: Bench, verdicts: Verdicts) -> None:
         and bench.record().get("result") == "failed"
         and result.stdout == b"tool stdout\n"
         and result.stderr == b"tool stderr\n"
-        and not count_file.exists(),
+        and not count_files(bench.object),
     )
+    run_killed_counts(bench, verdicts, compiler_count if host_counts else None)
 
     bench.table(planted_registry(("step-memory", {"compile": 1000, "link": 1000}, "GB")))
     result = bench.launch(bench.tool)

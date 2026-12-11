@@ -153,9 +153,14 @@ Compile through ccache
     A compile whose command starts with a program named ccache runs with the
     environment of meter.compiler_meter_environment(), so the meter of `loop
     meter-compiler` counts the compiler run of a miss alone and writes the
-    count to OBJECT.compiler-count.  The launcher reads and removes that file
-    after the step (meter.py, a compile through ccache).  The record then gives the count of the compiler run as
-    compiler_instructions, and the rest of the step as ccache_instructions.
+    count to OBJECT.compiler-count.PID, with the process id of the launcher.
+    The launcher reads and removes that file after the step (meter.py, a
+    compile through ccache).  Before the step, it removes each file of the
+    counts of the output.  A meter of a step that a stop of the build left
+    running then writes into the file of its own step, and no later step
+    reads it.  The record gives the count of the last compiler run of the
+    step that ended with the status 0 as compiler_instructions, and the rest
+    of the step as ccache_instructions.
     For a compile with no ccache, the count of the step is the count of the
     compiler run.
 
@@ -726,11 +731,8 @@ def called(step: cost_record.Step, arguments: list[str], output: str, is_ccache:
         outer_log = os.environ.get("CCACHE_STATSLOG")
         environment = dict(os.environ, CCACHE_STATSLOG=stats_path, **extra)
     if is_ccache and environment is not None:
-        count_path = output + cost_meter.COMPILER_COUNT_SUFFIX
-        try:
-            os.unlink(count_path)
-        except OSError:
-            pass
+        removed_count_files(output)
+        count_path = f"{output}{cost_meter.COMPILER_COUNT_SUFFIX}.{os.getpid()}"
         metered = cost_meter.compiler_meter_environment(environment, count_path)
         if metered is None:
             count_path = None
@@ -748,6 +750,25 @@ def called(step: cost_record.Step, arguments: list[str], output: str, is_ccache:
         if held is not None:
             os.close(held)
     return Call(run, stats_path, outer_log, count_path, death_of(run, arguments, text))
+
+
+def removed_count_files(output: str) -> None:
+    """Remove each file of the counts of an output, of this step or of an earlier one (a compile through ccache).
+
+    Complexity: one listing of the folder of the output.
+    """
+    folder, name = os.path.split(output)
+    prefix = f"{name}{cost_meter.COMPILER_COUNT_SUFFIX}"
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return
+    for found in names:
+        if found.startswith(prefix):
+            try:
+                os.unlink(os.path.join(folder, found))
+            except OSError:
+                pass
 
 
 def forward_stderr(held: int) -> str:

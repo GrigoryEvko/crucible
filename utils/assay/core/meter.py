@@ -108,8 +108,13 @@ A compile through ccache
     (prefix_command_cpp is the prefix of the preprocessor run), also when
     CCACHE_DISABLE is set.  ccache does not hash the prefix, so a hit stays a
     hit.  The meter (meter_compiler) counts the compiler run with a counter
-    of its own, adds one line to the file, and exits as the compiler exited.
-    read_compiler_count() reads the file.  After a compiler run with the
+    of its own, adds one line to the file with the count and the exit of the
+    run, and exits as the compiler exited.  read_compiler_count() reads the
+    file, and it keeps the count of the last run that ended with the status
+    0.  ccache can run the compiler again after a run that failed or that a
+    signal ended, and the count of such a run is no part of the count of the
+    object: on 2026-12-11 a sum of a killed run and the next full run gave
+    a step 273 G against a row of 140 G.  After a compiler run with the
     status 0, the meter also writes the cost of the run into the cost store,
     before ccache stores the object (assay.core.cost_store, the order).  The
     launcher gives it the inputs of the key in the variable KEY_ENV of that
@@ -288,6 +293,8 @@ PERF_FLAG_FD_CLOEXEC = 8
 COMPILER_COUNT_ENV = "CRUCIBLE_COMPILER_COUNT"
 COMPILER_COUNT_SUFFIX = ".compiler-count"
 INEXACT_COUNT = "-"
+# The words of one line of the file of the counts: the count of a compiler run and its exit (a compile through ccache).
+COUNT_LINE_WORDS = 2
 CCACHE_PREFIX_ENV = "CCACHE_PREFIX"
 # The variable of the GNU make jobserver, and the variable that gives its value to a test (the jobserver of a test).
 MAKEFLAGS_ENV = "MAKEFLAGS"
@@ -658,29 +665,37 @@ def compiler_meter_environment(environment: dict[str, str], count_path: str) -> 
 
 
 def read_compiler_count(count_path: str) -> tuple[bool, int | None]:
-    """Read the counts that the meter added to a file for the compiler runs of one ccache call, and remove the file.
+    """Read the lines that the meter added to a file for the compiler runs of one ccache call, and remove the file.
+
+    Each line holds the count of one compiler run and its exit.  The count of the call is the count of its last run
+    that ended with the status 0: ccache can run the compiler again after a run that failed or that a signal ended,
+    and such a run compiled no object.  So a killed run adds nothing to the count of the object.
 
     Args:
         count_path: The file
 
     Returns:
-        Whether a compiler run added a line, and the sum of the counts, or None when a count is not exact or a line
-        is not a count
+        Whether a compiler run added a line, and the count of the last run with the status 0, or None when that count
+        is not exact, no run ended with the status 0, or a line does not read
     """
     try:
         with open(count_path, encoding="ascii", errors="replace") as handle:
-            lines = handle.read().split()
+            lines = handle.read().splitlines()
     except OSError:
         return False, None
     try:
         os.unlink(count_path)
     except OSError:
         pass
-    if not lines:
+    runs = [line.split() for line in lines if line.strip()]
+    if not runs:
         return False, None
-    if not all(line.isdigit() for line in lines):
+    if not all(len(words) == COUNT_LINE_WORDS for words in runs):
         return True, None
-    return True, sum(int(line) for line in lines)
+    complete = [count for count, exit_text in runs if exit_text == "0"]
+    if not complete or not complete[-1].isdigit():
+        return True, None
+    return True, int(complete[-1])
 
 
 def meter_compiler(command: list[str]) -> None:
@@ -704,10 +719,10 @@ def meter_compiler(command: list[str]) -> None:
         os._exit(127)
     target = os.environ.get(COMPILER_COUNT_ENV)
     if target:
-        line = INEXACT_COUNT if run.instructions is None else str(run.instructions)
+        count = INEXACT_COUNT if run.instructions is None else str(run.instructions)
         try:
             with open(target, "a", encoding="ascii") as handle:
-                handle.write(f"{line}\n")
+                handle.write(f"{count} {run.exit_code}\n")
         except OSError:
             pass
     if run.exit_code == 0:
