@@ -765,7 +765,10 @@ def vigil_state(ctx) -> dict:
             "compiled_iterations": status.compiled_iterations,
             "diverged": status.diverged_count,
             "active_num_ops": status.active_num_ops,
-            "bg_iterations": status.bg_iterations}
+            "bg_iterations": status.bg_iterations,
+            "boundaries_from_periodicity": status.periodicity_boundaries,
+            "boundaries_from_forward_marks": status.forward_mark_boundaries,
+            "boundaries_from_step_marks": status.step_mark_boundaries}
 
 
 ARMS = {"inactive": arm_inactive, "record": arm_record, "compiled": arm_compiled, "replay": arm_replay}

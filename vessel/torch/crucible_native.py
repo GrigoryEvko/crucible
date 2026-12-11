@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
+from torch.optim.optimizer import register_optimizer_step_post_hook
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -254,6 +255,10 @@ class CrucibleStatus(ctypes.Structure):
         ("is_compiled", ctypes.c_uint8),
         ("pad0", ctypes.c_uint8),
         ("pad1", ctypes.c_uint16),
+        ("periodicity_boundaries", ctypes.c_uint32),
+        ("forward_mark_boundaries", ctypes.c_uint32),
+        ("step_mark_boundaries", ctypes.c_uint32),
+        ("replay_cursor", ctypes.c_uint32),
         ("pad2", ctypes.c_uint32),
     ]
 
@@ -2536,6 +2541,27 @@ class _DispatchLib:
         self._check(self._lib.crucible_dispatch_mark_forward_entry(ctypes.c_uint64(handle)),
                     "crucible_dispatch_mark_forward_entry")
 
+    def mark_iteration_entry(self, handle: int) -> bool:
+        """Mark the end of the step of an optimizer on the Vigil of handle (crucible_dispatch_mark_iteration_entry).
+
+        The next op that reaches the Vigil is the first op of an iteration: it
+        takes the mark into its guard word, and the detector of iterations
+        cuts the iterations at these marks first.  A step on a thread that
+        holds no Vigil of the handle marks nothing, because that step is no
+        step of the loop that the Vigil records.
+
+        Returns:
+            True when the Vigil took the mark, and False for WRONG_THREAD
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle for another reason
+        """
+        status = self._lib.crucible_dispatch_mark_iteration_entry(ctypes.c_uint64(handle))
+        if status == HandleStatus.WRONG_THREAD:
+            return False
+        self._check(status, "crucible_dispatch_mark_iteration_entry")
+        return True
+
     def set_mode(self, mode: TlsMode) -> None:
         """Set the CrucibleState TLS mode for this thread.
 
@@ -2642,6 +2668,9 @@ class CrucibleNative:
          CrucibleState TLS: mode=RECORD, context=the handle of the Vigil
       3. Enable DispatchKey::Crucible in this thread's TLS
       4. Wrap Tensor.backward
+      5. Register a global step post hook of the optimizers of PyTorch, which
+         marks the end of each step on the Vigil (mark_iteration_entry), so
+         the detector cuts each training iteration at the step
 
     While active:
       - Every ATen op goes through the recording kernels or crucibleFallback()
@@ -2652,11 +2681,11 @@ class CrucibleNative:
         reads the phase from the engine itself
 
     On deactivation:
-      5. Disable DispatchKey::Crucible
-      6. Give the autograd engine its worker threads back
-      7. Restore Tensor.backward and the attached model
-      8. Remove scope hooks
-      9. Close the session in one C call (crucible_dispatch_close_session):
+      6. Disable DispatchKey::Crucible
+      7. Give the autograd engine its worker threads back
+      8. Restore Tensor.backward and the attached model
+      9. Remove scope hooks and the step hook of this session
+      10. Close the session in one C call (crucible_dispatch_close_session):
          clear the TLS state, detach the generation allocator, then destroy
          the Vigil
 
@@ -2693,6 +2722,9 @@ class CrucibleNative:
 
         # Scope tracking state
         self._hook_handles: list[Any] = []
+        # The handle of the global step post hook of this session, or None.
+        # Each session removes only its own handle.
+        self._step_hook: Any = None
         self._scope_names: dict[int, str] = {}  # hash -> module path
 
         # What attach() bound, and what has to be given back on the way out.
@@ -2781,6 +2813,7 @@ class CrucibleNative:
                 self._dispatch_key, True)
 
             self._wrap_tensor_backward()
+            self._step_hook = register_optimizer_step_post_hook(self._mark_step)
         except BaseException:
             self._teardown()
             raise
@@ -2842,8 +2875,11 @@ class CrucibleNative:
         self._restore_replay_forward()
         self._restore_model_forward()
 
-        # Remove scope hooks
+        # Remove scope hooks, and the step hook of this session alone
         self._remove_hooks()
+        if self._step_hook is not None:
+            self._step_hook.remove()
+            self._step_hook = None
 
     def _close_session(self) -> None:
         """Close the session of the open in one call: clear the TLS state, detach the allocator, end the Vigil.
@@ -3370,6 +3406,36 @@ class CrucibleNative:
         for h in self._hook_handles:
             h.remove()
         self._hook_handles.clear()
+
+    def _mark_step(self, optimizer: optim.Optimizer, args: Any, kwargs: Any) -> None:
+        """Mark the end of the step of an optimizer on the Vigil of this session (the global step post hook).
+
+        The hook of PyTorch runs after the ops of the step, on the thread of the
+        step.  A step on another thread marks nothing, because the Vigil of this
+        session records the loop of its own thread (mark_iteration_entry).
+        """
+        del optimizer, args, kwargs
+        if self._handle != 0 and self._dispatch is not None:
+            self._dispatch.mark_iteration_entry(self._handle)
+
+    def mark_iteration(self) -> None:
+        """Mark the end of an iteration of a loop that steps no optimizer of PyTorch.
+
+        A loop that updates the parameters by hand calls it where the step of
+        an optimizer would be: after the update, before the first op of the
+        next iteration.  The detector of iterations then cuts each iteration
+        there, as it does at a step.
+
+        Raises:
+            RuntimeError: If the session is not active
+            CrucibleHandleError: If the library refuses the handle
+        """
+        if not self._active or self._dispatch is None:
+            raise RuntimeError("mark_iteration needs an active session: enter the session first")
+        if not self._dispatch.mark_iteration_entry(self._handle):
+            raise CrucibleWrongThreadError(
+                "mark_iteration: the Vigil of this session belongs to another thread.  Call it on the thread of the "
+                "session")
 
     # ── Trace export ─────────────────────────────────────────────────
 

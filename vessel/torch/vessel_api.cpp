@@ -691,6 +691,11 @@ uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
         status.compiled_iterations = vigil.compiled_iterations();
         status.diverged_count = vigil.diverged_count();
         status.bg_iterations = vigil.bg_iterations_completed();
+        using Source = crucible::IterationDetector::BoundarySource;
+        status.periodicity_boundaries = vigil.bg_boundaries_from(Source::periodicity);
+        status.forward_mark_boundaries = vigil.bg_boundaries_from(Source::forward_mark);
+        status.step_mark_boundaries = vigil.bg_boundaries_from(Source::iteration_mark);
+        status.replay_cursor = vigil.replay_cursor(vigil.mint_producer_context());
         status.ring_size = vigil.ring_size().peek();
         status.metalog_size = vigil.meta_log_size().peek();
         status.ring_drops = vigil.ring_drops();

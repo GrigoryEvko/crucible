@@ -2918,6 +2918,19 @@ CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
 
+// The mark of the end of the step of an optimizer (dispatch_api.h).  The
+// calling thread holds the Vigil, so it is the producer thread of the Vigil.
+CRUCIBLE_API uint32_t crucible_dispatch_mark_iteration_entry(CrucibleHandle handle) noexcept {
+    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
+        .match(
+            [](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
+                crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
+                vigil.mark_iteration_entry(vigil.mint_producer_context());
+                return CRUCIBLE_HANDLE_LIVE;
+            },
+            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+}
+
 // The tensor kind i, in the order of the declarations of TensorKind of
 // tensor_kind.h: the count of its refused tensors in the process, and its
 // name, a C text with a terminating zero.  A supported kind counts 0.  Gives 1

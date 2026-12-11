@@ -977,6 +977,11 @@ public:
     }
 
     [[nodiscard]] uint32_t bg_iterations_completed() const { return bg_.shared().iterations_completed.get(); }
+    // The count of the boundaries that one source of the iteration detector
+    // gave (BackgroundThread::boundary_sources), with an acquire read.
+    [[nodiscard]] uint32_t bg_boundaries_from(IterationDetector::BoundarySource source) const {
+        return bg_.shared().boundary_sources.of(source);
+    }
     // The count of iteration boundaries that the detector reported, and true
     // while the detector holds an accepted period.  Each value comes from the
     // snapshot that the detect stage published after its last batch, so any

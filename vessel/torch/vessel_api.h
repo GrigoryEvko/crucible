@@ -521,6 +521,16 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     an acquire load of its monotonic counter
 //   - bg_iterations: the background thread counts the iteration boundaries
 //     that it found, and the read is an acquire load (iterations_completed)
+//   - periodicity_boundaries, forward_mark_boundaries and
+//     step_mark_boundaries: the boundaries of each source of the iteration
+//     detector: the periodicity of the stream, a mark of the entry of a
+//     forward, and a mark of the step of an optimizer.  The background
+//     thread counts them, and each read is an acquire load
+//     (boundary_sources)
+//   - replay_cursor: the count of the ops of the active region that the
+//     foreground matched in the current iteration, zero at the start of an
+//     iteration and with no region.  The read runs under the claim of the
+//     calling thread
 //   - ring_size and metalog_size: the foreground moves the head of the ring
 //     and of the metadata log, and the background moves the tail.  Each read
 //     loads both with acquire order, so the count is a bound that the other
@@ -562,6 +572,10 @@ typedef struct {
     uint8_t is_compiled;
     uint8_t pad0;
     uint16_t pad1;
+    uint32_t periodicity_boundaries;
+    uint32_t forward_mark_boundaries;
+    uint32_t step_mark_boundaries;
+    uint32_t replay_cursor;
     uint32_t pad2;
 } CrucibleStatus;
 

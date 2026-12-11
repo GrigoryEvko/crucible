@@ -564,6 +564,10 @@ void test_export_folds_the_status(CrucibleHandle handle, RegionPhase phase) {
         is_read = true;
         EXPECT(result.num_ops == status.active_num_ops && result.bg_iterations == status.bg_iterations,
                "the counts of the export are the counts of the status after the flush");
+        EXPECT(uint64_t{status.periodicity_boundaries} + status.forward_mark_boundaries + status.step_mark_boundaries
+                   == status.bg_iterations,
+               "after the flush, each iteration of the background has one source");
+        EXPECT(phase != RegionPhase::NoRegion || status.replay_cursor == 0, "with no region, the replay cursor is 0");
     }
     EXPECT(is_read, "the status of the live handle reads");
 }

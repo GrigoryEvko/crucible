@@ -114,6 +114,13 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
 // (Vigil::mark_forward_entry).  The calling thread holds the Vigil.  A handle
 // that the table refuses gives its status.
 CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle) noexcept;
+// Marks the end of the step of an optimizer on the Vigil of a handle: the next
+// op that reaches the Vigil is the first op of an iteration, and takes the
+// mark into its guard word.  The iteration detector cuts the iterations at
+// these marks first (Vigil::mark_iteration_entry).  The calling thread holds
+// the Vigil.  A handle that the table refuses gives its status, so a step on a
+// thread that holds no Vigil of the handle gives WRONG_THREAD.
+CRUCIBLE_API uint32_t crucible_dispatch_mark_iteration_entry(CrucibleHandle handle) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
