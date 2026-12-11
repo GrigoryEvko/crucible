@@ -36,11 +36,15 @@ struct declared_stable_number {
 };
 
 // The stable_number annotations of an entity.  An entity that is no complete
-// class or enumeration declares none.  Complexity: linear in the annotations
-// of the entity.
+// class or enumeration and no function declares none.  Complexity: linear in
+// the annotations of the entity.
 [[nodiscard]] consteval declared_stable_number declared_stable_number_of(std::meta::info entity) {
-    const bool can_annotate = std::meta::is_class_type(entity) || std::meta::is_enum_type(entity);
-    if (!can_annotate || !std::meta::is_complete_type(entity)) return {};
+    // A type query throws on a reflection of a function, so the function
+    // goes first.
+    const bool can_annotate = std::meta::is_function(entity)
+                           || ((std::meta::is_class_type(entity) || std::meta::is_enum_type(entity))
+                               && std::meta::is_complete_type(entity));
+    if (!can_annotate) return {};
     const TypedAnnotations found = typed_annotations_of(entity, ^^stable_number);
     if (found.count == 0) return {};
     return {found.count, std::meta::extract<stable_number>(found.first).value};

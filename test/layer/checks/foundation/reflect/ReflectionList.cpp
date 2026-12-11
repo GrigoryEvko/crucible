@@ -87,6 +87,26 @@ consteval bool walks_in_order() {
 }
 static_assert(walks_in_order());
 
+// The query doors give the lists of their queries.
+template <class First, class Second>
+struct PairOfArguments {
+    First first{};
+    Second second{};
+};
+inline int two_parameters(int first, int second) { return first + second; }
+static_assert(template_arguments_list(^^PairOfArguments<int, double>).size() == 2);
+static_assert(template_arguments_list (^^PairOfArguments<int, double>)[1] == ^^double);
+static_assert(parameters_list(^^two_parameters).size() == 2);
+static_assert(nonstatic_data_members_list(^^PairOfArguments<int, double>, std::meta::access_context::current()).size()
+              == 2);
+static_assert(members_list(^^PairOfArguments<int, double>, std::meta::access_context::current()).size() != 0);
+
+// is_declared_in reads the end of the path of the file that declares the
+// entity.
+static_assert(is_declared_in(^^PairOfArguments, "checks/foundation/reflect/ReflectionList.cpp"));
+static_assert(is_declared_in(^^ReflectionList, "foundation/reflect/ReflectionList.h"));
+static_assert(!is_declared_in(^^ReflectionList, "foundation/reflect/NumberedId.h"));
+
 // No constructor of the list is public, so reflection_list is its one door.
 static_assert(!std::is_constructible_v<ReflectionList, std::meta::info const*, std::size_t>);
 

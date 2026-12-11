@@ -10,6 +10,10 @@
 //   stable_function_type_name_text<FnPtr>()   the stable name of its type
 //   stable_name_text<T>()                     the stable name of a type
 //   stable_identity_image<FnPtr, Types...>()  the image of the three kinds
+//   numbered_identity_image<FnPtr, Family, Types...>()
+//                                              the image of their declared
+//                                              numbers, for a key that
+//                                              another build reads
 //
 // The image is a list of fields.  Each field is its count of bytes as four
 // little-endian bytes, and then its bytes.  The fields are the printed name
@@ -30,6 +34,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
+#include <foundation/reflect/NumberedId.h>
 #include <foundation/reflect/StableIdentity.h>
 
 #include <cstddef>
@@ -102,6 +107,63 @@ template <auto FnPtr, class... Types>
 [[nodiscard]] constexpr View<std::byte const, detail::StableIdentity<FnPtr, Types...>::count>
 stable_identity_image() noexcept {
     return detail::StableIdentity<FnPtr, Types...>::image.view();
+}
+
+namespace detail {
+
+// The numbered image of the function FnPtr and of the list Types, in the
+// family Family: the numbered words of the function and then of each type
+// (foundation/reflect/NumberedId.h), each word as eight little-endian bytes.
+template <auto FnPtr, ::foundation::reflect::numbered_family const& Family, class... Types>
+struct NumberedIdentity final {
+    static consteval void put_each_word(auto& emit) {
+        ::foundation::reflect::put_numbered_function_words(std::meta::reflect_function(*FnPtr), Family, emit);
+        (::foundation::reflect::put_numbered_words(^^Types, Family, emit), ...);
+    }
+
+    static constexpr std::size_t word_count = [] consteval {
+        std::size_t total = 0;
+        auto count = [&total](std::uint64_t) consteval { ++total; };
+        put_each_word(count);
+        return total;
+    }();
+
+    static constexpr FixedArray<std::uint64_t, word_count> words = [] consteval {
+        FixedArray<std::uint64_t, word_count> out{};
+        std::size_t place = 0;
+        auto put = [&out, &place](std::uint64_t word) consteval {
+            out.set(Index<word_count>::check(place).expect("the count pass counted each word"), word);
+            ++place;
+        };
+        put_each_word(put);
+        return out;
+    }();
+
+    static constexpr FixedArray<std::byte, 8 * word_count> image =
+        build_fixed_array<std::byte, 8 * word_count>([](auto run) noexcept {
+            auto cursor = run.begin();
+            for (std::uint64_t const word : words) {
+                for (std::size_t shift = 0; shift < 64; shift += 8) {
+                    *cursor = static_cast<std::byte>(static_cast<std::uint8_t>(word >> shift));
+                    ++cursor;
+                }
+            }
+        });
+};
+
+}  // namespace detail
+
+// The bytes of the numbered image of the function FnPtr and of the list
+// Types, in the family Family.  The image reads the declared numbers and no
+// name, so a rename, a move to another namespace and another toolchain keep
+// it, and two lists of numbered trees give one image only when they are equal.
+// A function or a type with no number stops the build, and the refusal names
+// it and the family.  Complexity: linear in the nodes of the trees, at
+// compile time, and the image has static storage.
+template <auto FnPtr, ::foundation::reflect::numbered_family const& Family, class... Types>
+[[nodiscard]] constexpr View<std::byte const, 8 * detail::NumberedIdentity<FnPtr, Family, Types...>::word_count>
+numbered_identity_image() noexcept {
+    return detail::NumberedIdentity<FnPtr, Family, Types...>::image.view();
 }
 
 }  // namespace foundation::core

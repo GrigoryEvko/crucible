@@ -142,4 +142,48 @@ template <std::meta::info Owner, class Range>
     return ::foundation::reflect::reflection_list(static_cast<anchored_t<Owner, Range> const&>(reflections));
 }
 
+// The lists of the queries that a walk of the base reads.  Each holds the
+// query result in static storage, so a walk names no container of the
+// standard library.  Complexity: O(n) in the count of the result, in a
+// constant evaluation.
+
+// The template arguments of a specialization.
+[[nodiscard]] consteval ReflectionList template_arguments_list(std::meta::info specialization) {
+    return reflection_list(std::meta::template_arguments_of(specialization));
+}
+
+// The parameters of a function.
+[[nodiscard]] consteval ReflectionList parameters_list(std::meta::info function) {
+    return reflection_list(std::meta::parameters_of(function));
+}
+
+// The members of a namespace or a class that the context reaches.
+[[nodiscard]] consteval ReflectionList members_list(std::meta::info scope, std::meta::access_context context) {
+    return reflection_list(std::meta::members_of(scope, context));
+}
+
+// The data members of a class that are not static and that the context
+// reaches, in declaration order.
+[[nodiscard]] consteval ReflectionList nonstatic_data_members_list(std::meta::info type,
+                                                                   std::meta::access_context context) {
+    return reflection_list(std::meta::nonstatic_data_members_of(type, context));
+}
+
+// True when the file that declares the entity ends with the text of suffix,
+// such as "fixy/Predicates.h".  A walk over a namespace reads it to keep the
+// declarations of one header.  Complexity: linear in the length of suffix.
+template <std::size_t Size>
+[[nodiscard]] consteval bool is_declared_in(std::meta::info entity, char const (&suffix)[Size]) {
+    char const* const file = std::meta::source_location_of(entity).file_name();
+    std::size_t length = 0;
+    while (file[length] != '\0')
+        ++length;
+    constexpr std::size_t suffix_length = Size - 1;
+    if (suffix_length > length) return false;
+    for (std::size_t place = 0; place < suffix_length; ++place) {
+        if (file[length - suffix_length + place] != suffix[place]) return false;
+    }
+    return true;
+}
+
 }  // namespace foundation::reflect

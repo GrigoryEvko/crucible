@@ -62,6 +62,20 @@ inline constexpr numbered_family rostered{
 static_assert(numbered_id(^^Listed<Grow>, rostered) != numbered_id(^^Listed<Shrink>, rostered));
 static_assert(numbered_id(^^Plain, rostered) == numbered_id(^^Plain, family));
 
+// A function reads its number and the numbered ids of its signature: a
+// rename keeps the id, another number or another signature moves it.
+[[= stable_number{40}]] inline int scale(int value) { return value; }
+[[= stable_number{40}]] inline int scale(Grow) { return 0; }
+[[= stable_number{41}]] inline int shift(int value) { return value; }
+namespace moved {
+[[= stable_number{40}]] inline int resize(int value) { return value; }
+}  // namespace moved
+static_assert(numbered_function_id(^^moved::resize, family)
+              == numbered_function_id(std::meta::reflect_function(*static_cast<int (*)(int)>(&scale)), family));
+static_assert(numbered_function_id(^^shift, family) != numbered_function_id(^^moved::resize, family));
+static_assert(numbered_function_id(std::meta::reflect_function(*static_cast<int (*)(Grow)>(&scale)), family)
+              != numbered_function_id(^^moved::resize, family));
+
 }  // namespace detail::numbered_id_checks
 
 }  // namespace foundation::reflect

@@ -17,6 +17,21 @@ struct SecondPart {};
 int probe_function(FirstPart first, SecondPart second) noexcept;
 int other_function(FirstPart first, SecondPart second) noexcept;
 
+// Numbered parts and functions, and the same under other names in another
+// namespace with the same numbers.
+struct[[= ::foundation::reflect::stable_number{1}]] Load {};
+struct[[= ::foundation::reflect::stable_number{2}]] Store {};
+template <class T>
+struct[[= ::foundation::reflect::stable_number{3}]] Boxed {};
+[[= ::foundation::reflect::stable_number{10}]] inline int numbered_probe(Load) noexcept { return 1; }
+[[= ::foundation::reflect::stable_number{11}]] inline int numbered_other(Load) noexcept { return 2; }
+namespace moved {
+struct[[= ::foundation::reflect::stable_number{1}]] Fetch {};
+[[= ::foundation::reflect::stable_number{10}]] inline int renamed_probe(Fetch) noexcept { return 3; }
+}  // namespace moved
+
+inline constexpr ::foundation::reflect::numbered_family numbered_checks{.name = "the checks of StableIdentity.h"};
+
 }  // namespace test_stable_identity
 
 namespace {
@@ -113,6 +128,30 @@ void test_images_differ() {
                                  fc::stable_identity_image<&probe_function, FirstPart>()));
 }
 
+// The numbered image reads numbers and no name: a rename of the function
+// and of each type keeps it.  Another number, another order, another count
+// of types and another argument of a template each move it.
+void test_numbered_images() {
+    namespace ts = test_stable_identity;
+    constexpr auto const& family = ts::numbered_checks;
+    static_assert(!images_differ(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load>(),
+                                 fc::numbered_identity_image<&ts::moved::renamed_probe, family, ts::moved::Fetch>()));
+    static_assert(images_differ(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load>(),
+                                fc::numbered_identity_image<&ts::numbered_other, family, ts::Load>()));
+    static_assert(images_differ(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load, ts::Store>(),
+                                fc::numbered_identity_image<&ts::numbered_probe, family, ts::Store, ts::Load>()));
+    static_assert(images_differ(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load>(),
+                                fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load, ts::Load>()));
+    static_assert(images_differ(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Boxed<ts::Load>>(),
+                                fc::numbered_identity_image<&ts::numbered_probe, family, ts::Boxed<ts::Store>>()));
+    // The function writes its tag, its number, its count of parameters and
+    // the two words of its return type and of its parameter: 1 + 1 + 1 + 2
+    // + 2 words, then the two words of the class Load.
+    static_assert(fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load>().size() == 8 * 9);
+    View<std::byte const> const image{fc::numbered_identity_image<&ts::numbered_probe, family, ts::Load>()};
+    CRUCIBLE_FATAL_INVARIANT(image.size() == 72);
+}
+
 // A run-time read of the image gives its bytes: three counts and the three
 // names.
 void test_run_time_read() {
@@ -138,6 +177,7 @@ int test_stable_identity::other_function(FirstPart /*first*/, SecondPart /*secon
 int main() {
     test_fields();
     test_images_differ();
+    test_numbered_images();
     test_run_time_read();
     return 0;
 }
