@@ -172,8 +172,8 @@ static_assert(RECORD_BODIES < RING_CAPACITY,
 // no core for a slot: the harness picks the core of the producer, and the
 // threads of the Vigil keep the affinity of the process.
 struct RowCores {
-    bench::CpuId record{};
-    crucible::warden::CpuSet vigil{};
+    ::fixy::Option<::fixy::CpuIndex> record{};
+    ::fixy::AffinityMask vigil{};
 };
 
 // The background threads of a Vigil: the pipeline thread and its four stages.
@@ -181,8 +181,7 @@ constexpr std::size_t kVigilThreads = 5;
 
 [[nodiscard]] RowCores row_cores() noexcept {
     const bench::Cores cores = bench::Cores::of_calling_thread();
-    return RowCores{.record = cores.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()),
-                    .vigil = cores.from_slot(bench::ThreadSlot{1})};
+    return RowCores{.record = cores.of_slot(bench::kMeasuringSlot), .vigil = cores.from_slot(bench::ThreadSlot{1})};
 }
 
 // A Vigil whose background threads run on the cores of the slots 1 to 5.
@@ -193,9 +192,9 @@ constexpr std::size_t kVigilThreads = 5;
 }
 
 // The core of the producer: the core of slot 0, or the core of
-// CRUCIBLE_BENCH_CORE, or -1 for the pick of the harness.
-[[nodiscard]] int record_core_of(RowCores const& cores) noexcept {
-    return cores.record.is_valid() ? cores.record.raw() : bench::env_core();
+// CRUCIBLE_BENCH_CORE, or no value for the pick of the harness.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> record_core_of(RowCores const& cores) noexcept {
+    return cores.record.is_some() ? cores.record : bench::env_core();
 }
 
 // The iteration and the position of an op: the two parts of its synthetic
@@ -499,19 +498,19 @@ int main() {
     // harness, and the numbers are noisier.
     const RowCores cores = row_cores();
     bench::print_system_info();
-    if (cores.record.is_valid()) {
-        bench::pin_calling_thread_to(cores.record).expect("the pin of the producer to the core of slot 0");
+    for (::fixy::CpuIndex const record : cores.record) {
+        bench::pin_calling_thread_to(record).expect("the pin of the producer to the core of slot 0");
     }
-    if (!cores.record.is_valid()) {
+    if (cores.record.is_none()) {
         bench::print(
             "  NOTE: no isolated core in the affinity: the harness picks the core, and the numbers are noisy.\n");
-    } else if (cores.vigil.size() < kVigilThreads) {
+    } else if (cores.vigil.popcount() < kVigilThreads) {
         bench::print("  NOTE: {} isolated cores for the {} background threads of each Vigil, so some of them share "
                      "a core.  Run the bench through loop bench, which claims its six cores.\n",
-                     cores.vigil.size(), kVigilThreads);
+                     cores.vigil.popcount(), kVigilThreads);
     } else {
-        bench::print("  producer on cpu{}, the background threads of each Vigil on {} cores\n", cores.record.raw(),
-                     cores.vigil.size());
+        bench::print("  producer on cpu{}, the background threads of each Vigil on {} cores\n",
+                     bench::printed_cpu(cores.record), cores.vigil.popcount());
     }
     bench::elevate_priority();
 

@@ -160,33 +160,29 @@ constexpr ::fixy::FixedArray<std::uint64_t, 4096> kReadOnlyWords = make_read_onl
 void test_topology_basic() {
     using namespace crucible::warden;
 
-    const int n = num_online_cpus(kStartup);
+    const std::size_t n = num_online_cpus(kStartup);
     CHECK(n >= 1, "must see at least one online CPU");
 
-    const auto allowed = allowed_cpus(kStartup);
+    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
     CHECK(!allowed.is_empty(), "cpuset must grant at least one CPU");
-    for (const int c : allowed) {
-        CHECK(c >= 0 && c < n + 1024, "allowed CPU out of plausible range");
+    for (const ::fixy::CpuIndex c : allowed) {
+        CHECK(c.raw() < n + 1024, "allowed CPU out of plausible range");
     }
 
-    const auto iso = isolated_cpus(kStartup);
-    // The isolated set is legitimately empty on most systems, so only
-    // the shape of an entry can be asserted.
-    for (const int c : iso) {
-        CHECK(c >= 0, "isolcpu non-negative");
-    }
+    // The isolated set is legitimately empty on most systems, and a test
+    // host has no CPU past the capacity, so the read gives a set.
+    CHECK(isolated_cpus(kStartup).is_ok(), "the isolated CPUs read as a set");
 
     // The result is discarded: the claim is only that probing a
     // non-hybrid CPU is safe.
-    for (const int c : allowed) {
+    for (const ::fixy::CpuIndex c : allowed) {
         (void)is_p_core(kStartup, c);
     }
 
-    if (!allowed.is_empty()) {
-        const int c = allowed.first().expect("the set is not empty");
-        const auto sibs = smt_siblings(kStartup, c);
+    for (const ::fixy::CpuIndex c : allowed.first()) {
+        const ::fixy::AffinityMask sibs = smt_siblings(kStartup, c).expect("the siblings of a CPU of the test host");
         if (!sibs.is_empty()) {
-            CHECK(sibs.contains(c), "thread_siblings must include the core itself");
+            CHECK(sibs.holds(c), "thread_siblings must include the core itself");
         }
     }
 }
@@ -198,38 +194,55 @@ void test_allowed_cpus_reads_the_calling_thread() {
     using namespace crucible::warden;
 
 #ifdef __linux__
-    const auto allowed = allowed_cpus(kStartup);
+    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
     // With one CPU, the worker and the main thread have the same affinity.
-    if (allowed.size() < 2) return;
+    if (allowed.popcount() < 2) return;
 
     // The worker narrows its affinity through the gated door.  It ends
     // after the read, so it drops the prior affinity and does not restore.
-    const int chosen_cpu = allowed.last().expect("the set holds two CPUs");
+    const ::fixy::CpuIndex chosen_cpu = allowed.last().expect("the set holds two CPUs");
     bool is_narrowed = false;
-    crucible::warden::CpuSet worker_allowed{};
+    ::fixy::AffinityMask worker_allowed{};
     std::jthread worker{[&is_narrowed, &worker_allowed, chosen_cpu] {
         const auto prior = ::fixy::sched::apply_affinity_to_cpu(
             kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>,
-            ::fixy::CpuIndex{::fixy::narrow<std::uint32_t>(chosen_cpu).expect("a CPU of a set is no negative id")});
+            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu);
         is_narrowed = prior.is_ok();
-        worker_allowed = allowed_cpus(kStartup);
+        worker_allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
     }};
     worker.join();
 
     CHECK(is_narrowed, "the worker narrows its own affinity");
-    CHECK(worker_allowed.size() == 1 && worker_allowed.contains(chosen_cpu),
+    CHECK(worker_allowed.popcount() == 1 && worker_allowed.holds(chosen_cpu),
           "allowed_cpus gives the affinity of the calling thread");
-    CHECK(allowed_cpus(kStartup) == allowed, "the worker leaves the affinity of the main thread as it was");
+    CHECK(allowed_cpus(kStartup).is_ok_and(
+              [&allowed](::fixy::AffinityMask const& again) noexcept { return again == allowed; }),
+          "the worker leaves the affinity of the main thread as it was");
 #endif
 }
 
 // The set of the given CPU ids.
-constexpr crucible::warden::CpuSet cpus_of(std::initializer_list<std::size_t> ids) {
-    crucible::warden::CpuSet set{};
-    for (const std::size_t id : ids)
-        set.insert(id);
+constexpr ::fixy::AffinityMask cpus_of(std::initializer_list<std::uint16_t> ids) {
+    ::fixy::AffinityMask set{};
+    for (const std::uint16_t id : ids)
+        set = ::fixy::AffinityLattice::join(set, ::fixy::AffinityMask::single(id));
     return set;
+}
+
+// True when the read gives the set want.
+[[nodiscard]] constexpr bool reads_as(crucible::warden::CpuListRead read, ::fixy::AffinityMask const& want) {
+    return read.is_ok_and([&want](::fixy::AffinityMask const& got) noexcept { return got == want; });
+}
+
+// True when the read gives a set of want CPUs.
+[[nodiscard]] bool has_count(crucible::warden::CpuListRead read, std::uint16_t want) {
+    return read.is_ok_and([want](::fixy::AffinityMask const& cpus) noexcept { return cpus.popcount() == want; });
+}
+
+// True when the read refuses the list at the CPU want.
+[[nodiscard]] constexpr bool refuses_at(crucible::warden::CpuListRead read, std::uint32_t want) {
+    return read.is_err_and(
+        [want](crucible::warden::CpuPastCapacity const& refusal) noexcept { return refusal.cpu.raw() == want; });
 }
 
 // The input strings are the shapes the kernel writes into the sysfs and
@@ -239,50 +252,82 @@ void test_cpulist_parser() {
     using namespace crucible::warden::detail;
 
     // The same parse in a constant evaluation.
-    static_assert(parse_cpulist("0,1,2,3") == cpus_of({0, 1, 2, 3}));
-    static_assert(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0,1,2,3\nMems:\t0\n")
-                  == cpus_of({0, 1, 2, 3}));
+    static_assert(reads_as(parse_cpulist("0,1,2,3"), cpus_of({0, 1, 2, 3})));
+    static_assert(
+        reads_as(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0,1,2,3\nMems:\t0\n"), cpus_of({0, 1, 2, 3})));
 
-    CHECK(parse_cpulist("0-3").size() == 4, "range 0-3 → 4 elements");
-    CHECK(parse_cpulist("0,1,2,3").size() == 4, "explicit list 0-3");
-    CHECK(parse_cpulist("0-3,8-11").size() == 8, "two ranges");
-    CHECK(parse_cpulist("").is_empty(), "empty input → empty");
-    CHECK(parse_cpulist("   ").is_empty(), "whitespace → empty");
-    const auto v = parse_cpulist("3,1,2,0,3,1");
-    CHECK(v == cpus_of({0, 1, 2, 3}), "dedupe + sort");
-    CHECK(parse_cpulist("\t0-1 , 3 ") == cpus_of({0, 1, 3}), "spaces and tabs around an entry");
-    CHECK(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0-2\nMems:\t0\n") == cpus_of({0, 1, 2}),
+    CHECK(has_count(parse_cpulist("0-3"), 4), "range 0-3 → 4 elements");
+    CHECK(has_count(parse_cpulist("0,1,2,3"), 4), "explicit list 0-3");
+    CHECK(has_count(parse_cpulist("0-3,8-11"), 8), "two ranges");
+    CHECK(reads_as(parse_cpulist(""), ::fixy::AffinityMask{}), "empty input → empty");
+    CHECK(reads_as(parse_cpulist("   "), ::fixy::AffinityMask{}), "whitespace → empty");
+    CHECK(reads_as(parse_cpulist("3,1,2,0,3,1"), cpus_of({0, 1, 2, 3})), "dedupe + sort");
+    CHECK(reads_as(parse_cpulist("\t0-1 , 3 "), cpus_of({0, 1, 3})), "spaces and tabs around an entry");
+    CHECK(reads_as(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0-2\nMems:\t0\n"), cpus_of({0, 1, 2})),
           "the list is read from its line of /proc/thread-self/status");
 }
 
-// Text that is not a CPU list gives an empty list, and no text can make
-// the list longer than the kernel ceiling.  The first four inputs are the
-// ones a fuzz campaign found: a range that expanded to millions of ids, a
-// range that wrapped the loop counter, a number past the range of int, and
-// a list that ends in a digit, which the parser read past its end.
+// Text that is not a CPU list gives an empty list.  The first four inputs
+// are the ones a fuzz campaign found: a range that expanded to millions of
+// ids, a range that wrapped the loop counter, a number past the range of
+// int, and a list that ends in a digit, which the parser read past its end.
 void test_cpulist_parser_refuses_malformed_text() {
     using namespace crucible::warden::detail;
 
-    CHECK(parse_cpulist("0-8191911").is_empty(), "a range past the ceiling");
-    CHECK(parse_cpulist("0-2147483647").is_empty(), "a range that wraps an int");
-    CHECK(parse_cpulist("99999999999999999999").is_empty(), "a number past the range of int");
+    CHECK(refuses_at(parse_cpulist("0-8191911"), 1024), "a range past the capacity");
+    CHECK(refuses_at(parse_cpulist("0-2147483647"), 1024), "a range that wraps an int");
+    CHECK(reads_as(parse_cpulist("99999999999999999999"), ::fixy::AffinityMask{}), "a number past a CpuIndex");
     ::fixy::FixedText<2> no_terminator{};
     CHECK(::fixy::format(no_terminator, "12").is_ok(), "the two digits fit the text");
-    CHECK(parse_cpulist(no_terminator.view()) == cpus_of({12}),
+    CHECK(reads_as(parse_cpulist(no_terminator.view()), cpus_of({12})),
           "a list that ends in a digit, with no terminator after it");
-    CHECK(parse_cpulist("5-2").is_empty(), "a range whose end is below its start");
-    CHECK(parse_cpulist("0-3,x").is_empty(), "an entry that is not a number");
-    CHECK(parse_cpulist("-1").is_empty(), "a negative id");
-    CHECK(parse_cpulist("3-").is_empty(), "a range with no end");
-    CHECK(parse_cpulist("8192").is_empty(), "an id at the ceiling");
-    CHECK(parse_cpulist("8191").size() == 1, "the largest id below the ceiling");
+    CHECK(reads_as(parse_cpulist("5-2"), ::fixy::AffinityMask{}), "a range whose end is below its start");
+    CHECK(reads_as(parse_cpulist("0-3,x"), ::fixy::AffinityMask{}), "an entry that is not a number");
+    CHECK(reads_as(parse_cpulist("-1"), ::fixy::AffinityMask{}), "a negative id");
+    CHECK(reads_as(parse_cpulist("3-"), ::fixy::AffinityMask{}), "a range with no end");
     // The parse of the Report family reads a 0x prefix, and the parser of a
     // CPU list refuses it, as a kernel list never holds one.
-    CHECK(parse_cpulist("0x5").is_empty(), "a hexadecimal id");
-    CHECK(parse_cpulist("0-0x8").is_empty(), "a range with a hexadecimal end");
+    CHECK(reads_as(parse_cpulist("0x5"), ::fixy::AffinityMask{}), "a hexadecimal id");
+    CHECK(reads_as(parse_cpulist("0-0x8"), ::fixy::AffinityMask{}), "a range with a hexadecimal end");
+}
 
-    CHECK(parse_cpulist("0-8191,0-8191,0-8191,0-8191").size() == kMaxCpuCount,
-          "a repeated full range stays at the ceiling");
+// A list or a status text that names a CPU at or past cpu_capacity gives the
+// refusal with the first such CPU, and never the CPUs below the capacity.
+void test_cpulist_refuses_a_cpu_past_the_capacity() {
+    using namespace crucible::warden::detail;
+
+    CHECK(has_count(parse_cpulist("1023"), 1), "the last CPU of the capacity");
+    CHECK(has_count(parse_cpulist("0-1023,0-1023"), 1024), "a repeated full range stays at the capacity");
+    CHECK(refuses_at(parse_cpulist("1024"), 1024), "a CPU at the capacity");
+    CHECK(refuses_at(parse_cpulist("0-8191"), 1024), "a range across the capacity");
+    CHECK(refuses_at(parse_cpulist("0-3,4096-4100"), 4096), "a range past the capacity after a good entry");
+    CHECK(refuses_at(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0-3,2000\nMems:\t0\n"), 2000),
+          "the status of a thread on a host past the capacity");
+}
+
+// A sysfs tree that names a CPU past cpu_capacity gives a topology with the
+// source CpuPastCapacity, the fallback values and no CPU.
+void test_topology_refuses_a_cpu_past_the_capacity() {
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::fixy::topology::Topology const planted = ::fixy::topology::Topology::probe_tree(test, PAST_CAPACITY_SYSFS_ROOT);
+    CHECK(planted.source() == ::fixy::topology::Topology::Source::CpuPastCapacity,
+          "the probe refuses a tree with a CPU past the capacity");
+    CHECK(planted.cache_clusters().size() == 0, "the refused tree gives no cache cluster");
+    ::fixy::FixedText<::fixy::topology::Topology::summary_capacity> summary{};
+    static_cast<void>(planted.format_summary(summary));
+    CHECK(::fixy::find(summary.view(), ::fixy::TextView{"source=CpuPastCapacity"}).is_some(),
+          "the summary names the refusal");
+}
+
+// True when the choice is the CPU want.
+[[nodiscard]] bool is_cpu(::fixy::Option<::fixy::CpuIndex> const& choice, std::uint32_t want) {
+    return choice.is_some_and([want](::fixy::CpuIndex cpu) noexcept { return cpu.raw() == want; });
+}
+
+// The allowed CPUs of the calling thread on the test host, which has no CPU
+// past the capacity.
+[[nodiscard]] ::fixy::AffinityMask allowed_of_test_host() {
+    return crucible::warden::allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
 }
 
 void test_core_selector(crucible::warden::TopologyRef topology) {
@@ -293,15 +338,16 @@ void test_core_selector(crucible::warden::TopologyRef topology) {
     sel.prefer_p_core = true;
     sel.avoid_smt_sibling = true;
 
-    const int pick = select_hot_cpu(kStartup, topology, sel);
-    const auto allowed = allowed_cpus(kStartup);
-    CHECK(pick >= 0, "select_hot_cpu must return something on a normal system");
-    CHECK(allowed.contains(pick), "picked CPU must be in allowed set");
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel);
+    const ::fixy::AffinityMask allowed = allowed_of_test_host();
+    CHECK(pick.is_some(), "select_hot_cpu must return something on a normal system");
+    CHECK(pick.is_some_and([&allowed](::fixy::CpuIndex cpu) noexcept { return allowed.holds(cpu); }),
+          "picked CPU must be in allowed set");
 
-    if (!allowed.is_empty()) {
+    for (const ::fixy::CpuIndex last : allowed.last()) {
         CoreSelector sel_explicit;
-        sel_explicit.explicit_cpu = allowed.last().expect("the set is not empty");
-        CHECK(select_hot_cpu(kStartup, topology, sel_explicit) == sel_explicit.explicit_cpu,
+        sel_explicit.explicit_cpu = ::fixy::some(last);
+        CHECK(is_cpu(select_hot_cpu(kStartup, topology, sel_explicit), last.raw()),
               "explicit_cpu must be honored when allowed");
     }
 }
@@ -313,17 +359,17 @@ void test_core_selector(crucible::warden::TopologyRef topology) {
 void test_core_selector_avoids_cpu0(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
 
-    const auto allowed = allowed_cpus(kStartup);
+    const ::fixy::AffinityMask allowed = allowed_of_test_host();
     // The heuristic is only exercisable when cpu 0 is in the cpuset and
     // at least one other CPU exists to steer towards.  A runner inside a
     // cpu-constrained cgroup legitimately takes the skip.
-    const bool have0 = allowed.contains(0);
-    if (!have0 || allowed.size() < 2) return;
+    const bool have0 = allowed.holds(::fixy::CpuIndex{0});
+    if (!have0 || allowed.popcount() < 2) return;
 
     CoreSelector sel;  // default: avoid_cpu0 = true
-    const int pick = select_hot_cpu(kStartup, topology, sel);
-    CHECK(pick >= 0, "select_hot_cpu returns something");
-    CHECK(pick != 0, "default selector avoids cpu0 when another CPU is available");
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel);
+    CHECK(pick.is_some(), "select_hot_cpu returns something");
+    CHECK(!is_cpu(pick, 0), "default selector avoids cpu0 when another CPU is available");
 
     // With every scoring signal flattened the lowest-index tie-break is
     // all that remains, so opting out of the cpu0 rule must return cpu0.
@@ -331,15 +377,14 @@ void test_core_selector_avoids_cpu0(crucible::warden::TopologyRef topology) {
     sel_legacy.avoid_cpu0 = false;
     sel_legacy.prefer_p_core = false;  // flatten any P/E signal
     sel_legacy.prefer_isolcpu = false;  // ignore isolcpus
-    const int pick_legacy = select_hot_cpu(kStartup, topology, sel_legacy);
-    CHECK(pick_legacy == 0, "avoid_cpu0=false with flat scoring returns cpu0");
+    CHECK(is_cpu(select_hot_cpu(kStartup, topology, sel_legacy), 0), "avoid_cpu0=false with flat scoring returns cpu0");
 }
 
 void test_core_selector_avoids_exclude(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
 
-    const auto allowed = allowed_cpus(kStartup);
-    if (allowed.size() < 2) {
+    const ::fixy::AffinityMask allowed = allowed_of_test_host();
+    if (allowed.popcount() < 2) {
         // A single-CPU cpuset leaves nowhere to steer to, which
         // satisfies the exclude path trivially.
         return;
@@ -350,14 +395,15 @@ void test_core_selector_avoids_exclude(crucible::warden::TopologyRef topology) {
     sel.prefer_p_core = false;
     sel.avoid_smt_sibling = false;  // exclude is what we're testing
 
-    const int excluded = allowed.first().expect("the set holds two CPUs");
-    CpuSet exclude{};
-    exclude.insert(static_cast<std::size_t>(excluded));
-    const int pick = select_hot_cpu(kStartup, topology, sel, exclude);
+    const ::fixy::CpuIndex excluded = allowed.first().expect("the set holds two CPUs");
+    const ::fixy::AffinityMask exclude =
+        ::foundation::algebra::lattices::mask_of_cpu(excluded).expect("a CPU of a mask has a mask");
+    const ::fixy::Option<::fixy::CpuIndex> pick = select_hot_cpu(kStartup, topology, sel, exclude);
 
-    CHECK(pick >= 0, "select_hot_cpu must still return a CPU when one is excluded");
-    CHECK(pick != excluded, "select_hot_cpu must not return a CPU that was in the exclude list");
-    CHECK(allowed.contains(pick), "pick is still drawn from the allowed set");
+    CHECK(pick.is_some(), "select_hot_cpu must still return a CPU when one is excluded");
+    CHECK(!is_cpu(pick, excluded.raw()), "select_hot_cpu must not return a CPU that was in the exclude list");
+    CHECK(pick.is_some_and([&allowed](::fixy::CpuIndex cpu) noexcept { return allowed.holds(cpu); }),
+          "pick is still drawn from the allowed set");
 }
 
 // The companions are allowed CPUs other than the hot CPU, and their count is
@@ -365,21 +411,22 @@ void test_core_selector_avoids_exclude(crucible::warden::TopologyRef topology) {
 void test_warm_cpus_leave_out_the_hot_cpu(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
 
-    const CpuSet allowed = allowed_cpus(kStartup);
-    const int first = allowed.first().value_or(-1);
-    const ::fixy::Option<::fixy::CpuIndex> hot_cpu =
-        allowed.first().map([](int cpu) noexcept { return ::fixy::CpuIndex{static_cast<std::uint32_t>(cpu)}; });
-    const std::size_t others = hot_cpu.is_some() ? allowed.size() - 1 : allowed.size();
+    const ::fixy::AffinityMask allowed = allowed_of_test_host();
+    const ::fixy::Option<::fixy::CpuIndex> hot_cpu = allowed.first();
+    const std::size_t others = hot_cpu.is_some() ? allowed.popcount() - 1U : allowed.popcount();
 
-    const CpuSet warm = select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{2});
-    CHECK(!warm.contains(first), "the hot CPU is not a companion");
-    CHECK(warm.intersection(allowed) == warm, "each companion is an allowed CPU");
-    CHECK(warm.size() == (others < 2 ? others : 2), "the count of the companions is the count asked for");
+    const ::fixy::AffinityMask warm =
+        select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{2}).expect("the test host allows a mask");
+    CHECK(hot_cpu.is_none_or([&warm](::fixy::CpuIndex cpu) noexcept { return !warm.holds(cpu); }),
+          "the hot CPU is not a companion");
+    CHECK(::fixy::AffinityLattice::meet(warm, allowed) == warm, "each companion is an allowed CPU");
+    CHECK(warm.popcount() == (others < 2 ? others : 2), "the count of the companions is the count asked for");
 
-    CHECK(select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{0}).is_empty(),
+    CHECK(reads_as(select_warm_cpus(kStartup, topology, hot_cpu, ::fixy::ElementCount{0}), ::fixy::AffinityMask{}),
           "a count of zero gives no companion");
-    CHECK(select_warm_cpus(kStartup, topology, ::fixy::none, ::fixy::ElementCount{allowed.size()}) == allowed,
-          "with no hot CPU, each allowed CPU can be a companion");
+    CHECK(
+        reads_as(select_warm_cpus(kStartup, topology, ::fixy::none, ::fixy::ElementCount{allowed.popcount()}), allowed),
+        "with no hot CPU, each allowed CPU can be a companion");
 }
 
 // The warden reads the NUMA node of a CPU from the topology that its owner
@@ -393,16 +440,14 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     ::fixy::topology::Topology const planted = ::fixy::topology::Topology::probe_tree(test, TWO_PACKAGE_SYSFS_ROOT);
     TopologyRef const lent = ::fixy::erase_brand(::fixy::to(planted));
-    CpuSet allowed{};
-    allowed.insert_range(0, 5);
+    ::fixy::AffinityMask const allowed = ::fixy::AffinityMask::range(0, 5);
 
-    CpuSet const same_node =
+    ::fixy::AffinityMask const same_node =
         detail::select_warm_cpus_of(allowed, lent, ::fixy::some(::fixy::CpuIndex{2}), ::fixy::ElementCount{1});
-    CHECK(same_node.size() == 1 && same_node.contains(3), "the one companion of CPU 2 is CPU 3 of node 1");
-    CpuSet const three =
+    CHECK(same_node == cpus_of({3}), "the one companion of CPU 2 is CPU 3 of node 1");
+    ::fixy::AffinityMask const three =
         detail::select_warm_cpus_of(allowed, lent, ::fixy::some(::fixy::CpuIndex{4}), ::fixy::ElementCount{3});
-    CHECK(three.size() == 3 && three.contains(5) && three.contains(0) && three.contains(1),
-          "CPU 5 of node 3 comes first, then the lowest CPUs of the other nodes");
+    CHECK(three == cpus_of({0, 1, 5}), "CPU 5 of node 3 comes first, then the lowest CPUs of the other nodes");
 
     CoreSelector sel{};
     sel.prefer_isolcpu = false;
@@ -411,12 +456,14 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     sel.avoid_cpu0 = false;
     sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{3});
     auto const allowed_side = ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed);
-    auto const no_exclusion = ::fixy::side_as<crucible::warden::side::ExcludedCpus>(CpuSet{});
-    CHECK(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion) == 4,
-          "the hint of node 3 picks CPU 4, the lowest CPU of node 3");
+    auto const no_exclusion = ::fixy::side_as<crucible::warden::side::ExcludedCpus>(::fixy::AffinityMask{});
+    CHECK(
+        is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 4),
+        "the hint of node 3 picks CPU 4, the lowest CPU of node 3");
     sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{2});
-    CHECK(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion) == 0,
-          "a hint of a node that the topology does not name gives no bonus");
+    CHECK(
+        is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 0),
+        "a hint of a node that the topology does not name gives no bonus");
 }
 
 void test_policy_none_is_noop(crucible::warden::TopologyRef topology) {
@@ -456,9 +503,9 @@ void test_policy_dev_quiet_pins_and_reverts(crucible::warden::TopologyRef topolo
         auto g = mint_hardening(kStartup, topology, Policy::dev_quiet());
         // This policy stays on SCHED_OTHER, so pinning is the only
         // change it can make, and declining to pin is also legal.
-        CHECK(g.affinity_applied() || g.pinned_cpu() < 0, "dev_quiet either pins or declines cleanly");
+        CHECK(g.affinity_applied() || g.pinned_cpu().is_none(), "dev_quiet either pins or declines cleanly");
         if (g.affinity_applied()) {
-            CHECK(g.pinned_cpu() >= 0, "pinned_cpu set when affinity applied");
+            CHECK(g.pinned_cpu().is_some(), "pinned_cpu set when affinity applied");
         }
     }
 
@@ -486,15 +533,11 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
     // Explicit early revert.
     {
         auto g = mint_hardening(kStartup, topology, Policy::dev_quiet());
-        const bool had_affinity = g.affinity_applied();
-        const int had_pin = g.pinned_cpu();
-        (void)had_pin;
         g.revert();
         CHECK(!g.scheduler_applied(), "scheduler_applied() must be false after revert");
         CHECK(!g.affinity_applied(), "affinity_applied() must be false after revert");
         CHECK(g.regions_locked() == 0, "regions_locked() must be zero after revert");
-        CHECK(g.pinned_cpu() == -1, "pinned_cpu() must be -1 after revert");
-        (void)had_affinity;
+        CHECK(g.pinned_cpu().is_none(), "pinned_cpu() must be empty after revert");
     }
 
     // Move assignment.
@@ -508,7 +551,7 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
         CHECK(!rhs.scheduler_applied(), "moved-from rhs must NOT report scheduler_applied");
         CHECK(!rhs.affinity_applied(), "moved-from rhs must NOT report affinity_applied");
         CHECK(rhs.regions_locked() == 0, "moved-from rhs must report zero locked regions");
-        CHECK(rhs.pinned_cpu() == -1, "moved-from rhs must report pinned_cpu == -1");
+        CHECK(rhs.pinned_cpu().is_none(), "moved-from rhs must report no pinned_cpu");
     }
 #endif
 }
@@ -524,7 +567,7 @@ void test_policy_production_degrades_gracefully(crucible::warden::TopologyRef to
 
     auto g = mint_hardening(kStartup, topology, p);
 
-    CHECK(g.pinned_cpu() >= -1, "pinned_cpu is plausible after production()");
+    CHECK(g.pinned_cpu().is_none() || g.affinity_applied(), "pinned_cpu is plausible after production()");
 }
 
 // The region of a snapshot that starts at the first byte of range, or no
@@ -812,7 +855,7 @@ void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topolog
         Policy policy = Policy::dev_quiet();
         policy.disable_thp_global = true;
         AppliedPolicy const applied = mint_hardening(kStartup, topology, policy);
-        CHECK(applied.pinned_cpu() >= -1, "the apply returns a handle");
+        CHECK(applied.pinned_cpu().is_none() || applied.affinity_applied(), "the apply returns a handle");
     }
     const ::fixy::pages::ThpSetting after_revert =
         ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
@@ -834,6 +877,8 @@ int main() {
     test_allowed_cpus_reads_the_calling_thread();
     test_cpulist_parser();
     test_cpulist_parser_refuses_malformed_text();
+    test_cpulist_refuses_a_cpu_past_the_capacity();
+    test_topology_refuses_a_cpu_past_the_capacity();
     test_core_selector(topology);
     test_core_selector_avoids_cpu0(topology);
     test_core_selector_avoids_exclude(topology);

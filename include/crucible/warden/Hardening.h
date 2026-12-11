@@ -133,13 +133,14 @@ public:
         std::move(undo_ctx_).match([this](UndoCtx ctx) noexcept { undo_(ctx); }, []() noexcept {});
         // Restoring the prior affinity mask retracts the claim that
         // this thread sits on one named CPU.
-        pinned_cpu_ = -1;
+        pinned_cpu_ = ::fixy::none;
     }
 
     [[nodiscard]] bool scheduler_applied() const noexcept { return prior_sched_.is_some(); }
     [[nodiscard]] bool affinity_applied() const noexcept { return prior_affinity_.is_some(); }
     [[nodiscard]] size_t regions_locked() const noexcept { return locked_.size(); }
-    [[nodiscard]] int pinned_cpu() const noexcept { return pinned_cpu_; }
+    // The CPU of the pin of apply, or no value while no pin holds.
+    [[nodiscard]] ::fixy::Option<::fixy::CpuIndex> pinned_cpu() const noexcept { return pinned_cpu_; }
 
 private:
     friend class Hardening;
@@ -189,7 +190,7 @@ private:
         take_option_(prior_thp_, source.prior_thp_);
         pinned_cpu_ = source.pinned_cpu_;
         locked_ = std::move(source.locked_);
-        source.pinned_cpu_ = -1;
+        source.pinned_cpu_ = ::fixy::none;
         source.locked_.clear();
     }
 
@@ -202,7 +203,7 @@ private:
     ::fixy::Option<::fixy::sched::PriorAffinity> prior_affinity_{};
     // The THP setting of the process before apply refused THP.
     ::fixy::Option<::fixy::pages::ThpSetting> prior_thp_{};
-    int pinned_cpu_ = -1;
+    ::fixy::Option<::fixy::CpuIndex> pinned_cpu_{};
     // Apply locks at most one region for each region of the registry.
     ::fixy::FixedList<::fixy::pages::PageRange, HotRegionRegistry::max_regions> locked_{};
 };
@@ -236,17 +237,15 @@ public:
             // which records a new pin event, so an older pin proof of
             // this thread stops being in force.  The door reads the prior
             // mask first, and revert puts it back through the same door.
-            const int cpu = select_hot_cpu(ctx, topology, p.hot_core);
-            for (std::uint32_t const index : ::fixy::narrow<std::uint32_t>(cpu)) {
+            for (::fixy::CpuIndex const cpu : select_hot_cpu(ctx, topology, p.hot_core)) {
                 ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
                     ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
-                                                         hardening_key_v<HardeningCall::sched_setaffinity>,
-                                                         ::fixy::CpuIndex{index});
+                                                         hardening_key_v<HardeningCall::sched_setaffinity>, cpu);
                 for (::foundation::os::Errno const error : prior.err()) {
                     detail::warn("sched_getaffinity or sched_setaffinity", error);
                 }
                 if (prior.is_ok()) {
-                    g.pinned_cpu_ = cpu;
+                    g.pinned_cpu_ = ::fixy::some(cpu);
                 }
                 g.prior_affinity_ = std::move(prior).ok();
             }
@@ -255,15 +254,18 @@ public:
         // A real-time class on a shared core starves everything else
         // that runs there, so it is skipped unless the core is
         // isolated.  The switch CRUCIBLE_WARDEN_FORCE=1 of the environment
-        // at the start of the process overrides this.
+        // at the start of the process overrides this.  A refused list of the
+        // isolated CPUs counts as no isolated CPU.
         bool realtime_allowed = true;
-        if (p.hot_sched != SchedClass::Other && g.pinned_cpu_ >= 0) {
-            const bool on_isolcpu = isolated_cpus(ctx).contains(g.pinned_cpu_);
+        for (::fixy::CpuIndex const pinned : g.pinned_cpu_) {
+            if (p.hot_sched == SchedClass::Other) break;
+            const bool on_isolcpu = isolated_cpus(ctx).is_ok_and(
+                [pinned](::fixy::AffinityMask const& isolated) noexcept { return isolated.holds(pinned); });
             if (!on_isolcpu && !::fixy::env::switches()->is_warden_forced) {
                 ::fixy::report(::fixy::Sink::Err,
                                "[warden] CPU {} not isolated — skipping RT class "
                                "(set CRUCIBLE_WARDEN_FORCE=1 or boot isolcpus={}).\n",
-                               g.pinned_cpu_, g.pinned_cpu_);
+                               pinned.raw(), pinned.raw());
                 realtime_allowed = false;
             }
         }

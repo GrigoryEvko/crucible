@@ -37,7 +37,8 @@ int main() {
     fixy::FixedArray<std::byte, 1> const byte{};
 
     bench::Run run{"write_full of one byte on a regular file"};
-    if (int const core = bench::env_core(); core >= 0) static_cast<void>(run.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
     static_cast<void>(run.max_wall_ms(kRowWallMs));
     bench::Report const written =
         run.measure([&] { bench::do_not_optimize(fs::write_full(ctx, file.ref(), byte.view()).is_ok()); });

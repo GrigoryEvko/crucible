@@ -5,8 +5,8 @@
 // is intersection.  bottom admits no core and top admits every core, so
 // a larger set sits higher and is the more permissive claim.
 //
-// The mask holds every CPU that a cpu_set_t can name.  kWords fixes the
-// width at 1024 cores, which is CPU_SETSIZE of glibc, and
+// The mask holds every CPU that a cpu_set_t can name.  cpu_capacity fixes
+// the width at 1024 cores, which is CPU_SETSIZE of glibc, and
 // fixy/os/CpuPinned.h asserts that the two widths agree.  So a runtime pin
 // to one CPU goes through a mask with no loss.
 //
@@ -38,8 +38,16 @@ namespace foundation::algebra::lattices {
 struct CpuIndexTag final {};
 using CpuIndex = ::foundation::core::Id<CpuIndexTag, std::uint32_t>;
 
+// The count of the CPUs that an AffinityMask can name: the ids 0 to 1023, the
+// CPU_SETSIZE of glibc.  It is the one cap of a CPU id in the tree.  A reader
+// of a CPU list or of a sysfs tree refuses a CPU at or past it with a typed
+// refusal, and never cuts the set.  To raise it, write a pin door with a
+// dynamic cpusetsize (CPU_ALLOC_SIZE) first, because the pin doors of
+// fixy/os/Sched.h pass the kernel a mask of this width.
+inline constexpr std::size_t cpu_capacity = 1024;
+
 struct AffinityMask {
-    static constexpr std::size_t kWords = 16;
+    static constexpr std::size_t kWords = cpu_capacity / 64;
     static constexpr std::size_t kBits = kWords * 64;
     static constexpr std::uint16_t kMaxCore = static_cast<std::uint16_t>(kBits - 1);
 
@@ -151,6 +159,29 @@ struct AffinityMask {
     // word.
     [[nodiscard]] constexpr Cursor begin() const noexcept { return Cursor{*this, 0}; }
     [[nodiscard]] constexpr Cursor end() const noexcept { return Cursor{*this, kEndCore}; }
+
+    // True when the mask holds no CPU.
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return *this == AffinityMask{}; }
+
+    // The lowest CPU of the mask, or no value for an empty mask.  Complexity:
+    // O(kWords).
+    [[nodiscard]] constexpr ::foundation::core::Option<CpuIndex> first() const noexcept {
+        Cursor const lowest = begin();
+        if (lowest == end()) return ::foundation::core::none;
+        return ::foundation::core::Option<CpuIndex>::some(*lowest);
+    }
+
+    // The highest CPU of the mask, or no value for an empty mask.
+    // Complexity: O(kWords).
+    [[nodiscard]] constexpr ::foundation::core::Option<CpuIndex> last() const noexcept {
+        for (std::uint32_t word = kWords; word > 0; --word) {
+            std::uint64_t const bits = word_at_(word - 1);
+            if (bits == 0) continue;
+            std::uint32_t const top = ::foundation::core::wrapping_narrow<std::uint32_t>(63 - __builtin_clzg(bits));
+            return ::foundation::core::Option<CpuIndex>::some(CpuIndex{(word - 1) * 64 + top});
+        }
+        return ::foundation::core::none;
+    }
 
 private:
     // The words of a mask as a plain array, for the walk.

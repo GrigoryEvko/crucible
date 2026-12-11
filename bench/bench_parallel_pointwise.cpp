@@ -124,9 +124,16 @@ struct RowNames {
 // claim has a core for each thread of the largest row.
 struct Placement {
     bench::Cores cores;
-    int measuring_core = -1;
+    ::fixy::Option<::fixy::CpuIndex> measuring_core{};
     bool is_claimed = false;
 };
+
+// The first CPU of the L3 group of a CPU for a report, or -1 for no CPU or no
+// group.
+[[nodiscard]] std::int64_t l3_head_of(::fixy::Option<::fixy::CpuIndex> cpu) noexcept {
+    CRUCIBLE_LET_ELSE(held, std::move(cpu), -1);
+    return bench::printed_cpu(bench::read_l3_group(held).first());
+}
 
 // The options of the threads of a row of Shards shards: the first Shards cores
 // of the claim apart from the measuring core, one for each thread, or the
@@ -135,10 +142,10 @@ template <std::size_t Shards>
 [[nodiscard]] ::fixy::thread::ThreadOptions options_of(Placement const& placement) noexcept {
     if (!placement.is_claimed) return ::fixy::thread::ThreadOptions{};
     using CoreCount = ::fixy::Quantity<::fixy::unit::Element, std::size_t>;
-    crucible::warden::CpuSet const shards =
-        placement.cores.first_slots_apart(bench::CpuId{placement.measuring_core}, CoreCount{Shards});
-    return ::fixy::thread::ThreadOptions{.affinity = bench::detail::mask_of(shards),
-                                         .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+    ::fixy::AffinityMask const shards = placement.cores.first_slots_apart(
+        ::fixy::Option<::fixy::CpuIndex>{placement.measuring_core}.expect("a claim has a core of slot 0"),
+        CoreCount{Shards});
+    return ::fixy::thread::ThreadOptions{.affinity = shards, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
 struct AddOp final {
@@ -276,8 +283,9 @@ void print_shard_cores(Placement const& placement) noexcept {
             bench::print(" shard {} no cpu,", index.raw());
             continue;
         }
-        bench::CpuId const core{::fixy::narrow<int>(cpu).value_or(-1)};
-        bench::print(" shard {} cpu{} L3 of cpu{},", index.raw(), cpu, bench::read_l3_group(core).first().value_or(-1));
+        ::fixy::Option<::fixy::CpuIndex> const core =
+            ::fixy::narrow<std::uint32_t>(cpu).map([](std::uint32_t id) noexcept { return ::fixy::CpuIndex{id}; });
+        bench::print(" shard {} cpu{} L3 of cpu{},", index.raw(), cpu, l3_head_of(core));
     }
     bench::print("\n");
 }
@@ -285,8 +293,8 @@ void print_shard_cores(Placement const& placement) noexcept {
 // Prints the core of the walk of one shard: the measuring core, because the
 // walk of one shard runs on the measuring thread (the core of each shard).
 void print_one_shard_core(Placement const& placement) noexcept {
-    bench::print("  1 shard, on the measuring thread: cpu{} L3 of cpu{}\n", placement.measuring_core,
-                 bench::read_l3_group(bench::CpuId{placement.measuring_core}).first().value_or(-1));
+    bench::print("  1 shard, on the measuring thread: cpu{} L3 of cpu{}\n",
+                 bench::printed_cpu(placement.measuring_core), l3_head_of(placement.measuring_core));
 }
 
 // Measures the start and the join of Shards threads of mint_parallel_for with
@@ -410,13 +418,15 @@ int main() {
     bench::print_system_info();
     bench::elevate_priority();
     const bool is_claimed = cores.count() >= kClaimedCores;
-    const bench::CpuId measuring = is_claimed ? cores.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none())
-                                              : bench::CpuId{bench::env_core()};
-    Placement const placement{.cores = cores, .measuring_core = measuring.raw(), .is_claimed = is_claimed};
+    Placement const placement{
+        .cores = cores,
+        .measuring_core = is_claimed ? cores.of_slot(bench::kMeasuringSlot) : bench::env_core(),
+        .is_claimed = is_claimed,
+    };
     if (is_claimed) {
         bench::print("  a row of S shards takes the first S cores of the order of the claim apart from cpu{}, which "
                      "the measuring thread takes\n",
-                     placement.measuring_core);
+                     bench::printed_cpu(placement.measuring_core));
     } else {
         bench::print("  NOTE: {} isolated cores, fewer than {}: the threads of the shards keep the affinity of the "
                      "process, and the rows are noisy.  Run the bench through loop bench, which claims its cores.\n",

@@ -247,6 +247,28 @@ static_assert(first_walked_core(AffinityMask::single(63)) == 63);
 static_assert(first_walked_core(AffinityMask::single(64)) == 64);
 static_assert(first_walked_core(AffinityMask::single(AffinityMask::kMaxCore)) == AffinityMask::kMaxCore);
 
+// The capacity of a CPU id is the width of a mask, a whole number of words.
+static_assert(cpu_capacity == AffinityMask::kBits);
+static_assert(cpu_capacity % 64 == 0);
+
+// The lowest and the highest CPU of a mask, at the edges of each word and of
+// the mask, and no CPU for an empty mask.
+consteval std::uint32_t first_or_end(AffinityMask const mask) {
+    return mask.first().map([](CpuIndex cpu) noexcept { return cpu.raw(); }).value_or(AffinityMask::kEndCore);
+}
+
+consteval std::uint32_t last_or_end(AffinityMask const mask) {
+    return mask.last().map([](CpuIndex cpu) noexcept { return cpu.raw(); }).value_or(AffinityMask::kEndCore);
+}
+
+static_assert(AffinityMask{}.is_empty() && !AffinityMask::single(0).is_empty());
+static_assert(first_or_end(AffinityMask{}) == AffinityMask::kEndCore);
+static_assert(last_or_end(AffinityMask{}) == AffinityMask::kEndCore);
+static_assert(first_or_end(AffinityMask::range(63, 64)) == 63 && last_or_end(AffinityMask::range(63, 64)) == 64);
+static_assert(first_or_end(AffinityMask::single(1023)) == 1023 && last_or_end(AffinityMask::single(1023)) == 1023);
+static_assert(first_or_end(AffinityLattice::top()) == 0 && last_or_end(AffinityLattice::top()) == 1023);
+static_assert(last_or_end(AffinityLattice::join(AffinityMask::single(0), AffinityMask::single(512))) == 512);
+
 }  // namespace detail::affinity_lattice_self_test
 
 }  // namespace foundation::algebra::lattices

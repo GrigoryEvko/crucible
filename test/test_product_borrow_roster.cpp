@@ -89,7 +89,7 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 85 rows passes PaddedListFits of foundation/core/Scalar.h.
+// 84 rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 85;
+constexpr std::size_t kRosterRows = 84;
 
 using enum BorrowForm;
 
@@ -236,9 +236,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     // Frame values.
     RosterRow{"crucible::TensorDimArray::ConstSlot", forms_of(frame_value),
               "The lane that the subscript of a block gives, for the expression that reads it."},
-    RosterRow{"crucible::warden::CpuSetCursor", forms_of(frame_value),
-              "The cursor of a loop over a CpuSet.  Only begin and end of the set make one, and the loop borrows "
-              "the set."},
     RosterRow{"crucible::BackgroundThread::OwnerJob", forms_of(frame_value),
               "A job on the stack of a caller that waits until the publish stage runs the job."},
     RosterRow{"crucible::BackgroundThread::PublishStageView", forms_of(frame_value),

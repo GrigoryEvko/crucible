@@ -142,9 +142,9 @@ void print_form(fixy::TextView form, FormRows const& rows, FormRows const& refer
 }
 
 // Pins the calling thread to the core of its slot, when the run has one.
-void pin_to(::fixy::Option<bench::CpuId> const& core) noexcept {
+void pin_to(::fixy::Option<::fixy::CpuIndex> const& core) noexcept {
     core.match(
-        [](bench::CpuId cpu) noexcept {
+        [](::fixy::CpuIndex cpu) noexcept {
             bench::pin_calling_thread_to(cpu).expect("the pin of a thread of the bench to a core of its claim");
         },
         []() noexcept {});
@@ -152,8 +152,8 @@ void pin_to(::fixy::Option<bench::CpuId> const& core) noexcept {
 
 // The cores of the two threads of a row, or none in a run with no claim.
 struct RowCores final {
-    ::fixy::Option<bench::CpuId> measured{};
-    ::fixy::Option<bench::CpuId> second{};
+    ::fixy::Option<::fixy::CpuIndex> measured{};
+    ::fixy::Option<::fixy::CpuIndex> second{};
 };
 
 // The thread of a shared load row that measures.  It writes its report into

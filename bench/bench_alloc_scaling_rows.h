@@ -1751,22 +1751,23 @@ inline void add_tally(Tally& total, Tally const& part) noexcept {
 
 // The first CPU of the spread outside the L3 group of the CPU of slot 0, or
 // none.  Complexity: linear in the slots of the spread.
-[[nodiscard]] inline ::fixy::Option<bench::CpuId> other_l3_cpu_of(bench::Spread const& spread) noexcept {
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none());
-    crucible::warden::CpuSet const group = bench::read_l3_group(main_cpu);
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> other_l3_cpu_of(bench::Spread const& spread) noexcept {
+    CRUCIBLE_LET_ELSE(main_cpu, spread.of_slot(bench::kMeasuringSlot), ::fixy::none);
+    ::fixy::AffinityMask const group = bench::read_l3_group(main_cpu);
     if (group.is_empty()) return ::fixy::none;
     for (std::uint32_t slot = 1; slot < spread.count(); ++slot) {
-        bench::CpuId const cpu = spread.of_slot(bench::ThreadSlot{slot}).value_or(bench::CpuId::none());
-        if (cpu.is_valid() && !group.contains(cpu.raw())) return ::fixy::some(cpu);
+        for (::fixy::CpuIndex const cpu : spread.of_slot(bench::ThreadSlot{slot})) {
+            if (!group.holds(cpu)) return ::fixy::some(cpu);
+        }
     }
     return ::fixy::none;
 }
 
 // The package of a CPU from sysfs, or none.
-[[nodiscard]] inline ::fixy::Option<std::uint64_t> package_of(bench::CpuId cpu) noexcept {
-    if (!cpu.is_valid()) return ::fixy::none;
+[[nodiscard]] inline ::fixy::Option<std::uint64_t> package_of(::fixy::Option<::fixy::CpuIndex> cpu) noexcept {
+    CRUCIBLE_LET_ELSE(held, std::move(cpu), ::fixy::none);
     ::foundation::os::AbsolutePathText<96> path{"/sys/devices/system/cpu/cpu"};
-    bool const is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
+    bool const is_built = path.append_decimal(std::uint64_t{held.raw()}).is_ok()
                        && path.append(::fixy::TextView{"/topology/physical_package_id"}).is_ok();
     ::fixy::FixedText<32> text{};
     if (!is_built
@@ -1779,29 +1780,30 @@ inline void add_tally(Tally& total, Tally const& part) noexcept {
 
 // The first CPU of the spread on another package than the CPU of slot 0, or
 // none.  Complexity: linear in the slots of the spread.
-[[nodiscard]] inline ::fixy::Option<bench::CpuId> other_socket_cpu_of(bench::Spread const& spread) noexcept {
-    ::fixy::Option<std::uint64_t> const main_package =
-        package_of(spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()));
-    if (main_package.is_none()) return ::fixy::none;
-    std::uint64_t const main = ::fixy::Option<std::uint64_t>{main_package}.value_or(0);
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> other_socket_cpu_of(bench::Spread const& spread) noexcept {
+    CRUCIBLE_LET_ELSE(main, package_of(spread.of_slot(bench::kMeasuringSlot)), ::fixy::none);
     for (std::uint32_t slot = 1; slot < spread.count(); ++slot) {
-        bench::CpuId const cpu = spread.of_slot(bench::ThreadSlot{slot}).value_or(bench::CpuId::none());
-        ::fixy::Option<std::uint64_t> package = package_of(cpu);
-        if (package.is_some() && std::move(package).value_or(main) != main) return ::fixy::some(cpu);
+        for (::fixy::CpuIndex const cpu : spread.of_slot(bench::ThreadSlot{slot})) {
+            bool const is_other_package =
+                package_of(::fixy::some(cpu)).is_some_and([main](std::uint64_t package) noexcept {
+                    return package != main;
+                });
+            if (is_other_package) return ::fixy::some(cpu);
+        }
     }
     return ::fixy::none;
 }
 
 // The CPU of the consumer of a pair row at a place, or none.
-[[nodiscard]] inline ::fixy::Option<bench::CpuId> consumer_cpu_of(bench::Spread const& spread,
-                                                                  Placement placement) noexcept {
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> consumer_cpu_of(bench::Spread const& spread,
+                                                                      Placement placement) noexcept {
     switch (placement) {
         case Placement::same_l3: {
             if (spread.count() < 2) return ::fixy::none;
-            bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none());
-            bench::CpuId const next = spread.of_slot(bench::ThreadSlot{1}).value_or(bench::CpuId::none());
-            crucible::warden::CpuSet const group = bench::read_l3_group(main_cpu);
-            if (!group.is_empty() && !group.contains(next.raw())) return ::fixy::none;
+            CRUCIBLE_LET_ELSE(main_cpu, spread.of_slot(bench::kMeasuringSlot), ::fixy::none);
+            CRUCIBLE_LET_ELSE(next, spread.of_slot(bench::ThreadSlot{1}), ::fixy::none);
+            ::fixy::AffinityMask const group = bench::read_l3_group(main_cpu);
+            if (!group.is_empty() && !group.holds(next)) return ::fixy::none;
             return ::fixy::some(next);
         }
         case Placement::other_l3:
@@ -1818,11 +1820,13 @@ inline void add_tally(Tally& total, Tally const& part) noexcept {
 // place for the consumer of a pair row.
 struct RowPlaces {
     bench::Spread const& spread;
-    ::fixy::Option<bench::CpuId> consumer{};
+    ::fixy::Option<::fixy::CpuIndex> consumer{};
 
-    [[nodiscard]] bench::CpuId cpu_of(bench::ThreadSlot slot) const noexcept {
-        if (slot.raw() == 1 && consumer.is_some())
-            return ::fixy::Option<bench::CpuId>{consumer}.value_or(bench::CpuId::none());
+    [[nodiscard]] ::fixy::CpuIndex cpu_of(bench::ThreadSlot slot) const noexcept {
+        if (slot.raw() == 1) {
+            for (::fixy::CpuIndex const placed : consumer)
+                return placed;
+        }
         return spread.of_slot(slot).expect("a row has at most the slots of the spread");
     }
 };
@@ -1887,8 +1891,8 @@ struct CpuSteal {
             if (line.is_none()) continue;
             CpuSteal const found = ::fixy::Option<CpuSteal>{line}.value_or(CpuSteal{});
             for (std::uint32_t slot = 0; slot < threads.raw(); ++slot) {
-                bench::CpuId const cpu = places.cpu_of(bench::ThreadSlot{slot});
-                if (cpu.is_valid() && static_cast<std::uint64_t>(cpu.raw()) == found.cpu)
+                ::fixy::CpuIndex const cpu = places.cpu_of(bench::ThreadSlot{slot});
+                if (std::uint64_t{cpu.raw()} == found.cpu)
                     steal.set(::fixy::Index<kMaxThreads>::check(slot).expect("a slot of a row is below kMaxThreads"),
                               ::fixy::some(found.ticks));
             }
@@ -1993,7 +1997,7 @@ void run_worker(RowControl& control, typename W::Shared& shared, bench::ThreadSl
 // bench/bench_thread_scaling.cpp): it starts each window, runs the op for
 // its part of kWindowNs, and then starts the latency phase.
 template <class W, class Op>
-[[nodiscard]] Window run_window_loop(RowControl& control, Op const& op, bench::CpuId cpu) noexcept {
+[[nodiscard]] Window run_window_loop(RowControl& control, Op const& op, ::fixy::CpuIndex cpu) noexcept {
     bench::CoreHold const hold{cpu};
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     eff::cap::Nondet const nondet = eff::testing::test().nondet;
@@ -2061,7 +2065,7 @@ public:
     void start(RowPlaces const& places, ThreadCount threads) {
         Body const& body = body_;
         for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
-            bench::CpuId const cpu = places.cpu_of(bench::ThreadSlot{slot});
+            ::fixy::CpuIndex const cpu = places.cpu_of(bench::ThreadSlot{slot});
             threads_[slot] = std::jthread{[&body, cpu, slot]() noexcept {
                 bench::pin_calling_thread_to(cpu).expect("the pin of a worker to the CPU of its slot");
                 body(bench::ThreadSlot{slot});
@@ -2099,7 +2103,7 @@ template <AllocatorAdapter A, class W>
         run_worker<W>(control, shared, slot, threads);
     }};
     workers.start(places, threads);
-    bench::CpuId const main_cpu = places.cpu_of(bench::kMeasuringSlot);
+    ::fixy::CpuIndex const main_cpu = places.cpu_of(bench::kMeasuringSlot);
     typename W::Local local = [&] {
         bench::CoreHold const hold{main_cpu};
         return W::start(shared, bench::kMeasuringSlot, threads);
@@ -2156,7 +2160,7 @@ template <AllocatorAdapter A, class W>
                                          W::kRow == RowKind::pair ? name_of(placement) : ::fixy::TextView{})
                               .expect("the detail of a report fits in 64 characters"));
         bench::Report measured = run_of(A::kind, W::kRow, detail.view())
-                                     .core(main_cpu.raw())
+                                     .core(main_cpu)
                                      .batch(batch)
                                      .samples(kLatencySamples)
                                      .warmup(kLatencyWarmup)
@@ -2270,7 +2274,7 @@ void run_workload_rows(bench::Spread const& spread, ::fixy::View<ThreadCount con
         ::fixy::FixedArray<Placement, 3> const placements{Placement::same_l3, Placement::other_l3,
                                                           Placement::other_socket};
         for (Placement const placement : placements) {
-            ::fixy::Option<bench::CpuId> const consumer = consumer_cpu_of(spread, placement);
+            ::fixy::Option<::fixy::CpuIndex> const consumer = consumer_cpu_of(spread, placement);
             if (consumer.is_none()) {
                 ::fixy::report(::fixy::Sink::Out, "  no CPU of the spread is in the place {}, so that row is absent\n",
                                name_of(placement));
@@ -2489,7 +2493,7 @@ template <class Round>
 void run_one_round(typename Round::Shared& shared, bench::Spread const& spread) noexcept {
     std::array<std::jthread, kMaxThreads> threads{};
     for (std::uint32_t slot = 1; slot < shared.threads.raw(); ++slot) {
-        bench::CpuId const cpu = spread.of_slot(bench::ThreadSlot{slot}).expect("a round has at most the slots");
+        ::fixy::CpuIndex const cpu = spread.of_slot(bench::ThreadSlot{slot}).expect("a round has at most the slots");
         threads[slot] = std::jthread{[&shared, cpu, slot]() noexcept {
             bench::pin_calling_thread_to(cpu).expect("the pin of a worker to the CPU of its slot");
             Round::run_round_body(shared, bench::ThreadSlot{slot});
@@ -2525,7 +2529,8 @@ template <AllocatorAdapter A, RowKind Kind>
 void run_round_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
     using Round = RoundWorkload<A, Kind>;
     ::fixy::report(::fixy::Sink::Out, "\n=== {} {} ===\n", name_of(A::kind), name_of(Kind));
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
     RowPlaces const places{.spread = spread};
     for (ThreadCount const threads : counts) {
         StealTicks const steal_before = read_steal(places, threads);
@@ -2541,7 +2546,7 @@ void run_round_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const>
         bench::Report report{};
         auto const measure_rounds = [&report, &detail, &spread, main_cpu](typename Round::Shared& held) noexcept {
             report = run_of(A::kind, Kind, detail.view())
-                         .core(main_cpu.raw())
+                         .core(main_cpu)
                          .batch(1)
                          .samples(kRoundSamples)
                          .warmup(1)
@@ -2592,13 +2597,13 @@ constexpr std::size_t kSizeClasses = ::fixy::kSizeClassCount;
 // of a small block is shorter than the resolution of the clock, so the
 // harness picks a batch of calls for each sample, and each percentile is over
 // the means of the batches.
-[[nodiscard]] inline bench::Run class_run_of(AllocatorKind allocator, ByteCount bytes, bench::CpuId cpu) {
+[[nodiscard]] inline bench::Run class_run_of(AllocatorKind allocator, ByteCount bytes, ::fixy::CpuIndex cpu) {
     ::fixy::FixedText<64> detail{};
     static_cast<void>(::fixy::format(detail, "take and release {} bytes", bytes.raw())
                           .expect("the detail of a report fits in 64 characters"));
     bench::Run run = run_of(allocator, RowKind::size_class, detail.view());
     // The builder gives the same run back, and the measure is the call of the row.
-    static_cast<void>(run.core(cpu.raw()).samples(kLatencySamples).warmup(kLatencyWarmup).max_wall_ms(kLatencyMs / 4));
+    static_cast<void>(run.core(cpu).samples(kLatencySamples).warmup(kLatencyWarmup).max_wall_ms(kLatencyMs / 4));
     return run;
 }
 
@@ -2618,7 +2623,7 @@ constexpr std::size_t kSizeClasses = ::fixy::kSizeClassCount;
 // The row of one size class of an adapter with a Constant: one thread takes
 // and releases a Constant of the size Size.
 template <ConstantAdapter A, std::size_t Size>
-[[nodiscard]] ByteCount run_class_row(bench::CpuId cpu, RunRecord& record) {
+[[nodiscard]] ByteCount run_class_row(::fixy::CpuIndex cpu, RunRecord& record) {
     bench::Report report = class_run_of(A::kind, ByteCount{Size}, cpu).measure([] {
         A::template release_constant<Size>(A::template allocate_constant<Size>());
     });
@@ -2629,7 +2634,7 @@ template <ConstantAdapter A, std::size_t Size>
 // and releases a Block of bytes bytes.  The rows of each size share this one
 // body of the harness.
 template <AllocatorAdapter A>
-[[nodiscard]] ByteCount run_class_row(bench::CpuId cpu, RunRecord& record, ByteCount bytes) {
+[[nodiscard]] ByteCount run_class_row(::fixy::CpuIndex cpu, RunRecord& record, ByteCount bytes) {
     bench::Report report = class_run_of(A::kind, bytes, cpu).measure([bytes] {
         A::template release<BlockAlignment::natural>(A::template allocate<BlockAlignment::natural>(bytes));
     });
@@ -2637,7 +2642,7 @@ template <AllocatorAdapter A>
 }
 
 template <AllocatorAdapter A, std::size_t... Classes>
-void run_class_rows(bench::CpuId cpu, RunRecord& record, std::index_sequence<Classes...> /*classes*/) {
+void run_class_rows(::fixy::CpuIndex cpu, RunRecord& record, std::index_sequence<Classes...> /*classes*/) {
     ::fixy::report(::fixy::Sink::Out, "\n=== {} class: a block of each size class on one thread ===\n",
                    name_of(A::kind));
     MemoryReading memory{.start = read_resident()};
@@ -2656,7 +2661,7 @@ void run_class_rows(bench::CpuId cpu, RunRecord& record, std::index_sequence<Cla
 // The span rows: one thread takes a Written of each size at the alignment of
 // a huge page, which writes each byte, and releases it.
 template <AllocatorAdapter A>
-void run_span_rows(bench::CpuId cpu, RunRecord& record) {
+void run_span_rows(::fixy::CpuIndex cpu, RunRecord& record) {
     ::fixy::report(::fixy::Sink::Out, "\n=== {} span: take, write and release a span on one thread ===\n",
                    name_of(A::kind));
     ::fixy::FixedArray<std::size_t, 4> const spans{2, 8, 64, 256};
@@ -2670,7 +2675,7 @@ void run_span_rows(bench::CpuId cpu, RunRecord& record) {
                               .expect("the detail of a report fits in 64 characters"));
         bench::Report report =
             run_of(A::kind, RowKind::span, detail.view())
-                .core(cpu.raw())
+                .core(cpu)
                 .batch(1)
                 .samples(kRoundSamples)
                 .warmup(1)
@@ -2725,7 +2730,8 @@ void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunR
     if (!arguments.selection.has(A::kind)) return;
     ::fixy::View<ThreadCount const> const counts = arguments.counts.view();
     Selection const& rows = arguments.selection;
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
     if (rows.has(RowKind::size_class)) run_class_rows<A>(main_cpu, record, std::make_index_sequence<kSizeClasses>{});
     if (rows.has(RowKind::larson)) run_workload_rows<A, Larson<A>>(spread, counts, record);
     if (rows.has(RowKind::xmalloc)) run_workload_rows<A, Xmalloc<A>>(spread, counts, record);

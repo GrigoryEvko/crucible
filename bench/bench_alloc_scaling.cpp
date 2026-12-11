@@ -145,7 +145,7 @@ int run_bench(::fixy::os::Args const& arguments) {
     Arguments const selected = arguments_of(arguments, spread);
     if (spread.source() == bench::SpreadSource::Claim) {
         ::fixy::report(::fixy::Sink::Out, "  slots: the {} claimed cores, slot k on core k, from cpu{}\n",
-                       spread.count(), spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()).raw());
+                       spread.count(), bench::printed_cpu(spread.of_slot(bench::kMeasuringSlot)));
     } else {
         ::fixy::report(::fixy::Sink::Out,
                        "  NOTE: no claimed core.  The {} slots take one CPU of each core of the affinity, then the "

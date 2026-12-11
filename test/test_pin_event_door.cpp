@@ -39,7 +39,7 @@ inline constexpr ml::AffinityMask kCore0 = ml::AffinityMask::single(0);
     crucible::warden::Policy policy = crucible::warden::Policy::none();
     policy.hot_enabled = true;
     policy.hot_sched = crucible::warden::SchedClass::Other;
-    policy.hot_core.explicit_cpu = 0;
+    policy.hot_core.explicit_cpu = fixy::some(fixy::CpuIndex{0});
     return policy;
 }
 
@@ -78,7 +78,9 @@ int main() {
     // The pin of the hardening policy.
     fixy::topology::Topology const host = fixy::topology::Topology::load(startup);
     auto applied = crucible::warden::mint_hardening(startup, fixy::erase_brand(fixy::to(host)), pin_only_policy());
-    require(applied.affinity_applied() && applied.pinned_cpu() == 0, "the policy pins the thread to CPU 0");
+    require(applied.affinity_applied()
+                && applied.pinned_cpu().is_some_and([](fixy::CpuIndex cpu) noexcept { return cpu.raw() == 0; }),
+            "the policy pins the thread to CPU 0");
     require(!is_in_force(first), "a pin proof stayed in force after Hardening::apply pinned the thread");
 
     // The restore of the hardening policy.

@@ -306,11 +306,10 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
                                                                 fc::WorkBudget budget) noexcept {
     if (cores.count() < 2) return ::fixy::thread::ThreadOptions{};
     using CoreCount = ::fixy::Quantity<::fixy::unit::Element, std::size_t>;
-    const bench::CpuId measuring = cores.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none());
-    const crucible::warden::CpuSet threads =
+    const ::fixy::CpuIndex measuring = cores.of_slot(bench::kMeasuringSlot).expect("a claim of two cores has slot 0");
+    const ::fixy::AffinityMask threads =
         cores.first_slots_apart(measuring, CoreCount{fc::ParallelismRule::recommend(budget).factor});
-    return ::fixy::thread::ThreadOptions{.affinity = bench::detail::mask_of(threads),
-                                         .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+    return ::fixy::thread::ThreadOptions{.affinity = threads, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
 // Runs the work through mint_parallel_for.  The mint asks the rule for a
@@ -402,14 +401,13 @@ void run_forced_parallel(WorkloadInputs const& inputs, ForcedWorkers workers,
     const std::size_t worker_cores = cores.count() >= 2 ? cores.count() - 1 : 0;
     std::vector<std::jthread> threads(forced_workers);
     for (std::size_t worker = 0; worker < forced_workers; ++worker) {
-        const bench::CpuId core =
-            worker_cores == 0 ? bench::CpuId::none()
-                              : cores.of_slot(bench::ThreadSlot{static_cast<std::uint32_t>(1 + worker % worker_cores)})
-                                    .value_or(bench::CpuId::none());
+        const ::fixy::Option<::fixy::CpuIndex> core =
+            worker_cores == 0 ? ::fixy::Option<::fixy::CpuIndex>{}
+                              : cores.of_slot(bench::ThreadSlot{static_cast<std::uint32_t>(1 + worker % worker_cores)});
         threads[worker] =
             std::jthread{[&inputs, &sink, &tally, product, forced_workers, worker, core](std::stop_token) noexcept {
-                if (core.is_valid())
-                    bench::pin_calling_thread_to(core).expect("the pin of a worker to a core of the claim of its run");
+                for (::fixy::CpuIndex const held : core)
+                    bench::pin_calling_thread_to(held).expect("the pin of a worker to a core of the claim of its run");
                 tally.note_calling_thread();
                 const Range r = split_range(inputs.units, worker, forced_workers);
                 run_range(runs_of(inputs), r, sink, product);
@@ -553,8 +551,9 @@ namespace {
     const bool is_threaded = starts_threads(strategy, w);
     if (is_threaded) {
         (void)run.fan_out();
-    } else if (const int core = bench::env_core(); core >= 0) {
-        (void)run.core(core);
+    } else {
+        for (::fixy::CpuIndex const core : bench::env_core())
+            (void)run.core(core);
     }
     bench::CpuTally tally{};
     WorkloadInputs const& inputs = w.inputs;
@@ -668,11 +667,10 @@ int main() {
     // so its pages are on the NUMA node of that CPU.  The sequential arm
     // then reads local memory, its best placement.
     bench::Run placement{"no_regression.placement"};
-    if (const int core = bench::env_core(); core >= 0) {
+    for (::fixy::CpuIndex const core : bench::env_core())
         (void)placement.core(core);
-    }
     bench::Run::PinResult placement_pin = placement.pin_calling_thread();
-    bench::print("  data built on cpu{}\n\n", placement_pin.cpu.raw());
+    bench::print("  data built on cpu{}\n\n", bench::printed_cpu(placement_pin.cpu));
 
     constexpr std::size_t kWorkloads = 4;
     ::fixy::FixedArray<Workload, kWorkloads> workloads{make_l1(forced_workers), make_l2(forced_workers),

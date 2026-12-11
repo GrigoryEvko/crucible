@@ -999,7 +999,8 @@ int main() {
     // timed body.
     bench::add_report(reports, [&] {
         bench::Run r{"divergence [end-to-end: setup + dispatch]"};
-        if (const int c = bench::env_core(); c >= 0) (void)r.core(c);
+        for (::fixy::CpuIndex const core : bench::env_core())
+            (void)r.core(core);
         uint32_t unexpected_results = 0;
         auto report = r.samples(100).warmup(2).batch(1).measure([&] {
             Vigil vigil = make_vigil(pipeline_cores);

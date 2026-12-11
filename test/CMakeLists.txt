@@ -848,8 +848,13 @@ target_compile_options(test_bench_check PRIVATE -DNDEBUG)
 crucible_test(test_warden_policy)
 set_tests_properties(test_warden_policy PROPERTIES ENVIRONMENT_MODIFICATION "CRUCIBLE_WARDEN_QUIET=set:1")
 # The choice of a CPU reads the NUMA node from a topology of the planted tree
-# of two sockets above.
-target_compile_definitions(test_warden_policy PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}")
+# of two sockets above.  The tree of cpu0 and cpu1024 names a CPU past the
+# capacity of an AffinityMask, and the probe refuses it.
+set(_past_capacity_root "${CMAKE_CURRENT_BINARY_DIR}/sysfs_cpu_past_capacity")
+crucible_planted_sysfs_cpu("${_past_capacity_root}" 0 0 0 "0")
+crucible_planted_sysfs_cpu("${_past_capacity_root}" 1024 0 1 "1024")
+target_compile_definitions(test_warden_policy PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}"
+                                                      PAST_CAPACITY_SYSFS_ROOT="${_past_capacity_root}")
 # qemu user mode refuses the THP knob with einval, and the warden test accepts
 # that refusal only under the emulator.
 crucible_test_reads_emulator(test_warden_policy)
@@ -1144,7 +1149,7 @@ crucible_neg_compile_test(neg_deadline_watchdog_non_ctx
 #   include directive below puts bench/ on the path of each target.
 crucible_neg_compile_test(neg_bench_rdtsc_pinned_default_ctor
   "no matching function for call to .bench::RdtscPinned::RdtscPinned\\(\\)."
-    "candidate 2: .constexpr bench::RdtscPinned::RdtscPinned\\(bench::CpuId, mint_tag\\).")
+    "candidate 2: .constexpr bench::RdtscPinned::RdtscPinned\\([^)]*Option<[^)]*CpuIndex[^)]*, mint_tag\\).")
 target_include_directories(neg_bench_rdtsc_pinned_default_ctor
   SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/bench)
 crucible_neg_compile_test(neg_bench_rdtsc_pinned_mint_tag_access

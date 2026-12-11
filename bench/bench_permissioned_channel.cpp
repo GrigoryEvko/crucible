@@ -96,7 +96,7 @@ using ThreadCount = ::fixy::Id<ThreadCountTag, std::uint32_t>;
 
 [[nodiscard]] Phase read_phase(RowControl const& control) noexcept { return control.phase.phase.load_acquire(); }
 
-[[nodiscard]] bench::CpuId cpu_of(bench::Spread const& spread, bench::ThreadSlot slot) noexcept {
+[[nodiscard]] ::fixy::CpuIndex cpu_of(bench::Spread const& spread, bench::ThreadSlot slot) noexcept {
     return spread.of_slot(slot).expect("a row has at most the slots of the spread");
 }
 
@@ -105,7 +105,8 @@ using ThreadCount = ::fixy::Id<ThreadCountTag, std::uint32_t>;
                                                            bench::ThreadSlot slot) noexcept {
     return ::fixy::thread::ThreadOptions{
         .name = "channel-worker",
-        .affinity = ::fixy::AffinityMask::single(static_cast<std::uint16_t>(cpu_of(spread, slot).raw())),
+        .affinity =
+            ::foundation::algebra::lattices::mask_of_cpu(cpu_of(spread, slot)).expect("a CPU of a spread has a mask"),
     };
 }
 
@@ -170,7 +171,7 @@ template <class Op>
     std::uint32_t const workers = threads.raw() - 1;
     while (control.ready.value.load_acquire() < workers)
         CRUCIBLE_SPIN_PAUSE;
-    bench::CpuId const main_cpu = cpu_of(spread, bench::kMeasuringSlot);
+    ::fixy::CpuIndex const main_cpu = cpu_of(spread, bench::kMeasuringSlot);
     Window window{};
     {
         bench::CoreHold const hold{main_cpu};
@@ -199,7 +200,7 @@ template <class Op>
     RowResult result{.threads = threads,
                      .centi_mops = window.wall_ns == 0 ? 0 : window.ops * 100000 / window.wall_ns,
                      .window_pause = window.pause};
-    result.latency = run.core(main_cpu.raw())
+    result.latency = run.core(main_cpu)
                          .batch(1)
                          .samples(kLatencySamples)
                          .warmup(kLatencyWarmup)

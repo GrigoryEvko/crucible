@@ -82,34 +82,28 @@
 
 namespace bench {
 
-// ── CpuId strong type (TypeSafe axiom) ─────────────────────────────
+// ── CPU of a run ───────────────────────────────────────────────
 //
-// Wraps a signed CPU index so that sched_getcpu()/sched_setaffinity
-// arguments aren't interchangeable with raw `int`s flowing through the
-// builder API. Mirrors CRUCIBLE_STRONG_ID in include/crucible/Types.h
-// but uses a signed underlying type because POSIX CPU indices can be
-// -1 ("unknown / no pin"). No arithmetic operators — callers must
-// .raw() to compute, then rewrap.
-//
-//   • Default construct → CpuId::none() (raw() == -1, is_valid() == false)
-//   • CpuId{sched_getcpu()} — explicit ctor, no implicit conversions
-//   • is_valid() — true iff raw() >= 0 (a real CPU index)
-//   • printed with %d after .raw() — matches existing format strings
-struct CpuId {
-    int raw_ = -1;
+// A CPU of the harness is a ::fixy::CpuIndex, and a CPU that can be absent,
+// such as the CPU of a run with no pin, is an Option of it.  Each set of CPUs
+// is an AffinityMask, and the readers of crucible/warden/CpuTopology.h refuse
+// a host with a CPU past the capacity of a mask, which the harness does not
+// measure on.
 
-    constexpr CpuId() noexcept = default;
-    constexpr explicit CpuId(int v) noexcept : raw_{v} {}
+// The number of a CPU for a line of a report, or -1 for no CPU.
+[[nodiscard]] constexpr std::int64_t printed_cpu(::fixy::Option<::fixy::CpuIndex> const& cpu) noexcept {
+    for (::fixy::CpuIndex const held : cpu) {
+        return std::int64_t{held.raw()};
+    }
+    return -1;
+}
 
-    [[nodiscard]] static constexpr CpuId none() noexcept { return CpuId{-1}; }
-
-    [[nodiscard]] constexpr int raw() const noexcept { return raw_; }
-    [[nodiscard]] constexpr bool is_valid() const noexcept { return raw_ >= 0; }
-    [[nodiscard]] constexpr explicit operator bool() const noexcept { return is_valid(); }
-
-    constexpr auto operator<=>(const CpuId&) const noexcept = default;
-};
-static_assert(sizeof(CpuId) == sizeof(int));
+// The set of CPUs of a read of the warden, on a bench host, which names no CPU
+// past the capacity of a mask.  The process ends on such a host, because no
+// mask holds its CPUs.
+[[nodiscard]] inline ::fixy::AffinityMask cpus_of_bench_host(crucible::warden::CpuListRead read) noexcept {
+    return std::move(read).expect("the bench host names no CPU past the capacity of an affinity mask");
+}
 
 // ── Fenced RDTSC primitives ────────────────────────────────────────
 //
@@ -191,10 +185,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // runtime.  RdtscPinned is the dynamic-mask analogue specifically for
 // bench measurement loops.
 class RdtscPinned {
-    CpuId core_ = CpuId::none();
+    ::fixy::Option<::fixy::CpuIndex> core_{};
     struct mint_tag {};
 
-    constexpr RdtscPinned(CpuId core, mint_tag) noexcept : core_{core} {}
+    constexpr RdtscPinned(::fixy::Option<::fixy::CpuIndex> core, mint_tag) noexcept : core_{core} {}
 
     // Run is the sole mint authority; the witness is produced
     // immediately after sched_setaffinity success and travels through
@@ -207,7 +201,8 @@ public:
     constexpr RdtscPinned(RdtscPinned&&) noexcept = default;
     constexpr RdtscPinned& operator=(RdtscPinned&&) noexcept = default;
 
-    [[nodiscard]] constexpr CpuId core() const noexcept { return core_; }
+    // The CPU of the pin, or no value for a pin that failed.
+    [[nodiscard]] constexpr ::fixy::Option<::fixy::CpuIndex> core() const noexcept { return core_; }
 };
 
 // Pinned-overload rdtsc_start / rdtsc_end — gate per-iteration TSC
@@ -620,7 +615,7 @@ inline constexpr ThreadSlot kMeasuringSlot{0};
 inline constexpr std::size_t kSpreadCpus = ::fixy::AffinityMask::kBits;
 
 // The cores of a claim in the order of loop bench (the cores of a run).
-using CoreOrder = ::fixy::FixedList<CpuId, kSpreadCpus>;
+using CoreOrder = ::fixy::FixedList<::fixy::CpuIndex, kSpreadCpus>;
 
 // Where the order of the slots of a run comes from: the order of the claim of
 // loop bench, or the ascending order of the CPUs.
@@ -643,18 +638,17 @@ enum class SlotOrder : std::uint8_t {
     while (has_number) {
         std::size_t const comma = ::fixy::find(rest, ',').value_or(rest.size());
         has_number = comma < rest.size();
-        ::fixy::Option<CpuId> cpu =
+        ::fixy::Option<::fixy::CpuIndex> cpu =
             ::fixy::parse<std::uint16_t>(topology::text_prefix(rest, comma))
                 .match(
-                    [](std::uint16_t parsed) noexcept -> ::fixy::Option<CpuId> {
+                    [](std::uint16_t parsed) noexcept -> ::fixy::Option<::fixy::CpuIndex> {
                         if (parsed > ::fixy::AffinityMask::kMaxCore) return ::fixy::none;
-                        return ::fixy::some(CpuId{parsed});
+                        return ::fixy::some(::fixy::CpuIndex{parsed});
                     },
-                    [](::fixy::ParseError) noexcept -> ::fixy::Option<CpuId> { return ::fixy::none; });
+                    [](::fixy::ParseError) noexcept -> ::fixy::Option<::fixy::CpuIndex> { return ::fixy::none; });
         rest = topology::text_suffix(rest, comma + 1);
-        CpuId const parsed = std::move(cpu).value_or(CpuId::none());
-        if (!parsed.is_valid()) return ::fixy::none;
-        for (CpuId const held : order) {
+        CRUCIBLE_LET_ELSE(parsed, std::move(cpu), ::fixy::none);
+        for (::fixy::CpuIndex const held : order) {
             if (held == parsed) return ::fixy::none;
         }
         if (order.append(parsed).is_err()) return ::fixy::none;
@@ -666,35 +660,36 @@ enum class SlotOrder : std::uint8_t {
 // empty order when the process has no such variable (the cores of a run).
 [[nodiscard]] inline CoreOrder read_core_order() noexcept;
 
-// The isolated cores of a run, in the order of its slots.  A Cores holds a
-// CpuSet of 1 KiB and the CPUs of the slots, 4 KiB, and it is a plain value.
+// The isolated cores of a run, in the order of its slots.  A Cores holds an
+// AffinityMask of 128 bytes and the CPUs of the slots, 4 KiB, and it is a
+// plain value.
 class Cores {
 public:
     // The isolated CPUs of the allowed CPUs.  The slots take them in the
     // order of order, which can name other CPUs, and then each core that order
     // does not name, in ascending order.  Complexity: linear in the CPUs of
     // the set, times the CPUs of order.
-    [[nodiscard]] static Cores of(::fixy::Side<side::AllowedCpus, crucible::warden::CpuSet> const& allowed,
-                                  ::fixy::Side<side::IsolatedCpus, crucible::warden::CpuSet> const& isolated,
+    [[nodiscard]] static Cores of(::fixy::Side<side::AllowedCpus, ::fixy::AffinityMask> const& allowed,
+                                  ::fixy::Side<side::IsolatedCpus, ::fixy::AffinityMask> const& isolated,
                                   CoreOrder const& order) noexcept {
         Cores cores{};
-        cores.set_ = allowed.value().intersection(isolated.value());
-        for (CpuId const cpu : order) {
+        cores.set_ = ::fixy::AffinityLattice::meet(allowed.value(), isolated.value());
+        for (::fixy::CpuIndex const cpu : order) {
             bool is_held = false;
-            for (CpuId const held : cores.slots_) {
+            for (::fixy::CpuIndex const held : cores.slots_) {
                 is_held = is_held || held == cpu;
             }
-            if (is_held || !cores.set_.contains(cpu.raw())) continue;
+            if (is_held || !cores.set_.holds(cpu)) continue;
             static_cast<void>(cores.slots_.append(cpu));
             cores.source_ = SlotOrder::Claim;
         }
-        for (int const cpu : cores.set_) {
+        for (::fixy::CpuIndex const cpu : cores.set_) {
             bool is_named = false;
-            for (CpuId const named : order) {
-                is_named = is_named || named.raw() == cpu;
+            for (::fixy::CpuIndex const named : order) {
+                is_named = is_named || named == cpu;
             }
             if (is_named) continue;
-            if (cores.slots_.append(CpuId{cpu}).is_err()) break;
+            if (cores.slots_.append(cpu).is_err()) break;
         }
         return cores;
     }
@@ -704,8 +699,9 @@ public:
     // affinity, one for the order, and one of sysfs.
     [[nodiscard]] static Cores of_calling_thread() noexcept {
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        return of(::fixy::side_as<side::AllowedCpus>(crucible::warden::allowed_cpus(startup)),
-                  ::fixy::side_as<side::IsolatedCpus>(crucible::warden::isolated_cpus(startup)), read_core_order());
+        return of(::fixy::side_as<side::AllowedCpus>(cpus_of_bench_host(crucible::warden::allowed_cpus(startup))),
+                  ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
+                  read_core_order());
     }
 
     // The count of the cores: one for each slot.
@@ -717,9 +713,9 @@ public:
     // The core of a slot: the CPU at the position of the slot in the order of
     // the slots, or none when the run has too few cores.  Two slots never get
     // one core.  Complexity: linear in the slots up to the slot.
-    [[nodiscard]] ::fixy::Option<CpuId> of_slot(ThreadSlot slot) const noexcept {
+    [[nodiscard]] ::fixy::Option<::fixy::CpuIndex> of_slot(ThreadSlot slot) const noexcept {
         std::uint32_t position = 0;
-        for (CpuId const cpu : slots_) {
+        for (::fixy::CpuIndex const cpu : slots_) {
             if (position == slot.raw()) return ::fixy::some(cpu);
             ++position;
         }
@@ -727,11 +723,11 @@ public:
     }
 
     // The core of each slot, in the order of the slots.
-    [[nodiscard]] ::fixy::View<CpuId const> slots() const& noexcept { return slots_.view(); }
+    [[nodiscard]] ::fixy::View<::fixy::CpuIndex const> slots() const& noexcept { return slots_.view(); }
     void slots() const&& = delete("a view into a temporary Cores dangles at the end of the full expression");
 
     // The cores as a set, for the affinity mask of a thread door.
-    [[nodiscard]] crucible::warden::CpuSet const& set() const& noexcept { return set_; }
+    [[nodiscard]] ::fixy::AffinityMask const& set() const& noexcept { return set_; }
     void set() const&& = delete("a reference into a temporary Cores dangles at the end of the full expression");
 
     // The cores of the slots from first to the last slot of the run, as a set,
@@ -739,11 +735,11 @@ public:
     // several threads and pins each one inside the mask of its caller, such as
     // the pipeline of a Vigil, takes these cores through run_on_cores().
     // Complexity: linear in the slots.
-    [[nodiscard]] crucible::warden::CpuSet from_slot(ThreadSlot first) const noexcept {
-        crucible::warden::CpuSet later{};
+    [[nodiscard]] ::fixy::AffinityMask from_slot(ThreadSlot first) const noexcept {
+        ::fixy::AffinityMask later{};
         std::uint32_t position = 0;
-        for (CpuId const cpu : slots_) {
-            if (position >= first.raw()) later.insert(static_cast<std::size_t>(cpu.raw()));
+        for (::fixy::CpuIndex const cpu : slots_) {
+            if (position >= first.raw()) later = ::fixy::AffinityLattice::join(later, mask_of_slot_(cpu));
             ++position;
         }
         return later;
@@ -754,22 +750,29 @@ public:
     // as the shards of a parallel walk, takes them, so the row takes the
     // quietest cores of the claim and not the lowest.  Complexity: linear in
     // the slots.
-    [[nodiscard]] crucible::warden::CpuSet
-    first_slots_apart(CpuId apart, ::fixy::Quantity<::fixy::unit::Element, std::size_t> count) const noexcept {
-        crucible::warden::CpuSet first{};
+    [[nodiscard]] ::fixy::AffinityMask
+    first_slots_apart(::fixy::CpuIndex apart,
+                      ::fixy::Quantity<::fixy::unit::Element, std::size_t> count) const noexcept {
+        ::fixy::AffinityMask first{};
         std::size_t taken = 0;
-        for (CpuId const cpu : slots_) {
+        for (::fixy::CpuIndex const cpu : slots_) {
             if (taken == count.raw()) break;
             if (cpu == apart) continue;
-            first.insert(static_cast<std::size_t>(cpu.raw()));
+            first = ::fixy::AffinityLattice::join(first, mask_of_slot_(cpu));
             ++taken;
         }
         return first;
     }
 
 private:
-    crucible::warden::CpuSet set_{};
-    ::fixy::FixedList<CpuId, kSpreadCpus> slots_{};
+    // The mask of the core of a slot.  A slot holds a CPU of a mask, so the
+    // mask of the CPU is never empty.
+    [[nodiscard]] static ::fixy::AffinityMask mask_of_slot_(::fixy::CpuIndex cpu) noexcept {
+        return ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a slot holds a CPU of a mask");
+    }
+
+    ::fixy::AffinityMask set_{};
+    ::fixy::FixedList<::fixy::CpuIndex, kSpreadCpus> slots_{};
     SlotOrder source_ = SlotOrder::Ascending;
 };
 
@@ -777,14 +780,13 @@ private:
 // of level 3 of the CPU in sysfs, or the empty set when sysfs gives no such
 // cache.  Complexity: at most two reads of sysfs for each of the first eight
 // caches of the CPU.
-[[nodiscard]] inline crucible::warden::CpuSet read_l3_group(CpuId cpu) noexcept {
+[[nodiscard]] inline ::fixy::AffinityMask read_l3_group(::fixy::CpuIndex cpu) noexcept {
     namespace topology = crucible::warden::detail;
     constexpr std::uint64_t kCacheIndexes = 8;
-    if (!cpu.is_valid()) return crucible::warden::CpuSet{};
     for (std::uint64_t index = 0; index < kCacheIndexes; ++index) {
         const auto read = [&cpu, index](::fixy::TextView leaf, auto& text) noexcept {
             ::foundation::os::AbsolutePathText<96> path{"/sys/devices/system/cpu/cpu"};
-            const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
+            const bool is_built = path.append_decimal(std::uint64_t{cpu.raw()}).is_ok()
                                && path.append(::fixy::TextView{"/cache/index"}).is_ok()
                                && path.append_decimal(index).is_ok() && path.append(leaf).is_ok();
             return is_built
@@ -793,14 +795,14 @@ private:
                        .is_ok();
         };
         ::fixy::FixedText<16> level{};
-        if (!read("/level", level)) return crucible::warden::CpuSet{};
+        if (!read("/level", level)) return ::fixy::AffinityMask{};
         if (!::fixy::starts_with(level.view(), ::fixy::TextView{"3"})) continue;
         ::fixy::FixedText<4096> listed{};
-        if (!read("/shared_cpu_list", listed)) return crucible::warden::CpuSet{};
+        if (!read("/shared_cpu_list", listed)) return ::fixy::AffinityMask{};
         const std::size_t line_end = ::fixy::find(listed.view(), '\n').value_or(listed.size());
-        return topology::parse_cpulist(topology::text_prefix(listed.view(), line_end));
+        return cpus_of_bench_host(topology::parse_cpulist(topology::text_prefix(listed.view(), line_end)));
     }
-    return crucible::warden::CpuSet{};
+    return ::fixy::AffinityMask{};
 }
 
 // ── Spread of a run ────────────────────────────────────────────
@@ -834,19 +836,18 @@ public:
     [[nodiscard]] static Spread of_claim(Cores const& cores) noexcept {
         Spread spread{};
         spread.source_ = SpreadSource::Claim;
-        for (CpuId const cpu : cores.slots()) {
+        for (::fixy::CpuIndex const cpu : cores.slots()) {
             if (spread.order_.append(cpu).is_err()) break;
         }
         return spread;
     }
 
     // The CPUs of allowed in the order of the topology.  siblings_of gives
-    // the SMT group of a CpuId: the CPU and its siblings.  A CPU that an
-    // affinity mask cannot name is left out.  Complexity: linear in the CPUs
-    // of allowed times the CPUs of a group, plus one pass of the CPUs for each
-    // rank in a group.
+    // the SMT group of a CPU: the CPU and its siblings.  Complexity: linear
+    // in the CPUs of allowed times the CPUs of a group, plus one pass of the
+    // CPUs for each rank in a group.
     template <class SiblingsOf>
-    [[nodiscard]] static Spread of_topology(crucible::warden::CpuSet const& allowed,
+    [[nodiscard]] static Spread of_topology(::fixy::AffinityMask const& allowed,
                                             SiblingsOf const& siblings_of) noexcept {
         // Where a CPU goes in its rank: the CPUs of the core of cpu0 go last.
         enum class Turn : std::uint8_t {
@@ -856,22 +857,22 @@ public:
         // The rank of a CPU in its core: the count of the allowed CPUs of its
         // group with a lower number.
         struct RankedCpu {
-            CpuId cpu{};
+            ::fixy::CpuIndex cpu = ::fixy::CpuIndex{0};
             std::size_t rank = 0;
             Turn turn = Turn::First;
         };
         ::fixy::FixedList<RankedCpu, kSpreadCpus> ranked{};
         std::size_t deepest = 0;
-        for (int const cpu : allowed) {
-            if (cpu > ::fixy::AffinityMask::kMaxCore) break;
-            crucible::warden::CpuSet const group = siblings_of(CpuId{cpu});
+        for (::fixy::CpuIndex const cpu : allowed) {
+            ::fixy::AffinityMask const group = siblings_of(cpu);
             std::size_t rank = 0;
-            for (int const sibling : group) {
-                if (sibling < cpu && allowed.contains(sibling)) ++rank;
+            for (::fixy::CpuIndex const sibling : group) {
+                if (sibling.raw() < cpu.raw() && allowed.holds(sibling)) ++rank;
             }
             deepest = rank > deepest ? rank : deepest;
-            Turn const turn = cpu == 0 || group.contains(0) ? Turn::Last : Turn::First;
-            if (ranked.append(RankedCpu{.cpu = CpuId{cpu}, .rank = rank, .turn = turn}).is_err()) break;
+            bool const is_on_core_of_cpu0 = cpu == ::fixy::CpuIndex{0} || group.holds(::fixy::CpuIndex{0});
+            Turn const turn = is_on_core_of_cpu0 ? Turn::Last : Turn::First;
+            if (ranked.append(RankedCpu{.cpu = cpu, .rank = rank, .turn = turn}).is_err()) break;
         }
         Spread spread{};
         spread.source_ = SpreadSource::Topology;
@@ -893,9 +894,10 @@ public:
         Cores const cores = Cores::of_calling_thread();
         if (cores.count() > 0) return of_claim(cores);
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        return of_topology(crucible::warden::allowed_cpus(startup), [&startup](CpuId cpu) noexcept {
-            return crucible::warden::smt_siblings(startup, cpu.raw());
-        });
+        return of_topology(cpus_of_bench_host(crucible::warden::allowed_cpus(startup)),
+                           [&startup](::fixy::CpuIndex cpu) noexcept {
+                               return cpus_of_bench_host(crucible::warden::smt_siblings(startup, cpu));
+                           });
     }
 
     // The count of the slots.
@@ -905,9 +907,9 @@ public:
 
     // The CPU of a slot, or none past the last slot.  Complexity: linear in
     // the slots up to the slot.
-    [[nodiscard]] ::fixy::Option<CpuId> of_slot(ThreadSlot slot) const noexcept {
+    [[nodiscard]] ::fixy::Option<::fixy::CpuIndex> of_slot(ThreadSlot slot) const noexcept {
         std::uint32_t position = 0;
-        for (CpuId const cpu : order_) {
+        for (::fixy::CpuIndex const cpu : order_) {
             if (position == slot.raw()) return ::fixy::some(cpu);
             ++position;
         }
@@ -915,7 +917,7 @@ public:
     }
 
 private:
-    ::fixy::FixedList<CpuId, kSpreadCpus> order_{};
+    ::fixy::FixedList<::fixy::CpuIndex, kSpreadCpus> order_{};
     SpreadSource source_ = SpreadSource::Topology;
 };
 
@@ -937,17 +939,18 @@ namespace detail {
 // outside them would measure on the core of another bench.  None for an empty
 // affinity.  Complexity: linear in the CPUs of allowed, times one sysfs read
 // each.
-[[nodiscard]] inline CpuId core_of_run(Cores const& cores, crucible::warden::CpuSet const& allowed,
-                                       CpuId asked) noexcept {
-    if (asked.is_valid() && allowed.contains(asked.raw())) return asked;
-    ::fixy::Option<CpuId> const measuring = cores.of_slot(kMeasuringSlot);
-    for (CpuId const core : measuring) {
-        if (allowed.contains(core.raw())) return core;
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex>
+core_of_run(Cores const& cores, ::fixy::AffinityMask const& allowed, ::fixy::Option<::fixy::CpuIndex> asked) noexcept {
+    for (::fixy::CpuIndex const core : asked) {
+        if (allowed.holds(core)) return ::fixy::some(core);
     }
-    return CpuId{crucible::warden::detail::select_hot_cpu_of(
+    for (::fixy::CpuIndex const core : cores.of_slot(kMeasuringSlot)) {
+        if (allowed.holds(core)) return ::fixy::some(core);
+    }
+    return crucible::warden::detail::select_hot_cpu_of(
         file_reads.io, file_reads.block, ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed),
         harness_topology(), crucible::warden::CoreSelector{},
-        ::fixy::side_as<crucible::warden::side::ExcludedCpus>(crucible::warden::CpuSet{}))};
+        ::fixy::side_as<crucible::warden::side::ExcludedCpus>(::fixy::AffinityMask{}));
 }
 
 // The core of the measuring thread of a fan-out (Run::fan_out): the core of
@@ -955,19 +958,13 @@ namespace detail {
 // bench, and none when an allowed CPU is not isolated, where the load
 // balancer spreads the threads of the body.  None for an empty affinity.
 // Complexity: linear in the CPUs of allowed, times the CPUs of order.
-[[nodiscard]] inline CpuId fan_out_core(::fixy::Side<side::AllowedCpus, crucible::warden::CpuSet> const& allowed,
-                                        ::fixy::Side<side::IsolatedCpus, crucible::warden::CpuSet> const& isolated,
-                                        CoreOrder const& order) noexcept {
-    for (int const cpu : allowed.value()) {
-        if (!isolated.value().contains(cpu)) return CpuId::none();
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex>
+fan_out_core(::fixy::Side<side::AllowedCpus, ::fixy::AffinityMask> const& allowed,
+             ::fixy::Side<side::IsolatedCpus, ::fixy::AffinityMask> const& isolated, CoreOrder const& order) noexcept {
+    for (::fixy::CpuIndex const cpu : allowed.value()) {
+        if (!isolated.value().holds(cpu)) return ::fixy::none;
     }
-    return Cores::of(allowed, isolated, order).of_slot(kMeasuringSlot).value_or(CpuId::none());
-}
-
-// The index of the CPU for the pin door of fixy/os/Sched.h.  The caller tests
-// is_valid() first, so a negative id ends the process.
-[[nodiscard]] inline ::fixy::CpuIndex cpu_index_of(int cpu) noexcept {
-    return ::fixy::CpuIndex{::fixy::narrow<std::uint32_t>(cpu).expect("the pin takes a CPU of no negative id")};
+    return Cores::of(allowed, isolated, order).of_slot(kMeasuringSlot);
 }
 
 }  // namespace detail
@@ -975,13 +972,12 @@ namespace detail {
 // Pins the calling thread to one core for the rest of its life, through the
 // gated door of fixy/os/Sched.h (the cores of a run).  A worker that a body
 // starts calls it first, with the core of its slot.  The result is the error
-// of the kernel, or einval for a core that names no CPU.
-[[nodiscard]] inline ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> pin_calling_thread_to(CpuId core) noexcept {
-    if (!core.is_valid()) return ::fixy::err(::foundation::os::Errno::einval);
+// of the kernel, or einval for a core past the capacity of a mask.
+[[nodiscard]] inline ::fixy::Result<::fixy::Unit, ::foundation::os::Errno>
+pin_calling_thread_to(::fixy::CpuIndex core) noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     // A drop of the prior mask keeps the pin.
-    return ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                detail::cpu_index_of(core.raw()))
+    return ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, core)
         .match(
             [](::fixy::sched::PriorAffinity) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
                 return ::fixy::Unit{};
@@ -990,21 +986,6 @@ namespace detail {
                 return ::fixy::err(error);
             });
 }
-
-namespace detail {
-
-// The affinity mask of a set of CPUs.  A CPU past the last CPU of a mask is
-// left out.  Complexity: linear in the CPUs of the set.
-[[nodiscard]] inline ::fixy::AffinityMask mask_of(crucible::warden::CpuSet const& cpus) noexcept {
-    ::fixy::AffinityMask mask{};
-    for (int const cpu : cpus) {
-        if (cpu > ::fixy::AffinityMask::kMaxCore) continue;
-        mask = ::fixy::AffinityLattice::join(mask, ::fixy::AffinityMask::single(static_cast<std::uint16_t>(cpu)));
-    }
-    return mask;
-}
-
-}  // namespace detail
 
 // The pin of the calling thread to some cores for a scope, and the restore of
 // its affinity at the end of the scope.  A hold of no core changes nothing.
@@ -1017,21 +998,23 @@ namespace detail {
 // although the flag of the Option keeps each read on the full arm.
 class CoreHold {
 public:
-    [[gnu::noinline]] explicit CoreHold(CpuId core) noexcept {
-        if (!core.is_valid()) return;
-        const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key,
-                                                                   detail::affinity_set_key,
-                                                                   detail::cpu_index_of(core.raw()))
-                                  .expect("the pin of a thread to a core of the claim of its run"));
+    explicit CoreHold(::fixy::CpuIndex core) noexcept : CoreHold{::fixy::Option<::fixy::CpuIndex>::some(core)} {}
+
+    [[gnu::noinline]] explicit CoreHold(::fixy::Option<::fixy::CpuIndex> core) noexcept {
+        for (::fixy::CpuIndex const held : core) {
+            const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+            prior_ = ::fixy::some(
+                ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, held)
+                    .expect("the pin of a thread to a core of the claim of its run"));
+        }
     }
 
-    [[gnu::noinline]] explicit CoreHold(crucible::warden::CpuSet const& cores) noexcept {
+    [[gnu::noinline]] explicit CoreHold(::fixy::AffinityMask const& cores) noexcept {
         if (cores.is_empty()) return;
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_mask(startup, detail::affinity_read_key,
-                                                                    detail::affinity_set_key, detail::mask_of(cores))
-                                  .expect("the pin of a thread to the cores of the claim of its run"));
+        prior_ = ::fixy::some(
+            ::fixy::sched::apply_affinity_to_mask(startup, detail::affinity_read_key, detail::affinity_set_key, cores)
+                .expect("the pin of a thread to the cores of the claim of its run"));
     }
 
     [[gnu::noinline]] ~CoreHold() {
@@ -1060,9 +1043,9 @@ private:
 //
 //   Vigil vigil = bench::run_on_core(drain_core, [] { return Vigil{}; });
 //
-// A core that is not valid calls fn with no pin.
+// No core calls fn with no pin.
 template <class Fn>
-[[nodiscard]] decltype(auto) run_on_core(CpuId core, Fn&& fn) {
+[[nodiscard]] decltype(auto) run_on_core(::fixy::Option<::fixy::CpuIndex> core, Fn&& fn) {
     CoreHold const hold{core};
     return static_cast<Fn&&>(fn)();
 }
@@ -1079,7 +1062,7 @@ template <class Fn>
 //
 // An empty set calls fn with no pin.
 template <class Fn>
-[[nodiscard]] decltype(auto) run_on_cores(crucible::warden::CpuSet const& cores, Fn&& fn) {
+[[nodiscard]] decltype(auto) run_on_cores(::fixy::AffinityMask const& cores, Fn&& fn) {
     CoreHold const hold{cores};
     return static_cast<Fn&&>(fn)();
 }
@@ -1405,10 +1388,10 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 // The frequency of a CPU in Hz: scaling_cur_freq of its cpufreq directory in
 // sysfs, or 0 when the CPU is none or the file does not read.  Complexity: one
 // read of sysfs.
-[[nodiscard]] inline std::uint64_t read_cpu_freq_hz(CpuId cpu) noexcept {
-    if (!cpu.is_valid()) return 0;
+[[nodiscard]] inline std::uint64_t read_cpu_freq_hz(::fixy::Option<::fixy::CpuIndex> cpu) noexcept {
+    CRUCIBLE_LET_ELSE(held, std::move(cpu), 0);
     ::foundation::os::AbsolutePathText<96> path{"/sys/devices/system/cpu/cpu"};
-    const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
+    const bool is_built = path.append_decimal(std::uint64_t{held.raw()}).is_ok()
                        && path.append(::fixy::TextView{"/cpufreq/scaling_cur_freq"}).is_ok();
     ::fixy::FixedText<32> text{};
     if (!is_built
@@ -1673,11 +1656,9 @@ namespace detail {
 // The CPU on which the calling thread runs, or none when the kernel gives no
 // CPU: the one read of the current CPU in the harness, through the door of
 // fixy/os/Sched.h.
-[[nodiscard]] inline CpuId calling_cpu() noexcept {
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> calling_cpu() noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    return ::fixy::sched::read_current_cpu(startup).match(
-        [](::fixy::CpuIndex cpu) noexcept { return CpuId{::fixy::narrow<int>(cpu.raw()).value_or(-1)}; },
-        []() noexcept { return CpuId::none(); });
+    return ::fixy::sched::read_current_cpu(startup);
 }
 
 }  // namespace detail
@@ -1697,10 +1678,10 @@ public:
 
     // Notes the CPU of the calling thread.
     void note_calling_thread() noexcept {
-        const CpuId cpu = detail::calling_cpu();
-        const std::size_t position = !cpu.is_valid() || static_cast<std::size_t>(cpu.raw()) >= kSpreadCpus
-                                       ? kSpreadCpus - 1
-                                       : static_cast<std::size_t>(cpu.raw());
+        std::size_t position = kSpreadCpus - 1;
+        for (::fixy::CpuIndex const cpu : detail::calling_cpu()) {
+            if (cpu.raw() < kSpreadCpus) position = cpu.raw();
+        }
         // Each count is an atomic counter, which each thread of the bench
         // steps at the same time.
         counts_.with_element(::fixy::Index<kSpreadCpus>::check(position).expect("the test above bounds the CPU"),
@@ -2388,7 +2369,9 @@ inline constexpr double kCycleFloor = 0.75;
 struct[[= ::foundation::transfer::sendable{}]] Report {
     RunName name{};
     size_t batch = 1;  // > 1 → pct over batch means  // TODO: strong type
-    CpuId pinned_cpu{};  // CpuId::none() = -1 / no pin, or a Run::fan_out measurement
+    // The CPU of the pin, or no value for no pin and for a Run::fan_out
+    // measurement.
+    ::fixy::Option<::fixy::CpuIndex> pinned_cpu{};
     // The CPUs that the measuring thread and the threads of its body could
     // use: 1 for a pin to one CPU, the CPUs that isolcpus did not isolate
     // for Run::fan_out, 0 when the harness set no affinity.
@@ -2529,8 +2512,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         ::fixy::report(Sink::Out, "  n={}", pct.n);
         if (pinned_cpu_count > 1) {
             ::fixy::report(Sink::Out, "  cpus={}", pinned_cpu_count);
-        } else if (pinned_cpu.is_valid()) {
-            ::fixy::report(Sink::Out, "  cpu{}", pinned_cpu.raw());
+        } else {
+            for (::fixy::CpuIndex const cpu : pinned_cpu) {
+                ::fixy::report(Sink::Out, "  cpu{}", cpu.raw());
+            }
         }
         if (batch > 1) ::fixy::report(Sink::Out, "  [batch-avg]");
         if (noisy()) ::fixy::report(Sink::Out, "  [noisy]");
@@ -2563,7 +2548,7 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         using ::fixy::Sink;
         const detail::JsonName json_name = detail::json_name_of(name.view());
         ::fixy::report(Sink::Out, "{{\"name\":{},\"batch\":{},\"n\":{},\"cpu\":{},\"cpu_count\":{},", json_name.view(),
-                       batch, pct.n, pinned_cpu.raw(), pinned_cpu_count);
+                       batch, pct.n, printed_cpu(pinned_cpu), pinned_cpu_count);
         ::fixy::report(Sink::Out,
                        "\"p50\":{},\"p75\":{},\"p90\":{},\"p95\":{},\"p99\":{},\"p99_9\":{},\"p99_99\":{},"
                        "\"min\":{},\"max\":{},\"mean\":{},\"stddev\":{},",
@@ -3020,11 +3005,10 @@ public:
 
     // Pinning policy:
     //   default:       pin to first isolcpu (else sched_getcpu())
-    //   .core(N) N≥0:  pin to CPU N
-    //   .core(-1):     treat as .default; still applies affinity to
-    //                  isolcpu/sched_getcpu() (previously silently
-    //                  returned without pinning, so env CRUCIBLE_BENCH_CORE
-    //                  unset → no affinity ever applied)
+    //   .core(N):      pin to CPU N
+    //   .core(none):   treat as .default; still applies affinity to
+    //                  isolcpu/sched_getcpu(), so a bench with no
+    //                  CRUCIBLE_BENCH_CORE still measures pinned
     //   .no_pin():     do not touch affinity
     //   .fan_out():    start on a CPU that isolcpus did not isolate, and
     //                  keep the affinity of the thread, for a body that
@@ -3051,8 +3035,12 @@ public:
         return *this;
     }
     [[nodiscard("builder chain result is discarded — did you forget .measure(...)?")]]
-    Run& core(int c) noexcept {
-        core_ = CpuId{c};
+    Run& core(::fixy::CpuIndex cpu) noexcept {
+        return core(::fixy::Option<::fixy::CpuIndex>::some(cpu));
+    }
+    [[nodiscard("builder chain result is discarded — did you forget .measure(...)?")]]
+    Run& core(::fixy::Option<::fixy::CpuIndex> cpu) noexcept {
+        core_ = cpu;
         pin_mode_ = Pin::Explicit;
         return *this;
     }
@@ -3146,12 +3134,12 @@ public:
     // restore() gives it back to the thread, and changes nothing when
     // prior is empty or on a thread that did not pin.
     struct PinResult {
-        CpuId cpu{};
+        ::fixy::Option<::fixy::CpuIndex> cpu{};
         size_t cpu_count = 0;
         ::fixy::Option<::fixy::sched::PriorAffinity> prior{};
 
-        [[nodiscard]] static PinResult one(CpuId pinned) noexcept {
-            return PinResult{.cpu = pinned, .cpu_count = pinned.is_valid() ? size_t{1} : size_t{0}};
+        [[nodiscard]] static PinResult one(::fixy::Option<::fixy::CpuIndex> pinned) noexcept {
+            return PinResult{.cpu = pinned, .cpu_count = pinned.is_some() ? size_t{1} : size_t{0}};
         }
 
         // A restore takes the mask from prior, so a second restore changes
@@ -3196,7 +3184,7 @@ public:
         requires(!detail::is_row_home_v<std::remove_cvref_t<Body>>)
     [[nodiscard, gnu::noinline]] Report measure(Body&& body) const {
         MeasureOpening opening = open_();
-        const CpuId pinned_cpu = opening.pin.cpu;
+        const ::fixy::Option<::fixy::CpuIndex> pinned_cpu = opening.pin.cpu;
 
         const double nspc = Timer::ns_per_cycle();
         const uint64_t ovh = Timer::overhead_cycles();
@@ -3206,10 +3194,10 @@ public:
         // sched_setaffinity (or warden hardening apply) — the proof
         // travels by const-ref through the measurement loop and
         // auto_batch_; calls to rdtsc_start/end go through the
-        // pinned-overload pair, gated on the witness.  CpuId::none()
+        // pinned-overload pair, gated on the witness.  No CPU
         // (pin failure) still mints a witness — the type-system
         // invariant is "we tried to pin"; runtime observation of
-        // pin_witness.core().is_valid() distinguishes hard-failed
+        // pin_witness.core().is_some() distinguishes hard-failed
         // from successful pins on the report.
         const RdtscPinned pin_witness{pinned_cpu, RdtscPinned::mint_tag{}};
 
@@ -3384,13 +3372,13 @@ private:
         std::move(policy).match(
             [&opening, &startup](crucible::warden::Policy chosen) noexcept {
                 opening.hardening_guard = crucible::warden::mint_hardening(startup, detail::harness_topology(), chosen);
-                opening.pin = PinResult::one(CpuId{opening.hardening_guard.pinned_cpu()});
+                opening.pin = PinResult::one(opening.hardening_guard.pinned_cpu());
             },
             [this, &opening]() noexcept { opening.pin = pin_(); });
         return opening;
     }
 
-    [[nodiscard, gnu::noinline]] static SampleWindow start_window_(CpuId pinned_cpu) {
+    [[nodiscard, gnu::noinline]] static SampleWindow start_window_(::fixy::Option<::fixy::CpuIndex> pinned_cpu) {
         SampleWindow window{};
         window.freq_start = detail::read_cpu_freq_hz(pinned_cpu);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
@@ -3456,7 +3444,7 @@ private:
         ::fixy::HeapArray<double> ns_samples =
             part_of_samples(::fixy::View<const double>{taken.view()}, ::fixy::side_as<side::PartFirst>(std::size_t{0}),
                             ::fixy::side_as<side::PartEnd>(filled));
-        const CpuId pinned_cpu = opening.pin.cpu;
+        const ::fixy::Option<::fixy::CpuIndex> pinned_cpu = opening.pin.cpu;
         const uint64_t freq_start = window.freq_start;
 
         const std::uint64_t end_ns = detail::read_monotonic_ns();
@@ -3605,7 +3593,8 @@ private:
     size_t samples_ = 0;  // TODO: strong type (count, not an id)
     size_t warmup_ = 10000;  // TODO: strong type
     size_t batch_ = 0;  // TODO: strong type
-    CpuId core_{};  // CpuId::none() → falls through to Auto
+    // The CPU of .core(), or no value, which falls through to Auto.
+    ::fixy::Option<::fixy::CpuIndex> core_{};
     Pin pin_mode_ = Pin::Auto;
 
     // Default wall-time budget per Run. Caps any bench where the body
@@ -3696,7 +3685,7 @@ private:
     // After a successful pin, re-read sched_getcpu() — the
     // scheduler is not obliged to migrate us synchronously, so the
     // value we return is the one actually executing user code. On
-    // a failed pin we return CpuId::none() rather than
+    // a failed pin we return no CPU rather than
     // the pre-call sched_getcpu(), to avoid silently pretending we
     // successfully pinned.
     [[nodiscard]] PinResult pin_() const noexcept {
@@ -3710,23 +3699,25 @@ private:
         // warden inside the affinity, with the heuristic of the Keeper's
         // mint_hardening(): isolcpu first, P-core preference, and no cpu0 or
         // its SMT sibling (timer-tick IRQ landing pad).
-        const CpuId asked = (pin_mode_ == Pin::Explicit) ? core_ : CpuId::none();
-        const crucible::warden::CpuSet allowed = crucible::warden::allowed_cpus(startup);
+        const ::fixy::Option<::fixy::CpuIndex> asked =
+            (pin_mode_ == Pin::Explicit) ? core_ : ::fixy::Option<::fixy::CpuIndex>{};
+        const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
         const Cores cores =
             Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
-                      ::fixy::side_as<side::IsolatedCpus>(crucible::warden::isolated_cpus(startup)), read_core_order());
-        int target = detail::core_of_run(cores, allowed, asked).raw();
-        if (asked.is_valid() && target != asked.raw()) {
+                      ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
+                      read_core_order());
+        const ::fixy::Option<::fixy::CpuIndex> of_run = detail::core_of_run(cores, allowed, asked);
+        for (::fixy::CpuIndex const named : asked) {
+            if (of_run == asked) break;
             ::fixy::report(::fixy::Sink::Err,
                            "WARN bench: cpu{} is outside the affinity of the process, so the run measures on cpu{}\n",
-                           asked.raw(), target);
+                           named.raw(), printed_cpu(of_run));
         }
-        if (target < 0) target = detail::calling_cpu().raw();
-        if (target < 0) return PinResult{};
+        CRUCIBLE_LET_ELSE(target, (::fixy::Option<::fixy::CpuIndex>{of_run.is_some() ? of_run : detail::calling_cpu()}),
+                          PinResult{});
 
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 detail::cpu_index_of(target));
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, target);
         if (prior.is_err()) {
             return PinResult{};  // fail loudly, not silently
         }
@@ -3738,8 +3729,8 @@ private:
         // and getcpu) we might still report the previous CPU — accept
         // that inaccuracy rather than giving the kernel scheduler a vote and
         // burning a context switch inside every .measure().
-        const int actual = detail::calling_cpu().raw();
-        PinResult pinned = PinResult::one((actual >= 0) ? CpuId{actual} : CpuId{target});
+        const ::fixy::Option<::fixy::CpuIndex> actual = detail::calling_cpu();
+        PinResult pinned = PinResult::one(actual.is_some() ? actual : ::fixy::Option<::fixy::CpuIndex>::some(target));
         pinned.prior = std::move(prior).ok();
         return pinned;
 #else
@@ -3769,34 +3760,36 @@ private:
     // allowed CPUs, times the cost of one sysfs read.
     [[nodiscard]] static PinResult fan_out_(const ::fixy::InitLoadCtx& startup) noexcept {
 #ifdef __linux__
-        const crucible::warden::CpuSet allowed = crucible::warden::allowed_cpus(startup);
-        const crucible::warden::CpuSet isolated = crucible::warden::isolated_cpus(startup);
-        const auto is_free = [&isolated](int cpu) noexcept { return cpu >= 0 && !isolated.contains(cpu); };
+        const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
+        const ::fixy::AffinityMask isolated = cpus_of_bench_host(crucible::warden::isolated_cpus(startup));
+        // A CPU that the run can start on: an allowed CPU that isolcpus did
+        // not isolate.
+        const auto is_free = [&allowed, &isolated](::fixy::CpuIndex cpu) noexcept {
+            return allowed.holds(cpu) && !isolated.holds(cpu);
+        };
         size_t free_count = 0;
-        for (const int cpu : allowed) {
+        for (const ::fixy::CpuIndex cpu : allowed) {
             if (is_free(cpu)) ++free_count;
         }
         if (free_count == 0) return pin_to_measuring_core_(startup, allowed, isolated);
 
-        int start_cpu = detail::calling_cpu().raw();
-        const bool is_current_allowed = allowed.contains(start_cpu);
-        if (!is_current_allowed || !is_free(start_cpu)) {
+        ::fixy::Option<::fixy::CpuIndex> start_cpu = detail::calling_cpu();
+        if (!start_cpu.is_some_and(is_free)) {
             crucible::warden::CoreSelector selector{};
             selector.prefer_isolcpu = false;
             selector.avoid_smt_sibling = false;
             start_cpu = crucible::warden::select_hot_cpu(startup, detail::harness_topology(), selector, isolated);
-            if (!is_free(start_cpu)) return PinResult{};
         }
+        CRUCIBLE_LET_ELSE(start, std::move(start_cpu).filter(is_free), PinResult{});
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 detail::cpu_index_of(start_cpu));
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, start);
         if (prior.is_err()) return PinResult{};
         if (std::move(prior).expect("the test above found the pin").restore().is_err()) {
             // The thread keeps the pin to the start CPU, and the body runs
             // on that one CPU.
-            return PinResult::one(CpuId{start_cpu});
+            return PinResult::one(::fixy::Option<::fixy::CpuIndex>::some(start));
         }
-        return PinResult{.cpu = CpuId::none(), .cpu_count = free_count};
+        return PinResult{.cpu = ::fixy::none, .cpu_count = free_count};
 #else
         (void)startup;
         return PinResult{};
@@ -3811,19 +3804,20 @@ private:
     // gives no pin and a count of zero.  Complexity: linear in the CPUs of the
     // claim, times the CPUs of the order of loop bench.
     [[nodiscard]] static PinResult pin_to_measuring_core_(const ::fixy::InitLoadCtx& startup,
-                                                          crucible::warden::CpuSet const& allowed,
-                                                          crucible::warden::CpuSet const& isolated) noexcept {
+                                                          ::fixy::AffinityMask const& allowed,
+                                                          ::fixy::AffinityMask const& isolated) noexcept {
         const CoreOrder order = read_core_order();
         const Cores cores = Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
                                       ::fixy::side_as<side::IsolatedCpus>(isolated), order);
-        const CpuId measuring = detail::fan_out_core(::fixy::side_as<side::AllowedCpus>(allowed),
-                                                     ::fixy::side_as<side::IsolatedCpus>(isolated), order);
-        if (!measuring.is_valid()) return PinResult{};
+        CRUCIBLE_LET_ELSE(measuring,
+                          detail::fan_out_core(::fixy::side_as<side::AllowedCpus>(allowed),
+                                               ::fixy::side_as<side::IsolatedCpus>(isolated), order),
+                          PinResult{});
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
             ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 detail::cpu_index_of(measuring.raw()));
+                                                 measuring);
         if (prior.is_err()) return PinResult{};
-        PinResult pinned{.cpu = measuring, .cpu_count = cores.count()};
+        PinResult pinned{.cpu = ::fixy::Option<::fixy::CpuIndex>::some(measuring), .cpu_count = cores.count()};
         pinned.prior = std::move(prior).ok();
         return pinned;
     }
@@ -3870,7 +3864,7 @@ private:
 
 // ── System info ────────────────────────────────────────────────────
 
-[[nodiscard]] inline int env_core() noexcept;
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> env_core() noexcept;
 
 // Prints the facts of the host and of the run: the processor, the governor,
 // the profile, the CPUs, the cores of the run, the TSC and the BPF senses.
@@ -3911,18 +3905,19 @@ private:
     // picks it.
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     ::fixy::report(Sink::Out, "  cpus:      {} online\n", crucible::warden::num_online_cpus(startup));
-    const crucible::warden::CpuSet allowed = crucible::warden::allowed_cpus(startup);
+    const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
     const Cores cores =
         Cores::of(::fixy::side_as<side::AllowedCpus>(allowed),
-                  ::fixy::side_as<side::IsolatedCpus>(crucible::warden::isolated_cpus(startup)), read_core_order());
+                  ::fixy::side_as<side::IsolatedCpus>(cpus_of_bench_host(crucible::warden::isolated_cpus(startup))),
+                  read_core_order());
     ::fixy::report(Sink::Out, "  core:      cpu{}, of the {} cpus of the affinity of the process\n",
-                   detail::core_of_run(cores, allowed, CpuId{env_core()}).raw(), allowed.size());
+                   printed_cpu(detail::core_of_run(cores, allowed, env_core())), allowed.popcount());
     if (cores.count() > 0) {
         ::fixy::report(Sink::Out, "  cores:     {} isolated cores, slot k on core k, in {}:", cores.count(),
                        cores.source() == SlotOrder::Claim
                            ? TextView{"the order of the claim from CRUCIBLE_BENCH_CORE_ORDER, the quietest first"}
                            : TextView{"ascending order, with no order from loop bench"});
-        for (CpuId const cpu : cores.slots()) {
+        for (::fixy::CpuIndex const cpu : cores.slots()) {
             ::fixy::report(Sink::Out, " cpu{}", cpu.raw());
         }
         ::fixy::report(Sink::Out, "\n");
@@ -4031,19 +4026,14 @@ inline CoreOrder read_core_order() noexcept {
             []() noexcept { return CoreOrder{}; });
 }
 
-// CRUCIBLE_BENCH_CORE as a CPU, or -1 when it is not set, is not a decimal
-// number, or is past the int range.  -1 is the "no explicit pin" signal that
-// Run::pin_() falls back to Auto on.  A negative value is no CPU, so it gives
-// -1 too.
-[[nodiscard]] inline int env_core() noexcept {
+// CRUCIBLE_BENCH_CORE as a CPU, or no value when it is not set, is not a
+// decimal number, or is past the range of a CpuIndex.  No value is the "no
+// explicit pin" signal that Run::pin_() falls back to Auto on.
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> env_core() noexcept {
     return env_value("CRUCIBLE_BENCH_CORE")
-        .match(
-            [](::fixy::TextView text) noexcept {
-                return detail::leading_number(text).match(
-                    [](std::uint64_t cpu) noexcept { return ::fixy::narrow<int>(cpu).value_or(-1); },
-                    []() noexcept { return -1; });
-            },
-            []() noexcept { return -1; });
+        .and_then([](::fixy::TextView text) noexcept { return detail::leading_number(text); })
+        .and_then([](std::uint64_t cpu) noexcept { return ::fixy::narrow<std::uint32_t>(cpu); })
+        .map([](std::uint32_t cpu) noexcept { return ::fixy::CpuIndex{cpu}; });
 }
 
 // Whether a bench prints the JSON tail of its reports after their text.
@@ -4066,7 +4056,8 @@ enum class JsonTail : std::uint8_t {
 template <typename Body>
 [[nodiscard]] inline Report run(::fixy::TextView name, Body&& body) {
     Run r{name};
-    if (const int c = env_core(); c >= 0) (void)r.core(c);
+    for (::fixy::CpuIndex const cpu : env_core())
+        (void)r.core(cpu);
     return r.measure(std::forward<Body>(body));
 }
 
@@ -4127,7 +4118,8 @@ template <typename State, typename Body>
     requires StateRowBody<Body, State>
 [[nodiscard]] inline ::fixy::Record<Report, State> run_with(::fixy::TextView name, State state, Body body) {
     Run r{name};
-    if (const int c = env_core(); c >= 0) (void)r.core(c);
+    for (::fixy::CpuIndex const cpu : env_core())
+        (void)r.core(cpu);
     return measure_with(r, static_cast<State&&>(state), static_cast<Body&&>(body));
 }
 

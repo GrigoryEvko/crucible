@@ -129,14 +129,14 @@ struct alignas(64) Handshake {
 // The cores of the two slots of a run, or no core for each slot of a run
 // with no claim.
 struct RowCores {
-    ::fixy::Option<bench::CpuId> waiter{};
-    ::fixy::Option<bench::CpuId> writer{};
+    ::fixy::Option<::fixy::CpuIndex> waiter{};
+    ::fixy::Option<::fixy::CpuIndex> writer{};
 };
 
 // Pins the calling thread to the core of its slot, when the run has one.
-void pin_to(::fixy::Option<bench::CpuId> const& core) noexcept {
+void pin_to(::fixy::Option<::fixy::CpuIndex> const& core) noexcept {
     core.match(
-        [](bench::CpuId cpu) noexcept {
+        [](::fixy::CpuIndex cpu) noexcept {
             bench::pin_calling_thread_to(cpu).expect("the pin of a thread of the bench to a core of its claim");
         },
         []() noexcept {});

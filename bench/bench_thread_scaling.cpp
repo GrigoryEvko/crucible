@@ -775,7 +775,7 @@ struct Window {
 // file of procfs, so it does not change the basis of the pause of the whole
 // window (the windows of bench/bench_harness.h).
 template <OpKind Kind, class Op>
-[[nodiscard]] Window run_window_loop(RowControl& control, Op const& op, bench::CpuId cpu) noexcept {
+[[nodiscard]] Window run_window_loop(RowControl& control, Op const& op, ::fixy::CpuIndex cpu) noexcept {
     bench::CoreHold const hold{cpu};
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     eff::cap::Nondet const nondet = eff::testing::test().nondet;
@@ -816,7 +816,7 @@ template <OpKind Kind, class Op>
 }
 
 template <OpKind Kind>
-[[nodiscard]] Window run_window(RowHome& home, LineIndex line, Seat const& seat, bench::CpuId cpu) noexcept {
+[[nodiscard]] Window run_window(RowHome& home, LineIndex line, Seat const& seat, ::fixy::CpuIndex cpu) noexcept {
     return run_window_loop<Kind>(
         home.state, [&home, line, &seat] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat); }, cpu);
 }
@@ -875,21 +875,22 @@ template <OpKind Kind>
 // The first CPU of the spread outside the L3 group of the CPU of slot 0, or
 // none when sysfs gives no group or the spread holds no such CPU.
 // Complexity: linear in the slots of the spread.
-[[nodiscard]] ::fixy::Option<bench::CpuId> other_l3_cpu_of(bench::Spread const& spread) noexcept {
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none());
-    crucible::warden::CpuSet const group = bench::read_l3_group(main_cpu);
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> other_l3_cpu_of(bench::Spread const& spread) noexcept {
+    CRUCIBLE_LET_ELSE(main_cpu, spread.of_slot(bench::kMeasuringSlot), ::fixy::none);
+    ::fixy::AffinityMask const group = bench::read_l3_group(main_cpu);
     if (group.is_empty()) return ::fixy::none;
     for (std::uint32_t slot = 1; slot < spread.count(); ++slot) {
-        bench::CpuId const cpu = spread.of_slot(bench::ThreadSlot{slot}).value_or(bench::CpuId::none());
-        if (cpu.is_valid() && !group.contains(cpu.raw())) return ::fixy::some(cpu);
+        for (::fixy::CpuIndex const cpu : spread.of_slot(bench::ThreadSlot{slot})) {
+            if (!group.holds(cpu)) return ::fixy::some(cpu);
+        }
     }
     return ::fixy::none;
 }
 
 // The CPU of a slot of a row.  The consumer of a row of the place OtherL3
 // runs on the CPU that other_l3_cpu_of gives.
-[[nodiscard]] bench::CpuId cpu_of_slot(bench::Spread const& spread, bench::ThreadSlot slot, Role role,
-                                       ConsumerPlace place) noexcept {
+[[nodiscard]] ::fixy::CpuIndex cpu_of_slot(bench::Spread const& spread, bench::ThreadSlot slot, Role role,
+                                           ConsumerPlace place) noexcept {
     if (role == Role::Consumer && place == ConsumerPlace::OtherL3) {
         return other_l3_cpu_of(spread).expect("a row of a consumer in another L3 group has such a CPU");
     }
@@ -913,7 +914,7 @@ public:
         for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
             Role const role = slot == consumer_slot ? Role::Consumer : Role::Producer;
             LineIndex const line_index = LineIndex::check(slot).expect("a slot of a row is below kMaxThreads");
-            bench::CpuId const cpu = cpu_of_slot(spread, bench::ThreadSlot{slot}, role, place);
+            ::fixy::CpuIndex const cpu = cpu_of_slot(spread, bench::ThreadSlot{slot}, role, place);
             Seat const seat = role == Role::Producer ? seat_of<Kind>(bench::ThreadSlot{slot}, threads) : Seat{};
             // Each worker writes only the line of its own slot, through the frames of its loop.
             threads_[slot] = std::jthread{[&home, line_index, role, cpu, seat]() noexcept {
@@ -951,8 +952,8 @@ namespace {
 // stall of fixy/concurrent/LaneRing.h), so a main thread that waits with no
 // push holds the row for ever.
 template <OpKind Kind, class Op>
-[[nodiscard]] RowResult finish_row(RowControl& control, ThreadCount threads, ConsumerPlace place, bench::CpuId main_cpu,
-                                   Op const& op) {
+[[nodiscard]] RowResult finish_row(RowControl& control, ThreadCount threads, ConsumerPlace place,
+                                   ::fixy::CpuIndex main_cpu, Op const& op) {
     Window const window = run_window_loop<Kind>(control, op, main_cpu);
     ::fixy::FixedArray<std::uint64_t, bench::kWindows> ops = window.ops;
     for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
@@ -984,7 +985,7 @@ template <OpKind Kind, class Op>
                      .paused_windows = bench::detail::paused_windows_of(window.lost_ns.view(), window.pause.basis),
                      .window_pause = window.pause};
     result.latency = run_of<Kind>(threads, place)
-                         .core(main_cpu.raw())
+                         .core(main_cpu)
                          .batch(1)
                          .samples(kLatencySamples)
                          .warmup(kLatencyWarmup)
@@ -1029,7 +1030,7 @@ template <OpKind Kind>
             CRUCIBLE_SPIN_PAUSE;
 
         Seat const own_seat = seat_of<Kind>(bench::kMeasuringSlot, threads);
-        bench::CpuId const main_cpu =
+        ::fixy::CpuIndex const main_cpu =
             spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
         result =
             finish_row<Kind>(state, threads, place, main_cpu, [&home, &own_seat] [[gnu::always_inline]] () noexcept {
@@ -1094,8 +1095,9 @@ void with_slot_producer(Channel& channel, SlotToken&& token, Body&& body) noexce
                                                            bench::ThreadSlot slot) noexcept {
     return ::fixy::thread::ThreadOptions{
         .name = "scaling-beside",
-        .affinity = ::fixy::AffinityMask::single(
-            static_cast<std::uint16_t>(spread.of_slot(slot).expect("a row has at most the slots of the spread").raw())),
+        .affinity = ::foundation::algebra::lattices::mask_of_cpu(
+                        spread.of_slot(slot).expect("a row has at most the slots of the spread"))
+                        .expect("a CPU of a spread has a mask"),
     };
 }
 
@@ -1202,7 +1204,8 @@ template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers, class Ch
 run_permissioned_row_on(bench::Spread const& spread, std::index_sequence<Producers...> /*pushers*/, Channel& channel,
                         ConsumerToken consumer_perm, MainToken main_token, WorkerTokens... worker_tokens) {
     RowControl control{};
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
     RowResult result{};
     with_slot_producer<Kind>(
         channel, std::move(main_token),
@@ -1439,14 +1442,13 @@ int run_bench(::fixy::os::Args const& arguments) {
     ::fixy::FixedList<ThreadCount, kMaxRows> const counts = counts_of(arguments, spread);
     if (spread.source() == bench::SpreadSource::Claim) {
         bench::print("  slots: the {} claimed cores, slot k on core k, from cpu{}\n", spread.count(),
-                     spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()).raw());
+                     bench::printed_cpu(spread.of_slot(bench::kMeasuringSlot)));
     } else {
         bench::print("  NOTE: no claimed core.  The {} slots take one CPU of each core of the affinity, then the "
                      "SMT siblings, and other work can use them, so each row is noisy\n",
                      spread.count());
     }
-    bench::print("  the consumer in another L3 group: cpu{}\n",
-                 other_l3_cpu_of(spread).value_or(bench::CpuId::none()).raw());
+    bench::print("  the consumer in another L3 group: cpu{}\n", bench::printed_cpu(other_l3_cpu_of(spread)));
     for (ThreadCount const threads : counts) {
         if (threads.raw() > bench::kPauseThreads) {
             bench::print("  NOTE: a row of {} threads has more threads than the {} that the pause check reads\n",

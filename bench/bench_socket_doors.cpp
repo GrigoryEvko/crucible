@@ -44,9 +44,9 @@ constexpr std::size_t kRowWallMs = 2000;
 // Writes one line: the name of the row, the core of the row, and the
 // percentiles of one call.
 void print_row(fixy::TextView name, bench::Report const& measured) noexcept {
-    bench::print("{}  core=cpu{}  p50={} ns  p99={} ns  max={} ns  cv={} permille\n", name, measured.pinned_cpu.raw(),
-                 nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99), nanoseconds(measured.pct.max),
-                 static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
+    bench::print("{}  core=cpu{}  p50={} ns  p99={} ns  max={} ns  cv={} permille\n", name,
+                 bench::printed_cpu(measured.pinned_cpu), nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99),
+                 nanoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
 }
 
 // Writes the ratio of the median of a row to the median of its reference.
@@ -59,7 +59,8 @@ void print_ratio(fixy::TextView name, bench::Report const& measured, bench::Repo
 // kRowWallMs.
 template <typename Body>
 [[nodiscard]] bench::Report measure_row(bench::Run&& run, Body&& body) {
-    if (int const core = bench::env_core(); core >= 0) static_cast<void>(run.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
     static_cast<void>(run.max_wall_ms(kRowWallMs));
     return run.measure(static_cast<Body&&>(body));
 }

@@ -828,7 +828,7 @@ void test_run_pins_through_the_door_and_restores() {
     std::size_t body_cpu_count = 0;
     const bench::Report pinned = bench::Run("one cpu").samples(8).warmup(1).measure(
         [&body_cpu_count]() noexcept { body_cpu_count = affinity_cpu_count(); });
-    if (pinned.pinned_cpu.is_valid()) CHECK(body_cpu_count == 1u);
+    if (pinned.pinned_cpu.is_some()) CHECK(body_cpu_count == 1u);
     CHECK(affinity_cpu_count() == unpinned_count);
 
     bool was_proof_checked = false;
@@ -839,7 +839,7 @@ void test_run_pins_through_the_door_and_restores() {
             background, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
         if (proof.is_err()) return;
         const bench::Report report = bench::Run("pin event").samples(8).warmup(1).measure([]() noexcept {});
-        if (!report.pinned_cpu.is_valid()) return;
+        if (report.pinned_cpu.is_none()) return;
         was_proof_checked = true;
         is_proof_in_force = std::move(proof).expect("the test above found the pin").is_in_force();
     }};
@@ -854,11 +854,11 @@ void test_run_pins_through_the_door_and_restores() {
 // until restore() gives the affinity back.
 void test_fan_out_keeps_the_worker_affinity() {
     constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    const crucible::warden::CpuSet allowed = crucible::warden::allowed_cpus(startup);
-    const crucible::warden::CpuSet isolated = crucible::warden::isolated_cpus(startup);
+    const ::fixy::AffinityMask allowed = bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
+    const ::fixy::AffinityMask isolated = bench::cpus_of_bench_host(crucible::warden::isolated_cpus(startup));
     std::size_t free_cpus = 0;
-    for (const int cpu : allowed) {
-        if (!isolated.contains(cpu)) ++free_cpus;
+    for (const ::fixy::CpuIndex cpu : allowed) {
+        if (!isolated.holds(cpu)) ++free_cpus;
     }
     const std::size_t unpinned_count = affinity_cpu_count();
 
@@ -867,7 +867,7 @@ void test_fan_out_keeps_the_worker_affinity() {
         [&fanned_worker_count]() noexcept { fanned_worker_count = worker_affinity_cpu_count(); });
     if (free_cpus > 0) {
         CHECK(fanned.pinned_cpu_count == free_cpus);
-        CHECK(!fanned.pinned_cpu.is_valid());
+        CHECK(fanned.pinned_cpu.is_none());
         CHECK(fanned_worker_count == unpinned_count);
     } else {
         // A claim of loop bench: each allowed CPU is isolated, so the measuring
@@ -875,20 +875,20 @@ void test_fan_out_keeps_the_worker_affinity() {
         // cores of the claim.
         const bench::Cores claim = bench::Cores::of_calling_thread();
         CHECK(fanned.pinned_cpu_count == claim.count());
-        CHECK(fanned.pinned_cpu == claim.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()));
+        CHECK(fanned.pinned_cpu == claim.of_slot(bench::kMeasuringSlot));
     }
     CHECK(affinity_cpu_count() == unpinned_count);
 
     std::size_t pinned_worker_count = 0;
     const bench::Report pinned = bench::Run("one cpu").samples(8).warmup(1).measure(
         [&pinned_worker_count]() noexcept { pinned_worker_count = worker_affinity_cpu_count(); });
-    if (pinned.pinned_cpu.is_valid()) {
+    if (pinned.pinned_cpu.is_some()) {
         CHECK(pinned.pinned_cpu_count == 1u);
         CHECK(pinned_worker_count == 1u);
     }
 
     bench::Run::PinResult held = bench::Run("held pin").pin_calling_thread();
-    if (held.cpu.is_valid()) {
+    if (held.cpu.is_some()) {
         CHECK(affinity_cpu_count() == 1u);
         CHECK(held.restore().is_ok());
     }
@@ -911,47 +911,65 @@ void run_on_own_thread(Body body) {
         .expect("the thread door starts a thread with the default options");
 }
 
+// The planted mask of the CPUs from first to last, both included, in steps of
+// step.  Complexity: linear in the CPUs of the range.
+[[nodiscard]] ::fixy::AffinityMask planted_cpus(std::uint16_t first, std::uint16_t last, std::uint16_t step) {
+    ::fixy::AffinityMask cpus{};
+    for (std::uint32_t cpu = first; cpu <= last; cpu += step)
+        cpus = ::fixy::AffinityLattice::join(cpus, ::fixy::AffinityMask::single(static_cast<std::uint16_t>(cpu)));
+    return cpus;
+}
+
+// The planted mask of a list of CPUs.
+[[nodiscard]] ::fixy::AffinityMask planted_list(std::initializer_list<std::uint16_t> listed) {
+    ::fixy::AffinityMask cpus{};
+    for (std::uint16_t const cpu : listed)
+        cpus = ::fixy::AffinityLattice::join(cpus, ::fixy::AffinityMask::single(cpu));
+    return cpus;
+}
+
+// True when the mask holds the CPU of the number.
+[[nodiscard]] bool has_cpu(::fixy::AffinityMask const& cpus, std::uint32_t number) {
+    return cpus.holds(::fixy::CpuIndex{number});
+}
+
 // The cores of a planted run: the isolated CPUs of the affinity, in the order
 // of a planted order of loop bench.
-[[nodiscard]] bench::Cores planted_cores_in(crucible::warden::CpuSet const& allowed,
-                                            crucible::warden::CpuSet const& isolated, bench::CoreOrder const& order) {
+[[nodiscard]] bench::Cores planted_cores_in(::fixy::AffinityMask const& allowed, ::fixy::AffinityMask const& isolated,
+                                            bench::CoreOrder const& order) {
     return bench::Cores::of(::fixy::side_as<bench::side::AllowedCpus>(allowed),
                             ::fixy::side_as<bench::side::IsolatedCpus>(isolated), order);
 }
 
 // The cores of a planted run with no order of loop bench, in ascending order.
-[[nodiscard]] bench::Cores planted_cores(crucible::warden::CpuSet const& allowed,
-                                         crucible::warden::CpuSet const& isolated) {
+[[nodiscard]] bench::Cores planted_cores(::fixy::AffinityMask const& allowed, ::fixy::AffinityMask const& isolated) {
     return planted_cores_in(allowed, isolated, bench::CoreOrder{});
 }
 
 // The isolated CPUs of the bench VM: the even CPUs 224 to 254.
-[[nodiscard]] crucible::warden::CpuSet planted_isolated() {
-    crucible::warden::CpuSet isolated{};
-    for (std::size_t cpu = 224; cpu < 256; cpu += 2)
-        isolated.insert(cpu);
-    return isolated;
+[[nodiscard]] ::fixy::AffinityMask planted_isolated() { return planted_cpus(224, 254, 2); }
+
+// The core of a planted run, as a number for a check, or -1 for no core.
+[[nodiscard]] std::int64_t core_of_run(::fixy::AffinityMask const& allowed, ::fixy::Option<::fixy::CpuIndex> asked) {
+    return bench::printed_cpu(bench::detail::core_of_run(planted_cores(allowed, planted_isolated()), allowed, asked));
 }
 
-[[nodiscard]] int core_of_run(crucible::warden::CpuSet const& allowed, int asked) {
-    return bench::detail::core_of_run(planted_cores(allowed, planted_isolated()), allowed, bench::CpuId{asked}).raw();
+// The asked core of the number.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> asked_cpu(std::uint32_t number) {
+    return ::fixy::Option<::fixy::CpuIndex>::some(::fixy::CpuIndex{number});
 }
 
 void test_core_of_run_stays_in_the_affinity() {
-    crucible::warden::CpuSet first{};
-    first.insert(224);
-    crucible::warden::CpuSet second{};
-    second.insert(226);
-    CHECK(core_of_run(first, -1) == 224);
-    CHECK(core_of_run(second, -1) == 226);
-    CHECK(core_of_run(first, 246) == 224);
-    CHECK(core_of_run(second, 246) == 226);
-    CHECK(core_of_run(first, 246) != core_of_run(second, 246));
-    crucible::warden::CpuSet both{};
-    both.insert(224);
-    both.insert(226);
-    CHECK(core_of_run(both, 226) == 226);
-    CHECK(core_of_run(crucible::warden::CpuSet{}, 224) == -1);
+    ::fixy::AffinityMask const first = planted_list({224});
+    ::fixy::AffinityMask const second = planted_list({226});
+    CHECK(core_of_run(first, ::fixy::none) == 224);
+    CHECK(core_of_run(second, ::fixy::none) == 226);
+    CHECK(core_of_run(first, asked_cpu(246)) == 224);
+    CHECK(core_of_run(second, asked_cpu(246)) == 226);
+    CHECK(core_of_run(first, asked_cpu(246)) != core_of_run(second, asked_cpu(246)));
+    ::fixy::AffinityMask const both = planted_list({224, 226});
+    CHECK(core_of_run(both, asked_cpu(226)) == 226);
+    CHECK(core_of_run(::fixy::AffinityMask{}, asked_cpu(224)) == -1);
 }
 
 // A claim of loop bench of four cores, 240 to 246, as the affinity of the
@@ -960,28 +978,25 @@ void test_core_of_run_stays_in_the_affinity() {
 // no core to two threads.  An affinity with no isolated CPU, as under ctest,
 // gives no core to any slot.
 void test_slots_take_distinct_cores() {
-    crucible::warden::CpuSet claim{};
-    for (std::size_t cpu = 240; cpu <= 246; cpu += 2)
-        claim.insert(cpu);
+    ::fixy::AffinityMask const claim = planted_cpus(240, 246, 2);
     const bench::Cores cores = planted_cores(claim, planted_isolated());
     CHECK(cores.count() == 4u);
-    CHECK(core_of_run(claim, -1) == 240);
+    CHECK(core_of_run(claim, ::fixy::none) == 240);
     const auto core_of_slot = [&cores](std::uint32_t slot) noexcept {
-        return cores.of_slot(bench::ThreadSlot{slot}).value_or(bench::CpuId::none()).raw();
+        return bench::printed_cpu(cores.of_slot(bench::ThreadSlot{slot}));
     };
     CHECK(core_of_slot(0) == 240 && core_of_slot(1) == 242 && core_of_slot(2) == 244 && core_of_slot(3) == 246);
     CHECK(core_of_slot(4) == -1);
 
-    crucible::warden::CpuSet other{};
-    other.insert(224);
-    other.insert(226);
+    ::fixy::AffinityMask const other = planted_list({224, 226});
     const bench::Cores second = planted_cores(other, planted_isolated());
     for (std::uint32_t slot = 0; slot < 2; ++slot) {
-        CHECK(!claim.contains(second.of_slot(bench::ThreadSlot{slot}).value_or(bench::CpuId::none()).raw()));
+        CHECK(second.of_slot(bench::ThreadSlot{slot}).is_none_or([&claim](::fixy::CpuIndex cpu) noexcept {
+            return !claim.holds(cpu);
+        }));
     }
 
-    crucible::warden::CpuSet shared{};
-    shared.insert_range(0, 223);
+    ::fixy::AffinityMask const shared = ::fixy::AffinityMask::range(0, 223);
     const bench::Cores none = planted_cores(shared, planted_isolated());
     CHECK(none.count() == 0u);
     CHECK(none.of_slot(bench::kMeasuringSlot).is_none());
@@ -996,8 +1011,8 @@ void test_slots_take_distinct_cores() {
 }
 
 // The CPU of a slot of a planted run, or -1 past the last slot.
-[[nodiscard]] int core_at(bench::Cores const& cores, bench::ThreadSlot slot) noexcept {
-    return cores.of_slot(slot).value_or(bench::CpuId::none()).raw();
+[[nodiscard]] std::int64_t core_at(bench::Cores const& cores, bench::ThreadSlot slot) noexcept {
+    return bench::printed_cpu(cores.of_slot(slot));
 }
 
 // A claim of loop bench of the cores 240 to 246, with the order "246,240,244"
@@ -1009,20 +1024,18 @@ void test_slots_take_distinct_cores() {
 // of a mask, or a CPU twice is refused.  An empty text is an empty order.
 void test_slots_follow_the_order_of_the_claim() {
     using Slot = bench::ThreadSlot;
-    crucible::warden::CpuSet claim{};
-    for (std::size_t cpu = 240; cpu <= 246; cpu += 2)
-        claim.insert(cpu);
+    ::fixy::AffinityMask const claim = planted_cpus(240, 246, 2);
     const bench::Cores ordered = planted_cores_in(claim, planted_isolated(), planted_order("246,240,244"));
     CHECK(ordered.count() == 4u && ordered.source() == bench::SlotOrder::Claim);
     CHECK(core_at(ordered, bench::kMeasuringSlot) == 246);
     CHECK(core_at(ordered, Slot{1}) == 240 && core_at(ordered, Slot{2}) == 244 && core_at(ordered, Slot{3}) == 242);
     CHECK(core_at(ordered, Slot{4}) == -1);
-    CHECK(bench::detail::core_of_run(ordered, claim, bench::CpuId::none()).raw() == 246);
-    const crucible::warden::CpuSet later = ordered.from_slot(Slot{1});
-    CHECK(later.size() == 3u && !later.contains(246) && later.contains(242));
+    CHECK(bench::printed_cpu(bench::detail::core_of_run(ordered, claim, ::fixy::none)) == 246);
+    ::fixy::AffinityMask const later = ordered.from_slot(Slot{1});
+    CHECK(later.popcount() == 3u && !has_cpu(later, 246) && has_cpu(later, 242));
     const bench::Spread spread = bench::Spread::of_claim(ordered);
-    CHECK(spread.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none()).raw() == 246);
-    CHECK(spread.of_slot(Slot{3}).value_or(bench::CpuId::none()).raw() == 242);
+    CHECK(bench::printed_cpu(spread.of_slot(bench::kMeasuringSlot)) == 246);
+    CHECK(bench::printed_cpu(spread.of_slot(Slot{3})) == 242);
 
     const bench::Cores outside = planted_cores_in(claim, planted_isolated(), planted_order("250,242"));
     CHECK(outside.source() == bench::SlotOrder::Claim && core_at(outside, bench::kMeasuringSlot) == 242);
@@ -1044,8 +1057,8 @@ void test_slots_follow_the_order_of_the_claim() {
 }
 
 // The CPU of a slot of a spread, or -1 past the last slot.
-[[nodiscard]] int cpu_at(bench::Spread const& spread, bench::ThreadSlot slot) noexcept {
-    return spread.of_slot(slot).value_or(bench::CpuId::none()).raw();
+[[nodiscard]] std::int64_t cpu_at(bench::Spread const& spread, bench::ThreadSlot slot) noexcept {
+    return bench::printed_cpu(spread.of_slot(slot));
 }
 
 // The spread of a run with no claim takes one CPU of each core first, then
@@ -1060,28 +1073,22 @@ void test_slots_follow_the_order_of_the_claim() {
 // cores in ascending order.
 void test_spread_of_a_run() {
     using Slot = bench::ThreadSlot;
-    const auto pairs = [](bench::CpuId cpu) noexcept {
-        crucible::warden::CpuSet group{};
-        group.insert_range(static_cast<std::size_t>(cpu.raw() & ~1), static_cast<std::size_t>(cpu.raw() | 1));
-        return group;
+    const auto pairs = [](::fixy::CpuIndex cpu) noexcept {
+        return ::fixy::AffinityMask::range(static_cast<std::uint16_t>(cpu.raw() & ~1U),
+                                           static_cast<std::uint16_t>(cpu.raw() | 1U));
     };
-    crucible::warden::CpuSet shared{};
-    shared.insert_range(0, 223);
+    ::fixy::AffinityMask const shared = ::fixy::AffinityMask::range(0, 223);
     const bench::Spread luks = bench::Spread::of_topology(shared, pairs);
     CHECK(luks.count() == 224u && luks.source() == bench::SpreadSource::Topology);
     CHECK(cpu_at(luks, Slot{0}) == 2 && cpu_at(luks, Slot{1}) == 4 && cpu_at(luks, Slot{31}) == 64);
     CHECK(cpu_at(luks, Slot{110}) == 222 && cpu_at(luks, Slot{111}) == 0 && cpu_at(luks, Slot{112}) == 3);
     CHECK(cpu_at(luks, Slot{222}) == 223 && cpu_at(luks, Slot{223}) == 1 && cpu_at(luks, Slot{224}) == -1);
 
-    const auto sockets = [](bench::CpuId cpu) noexcept {
-        crucible::warden::CpuSet group{};
-        const auto core = static_cast<std::size_t>(cpu.raw() % 192);
-        group.insert(core);
-        group.insert(core + 192);
-        return group;
+    const auto sockets = [](::fixy::CpuIndex cpu) noexcept {
+        const auto core = static_cast<std::uint16_t>(cpu.raw() % 192);
+        return planted_list({core, static_cast<std::uint16_t>(core + 192)});
     };
-    crucible::warden::CpuSet host{};
-    host.insert_range(0, 383);
+    ::fixy::AffinityMask const host = ::fixy::AffinityMask::range(0, 383);
     const bench::Spread bench_host = bench::Spread::of_topology(host, sockets);
     CHECK(bench_host.count() == 384u);
     CHECK(cpu_at(bench_host, Slot{0}) == 1 && cpu_at(bench_host, Slot{63}) == 64);
@@ -1089,21 +1096,16 @@ void test_spread_of_a_run() {
     CHECK(cpu_at(bench_host, Slot{192}) == 193 && cpu_at(bench_host, Slot{223}) == 224);
     CHECK(cpu_at(bench_host, Slot{383}) == 192);
 
-    crucible::warden::CpuSet odd{};
-    odd.insert(1);
-    odd.insert(3);
-    odd.insert(4);
+    ::fixy::AffinityMask const odd = planted_list({1, 3, 4});
     const bench::Spread partial = bench::Spread::of_topology(odd, pairs);
     CHECK(partial.count() == 3u && cpu_at(partial, Slot{0}) == 3 && cpu_at(partial, Slot{1}) == 4
           && cpu_at(partial, Slot{2}) == 1);
 
     const bench::Spread flat =
-        bench::Spread::of_topology(odd, [](bench::CpuId) noexcept { return crucible::warden::CpuSet{}; });
+        bench::Spread::of_topology(odd, [](::fixy::CpuIndex) noexcept { return ::fixy::AffinityMask{}; });
     CHECK(cpu_at(flat, Slot{0}) == 1 && cpu_at(flat, Slot{2}) == 4);
 
-    crucible::warden::CpuSet claim{};
-    for (std::size_t cpu = 240; cpu <= 246; cpu += 2)
-        claim.insert(cpu);
+    ::fixy::AffinityMask const claim = planted_cpus(240, 246, 2);
     const bench::Spread claimed = bench::Spread::of_claim(planted_cores(claim, planted_isolated()));
     CHECK(claimed.count() == 4u && claimed.source() == bench::SpreadSource::Claim);
     CHECK(cpu_at(claimed, Slot{0}) == 240 && cpu_at(claimed, Slot{3}) == 246 && cpu_at(claimed, Slot{4}) == -1);
@@ -1116,22 +1118,17 @@ void test_spread_of_a_run() {
 // fan-out gave no pin on a claim, so each thread of the body stayed on one
 // core.
 void test_fan_out_core_of_a_claim() {
-    const auto fan_out_core_of = [](crucible::warden::CpuSet const& allowed, ::fixy::TextView order) noexcept {
-        return bench::detail::fan_out_core(::fixy::side_as<bench::side::AllowedCpus>(allowed),
-                                           ::fixy::side_as<bench::side::IsolatedCpus>(planted_isolated()),
-                                           planted_order(order))
-            .raw();
+    const auto fan_out_core_of = [](::fixy::AffinityMask const& allowed, ::fixy::TextView order) noexcept {
+        return bench::printed_cpu(bench::detail::fan_out_core(
+            ::fixy::side_as<bench::side::AllowedCpus>(allowed),
+            ::fixy::side_as<bench::side::IsolatedCpus>(planted_isolated()), planted_order(order)));
     };
-    crucible::warden::CpuSet claim{};
-    claim.insert(240);
-    claim.insert(242);
-    claim.insert(244);
+    ::fixy::AffinityMask const claim = planted_list({240, 242, 244});
     CHECK(fan_out_core_of(claim, "244,240,242") == 244);
     CHECK(fan_out_core_of(claim, "") == 240);
-    crucible::warden::CpuSet mixed = claim;
-    mixed.insert(2);
+    ::fixy::AffinityMask const mixed = ::fixy::AffinityLattice::join(claim, planted_list({2}));
     CHECK(fan_out_core_of(mixed, "244,240,242") == -1);
-    CHECK(fan_out_core_of(crucible::warden::CpuSet{}, "") == -1);
+    CHECK(fan_out_core_of(::fixy::AffinityMask{}, "") == -1);
 }
 
 // A claim of nine cores of the bench VM spans its two L3 groups, the even CPUs
@@ -1142,40 +1139,30 @@ void test_fan_out_core_of_a_claim() {
 // bench, slot 0 is the lowest core.  An empty claim gives none.  The shards of
 // a row take the first cores of the order apart from the measuring core.
 void test_measuring_core_of_a_claim() {
-    const auto measuring_in = [](crucible::warden::CpuSet const& claim, ::fixy::TextView order) noexcept {
-        return planted_cores_in(claim, planted_isolated(), planted_order(order))
-            .of_slot(bench::kMeasuringSlot)
-            .value_or(bench::CpuId::none())
-            .raw();
+    const auto measuring_in = [](::fixy::AffinityMask const& claim, ::fixy::TextView order) noexcept {
+        return bench::printed_cpu(
+            planted_cores_in(claim, planted_isolated(), planted_order(order)).of_slot(bench::kMeasuringSlot));
     };
-    crucible::warden::CpuSet eight_and_one{};
-    eight_and_one.insert(224);
-    for (std::size_t cpu = 240; cpu <= 254; cpu += 2)
-        eight_and_one.insert(cpu);
+    ::fixy::AffinityMask const eight_and_one =
+        ::fixy::AffinityLattice::join(planted_list({224}), planted_cpus(240, 254, 2));
     CHECK(measuring_in(eight_and_one, "242,240,244,246,248,250,252,254,224") == 242);
     CHECK(measuring_in(eight_and_one, "") == 224);
-    crucible::warden::CpuSet one_group{};
-    for (std::size_t cpu = 240; cpu <= 246; cpu += 2)
-        one_group.insert(cpu);
+    ::fixy::AffinityMask const one_group = planted_cpus(240, 246, 2);
     CHECK(measuring_in(one_group, "244,240,246,242") == 244);
-    CHECK(measuring_in(crucible::warden::CpuSet{}, "") == -1);
-    crucible::warden::CpuSet two_apart{};
-    two_apart.insert(224);
-    two_apart.insert(226);
-    for (std::size_t cpu = 240; cpu <= 252; cpu += 2)
-        two_apart.insert(cpu);
+    CHECK(measuring_in(::fixy::AffinityMask{}, "") == -1);
+    ::fixy::AffinityMask const two_apart =
+        ::fixy::AffinityLattice::join(planted_list({224, 226}), planted_cpus(240, 252, 2));
 
     using CoreCount = ::fixy::Quantity<::fixy::unit::Element, std::size_t>;
     const bench::Cores ordered = planted_cores_in(two_apart, planted_isolated(), planted_order("246,224,250,240"));
-    const crucible::warden::CpuSet shards = ordered.first_slots_apart(bench::CpuId{224}, CoreCount{2});
-    CHECK(shards.size() == 2u && shards.contains(246) && shards.contains(250) && !shards.contains(224));
-    const crucible::warden::CpuSet all = ordered.first_slots_apart(bench::CpuId{224}, CoreCount{64});
-    CHECK(all.size() == 8u && !all.contains(224));
+    ::fixy::AffinityMask const shards = ordered.first_slots_apart(::fixy::CpuIndex{224}, CoreCount{2});
+    CHECK(shards == planted_list({246, 250}));
+    ::fixy::AffinityMask const all = ordered.first_slots_apart(::fixy::CpuIndex{224}, CoreCount{64});
+    CHECK(all.popcount() == 8u && !has_cpu(all, 224));
 
     // The L3 group of cpu0 on the host holds cpu0, or sysfs gives no L3.
-    const crucible::warden::CpuSet host_group = bench::read_l3_group(bench::CpuId{0});
-    CHECK(host_group.is_empty() || host_group.contains(0));
-    CHECK(bench::read_l3_group(bench::CpuId::none()).is_empty());
+    ::fixy::AffinityMask const host_group = bench::read_l3_group(::fixy::CpuIndex{0});
+    CHECK(host_group.is_empty() || has_cpu(host_group, 0));
 }
 
 // The CPU of a thread is field 39 of its stat file, and the fields start after
@@ -1284,32 +1271,32 @@ void test_freq_of_text() {
     CHECK(bench::detail::freq_hz_of_text("") == 0u);
     CHECK(bench::detail::freq_hz_of_text("-5\n") == 0u);
     CHECK(bench::detail::freq_hz_of_text("unknown\n") == 0u);
-    CHECK(bench::detail::read_cpu_freq_hz(bench::CpuId::none()) == 0u);
+    CHECK(bench::detail::read_cpu_freq_hz(::fixy::none) == 0u);
 }
 
 // A worker pins itself to the core of its slot, and a thread that starts
 // inside run_on_core takes that core as its affinity and keeps it.  The
 // calling thread gets its affinity back after run_on_core.  The core is the
-// first CPU of the affinity of the test, so the checks run on each host.  A
-// core that is not valid pins nothing.
+// first CPU of the affinity of the test, so the checks run on each host.  No
+// core pins nothing, and a core past the capacity of a mask is refused.
 void test_pins_of_the_threads_of_a_run() {
     const std::size_t unpinned_count = affinity_cpu_count();
-    const int first_cpu = []() noexcept {
+    const ::fixy::Option<::fixy::CpuIndex> first = []() noexcept {
         constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        return crucible::warden::allowed_cpus(startup).first().value_or(-1);
+        return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
     }();
-    if (first_cpu < 0) return;
+    CRUCIBLE_LET_ELSE(first_cpu, ::fixy::Option<::fixy::CpuIndex>{first}, );
     std::size_t worker_count = 0;
     bool is_pinned = false;
     run_on_own_thread([&worker_count, &is_pinned, first_cpu]() noexcept {
-        is_pinned = bench::pin_calling_thread_to(bench::CpuId{first_cpu}).is_ok();
+        is_pinned = bench::pin_calling_thread_to(first_cpu).is_ok();
         worker_count = affinity_cpu_count();
     });
     CHECK(is_pinned && worker_count == 1u);
-    CHECK(bench::pin_calling_thread_to(bench::CpuId::none()).is_err());
+    CHECK(bench::pin_calling_thread_to(::fixy::CpuIndex{::fixy::AffinityMask::kEndCore}).is_err());
 
     std::size_t started_count = 0;
-    const std::size_t held_count = bench::run_on_core(bench::CpuId{first_cpu}, [&started_count]() noexcept {
+    const std::size_t held_count = bench::run_on_core(first, [&started_count]() noexcept {
         run_on_own_thread([&started_count]() noexcept { started_count = affinity_cpu_count(); });
         return affinity_cpu_count();
     });
@@ -1317,11 +1304,10 @@ void test_pins_of_the_threads_of_a_run() {
     CHECK(affinity_cpu_count() == unpinned_count);
     // The one read of the current CPU of the harness gives the core of the
     // hold.
-    const bench::CpuId held_cpu =
-        bench::run_on_core(bench::CpuId{first_cpu}, []() noexcept { return bench::detail::calling_cpu(); });
-    CHECK(held_cpu == bench::CpuId{first_cpu});
-    const std::size_t free_count =
-        bench::run_on_core(bench::CpuId::none(), []() noexcept { return affinity_cpu_count(); });
+    const ::fixy::Option<::fixy::CpuIndex> held_cpu =
+        bench::run_on_core(first, []() noexcept { return bench::detail::calling_cpu(); });
+    CHECK(held_cpu == first);
+    const std::size_t free_count = bench::run_on_core(::fixy::none, []() noexcept { return affinity_cpu_count(); });
     CHECK(free_count == unpinned_count);
 }
 
@@ -1586,11 +1572,13 @@ void test_planted_switches_replace_only_the_count() {
     constexpr std::uint64_t kPollNs = 50000;
     constexpr std::uint64_t kSleepNs = 50000;
     constexpr std::uint32_t kTriggerCall = 40;
-    const int first_cpu = []() noexcept {
-        constexpr ::fixy::InitLoadCtx startup{eff::testing::init()};
-        return crucible::warden::allowed_cpus(startup).first().value_or(-1);
-    }();
-    if (first_cpu < 0) return ::fixy::none;
+    CRUCIBLE_LET_ELSE(
+        first_cpu,
+        []() noexcept {
+            constexpr ::fixy::InitLoadCtx startup{eff::testing::init()};
+            return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
+        }(),
+        ::fixy::none);
     ::fixy::Atomic<bool> is_hog_asked{false};
     ::fixy::Atomic<bool> is_hog_pinned{false};
     ::fixy::Atomic<bool> is_hog_done{false};
@@ -1602,7 +1590,7 @@ void test_planted_switches_replace_only_the_count() {
         while (!is_hog_asked.load_acquire()) {
             static_cast<void>(sleeper.sleep_for(kPollNs));
         }
-        is_hog_pinned.store_release(bench::pin_calling_thread_to(bench::CpuId{first_cpu}).is_ok());
+        is_hog_pinned.store_release(bench::pin_calling_thread_to(first_cpu).is_ok());
         const auto cpu = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
         const auto now = [&cpu]() noexcept {
             return cpu.read(eff::testing::test().nondet).expect("the read of the CPU time of the thread").peek();
@@ -1639,7 +1627,7 @@ void test_planted_switches_replace_only_the_count() {
                                              std::move(hog), measure)
                       .expect("the thread door starts the thread of the planted pause");
     auto [hog_end, paused] = std::move(values);
-    if (!paused.pinned_cpu.is_valid()) return ::fixy::none;
+    if (paused.pinned_cpu.is_none()) return ::fixy::none;
     CHECK(is_hog_pinned.load_acquire() && is_hog_done.load_acquire());
     return ::fixy::some(std::move(paused));
 }

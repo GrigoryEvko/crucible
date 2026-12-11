@@ -311,7 +311,8 @@ bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucibl
     const MetaLogConsumerView log = meta_log.view();
 
     bench::Run r{bench::format_name("build_trace (full pipeline, {} ops)", trace.ops.size())};
-    if (const int c = bench::env_core(); c >= 0) (void)r.core(c);
+    for (::fixy::CpuIndex const core : bench::env_core())
+        (void)r.core(core);
     return r.samples(500).warmup(10).batch(1).measure([&] {
         bench::refill_meta_log(meta_log, trace);
         scratch.arena.with_epoch([&state, &log, &trace, numerics](TraceScratch::Epoch& epoch) noexcept {

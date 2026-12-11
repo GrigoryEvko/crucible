@@ -6,7 +6,11 @@
 //
 // A query that cannot read what it needs returns an empty set or a
 // sentinel rather than failing, so an older kernel, a chroot or an
-// unusual filesystem costs a degraded answer and nothing worse.
+// unusual filesystem costs a degraded answer and nothing worse.  The one
+// exception is the cap of a CPU id: each set here is an AffinityMask, and a
+// list that names a CPU at or past cpu_capacity of
+// foundation/algebra/lattices/AffinityLattice.h gives the refusal
+// CpuPastCapacity, never a cut set.
 //
 // Only the two parsers below carry gnu::pure. Their answer is a
 // function of the characters of the TextView they are handed, and
@@ -53,181 +57,16 @@
 
 namespace crucible::warden {
 
-// The tests reach into this namespace to exercise the parser on its
-// own, so these names are part of the tested surface.
+// The refusal of a CPU list that names a CPU at or past cpu_capacity, which
+// no AffinityMask can hold: cpu is the first such id of the list.
+struct CpuPastCapacity {
+    ::fixy::CpuIndex cpu = ::fixy::CpuIndex{::foundation::algebra::lattices::AffinityMask::kEndCore};
 
-namespace detail {
-
-// One past the largest CPU id that a list may name.  The kernel's own
-// ceiling, CONFIG_NR_CPUS, is at most 8192 on every distribution kernel.
-inline constexpr std::size_t kMaxCpuCount = 8192;
-
-}  // namespace detail
-
-class CpuSetCursor;
-
-// A set of CPU ids, each below detail::kMaxCpuCount, as one bit for each
-// id.  So the set is sorted and holds no duplicate, whatever the text that
-// a parser read repeats.  The loop `for (int cpu : set)` gives each id in
-// ascending order.  A set has 1 KiB.
-class CpuSet {
-public:
-    static constexpr std::size_t capacity = detail::kMaxCpuCount;
-
-    // The empty set.
-    constexpr CpuSet() noexcept = default;
-
-    // Adds each id from first to last, both included.  Complexity: linear in
-    // the count of the words of the range.
-    constexpr void insert_range(std::size_t first, std::size_t last) noexcept {
-        CRUCIBLE_PRE(first <= last && last < capacity);
-        for (std::size_t word = first / 64; word <= last / 64; ++word) {
-            std::size_t const low = word * 64;
-            std::size_t const from = first > low ? first - low : 0;
-            std::size_t const to = last < low + 63 ? last - low : 63;
-            std::uint64_t const bits = ::fixy::low_mask<std::uint64_t>(static_cast<int>(to - from + 1)) << from;
-            WordIndex const index = word_of_(low);
-            words_.set(index, words_.at(index) | bits);
-        }
-    }
-
-    constexpr void insert(std::size_t cpu) noexcept {
-        CRUCIBLE_PRE(cpu < capacity);
-        std::uint64_t const bit = std::uint64_t{1} << (cpu % 64);
-        WordIndex const index = word_of_(cpu);
-        words_.set(index, words_.at(index) | bit);
-    }
-
-    // True when the set holds cpu.  A negative id and an id at or past the
-    // capacity are in no set.
-    [[nodiscard]] constexpr bool contains(int cpu) const noexcept {
-        if (cpu < 0 || static_cast<std::size_t>(cpu) >= capacity) {
-            return false;
-        }
-        std::size_t const id = static_cast<std::size_t>(cpu);
-        return ((words_.at(word_of_(id)) >> (id % 64)) & 1u) != 0;
-    }
-
-    // Complexity: linear in the words of the set.
-    [[nodiscard]] constexpr bool is_empty() const noexcept {
-        for (std::uint64_t const word : words_) {
-            if (word != 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // The count of the ids.  Complexity: linear in the words of the set.
-    [[nodiscard]] constexpr std::size_t size() const noexcept {
-        std::size_t count = 0;
-        for (std::uint64_t const word : words_) {
-            count += static_cast<std::size_t>(::fixy::popcount(word));
-        }
-        return count;
-    }
-
-    // The ids that the two sets both hold.
-    [[nodiscard]] constexpr CpuSet intersection(CpuSet const& other) const noexcept {
-        CpuSet both{};
-        for (WordIndex const index : words_.indices()) {
-            both.words_.set(index, words_.at(index) & other.words_.at(index));
-        }
-        return both;
-    }
-
-    // The lowest id, or no value for the empty set.
-    [[nodiscard]] constexpr ::fixy::Option<int> first() const noexcept {
-        std::size_t const position = next_from_(0);
-        if (position == capacity) {
-            return ::fixy::none;
-        }
-        return ::fixy::some(static_cast<int>(position));
-    }
-
-    // The highest id, or no value for the empty set.  Complexity: linear in
-    // the words of the set.
-    [[nodiscard]] constexpr ::fixy::Option<int> last() const noexcept {
-        ::fixy::Option<int> highest = ::fixy::none;
-        for (WordIndex const index : words_.indices()) {
-            std::uint64_t const word = words_.at(index);
-            if (word != 0) {
-                std::size_t const top_bit = 63 - static_cast<std::size_t>(::fixy::countl_zero(word));
-                highest = ::fixy::some(static_cast<int>(index.raw() * 64 + top_bit));
-            }
-        }
-        return highest;
-    }
-
-    [[nodiscard]] constexpr CpuSetCursor begin() const& noexcept;
-    [[nodiscard]] constexpr CpuSetCursor end() const& noexcept;
-    void begin() const&& = delete("a cursor of a temporary CpuSet points into an object that the full expression ends");
-    void end() const&& = delete("a cursor of a temporary CpuSet points into an object that the full expression ends");
-
-    [[nodiscard]] friend constexpr bool operator==(CpuSet const& left, CpuSet const& right) noexcept {
-        return left.words_ == right.words_;
-    }
-
-private:
-    friend class CpuSetCursor;
-
-    static constexpr std::size_t kWords = capacity / 64;
-    using WordIndex = ::fixy::Index<kWords>;
-
-    // The word of an id below the capacity.
-    [[nodiscard]] static constexpr WordIndex word_of_(std::size_t id) noexcept {
-        return WordIndex::check(id / 64).expect("an id below the capacity of a CpuSet has a word of the set");
-    }
-
-    // The first id at or after position that the set holds, or the capacity
-    // when no id is there.  Complexity: linear in the words after position.
-    [[nodiscard]] constexpr std::size_t next_from_(std::size_t position) const noexcept {
-        while (position < capacity) {
-            std::uint64_t const word = words_.at(word_of_(position)) >> (position % 64);
-            if (word != 0) {
-                return position + static_cast<std::size_t>(::fixy::countr_zero(word));
-            }
-            position = (position / 64 + 1) * 64;
-        }
-        return capacity;
-    }
-
-    ::fixy::FixedArray<std::uint64_t, kWords> words_{};
+    [[nodiscard]] friend constexpr bool operator==(CpuPastCapacity const&, CpuPastCapacity const&) noexcept = default;
 };
 
-// The position of a loop over a CpuSet: the next id of the set, or the
-// capacity of the set at the end.  It comes only from begin() and end() of
-// a CpuSet, and it borrows that set.
-class CpuSetCursor {
-public:
-    [[nodiscard]] constexpr int operator*() const noexcept { return static_cast<int>(position_); }
-
-    constexpr CpuSetCursor& operator++() noexcept {
-        position_ = (*set_).next_from_(position_ + 1);
-        return *this;
-    }
-
-    [[nodiscard]] friend constexpr bool operator==(CpuSetCursor const& left, CpuSetCursor const& right) noexcept {
-        return left.position_ == right.position_;
-    }
-
-private:
-    friend class CpuSet;
-
-    constexpr CpuSetCursor(::fixy::Ref<CpuSet const> set, std::size_t position) noexcept
-        : set_{set}, position_{position} {}
-
-    ::fixy::Ref<CpuSet const> set_;
-    std::size_t position_ = CpuSet::capacity;
-};
-
-constexpr CpuSetCursor CpuSet::begin() const& noexcept {
-    return CpuSetCursor{::fixy::erase_brand(::fixy::to(*this)), next_from_(0)};
-}
-
-constexpr CpuSetCursor CpuSet::end() const& noexcept {
-    return CpuSetCursor{::fixy::erase_brand(::fixy::to(*this)), capacity};
-}
+// The CPUs of a list, or the refusal of a CPU past the capacity of a mask.
+using CpuListRead = ::fixy::Result<::fixy::AffinityMask, CpuPastCapacity>;
 
 // A query of the affinity of the calling thread reads procfs, and when
 // procfs gives no answer, it asks the kernel through the affinity door of
@@ -239,7 +78,7 @@ concept CtxFitsAffinityQuery = ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::sched::Ct
 // CPU.  The owner keeps it for the life of each lend.
 using TopologyRef = ::fixy::Ref<::fixy::topology::Topology const>;
 
-// The roles of a CpuSet in the choice of a CPU, for Side of
+// The roles of a set of CPUs in the choice of a CPU, for Side of
 // foundation/core/Side.h.  A choice that takes two sets takes each in its
 // role, so a call cannot swap them.
 namespace side {
@@ -256,7 +95,8 @@ struct CoreSelector {
     bool prefer_isolcpu = true;
     bool prefer_p_core = true;
     bool avoid_smt_sibling = true;
-    int explicit_cpu = -1;  // taken only if it is also allowed
+    // The CPU to take, when the calling thread may run on it.
+    ::fixy::Option<::fixy::CpuIndex> explicit_cpu{};
 
     // The first CPU is where the timer interrupt lands by default,
     // where a newly registered interrupt is first steered, and where
@@ -312,10 +152,10 @@ namespace detail {
 }
 
 // The id of a CPU in decimal digits, or no value for text that is not a
-// run of decimal digits, and for an id at or past kMaxCpuCount.  The parse
-// of the Report family also reads a 0x prefix, so the walk of the digits
-// refuses each character other than a digit first.
-[[nodiscard]] constexpr ::fixy::Option<std::size_t> parse_cpu_id(::fixy::TextView digits) noexcept {
+// run of decimal digits, and for an id past the range of a CpuIndex.  The
+// parse of the Report family also reads a 0x prefix, so the walk of the
+// digits refuses each character other than a digit first.
+[[nodiscard]] constexpr ::fixy::Option<std::uint32_t> parse_cpu_id(::fixy::TextView digits) noexcept {
     if (digits.size() == 0) {
         return ::fixy::none;
     }
@@ -324,22 +164,18 @@ namespace detail {
             return ::fixy::none;
         }
     }
-    return ::fixy::parse<std::size_t>(digits).ok().filter(
-        [](std::size_t const& cpu) noexcept { return cpu < kMaxCpuCount; });
+    return ::fixy::parse<std::uint32_t>(digits).ok();
 }
 
-// A kernel CPU list names single CPUs and inclusive ranges, separated
-// by commas, as in "0-3,5,7-9,15".  Spaces and tabs around an entry are
-// skipped.  Text that is not such a list gives an empty set: an entry
-// that is not a number or a range, an id at or past kMaxCpuCount, or a
-// range whose end is below its start.  Each caller treats an empty set
-// as an unknown answer, so malformed text costs a degraded answer.
-//
-// Pure: the answer reads only the characters of text, and it opens no
-// file.  Complexity: linear in the size of text, plus the words of each
-// range.
-[[nodiscard, gnu::pure]] constexpr CpuSet parse_cpulist(::fixy::TextView text) noexcept {
-    CpuSet named{};
+// Walks a kernel CPU list, which names single CPUs and inclusive ranges,
+// separated by commas, as in "0-3,5,7-9,15".  Spaces and tabs around an
+// entry are skipped.  on_range(first, last) takes each entry, with first at
+// most last, and it gives false to stop the walk.  False for text that is
+// not such a list: an entry that is not a number or a range, an id past the
+// range of a CpuIndex, or a range whose end is below its start.  Complexity:
+// linear in the size of text.
+template <class OnRange>
+[[nodiscard]] constexpr bool walk_cpulist(::fixy::TextView text, OnRange&& on_range) noexcept {
     ::fixy::TextView rest = text;
     while (rest.size() != 0) {
         std::size_t const comma = ::fixy::find(rest, ',').value_or(rest.size());
@@ -350,26 +186,58 @@ namespace detail {
         }
 
         std::size_t const dash = ::fixy::find(entry, '-').value_or(entry.size());
-        CRUCIBLE_LET_ELSE(first, parse_cpu_id(text_prefix(entry, dash)), CpuSet{});
-        std::size_t last = first;
+        CRUCIBLE_LET_ELSE(first, parse_cpu_id(text_prefix(entry, dash)), false);
+        std::uint32_t last = first;
         if (dash < entry.size()) {
-            CRUCIBLE_LET_ELSE(last_id, parse_cpu_id(text_suffix(entry, dash + 1)), CpuSet{});
+            CRUCIBLE_LET_ELSE(last_id, parse_cpu_id(text_suffix(entry, dash + 1)), false);
             last = last_id;
         }
-        if (last < first) {
-            return CpuSet{};
+        if (last < first || !on_range(first, last)) {
+            return false;
         }
-        named.insert_range(first, last);
+    }
+    return true;
+}
+
+// The set of a kernel CPU list (walk_cpulist).  Text that is not such a list
+// gives an empty set, and each caller treats an empty set as an unknown
+// answer, so malformed text costs a degraded answer.  A list that names a
+// CPU at or past cpu_capacity gives the refusal CpuPastCapacity, with the
+// first such id.
+//
+// Pure: the answer reads only the characters of text, and it opens no
+// file.  Complexity: linear in the size of text, plus the CPUs of each
+// range.
+[[nodiscard, gnu::pure]] constexpr CpuListRead parse_cpulist(::fixy::TextView text) noexcept {
+    constexpr std::uint32_t capacity = ::foundation::algebra::lattices::cpu_capacity;
+    ::fixy::AffinityMask named{};
+    ::fixy::Option<CpuPastCapacity> refusal{};
+    bool const is_list = walk_cpulist(text, [&named, &refusal](std::uint32_t first, std::uint32_t last) noexcept {
+        if (last >= capacity) {
+            refusal = ::fixy::some(CpuPastCapacity{.cpu = ::fixy::CpuIndex{first > capacity ? first : capacity}});
+            return false;
+        }
+        named = ::fixy::AffinityLattice::join(
+            named, ::fixy::AffinityMask::range(::fixy::wrapping_narrow<std::uint16_t>(first),
+                                               ::fixy::wrapping_narrow<std::uint16_t>(last)));
+        return true;
+    });
+    for (CpuPastCapacity const past : refusal) {
+        return ::fixy::err(past);
+    }
+    if (!is_list) {
+        return ::fixy::AffinityMask{};
     }
     return named;
 }
 
 // /proc/thread-self/status carries one line per field. The line of
 // interest reads "Cpus_allowed_list:" followed by a tab and a CPU list.
+// Status text with no such line gives an empty set.
 //
 // Pure: the caller hands in the already-read text, so this reads only
 // the characters of status and opens no file.
-[[nodiscard, gnu::pure]] constexpr CpuSet parse_cpus_allowed_list(::fixy::TextView status) noexcept {
+[[nodiscard, gnu::pure]] constexpr CpuListRead parse_cpus_allowed_list(::fixy::TextView status) noexcept {
     constexpr ::fixy::TextView key = "Cpus_allowed_list:";
     ::fixy::TextView rest = status;
     while (rest.size() != 0) {
@@ -380,7 +248,7 @@ namespace detail {
             return parse_cpulist(text_suffix(line, key.size()));
         }
     }
-    return CpuSet{};
+    return ::fixy::AffinityMask{};
 }
 
 // The tags of the context of a gate, which the file door takes.
@@ -403,30 +271,33 @@ template <class Ctx>
 // reads sysfs or procfs with the tags of the context of its gate, so only a
 // gate of this header calls one.  A read that fails gives the answer that its
 // query documents.
-[[nodiscard]] int read_online_cpu_count(IO io, Block block) noexcept;
-[[nodiscard]] CpuSet read_allowed_cpus_of_thread(IO io, Block block) noexcept;
-[[nodiscard]] CpuSet cpus_of_affinity(IO io, Block block,
-                                      ::fixy::Option<::foundation::algebra::lattices::AffinityMask> mask) noexcept;
-[[nodiscard]] CpuSet read_isolated_cpus(IO io, Block block) noexcept;
-[[nodiscard]] CpuSet read_smt_siblings(IO io, Block block, int cpu) noexcept;
-[[nodiscard]] bool read_is_p_core(IO io, Block block, int cpu) noexcept;
+[[nodiscard]] std::size_t read_online_cpu_count(IO io, Block block) noexcept;
+[[nodiscard]] CpuListRead read_allowed_cpus_of_thread(IO io, Block block) noexcept;
+[[nodiscard]] CpuListRead cpus_of_affinity(IO io, Block block,
+                                           ::fixy::Option<::foundation::algebra::lattices::AffinityMask> mask) noexcept;
+[[nodiscard]] CpuListRead read_isolated_cpus(IO io, Block block) noexcept;
+[[nodiscard]] CpuListRead read_smt_siblings(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
+[[nodiscard]] bool read_is_p_core(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
 [[nodiscard]] int read_numa_node_of_device(IO io, Block block,
                                            ::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept;
-[[nodiscard]] std::uint64_t read_cpu_cur_freq_khz(IO io, Block block, int cpu) noexcept;
-[[nodiscard]] std::uint64_t read_cpu_max_freq_khz(IO io, Block block, int cpu) noexcept;
-[[nodiscard]] int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet> const& allowed,
-                                    TopologyRef topology, CoreSelector const& sel,
-                                    ::fixy::Side<side::ExcludedCpus, CpuSet> const& exclude) noexcept;
-[[nodiscard]] CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology,
-                                         ::fixy::Option<::fixy::CpuIndex> hot_cpu, ::fixy::ElementCount count) noexcept;
+[[nodiscard]] std::uint64_t read_cpu_cur_freq_khz(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
+[[nodiscard]] std::uint64_t read_cpu_max_freq_khz(IO io, Block block, ::fixy::CpuIndex cpu) noexcept;
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex>
+select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, ::fixy::AffinityMask> const& allowed,
+                  TopologyRef topology, CoreSelector const& sel,
+                  ::fixy::Side<side::ExcludedCpus, ::fixy::AffinityMask> const& exclude) noexcept;
+[[nodiscard]] ::fixy::AffinityMask select_warm_cpus_of(::fixy::AffinityMask const& allowed, TopologyRef topology,
+                                                       ::fixy::Option<::fixy::CpuIndex> hot_cpu,
+                                                       ::fixy::ElementCount count) noexcept;
 
 }  // namespace detail
 
 // glibc answers _SC_NPROCESSORS_ONLN with a read of
-// /sys/devices/system/cpu/online, and this query reads the same file.
-// One on failure, which is the conservative answer.
+// /sys/devices/system/cpu/online, and this query reads the same file.  The
+// count is not a set, so it has no cap.  One on failure, which is the
+// conservative answer.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline int num_online_cpus(Ctx const& ctx) noexcept {
+[[nodiscard]] inline std::size_t num_online_cpus(Ctx const& ctx) noexcept {
     return detail::read_online_cpu_count(detail::io_of(ctx), detail::block_of(ctx));
 }
 
@@ -442,7 +313,7 @@ using affinity_query_atoms =
 
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
-[[nodiscard, gnu::cold]] inline CpuSet allowed_cpus_fallback(Ctx const& ctx) noexcept {
+[[nodiscard, gnu::cold]] inline CpuListRead allowed_cpus_fallback(Ctx const& ctx) noexcept {
     return cpus_of_affinity(
         io_of(ctx), block_of(ctx),
         ::fixy::sched::read_affinity(
@@ -457,11 +328,13 @@ template <class Ctx>
 // is the status of the calling thread. /proc/self/status gives the
 // affinity of the main thread of the process, and the fallback below
 // gives the affinity of the calling thread, so the two would not agree.
+// The refusal CpuPastCapacity comes from a host with a CPU past the
+// capacity of a mask, whose affinity no mask holds.
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
-[[nodiscard]] inline CpuSet allowed_cpus(Ctx const& ctx) noexcept {
-    CpuSet allowed = detail::read_allowed_cpus_of_thread(detail::io_of(ctx), detail::block_of(ctx));
-    if (!allowed.is_empty()) {
+[[nodiscard]] inline CpuListRead allowed_cpus(Ctx const& ctx) noexcept {
+    CpuListRead allowed = detail::read_allowed_cpus_of_thread(detail::io_of(ctx), detail::block_of(ctx));
+    if (!allowed.is_ok_and([](::fixy::AffinityMask const& cpus) noexcept { return cpus.is_empty(); })) {
         return allowed;
     }
     return detail::allowed_cpus_fallback(ctx);
@@ -470,12 +343,12 @@ template <class Ctx>
 // The CPUs the kernel command line has withheld from the scheduler.
 // Empty when no such argument was given.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline CpuSet isolated_cpus(Ctx const& ctx) noexcept {
+[[nodiscard]] inline CpuListRead isolated_cpus(Ctx const& ctx) noexcept {
     return detail::read_isolated_cpus(detail::io_of(ctx), detail::block_of(ctx));
 }
 
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline CpuSet smt_siblings(Ctx const& ctx, int cpu) noexcept {
+[[nodiscard]] inline CpuListRead smt_siblings(Ctx const& ctx, ::fixy::CpuIndex cpu) noexcept {
     return detail::read_smt_siblings(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
@@ -484,7 +357,7 @@ template <::fixy::fs::CtxAdmitsFs Ctx>
 // publish the file at all, and its absence counts as a performance
 // core so that every CPU on such a host answers the same way.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline bool is_p_core(Ctx const& ctx, int cpu) noexcept {
+[[nodiscard]] inline bool is_p_core(Ctx const& ctx, ::fixy::CpuIndex cpu) noexcept {
     return detail::read_is_p_core(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
@@ -498,25 +371,28 @@ template <::fixy::fs::CtxAdmitsFs Ctx>
 
 // Zero when the frequency driver publishes nothing for this CPU.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline std::uint64_t cpu_cur_freq_khz(Ctx const& ctx, int cpu) noexcept {
+[[nodiscard]] inline std::uint64_t cpu_cur_freq_khz(Ctx const& ctx, ::fixy::CpuIndex cpu) noexcept {
     return detail::read_cpu_cur_freq_khz(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
 // Zero when the frequency driver publishes nothing for this CPU.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline std::uint64_t cpu_max_freq_khz(Ctx const& ctx, int cpu) noexcept {
+[[nodiscard]] inline std::uint64_t cpu_max_freq_khz(Ctx const& ctx, ::fixy::CpuIndex cpu) noexcept {
     return detail::read_cpu_max_freq_khz(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
-// Returns -1 only when this task is allowed no CPU at all, which is
-// unrecoverable and means the caller should refuse to start.  A NUMA hint
-// of the selector reads the node of each CPU from topology.
+// No value when this task is allowed no CPU, or when allowed_cpus refuses
+// the host with CpuPastCapacity.  Each case is unrecoverable and means the
+// caller should refuse to start.  A NUMA hint of the selector reads the node
+// of each CPU from topology.
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
-[[nodiscard]] inline int select_hot_cpu(Ctx const& ctx, TopologyRef topology, const CoreSelector& sel,
-                                        CpuSet const& exclude = CpuSet{}) noexcept {
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex>
+select_hot_cpu(Ctx const& ctx, TopologyRef topology, const CoreSelector& sel,
+               ::fixy::AffinityMask const& exclude = ::fixy::AffinityMask{}) noexcept {
+    CRUCIBLE_LET_ELSE(allowed, allowed_cpus(ctx).ok(), ::fixy::none);
     return detail::select_hot_cpu_of(detail::io_of(ctx), detail::block_of(ctx),
-                                     ::fixy::side_as<side::AllowedCpus>(allowed_cpus(ctx)), topology, sel,
+                                     ::fixy::side_as<side::AllowedCpus>(allowed), topology, sel,
                                      ::fixy::side_as<side::ExcludedCpus>(exclude));
 }
 
@@ -524,14 +400,17 @@ template <class Ctx>
 // that the calling thread may run on.  The CPUs on the same NUMA node of
 // topology as the hot CPU are chosen first, and the hot CPU itself is never
 // among them.  With no hot CPU, each allowed CPU can be a companion, in the
-// order of the ids.  Complexity: the allowed CPUs times the CPUs of the host,
-// with no sysfs read.
+// order of the ids.  The refusal of allowed_cpus passes through.
+// Complexity: the allowed CPUs times the CPUs of the host, with no sysfs
+// read.
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
-[[nodiscard]] inline CpuSet select_warm_cpus(Ctx const& ctx, TopologyRef topology,
-                                             ::fixy::Option<::fixy::CpuIndex> hot_cpu,
-                                             ::fixy::ElementCount count) noexcept {
-    return detail::select_warm_cpus_of(allowed_cpus(ctx), topology, hot_cpu, count);
+[[nodiscard]] inline CpuListRead select_warm_cpus(Ctx const& ctx, TopologyRef topology,
+                                                  ::fixy::Option<::fixy::CpuIndex> hot_cpu,
+                                                  ::fixy::ElementCount count) noexcept {
+    return allowed_cpus(ctx).map([topology, &hot_cpu, count](::fixy::AffinityMask allowed) noexcept {
+        return detail::select_warm_cpus_of(allowed, topology, hot_cpu, count);
+    });
 }
 
 }  // namespace crucible::warden

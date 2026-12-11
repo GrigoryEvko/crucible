@@ -4558,7 +4558,7 @@ constexpr void let_else_drop_(Hold&& hold) noexcept {
 // cannot fall through.  The macro drops the error of a Result, so a linear
 // error is refused.  Use CRUCIBLE_TRY when the error goes up.
 //
-//   CRUCIBLE_LET_ELSE(first, parse_cpu_id(text), CpuSet{});
+//   CRUCIBLE_LET_ELSE(first, parse_cpu_id(text), AffinityMask{});
 //   CRUCIBLE_LET_ELSE(page, std::move(pages).pop(), false);
 //
 // The operand is a temporary or std::move(local), and the macro evaluates it

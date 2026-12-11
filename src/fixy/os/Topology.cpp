@@ -423,12 +423,19 @@ private:
     return base_core::Option<int>::some(parsed.value);
 }
 
+// Why the entries of a CPU directory give no set: the listing failed, or an
+// entry names a CPU at or past cpu_capacity.
+enum class CpuListingRefusal : std::uint8_t {
+    Unlisted,
+    CpuPastCapacity,
+};
+
 // The CPUs of the entries of a directory whose names are "cpu" and then an
-// id, as a set.  No value when the listing fails, as the probe gave no entry
-// when a walk of std::filesystem threw, and when an id is past the last core
-// of a mask.  Complexity: linear in the entries.
-[[nodiscard]] base_core::Option<AffinityMask> numbered_cpus(PathBuilder const& directory) noexcept {
-    if (!directory.is_whole()) return base_core::none;
+// id, as a set.  Unlisted when the listing fails, as the probe gave no entry
+// when a walk of std::filesystem threw.  CpuPastCapacity for an id that no
+// mask can name.  Complexity: linear in the entries.
+[[nodiscard]] base_core::Result<AffinityMask, CpuListingRefusal> numbered_cpus(PathBuilder const& directory) noexcept {
+    if (!directory.is_whole()) return base_core::err(CpuListingRefusal::Unlisted);
     AffinityMask ids{};
     bool is_past_the_mask = false;
     auto visit_entry = [&ids, &is_past_the_mask](base_core::CText name) noexcept {
@@ -443,8 +450,9 @@ private:
     };
     bool const is_listed =
         os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
-    if (!is_listed || is_past_the_mask) return base_core::none;
-    return base_core::Option<AffinityMask>::some(ids);
+    if (is_past_the_mask) return base_core::err(CpuListingRefusal::CpuPastCapacity);
+    if (!is_listed) return base_core::err(CpuListingRefusal::Unlisted);
+    return ids;
 }
 
 // The numbers of the NUMA nodes of a node directory, in ascending order.
@@ -505,8 +513,16 @@ using NodeNumbers = base_core::FixedList<std::uint8_t, numa_node_capacity>;
 // offlined, and a kernel built without CPU hotplug ships none at all.  A file
 // that the probe cannot read therefore reads as online.  That is the
 // fail-open direction, and it keeps this probe working on those kernels.
-[[nodiscard]] AffinityMask enumerate_cpus_(PathBuilder const& root) noexcept {
-    AffinityMask const listed = numbered_cpus(PathBuilder{root}.add("/devices/system/cpu")).value_or(AffinityMask{});
+//
+// No value for a tree that names a CPU at or past cpu_capacity.  A tree that
+// does not list gives the empty set.
+[[nodiscard]] base_core::Option<AffinityMask> enumerate_cpus_(PathBuilder const& root) noexcept {
+    base_core::Result<AffinityMask, CpuListingRefusal> numbered =
+        numbered_cpus(PathBuilder{root}.add("/devices/system/cpu"));
+    bool const is_past_capacity = numbered.err().is_some_and(
+        [](CpuListingRefusal refusal) noexcept { return refusal == CpuListingRefusal::CpuPastCapacity; });
+    if (is_past_capacity) return base_core::none;
+    AffinityMask const listed = std::move(numbered).value_or(AffinityMask{});
     AffinityMask cpus{};
     for (CpuIndex const cpu : listed) {
         Value const online =
@@ -514,7 +530,7 @@ using NodeNumbers = base_core::FixedList<std::uint8_t, numa_node_capacity>;
         if (online.text() == "0") continue;
         cpus = AffinityLattice::join(cpus, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
     }
-    return cpus;
+    return base_core::Option<AffinityMask>::some(cpus);
 }
 
 }  // namespace
@@ -983,6 +999,13 @@ namespace {
     return text;
 }
 
+// The name of a source of the facts of a topology, for the summary.
+[[nodiscard]] TextView source_name(Topology::Source source) noexcept {
+    if (source == Topology::Source::Sysfs) return TextView{"Sysfs"};
+    if (source == Topology::Source::CpuPastCapacity) return TextView{"CpuPastCapacity"};
+    return TextView{"Fallback"};
+}
+
 }  // namespace
 
 Result<TextView, Full<char>> Topology::format_summary(FixedText<summary_capacity>& out) const noexcept {
@@ -994,10 +1017,10 @@ Result<TextView, Full<char>> Topology::format_summary(FixedText<summary_capacity
                   "  Groups: l3_clusters={} largest_l3_group_cpus={}\n"
                   "  NUMA:   nodes={}\n"
                   "  Memory: page_size={} B hugepage_2mb={}\n",
-                  source_ == Source::Sysfs ? TextView{"Sysfs"} : TextView{"Fallback"}, probed_text(cpu_vendor_.view()),
-                  probed_text(cpu_model_.view()), cores_, threads_, smt_factor(), process_cpus_, l1d_ / 1024,
-                  l1i_ / 1024, l2_ / 1024, l3_ / (1024 * 1024), line_, l3_group_count_, largest_l3_group_cpus(),
-                  numa_nodes(), page_size_, hugepage_2mb_ ? TextView{"yes"} : TextView{"no"});
+                  source_name(source_), probed_text(cpu_vendor_.view()), probed_text(cpu_model_.view()), cores_,
+                  threads_, smt_factor(), process_cpus_, l1d_ / 1024, l1i_ / 1024, l2_ / 1024, l3_ / (1024 * 1024),
+                  line_, l3_group_count_, largest_l3_group_cpus(), numa_nodes(), page_size_,
+                  hugepage_2mb_ ? TextView{"yes"} : TextView{"no"});
 }
 
 std::size_t Topology::largest_l3_group_cpus() const noexcept {
@@ -1061,7 +1084,14 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     using namespace topology_detail;
 
     PathBuilder const root{io, block, sysfs_root};
-    AffinityMask const cpus = enumerate_cpus_(root);
+    base_core::Option<AffinityMask> enumerated = enumerate_cpus_(root);
+    if (enumerated.is_none()) {
+        // A CPU past the capacity of a mask refuses the tree, and the
+        // topology keeps the fallback values and no CPU.
+        source_ = Source::CpuPastCapacity;
+        return;
+    }
+    AffinityMask const cpus = std::move(enumerated).value_or(AffinityMask{});
     if (cpus == AffinityMask{}) return;  // no sysfs: keep the fallback values
 
     // Sysfs beats the count of the online CPUs when CPUs have been unplugged,

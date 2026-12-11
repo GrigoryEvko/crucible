@@ -3,8 +3,10 @@
 // A CPU list from sysfs or from /proc/thread-self/status, such as "0-3,8,10-11".
 // The parsers must survive any text, and a parsed set stays small: a range
 // such as "0-4294967295" that expands to billions of entries would take the
-// memory of the host.  The set names only ids below the kernel ceiling, and
-// its loop gives each id one time, in ascending order.
+// memory of the host.  A set names only CPUs below cpu_capacity, and its
+// walk gives each CPU one time, in ascending order.  A list that names a CPU
+// at or past cpu_capacity gives the refusal CpuPastCapacity, never a cut set,
+// and the refusal names the first such CPU of the list.
 
 #include "../harness.h"
 
@@ -12,6 +14,7 @@
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace crucible::fuzz::boundary {
 
@@ -19,7 +22,12 @@ namespace crucible::fuzz::boundary {
     SeedList seeds = empty_seed_list();
     add_seed(seeds, text_seed("0-3,8,10-11\n"));
     add_seed(seeds, text_seed("Cpus_allowed_list:\t0-5,7\n"));
+    add_seed(seeds, text_seed("0-1023\n"));
+    // The refusal: a CPU at the capacity, a range across it, and a list
+    // whose CPU past the capacity comes after a good entry.
+    add_seed(seeds, text_seed("1024\n"));
     add_seed(seeds, text_seed("0-8191\n"));
+    add_seed(seeds, text_seed("Cpus_allowed_list:\t0-3,4096\n"));
     // Regressions.  A range that expanded to millions of ids, one that
     // wrapped the loop counter, a number past the range of int, and a
     // list that ends in a digit, which the parser read past its end.
@@ -31,7 +39,7 @@ namespace crucible::fuzz::boundary {
 }
 
 inline void run_cpu_list(::fixy::View<std::byte const> bytes) noexcept {
-    constexpr std::size_t kMaxCpuCount = warden::detail::kMaxCpuCount;
+    constexpr std::uint32_t capacity = ::foundation::algebra::lattices::cpu_capacity;
     // A TextView comes only from an owner of the base, so the bytes go into
     // a path text.  A path text refuses a zero byte, so the harness drops
     // each one, and a byte past the capacity ends the text.
@@ -40,17 +48,50 @@ inline void run_cpu_list(::fixy::View<std::byte const> bytes) noexcept {
         if (byte == std::byte{0}) continue;
         if (text.append(static_cast<char>(byte)).is_err()) break;
     }
-    const auto claim_set = [](const warden::CpuSet& cpus) noexcept {
-        CRUCIBLE_FUZZ_CLAIM("cpu_list", cpus.size() <= kMaxCpuCount);
-        int previous = -1;
-        for (const int cpu : cpus) {
-            CRUCIBLE_FUZZ_CLAIM("cpu_list", cpu > previous);
-            CRUCIBLE_FUZZ_CLAIM("cpu_list", cpu >= 0 && static_cast<std::size_t>(cpu) < kMaxCpuCount);
-            previous = cpu;
+    const auto claim_set = [](const ::fixy::AffinityMask& cpus) noexcept {
+        std::uint32_t count = 0;
+        ::fixy::Option<::fixy::CpuIndex> previous{};
+        for (const ::fixy::CpuIndex cpu : cpus) {
+            CRUCIBLE_FUZZ_CLAIM("cpu_list", previous.is_none_or([cpu](::fixy::CpuIndex before) noexcept {
+                return before.raw() < cpu.raw();
+            }));
+            CRUCIBLE_FUZZ_CLAIM("cpu_list", cpu.raw() < capacity);
+            previous = ::fixy::some(cpu);
+            ++count;
+        }
+        CRUCIBLE_FUZZ_CLAIM("cpu_list", count == cpus.popcount());
+    };
+    const auto claim_refusal = [](const warden::CpuPastCapacity& refusal) noexcept {
+        CRUCIBLE_FUZZ_CLAIM("cpu_list", refusal.cpu.raw() >= capacity);
+    };
+    const auto claim_read = [&claim_set, &claim_refusal](warden::CpuListRead read) noexcept {
+        for (const warden::CpuPastCapacity& refusal : read.err()) {
+            claim_refusal(refusal);
+        }
+        for (const ::fixy::AffinityMask& cpus : std::move(read).ok()) {
+            claim_set(cpus);
         }
     };
-    claim_set(warden::detail::parse_cpulist(text.c_text().view()));
-    claim_set(warden::detail::parse_cpus_allowed_list(text.c_text().view()));
+
+    // The walk names the first entry that reaches past the capacity, before
+    // each malformed entry, and the parse refuses the list at that entry.
+    const ::fixy::TextView list = text.c_text().view();
+    ::fixy::Option<::fixy::CpuIndex> first_past{};
+    static_cast<void>(
+        warden::detail::walk_cpulist(list, [&first_past](std::uint32_t first, std::uint32_t last) noexcept {
+            if (last < capacity) return true;
+            first_past = ::fixy::some(::fixy::CpuIndex{first > capacity ? first : capacity});
+            return false;
+        }));
+    warden::CpuListRead parsed = warden::detail::parse_cpulist(list);
+    CRUCIBLE_FUZZ_CLAIM("cpu_list", parsed.is_err() == first_past.is_some());
+    for (const ::fixy::CpuIndex past : first_past) {
+        CRUCIBLE_FUZZ_CLAIM("cpu_list", parsed.is_err_and([past](const warden::CpuPastCapacity& refusal) noexcept {
+            return refusal.cpu == past;
+        }));
+    }
+    claim_read(std::move(parsed));
+    claim_read(warden::detail::parse_cpus_allowed_list(list));
 }
 
 }  // namespace crucible::fuzz::boundary

@@ -187,10 +187,9 @@ struct DrainWorker {
 // The options of the threads of a row (the cores of a cycle): one core of
 // the claim for each thread, apart from the core of the measuring thread.
 // With no claim, as under ctest, the threads keep the affinity of the process.
-[[nodiscard]] ::fixy::thread::ThreadOptions cycle_options(crucible::warden::CpuSet const& cpus) noexcept {
+[[nodiscard]] ::fixy::thread::ThreadOptions cycle_options(::fixy::AffinityMask const& cpus) noexcept {
     if (cpus.is_empty()) return ::fixy::thread::ThreadOptions{};
-    return ::fixy::thread::ThreadOptions{.affinity = bench::detail::mask_of(cpus),
-                                         .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+    return ::fixy::thread::ThreadOptions{.affinity = cpus, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
 // One full multi-thread cycle: start Producers producers and one consumer
@@ -216,23 +215,28 @@ void run_cycle(::fixy::thread::ThreadOptions const& options, std::index_sequence
 
 // Prints the cores of the threads of a row, or that the threads keep the
 // affinity of the process.
-void print_cycle_cores(crucible::warden::CpuSet const& cpus, ThreadCount threads) noexcept {
+void print_cycle_cores(::fixy::AffinityMask const& cpus, ThreadCount threads) noexcept {
     if (cpus.is_empty()) {
         bench::print("     └─ {} threads of each cycle with the affinity of the process\n", threads.raw());
         return;
     }
     bench::print("     └─ {} threads of each cycle on the cores", threads.raw());
-    for (int const cpu : cpus) {
-        bench::print(" cpu{}", cpu);
+    for (::fixy::CpuIndex const cpu : cpus) {
+        bench::print(" cpu{}", cpu.raw());
     }
     bench::print("\n");
 }
 
 template <typename Worker, std::size_t Producers>
 [[nodiscard]] bench::Report run_one(bench::Cores const& cores, ::fixy::TextView label) {
-    const bench::CpuId measuring = cores.of_slot(bench::kMeasuringSlot).value_or(bench::CpuId::none());
     const ThreadCount threads{Producers + 1};
-    const crucible::warden::CpuSet cpus = cores.first_slots_apart(measuring, threads);
+    // With no claim the run has no core of slot 0, and the threads keep the
+    // affinity of the process.
+    const ::fixy::AffinityMask cpus = cores.of_slot(bench::kMeasuringSlot)
+                                          .map([&cores, threads](::fixy::CpuIndex measuring) noexcept {
+                                              return cores.first_slots_apart(measuring, threads);
+                                          })
+                                          .value_or(::fixy::AffinityMask{});
     const ::fixy::thread::ThreadOptions options = cycle_options(cpus);
     bench::Report report =
         bench::Run{bench::format_name("{} P={}", label, Producers)}

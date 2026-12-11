@@ -84,9 +84,14 @@ concept CtxFitsTopologyLoad =
 
 class Topology : public ::foundation::Pinned<Topology> {
 public:
+    // Where the facts of a topology come from.  CpuPastCapacity is the
+    // refusal of a tree that names a CPU at or past cpu_capacity of
+    // foundation/algebra/lattices/AffinityLattice.h: the topology then holds
+    // the fallback values and no CPU, and never a cut set of the CPUs.
     enum class Source : std::uint8_t {
         Sysfs,
         Fallback,
+        CpuPastCapacity,
     };
 
     struct Snapshot {

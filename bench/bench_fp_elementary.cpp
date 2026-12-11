@@ -236,7 +236,8 @@ template <class Value>
 // One measured row, with the pin of CRUCIBLE_BENCH_CORE and the wall cap.
 template <class Body>
 [[nodiscard]] bench::Report measure_row(bench::Run&& run, Body&& body) {
-    if (int const core = bench::env_core(); core >= 0) static_cast<void>(run.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
     static_cast<void>(run.max_wall_ms(kRowWallMs));
     return run.measure(static_cast<Body&&>(body));
 }

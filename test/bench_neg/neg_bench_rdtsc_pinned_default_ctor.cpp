@@ -3,7 +3,7 @@
 // RdtscPinned witness — mismatch class #1 of 2: no public
 // default ctor.
 //
-// RdtscPinned declares `constexpr RdtscPinned(CpuId, mint_tag) noexcept`
+// RdtscPinned declares `constexpr RdtscPinned(Option<CpuIndex>, mint_tag)`
 // (private), which suppresses the implicit default constructor — and
 // no public default ctor is provided.  The witness must be minted only
 // via BenchHarness's friend-private path; default construction would

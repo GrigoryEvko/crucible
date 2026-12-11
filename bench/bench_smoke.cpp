@@ -23,7 +23,7 @@ constexpr uint64_t kAtomicInitialValue = 0;  // seed for relaxed-load body
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the relaxed load of std::atomic is the row of the atomic read")
 namespace {
 
-[[nodiscard]] bench::Report atomic_load_row(int core) {
+[[nodiscard]] bench::Report atomic_load_row(::fixy::Option<::fixy::CpuIndex> core) {
     static std::atomic<uint64_t> counter{kAtomicInitialValue};
     return bench::Run("atomic<u64>.load(relaxed)").core(core).measure([&] {
         const uint64_t v = counter.load(std::memory_order_relaxed);
@@ -40,7 +40,7 @@ int main() {
 
     // The harness reads CRUCIBLE_BENCH_CORE and CRUCIBLE_BENCH_JSON outside
     // the timed regions.
-    const int core = bench::env_core();
+    const ::fixy::Option<::fixy::CpuIndex> core = bench::env_core();
     const bench::JsonTail json = bench::env_json();
 
     auto run = [&](::fixy::TextView name, auto&& body) { return bench::Run(name).core(core).measure(body); };

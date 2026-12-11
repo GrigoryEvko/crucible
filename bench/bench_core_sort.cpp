@@ -119,7 +119,7 @@ void print_row(Row const& row) noexcept {
     bench::Report const& measured = row.report;
     double const median = measured.pct.p50 > 0.0 ? measured.pct.p50 : 1.0;
     bench::print("{}  core=cpu{}  p50={} ns  p99={} ns  max={} ns  cv={} permille  rate={} elements/us\n", row.name,
-                 measured.pinned_cpu.raw(), nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99),
+                 bench::printed_cpu(measured.pinned_cpu), nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99),
                  nanoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5),
                  static_cast<std::uint64_t>(static_cast<double>(Elements) * 1000.0 / median + 0.5));
 }
@@ -144,7 +144,8 @@ template <std::size_t Count, std::size_t Capacity>
 // gives each call a new input.
 template <typename Body>
 [[nodiscard]] bench::Report measure_row(bench::Run&& run, Body&& body) {
-    if (int const core = bench::env_core(); core >= 0) static_cast<void>(run.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
     static_cast<void>(run.max_wall_ms(kRowWallMs));
     static_cast<void>(run.batch(1));
     return run.measure(static_cast<Body&&>(body));

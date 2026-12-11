@@ -45,7 +45,7 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
 // The worker runs through run_beside of fixy/os/ThreadTasks.h, and its body
 // owns the consumer end of the channel.
 [[nodiscard]] RowResult run_box_channel_row_on(RowControl& control, bench::Spread const& spread, Placement placement,
-                                               bench::CpuId consumer_cpu) {
+                                               ::fixy::CpuIndex consumer_cpu) {
     auto root = perm::mint_permission_root<
         ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, BoxRowTag>>();
     using Channel = ::fixy::concurrent::box_channel_t<Message, kMailboxCells, decltype(root)>;
@@ -59,7 +59,8 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
     // producer when the row stopped while the ring was full.
     std::uint64_t minted = 0;
     std::uint64_t kept = 0;
-    bench::CpuId const main_cpu = spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
     // The measure of the main thread over the push of the frame below.
     auto measure_row = [&control, &memory, main_cpu, placement](auto const& push) noexcept {
         while (control.ready.value.load_acquire() < 1)
@@ -95,7 +96,7 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
                                       .expect("the detail of a report fits in 64 characters"));
             }
             bench::Report measured = run_of(AllocatorKind::base, RowKind::box_channel, detail.view())
-                                         .core(main_cpu.raw())
+                                         .core(main_cpu)
                                          .batch(batch)
                                          .samples(kLatencySamples)
                                          .warmup(kLatencyWarmup)
@@ -108,7 +109,7 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
     };
     ::fixy::thread::ThreadOptions const options{
         .name = "alloc-box-pop",
-        .affinity = ::fixy::AffinityMask::single(static_cast<std::uint16_t>(consumer_cpu.raw())),
+        .affinity = ::foundation::algebra::lattices::mask_of_cpu(consumer_cpu).expect("a CPU of a spread has a mask"),
     };
     std::uint64_t consumer_dropped = 0;
     RowResult result{};
@@ -189,7 +190,7 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
 // the row runs in the frame of its Box.  The result owns its reports, so it
 // is no result of a frame: the body moves it into result.
 [[nodiscard]] RowResult run_box_channel_row(bench::Spread const& spread, Placement placement,
-                                            bench::CpuId consumer_cpu) {
+                                            ::fixy::CpuIndex consumer_cpu) {
     ::fixy::Box<RowControl> boxed = ::fixy::mint_box<RowControl>(bench_alloc());
     RowResult result{};
     boxed =
@@ -206,7 +207,7 @@ void run_box_channel_rows(bench::Spread const& spread, RunRecord& record) {
     ::fixy::FixedList<RowResult, kMaxRows> rows{};
     ::fixy::FixedArray<Placement, 2> const placements{Placement::same_l3, Placement::other_l3};
     for (Placement const placement : placements) {
-        ::fixy::Option<bench::CpuId> consumer = consumer_cpu_of(spread, placement);
+        ::fixy::Option<::fixy::CpuIndex> consumer = consumer_cpu_of(spread, placement);
         if (consumer.is_none()) continue;
         static_cast<void>(rows.append(run_box_channel_row(spread, placement,
                                                           std::move(consumer).expect("the test above found a CPU")))
