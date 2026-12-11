@@ -1344,6 +1344,25 @@ def stored_cases(expect: testing.Expect) -> None:
             f"the largest count over the build and the file: {row_raised} then {row_lowered}",
             raised == 0 and row_raised == build_count + 2 and lowered == 0 and row_lowered == build_count + 1,
         )
+        out = work / "out"
+        request = runner.WriteRequest(
+            scratch.root, scratch.build, stored=(planted(build_count + 1, "kept"),), counts_out=out
+        )
+        with (
+            check_report.github_actions(False),
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            status = runner.write(RULES[RULE], request)
+        written = sorted(path.relative_to(out).as_posix() for path in out.rglob("*.json"))
+        kept = counts_file.path_of(out / stored.configuration, RULE)
+        expect(
+            f"a write with counts_out writes the counts file of the build that it read, in the folder of the "
+            f"configuration of the build, and no file of a counts file that it read: {written}",
+            status == 0
+            and written == [kept.relative_to(out).as_posix()]
+            and counts_file.read(kept, RULE).counts == stored.counts,
+        )
         before = scratch.ledger.read_text(encoding="utf-8")
         wrong = work / "wrong.json"
         counts_file.written(wrong, counts_file.StoredCounts("heavy-include", "planted", {}))

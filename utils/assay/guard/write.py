@@ -1,7 +1,7 @@
 """guard write — write the ledger of one rule through assay.core.ledger, with the checks of its policy.
 
 usage: guard write --rule ID [--raise | --admit] [--reason TEXT] [--root DIR] [--build-dir DIR [--target TARGET]...]...
-                   [--path PATH]... [--counts FILE]...
+                   [--path PATH]... [--counts FILE]... [--counts-out DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --reason TEXT [--root DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --lower --reason TEXT [--root DIR] --build-dir DIR...
        guard write --rule ID --row ITEM... --reason TEXT [--root DIR] --build-dir DIR
@@ -88,7 +88,11 @@ Builds
     as the build of its configuration in a reduce, and the write does not
     read that build.  A row of a unit that only such a configuration
     compiles keeps its value, as a row of a build that the write does not
-    read does.  A rule of VESSEL_COUNTED_RULES of
+    read does.  --counts-out DIR writes the counts file of each build that
+    the write reads with the target all into DIR/CONFIGURATION/RULE.json,
+    for a plugin rule with no --path.  The landing gate keeps these files,
+    and the reduce of a later round reads them with --counts.  A rule of
+    VESSEL_COUNTED_RULES of
     the gate also takes the vessel build.  The write then lowers each row to
     the largest count over the builds.  A row of a path with a unit that a
     configured build of the presets lists and no build of the target all in
@@ -397,6 +401,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--target", dest="build_targets", action=BuildTarget, default={}, metavar="TARGET")
     parser.add_argument("--path", dest="paths", action="append", default=[], metavar="PATH")
     parser.add_argument("--counts", dest="counts_files", action="append", default=[], type=Path, metavar="FILE")
+    parser.add_argument("--counts-out", type=Path, default=None, metavar="DIR")
     parser.add_argument("--row", dest="rows", action="append", default=[], metavar="ITEM")
     parser.add_argument("--kind", default="", metavar="KIND")
     parser.add_argument("--lower", dest="is_lower", action="store_true")
@@ -478,6 +483,14 @@ def main(argv: list[str]) -> int:
             is_error=True,
         )
         return 2
+    counts_out = options.counts_out.resolve() if options.counts_out is not None else None
+    if counts_out is not None and (rule.engine != rule_registry.Engine.PLUGIN or options.paths or not builds):
+        check_report.write_line(
+            "guard write: --counts-out applies only to a write of a rule of the engine plugin with a --build-dir and "
+            "no --path",
+            is_error=True,
+        )
+        return 2
     try:
         stored_names = [counts_file.read(path, rule.id).configuration for path in stored]
     except counts_file.CountsError as problem:
@@ -523,6 +536,7 @@ def main(argv: list[str]) -> int:
             build_targets,
             known,
             tuple(stored),
+            counts_out,
         )
         return plugin_runner.write(rule, request)
     context = check.rule_context(rule, root, build_dir, options.paths)
