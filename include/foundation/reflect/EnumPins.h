@@ -11,6 +11,10 @@
 //
 // The table is written by hand and never derived from the enum, because a
 // derived table agrees with every renumber and pins nothing.
+//
+// pin_enum pins the value and the spelling of each enumerator, for an enum
+// whose names are a format too.  pin_enum_values pins the value alone, so a
+// rename of an enumerator moves no pin.
 
 #pragma once
 
@@ -77,6 +81,68 @@ template <ScopedEnum E, std::size_t N>
                 matched = pin.value == value;
                 break;
             }
+        }
+        pinned = pinned && matched;
+    }
+#pragma GCC diagnostic pop
+    return pinned;
+}
+
+// One expected enumerator of a value pin: the enumerator itself, and the
+// value the format pins it to.  The table names the enumerator through the
+// language, so a rename moves the spelling of the table with the enum and
+// moves no value.
+template <ScopedEnum E>
+struct enum_value_pin {
+    E enumerator;
+    std::underlying_type_t<E> value;
+};
+
+// True when the enumerators of E are exactly the entries of `expected`, by
+// value and not by name.  A value pin suits an enum whose values are a
+// format and whose spellings are not: a hashed, stored or transmitted kind.
+// A rename keeps the pin, and a renumber, an enumerator in the middle and a
+// missing entry each fail it.
+//
+// The walk over the enum finds each enumerator in the table, and the size
+// comparison and the distinctness pass close the other direction, as in
+// pin_enum.  Two enumerators of one value cannot be told apart by value,
+// so an enum with such an alias does not take a value pin.
+//
+// The table is any range of enum_value_pin<E> that a range-for reads, such
+// as a FixedArray of the base, so a caller outside the base names no std
+// container.
+//
+// Complexity: quadratic in the count of the enumerators, at compile time.
+template <class Table>
+[[nodiscard]] consteval bool pin_enum_values(Table const& expected) noexcept {
+    using Pin = std::remove_cvref_t<decltype(*expected.begin())>;
+    using E = decltype(Pin::enumerator);
+    static_assert(std::is_same_v<Pin, enum_value_pin<E>>, "a value pin table holds enum_value_pin entries");
+    using Underlying = std::underlying_type_t<E>;
+    static constexpr ReflectionList enumerators =
+        ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^E));
+
+    std::size_t count = 0;
+    for (const Pin& pin : expected) {
+        if (static_cast<Underlying>(pin.enumerator) != pin.value) return false;
+        std::size_t equal = 0;
+        for (const Pin& other : expected) {
+            if (other.enumerator == pin.enumerator) ++equal;
+        }
+        if (equal != 1) return false;
+        ++count;
+    }
+    if (enumerators.size() != count) return false;
+
+    bool pinned = true;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+    template for (constexpr auto en : enumerators) {
+        constexpr auto value = static_cast<Underlying>([:en:]);
+        bool matched = false;
+        for (const Pin& pin : expected) {
+            matched = matched || pin.value == value;
         }
         pinned = pinned && matched;
     }

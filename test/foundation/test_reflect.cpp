@@ -100,6 +100,37 @@ static_assert(fr::pin_enum(stride_pins));
 inline constexpr std::array<fr::enum_pin<Stride>, 2> stride_pins_low_byte_only{{{"Short", 0x0010}, {"Long", 0x0010}}};
 static_assert(!fr::pin_enum(stride_pins_low_byte_only));
 
+// A value pin names each enumerator through the language and pins its value
+// alone.  The table for Lamp pins every value, and each table below drifts
+// from it in one way.
+template <std::size_t N>
+using LampValuePins = ::foundation::core::FixedArray<fr::enum_value_pin<Lamp>, N>;
+static_assert(fr::pin_enum_values(LampValuePins<5>{
+    {Lamp::Off, 0x00}, {Lamp::Red, 0x01}, {Lamp::Green, 0x02}, {Lamp::Blue, 0x04}, {Lamp::Magenta, 0x05}}));
+static_assert(
+    !fr::pin_enum_values(LampValuePins<5>{
+        {Lamp::Off, 0x00}, {Lamp::Red, 0x01}, {Lamp::Green, 0x02}, {Lamp::Blue, 0x08}, {Lamp::Magenta, 0x05}}),
+    "Blue moved");
+static_assert(!fr::pin_enum_values(LampValuePins<4>{
+                  {Lamp::Off, 0x00}, {Lamp::Red, 0x01}, {Lamp::Green, 0x02}, {Lamp::Blue, 0x04}}),
+              "Magenta missing");
+static_assert(!fr::pin_enum_values(LampValuePins<5>{
+                  {Lamp::Off, 0x00}, {Lamp::Red, 0x01}, {Lamp::Red, 0x01}, {Lamp::Blue, 0x04}, {Lamp::Magenta, 0x05}}),
+              "Red twice");
+
+// Lamp with each enumerator renamed and each value kept.  The name pin of
+// Lamp cannot name it, and its value pin, with the new spellings that the
+// compiler asks for, keeps each value of Lamp.
+enum class Light : std::uint8_t {
+    Dark = 0x00,
+    Crimson = 0x01,
+    Lime = 0x02,
+    Navy = 0x04,
+    Violet = 0x05,
+};
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<Light>, 5>{
+    {Light::Dark, 0x00}, {Light::Crimson, 0x01}, {Light::Lime, 0x02}, {Light::Navy, 0x04}, {Light::Violet, 0x05}}));
+
 [[nodiscard]] consteval int count_lamp_enumerators() noexcept {
     int n = 0;
     fr::for_each_enumerator_value<Lamp>([&](Lamp) noexcept { ++n; });

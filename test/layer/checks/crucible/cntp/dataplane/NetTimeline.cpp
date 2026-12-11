@@ -3,6 +3,8 @@
 // mirror reads the bytes that a program writes.
 
 #include <crucible/cntp/dataplane/NetTimeline.h>
+#include <foundation/core/Array.h>
+#include <foundation/reflect/EnumPins.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -59,5 +61,26 @@ static_assert(offsetof(NetTimeline, events) == 64);
 static_assert(std::is_trivially_copyable_v<NetTimeline>);
 
 static_assert(net_event_kind_name(NetEventKind::LldpRx) == "LldpRx");
+
+// The BPF program and the reader of the ring hold the value of each kind, so
+// each value is a format.  A value pin holds each value and lets a rename
+// pass.
+namespace net_event_kind_pins {
+namespace fr = ::foundation::reflect;
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<NetEventKind>, 10>{
+    {NetEventKind::PacingSample, 1},
+    {NetEventKind::EcnCeSample, 2},
+    {NetEventKind::LossSample, 3},
+    {NetEventKind::XdpTimestamp, 4},
+    {NetEventKind::SocketBudget, 5},
+    {NetEventKind::AckClock, 6},
+    {NetEventKind::BbrModel, 7},
+    {NetEventKind::FqBudget, 8},
+    {NetEventKind::LldpRx, 9},
+    {NetEventKind::GossipFanout, 10},
+}));
+
+}  // namespace net_event_kind_pins
 
 }  // namespace crucible::cntp::dataplane

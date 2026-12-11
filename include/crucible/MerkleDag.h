@@ -342,12 +342,14 @@ public:
 // hash of each branch folds the guard hash, and the store keeps it.  The byte
 // codec writes its 12 bytes in the image of a branch.
 struct[[= ::fixy::derive_protocol{}]] Guard {
+    // The guard hash and the image of a branch hold the value, so each value
+    // is written out, and a value pin in the check file holds it.
     enum class Kind : uint8_t {
-        SHAPE_DIM,
-        SCALAR_VALUE,
-        DTYPE,
-        DEVICE,
-        OP_SEQUENCE,  // the op at op_index matches the expected schema
+        SHAPE_DIM = 0,
+        SCALAR_VALUE = 1,
+        DTYPE = 2,
+        DEVICE = 3,
+        OP_SEQUENCE = 4,  // the op at op_index matches the expected schema
     };
 
     Kind kind = Kind::SHAPE_DIM;
@@ -358,11 +360,13 @@ struct[[= ::fixy::derive_protocol{}]] Guard {
     uint16_t dim_index = 0;  // SHAPE_DIM
 };
 
+// The header of a serialized node holds the value, so each value is written
+// out, and a value pin in the check file holds it.
 enum class TraceNodeKind : uint8_t {
-    REGION,
-    BRANCH,
-    LOOP,
-    TERMINAL,
+    REGION = 0,
+    BRANCH = 1,
+    LOOP = 2,
+    TERMINAL = 3,
 };
 
 // A kind byte recovered from persisted state is untrusted.  A byte that
@@ -719,10 +723,11 @@ struct[[= ::fixy::derive_protocol{}]] FeedbackEdge {
 
 // Cyclic computation held inside the acyclic DAG: an acyclic body sub-DAG
 // plus feedback edges and a termination condition.  The inherited next
-// continues after every iteration has run.
+// continues after every iteration has run.  The merkle hash of a loop folds
+// the value of its kind, and a value pin in the check file holds it.
 enum class LoopTermKind : uint8_t {
-    REPEAT,
-    UNTIL,
+    REPEAT = 0,
+    UNTIL = 1,
 };
 
 struct LoopNode : TraceNode {

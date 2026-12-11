@@ -3,6 +3,8 @@
 #include <crucible/NumericalRecipe.h>
 
 #include <fixy/Core.h>
+#include <foundation/core/Array.h>
+#include <foundation/reflect/EnumPins.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -81,6 +83,33 @@ static_assert(compute_numerics_hash(NumericsPolicy{.accum_8bit = ScalarType::Hal
 static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = EagerNumerics::FLUSH_DENORMAL})
               != kDefaultNumerics);
 static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = 1}) != kDefaultNumerics);
+
+// The recipe hash and the numerics hash fold the values of these enums, so
+// each value is a format.  A value pin holds each value and lets a rename
+// pass.
+namespace fr = ::foundation::reflect;
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ReductionAlgo>, 4>{
+    {ReductionAlgo::PAIRWISE, 0},
+    {ReductionAlgo::LINEAR, 1},
+    {ReductionAlgo::KAHAN, 2},
+    {ReductionAlgo::BLOCK_STABLE, 3}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalePolicy>, 6>{
+    {ScalePolicy::NONE, 0},
+    {ScalePolicy::PER_TENSOR_POST, 1},
+    {ScalePolicy::PER_TENSOR_PRE, 2},
+    {ScalePolicy::PER_BLOCK_MX, 3},
+    {ScalePolicy::PER_BLOCK_NVFP4, 4},
+    {ScalePolicy::PER_CHANNEL, 5}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<SoftmaxRecurrence>, 4>{
+    {SoftmaxRecurrence::NAIVE, 0},
+    {SoftmaxRecurrence::ONLINE_LSE, 1},
+    {SoftmaxRecurrence::FLASH2, 2},
+    {SoftmaxRecurrence::FLASH3, 3}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ReductionDeterminism>, 4>{
+    {ReductionDeterminism::UNORDERED, 0},
+    {ReductionDeterminism::ORDERED, 1},
+    {ReductionDeterminism::BITEXACT_TC, 2},
+    {ReductionDeterminism::BITEXACT_STRICT, 3}}));
 
 }  // namespace
 

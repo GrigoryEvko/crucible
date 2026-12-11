@@ -3,6 +3,8 @@
 #include <crucible/MerkleDag.h>
 
 #include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/reflect/EnumPins.h>
 
 #include <type_traits>
 #include <utility>
@@ -165,5 +167,22 @@ static_assert(std::is_same_v<decltype(std::declval<BranchNode::Arm&>().target.op
 static_assert(::foundation::transfer::Shareable<RegionNode const>);
 static_assert(::foundation::transfer::Shareable<TraceEntry const>
               && ::foundation::transfer::Shareable<MemoryPlan const>);
+
+// The guard hash, the merkle hash of a loop and the header of a serialized
+// node fold the values of these enums.  A value pin holds each value and lets
+// a rename pass.
+namespace merkle_dag_pins {
+namespace fr = ::foundation::reflect;
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<Guard::Kind>, 5>{
+    {Guard::Kind::SHAPE_DIM, 0},
+    {Guard::Kind::SCALAR_VALUE, 1},
+    {Guard::Kind::DTYPE, 2},
+    {Guard::Kind::DEVICE, 3},
+    {Guard::Kind::OP_SEQUENCE, 4}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<TraceNodeKind>, 4>{
+    {TraceNodeKind::REGION, 0}, {TraceNodeKind::BRANCH, 1}, {TraceNodeKind::LOOP, 2}, {TraceNodeKind::TERMINAL, 3}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<LoopTermKind>, 2>{
+    {LoopTermKind::REPEAT, 0}, {LoopTermKind::UNTIL, 1}}));
+}  // namespace merkle_dag_pins
 
 }  // namespace crucible

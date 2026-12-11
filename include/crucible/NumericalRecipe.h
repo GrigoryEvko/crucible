@@ -19,33 +19,38 @@
 
 namespace crucible {
 
+// The values of the four enums below are folded into the recipe hash and
+// the numerics hash of each region, so each value is written out, and a
+// value pin in the check file of this header holds it.  A new enumerator
+// takes the next free value.
+
 // The shape of the accumulator's walk across the reduction axis.
 enum class ReductionAlgo : uint8_t {
-    PAIRWISE,  // pairwise tree
-    LINEAR,  // sequential left fold
-    KAHAN,  // compensated summation
-    BLOCK_STABLE,  // block tree, for formats carrying an explicit per-block scale
+    PAIRWISE = 0,  // pairwise tree
+    LINEAR = 1,  // sequential left fold
+    KAHAN = 2,  // compensated summation
+    BLOCK_STABLE = 3,  // block tree, for formats carrying an explicit per-block scale
 };
 
 // The policy belongs in the recipe because it decides where in the
 // accumulator pipeline the scale is applied, and that changes the result.
 enum class ScalePolicy : uint8_t {
-    NONE,
-    PER_TENSOR_POST,  // one scalar scale on the final output
-    PER_TENSOR_PRE,  // one scalar scale on the inputs, before the multiply
-    PER_BLOCK_MX,  // one scale per 32-element block
-    PER_BLOCK_NVFP4,  // one scale per 16-element block
-    PER_CHANNEL,  // one scale per output channel
+    NONE = 0,
+    PER_TENSOR_POST = 1,  // one scalar scale on the final output
+    PER_TENSOR_PRE = 2,  // one scalar scale on the inputs, before the multiply
+    PER_BLOCK_MX = 3,  // one scale per 32-element block
+    PER_BLOCK_NVFP4 = 4,  // one scale per 16-element block
+    PER_CHANNEL = 5,  // one scale per output channel
 };
 
 // Each variant rounds its intermediates differently, so the bit patterns
 // differ at reduced precision. The recipe names the one a backend must
 // realize rather than leaving the choice to the backend.
 enum class SoftmaxRecurrence : uint8_t {
-    NAIVE,  // two passes: subtract the max, exponentiate, normalize
-    ONLINE_LSE,  // single-pass log-sum-exp
-    FLASH2,
-    FLASH3,  // warp-specialized
+    NAIVE = 0,  // two passes: subtract the max, exponentiate, normalize
+    ONLINE_LSE = 1,  // single-pass log-sum-exp
+    FLASH2 = 2,
+    FLASH3 = 3,  // warp-specialized
 };
 
 // The ladder is ordered. Each tier is at least as deterministic as the one
@@ -64,10 +69,10 @@ enum class SoftmaxRecurrence : uint8_t {
 //   BITEXACT_STRICT  a scalar fused-multiply-add chain throughout, with no
 //                    tensor cores, and byte-identical across architectures
 enum class ReductionDeterminism : uint8_t {
-    UNORDERED,
-    ORDERED,
-    BITEXACT_TC,
-    BITEXACT_STRICT,
+    UNORDERED = 0,
+    ORDERED = 1,
+    BITEXACT_TC = 2,
+    BITEXACT_STRICT = 3,
 };
 
 // The recipe hash folds the whole flags byte, so the four unused bits must

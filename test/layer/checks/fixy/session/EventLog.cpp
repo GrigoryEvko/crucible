@@ -12,6 +12,8 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/core/Array.h>
+#include <foundation/reflect/EnumPins.h>
 
 #include <cstddef>
 
@@ -185,5 +187,76 @@ constexpr auto each_wire_byte = ::foundation::core::for_each_value<std::uint8_t,
 static_assert(each_wire_byte.holds(), each_wire_byte.report());
 
 }  // namespace detail::event_log_domain_checks
+
+// A stored session event holds the values of these enums, and the decoder
+// reads each byte that names an enumerator, so each value is a format.  A
+// value pin holds each value and lets a rename pass.
+namespace event_log_pins {
+namespace fr = ::foundation::reflect;
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<SessionOp>, 22>{
+    {SessionOp::Send, 1},
+    {SessionOp::Recv, 2},
+    {SessionOp::Select, 3},
+    {SessionOp::Offer, 4},
+    {SessionOp::Close, 5},
+    {SessionOp::Detach, 6},
+    {SessionOp::Stop, 7},
+    {SessionOp::Checkpoint_Base, 8},
+    {SessionOp::Checkpoint_Rollback, 9},
+    {SessionOp::Delegate, 10},
+    {SessionOp::Accept, 11},
+    {SessionOp::StorePending, 12},
+    {SessionOp::StoreCommitted, 13},
+    {SessionOp::LoadFromTier, 14},
+    {SessionOp::TierPromote, 15},
+    {SessionOp::TierDemote, 16},
+    {SessionOp::TierRestore, 17},
+    {SessionOp::EpochedDelegate, 18},
+    {SessionOp::EpochedAccept, 19},
+    {SessionOp::CheckpointCommit, 20},
+    {SessionOp::CheckpointRoll, 21},
+    {SessionOp::CheckpointAbort, 22},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<StopReasonKind>, 4>{
+    {StopReasonKind::Unknown, 0},
+    {StopReasonKind::PeerCrashed, 1},
+    {StopReasonKind::LocalAbort, 2},
+    {StopReasonKind::Recovery, 3},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<CheckpointChoice>, 2>{
+    {CheckpointChoice::Base, 1},
+    {CheckpointChoice::Rollback, 2},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<DetachReasonKind>, 6>{
+    {DetachReasonKind::Unknown, 0},
+    {DetachReasonKind::InfiniteLoopProtocol, 1},
+    {DetachReasonKind::TransportClosedOutOfBand, 2},
+    {DetachReasonKind::TestInstrumentation, 3},
+    {DetachReasonKind::AsyncCancellation, 4},
+    {DetachReasonKind::OwnerLifetimeBoundEarlyExit, 5},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<DeliveryFate>, 2>{
+    {DeliveryFate::Delivered, 0},
+    {DeliveryFate::LostToCrashedPeer, 1},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<CheckpointRole>, 2>{
+    {CheckpointRole::Active, 0},
+    {CheckpointRole::Passive, 1},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<CrashCause>, 4>{
+    {CrashCause::Abort, 0},
+    {CrashCause::Throw, 1},
+    {CrashCause::ErrorReturn, 2},
+    {CrashCause::Unknown, 3},
+}));
+
+}  // namespace event_log_pins
 
 }  // namespace fixy::session

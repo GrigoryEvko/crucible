@@ -3,6 +3,8 @@
 #include <crucible/Types.h>
 #include <foundation/Lifetime.h>
 #include <foundation/reflect/EnumName.h>
+#include <foundation/core/Array.h>
+#include <foundation/reflect/EnumPins.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -178,5 +180,80 @@ static_assert(ScalarSlotKinds::of(uint16_t{0x3FF}, DataSlots{}).bits() == 0x3FF
 static_assert(scalar_slot_at(4).is_some() && scalar_slot_at(5).is_none());
 static_assert(!std::is_convertible_v<::fixy::Index<kScalarSlots>, ScalarSlot>);
 static_assert(sizeof(ScalarSlot) == sizeof(::fixy::Index<kScalarSlots>));
+
+// The trace, the CDAG and the content hash hold the values of these enums,
+// so each value is a format.  A value pin holds each value and lets a rename
+// pass.
+namespace types_pins {
+namespace fr = ::foundation::reflect;
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarType>, 20>{
+    {ScalarType::Byte, 0},
+    {ScalarType::Char, 1},
+    {ScalarType::Short, 2},
+    {ScalarType::Int, 3},
+    {ScalarType::Long, 4},
+    {ScalarType::Half, 5},
+    {ScalarType::Float, 6},
+    {ScalarType::Double, 7},
+    {ScalarType::ComplexHalf, 8},
+    {ScalarType::ComplexFloat, 9},
+    {ScalarType::ComplexDouble, 10},
+    {ScalarType::Bool, 11},
+    {ScalarType::BFloat16, 15},
+    {ScalarType::Float8_e5m2, 23},
+    {ScalarType::Float8_e4m3fn, 24},
+    {ScalarType::Float8_e5m2fnuz, 25},
+    {ScalarType::Float8_e4m3fnuz, 26},
+    {ScalarType::Float8_e8m0fnu, 44},
+    {ScalarType::Float4_e2m1fn_x2, 45},
+    {ScalarType::Undefined, -1},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<DeviceType>, 8>{
+    {DeviceType::CPU, 0},
+    {DeviceType::CUDA, 1},
+    {DeviceType::MKLDNN, 2},
+    {DeviceType::HIP, 6},
+    {DeviceType::XLA, 9},
+    {DeviceType::MPS, 13},
+    {DeviceType::Meta, 14},
+    {DeviceType::PrivateUse1, 20},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<Layout>, 6>{
+    {Layout::Strided, 0},
+    {Layout::Sparse, 1},
+    {Layout::SparseCsr, 2},
+    {Layout::SparseCsc, 3},
+    {Layout::SparseBsr, 4},
+    {Layout::SparseBsc, 5},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<TrainingPhase>, 4>{
+    {TrainingPhase::FORWARD, 0},
+    {TrainingPhase::BACKWARD, 1},
+    {TrainingPhase::OPTIMIZER, 2},
+    {TrainingPhase::OTHER, 3},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ForwardEntry>, 2>{
+    {ForwardEntry::Inside, 0},
+    {ForwardEntry::Starts, 1},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarType2>, 4>{
+    {ScalarType2::INT, 0},
+    {ScalarType2::FLOAT, 1},
+    {ScalarType2::BOOL, 2},
+    {ScalarType2::NONE, 3},
+}));
+
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarRole>, 2>{
+    {ScalarRole::STRUCTURAL, 0},
+    {ScalarRole::DATA, 1},
+}));
+
+}  // namespace types_pins
 
 }  // namespace crucible
