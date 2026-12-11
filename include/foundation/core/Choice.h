@@ -2003,6 +2003,8 @@ struct NoPayload final {};
 //         its owner thread, such as ProofCell of fixy/handle/ProofCell.h, or
 //         a cell that hands a Sendable value across (the plain state of a
 //         synchronized class of foundation/Transfer.h).
+//       - An object that CRUCIBLE_PROCESS_WIDE marks holds no owning sum by
+//         value (the process-wide objects).
 //     It holds 255 lends, and one more ends the process.  A plain or a niche
 //     sum has no destructor, so its match counts no lend (NoLendCount).
 
@@ -2013,6 +2015,98 @@ struct NoPayload final {};
 
 // The lend count of an owning sum, in one byte of its slot.
 using SumLends = LendCount<unsigned char, LendCountStep::plain>;
+
+// The process-wide objects
+//   CRUCIBLE_PROCESS_WIDE of foundation/Platform.h marks an object of static
+//   storage that each thread of the process can reach: an inline variable, a
+//   static data member, or an inline function that gives a reference to a
+//   static local.  A borrow match of an owning sum counts its lend with plain
+//   steps, so two threads that match a sum of such an object race on the
+//   count.  So a marked object holds no owning sum by value.  The check walks
+//   the type of each marked object by value: its bases, its members and the
+//   type arguments that it owns (by_arguments of foundation/Transfer.h).  It
+//   stops at a reference and at a pointer.  It also stops at a class that
+//   states synchronized{}, payload_cell{} or handoff_cell{}, which answers for
+//   its own state.  A class that the walk cannot read counts as a hit, so the
+//   check fails closed.  A thread_local object is one object for each thread,
+//   so the check reads none.  The check file of foundation/Platform.h runs it
+//   over each header, and it states the gaps of the check.
+
+// The depth of the walk of a marked object.  A walk deeper than it counts as
+// a hit, so the check fails closed.
+inline constexpr int process_wide_walk_depth = 24;
+
+// True when a write through an object of the type reaches the lend count of
+// an owning sum by value (the process-wide objects).  The walk enters each
+// class one time.  Complexity: linear in the distinct parts of the type, to
+// depth levels.
+[[nodiscard]] consteval bool reaches_sum_lends_(std::meta::info type, int depth,
+                                                ::foundation::transfer::detail::GoalList& entered) {
+    namespace refl = ::foundation::reflect;
+    namespace tr = ::foundation::transfer;
+    if (std::meta::is_reference_type(type) || std::meta::is_pointer_type(type)) return false;
+    std::meta::info const bare = refl::bare_type(std::meta::remove_all_extents(type));
+    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return false;
+    if (std::meta::is_same_type(bare, ^^SumLends)) return true;
+    tr::detail::Goal const goal{bare, tr::Property::Share};
+    if (entered.holds(goal)) return false;
+    entered.push(goal);
+    tr::detail::StatedMarks const marks{bare};
+    if (marks.has(^^tr::synchronized) || marks.has(^^tr::payload_cell) || marks.has(^^tr::handoff_cell)) return false;
+    if (depth <= 0 || !std::meta::is_complete_type(bare)) return true;
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+        if (part.member != std::meta::info{} && !part.is_held_by_value) continue;
+        if (reaches_sum_lends_(part.type, depth - 1, entered)) return true;
+    }
+    if (std::meta::has_template_arguments(bare)) {
+        for (refl::TypeNode const& owned : tr::detail::owned_argument_nodes(bare, marks.owned())) {
+            if (reaches_sum_lends_(owned.type, depth - 1, entered)) return true;
+        }
+    }
+    return false;
+}
+
+// The object of a marked entity: the type of a variable that is not
+// thread_local, the type that a function gives a reference to, or a null
+// reflection for each other entity.
+[[nodiscard]] consteval std::meta::info process_wide_object_type_(std::meta::info entity) {
+    if (std::meta::is_variable(entity)) {
+        return std::meta::has_thread_storage_duration(entity) ? std::meta::info{} : std::meta::type_of(entity);
+    }
+    if (std::meta::is_function(entity)) return std::meta::remove_reference(std::meta::return_type_of(entity));
+    return std::meta::info{};
+}
+
+// The first entity of the scope, of its namespaces or of its classes that
+// CRUCIBLE_PROCESS_WIDE marks and whose object holds an owning sum by value,
+// or a null reflection (the process-wide objects).  A template and its
+// instances are no members of a scope, and the marker has no effect on them.
+// Complexity: linear in the members of the scope and of its namespaces and
+// classes, to depth levels, times the walk of each marked object.
+[[nodiscard]] consteval std::meta::info first_process_wide_owning_sum_(std::meta::info scope, int depth = 16) {
+    namespace refl = ::foundation::reflect;
+    if (depth <= 0) return std::meta::info{};
+    std::meta::info found{};
+    auto const visit = [&found, depth](std::meta::info member) {
+        bool const is_scope = (std::meta::is_namespace(member) && !std::meta::is_namespace_alias(member))
+                           || (std::meta::is_type(member) && !std::meta::is_type_alias(member)
+                               && std::meta::is_class_type(member) && std::meta::is_complete_type(member));
+        if (is_scope) {
+            found = first_process_wide_owning_sum_(member, depth - 1);
+            return found != std::meta::info{};
+        }
+        if (!std::meta::is_variable(member) && !std::meta::is_function(member)) return false;
+        if (!::foundation::reflect::carries_annotation(member, ^^::foundation::process_wide)) return false;
+        std::meta::info const object = process_wide_object_type_(member);
+        if (object == std::meta::info{}) return false;
+        ::foundation::transfer::detail::GoalList entered;
+        if (!reaches_sum_lends_(object, process_wide_walk_depth, entered)) return false;
+        found = member;
+        return true;
+    };
+    static_cast<void>(refl::find_member(scope, std::meta::access_context::unchecked(), visit));
+    return found;
+}
 
 [[noreturn]] CRUCIBLE_COLD inline void report_full_fill_() noexcept {
     fatal("Option::fill got a full Option, and a fill would drop the payload that it holds");

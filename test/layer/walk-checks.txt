@@ -140,6 +140,7 @@ fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::p
 foundation/AlignedBytes.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Closure.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/Platform.cpp | unmeasured | ::, unknown
 foundation/Transfer.cpp | 5.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/algebra/net/Reflect.cpp | 2.6 | unknown
 foundation/core/ArenaFrame.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

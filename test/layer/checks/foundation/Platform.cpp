@@ -2,6 +2,7 @@
 
 #include <foundation/Platform.h>
 
+#include <foundation/core/Choice.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 
@@ -78,6 +79,43 @@ struct Owner {
     static_assert(marks_of(parameter_named(^^read, "self"), ^^lifetime_bound) == 1);
     void read(this Owner const&& self) = delete("the result borrows the owner, so the owner must not be a temporary");
 };
+
+// An object that CRUCIBLE_PROCESS_WIDE marks holds no owning sum by value,
+// because each thread of the process can reach it, and a borrow match of an
+// owning sum counts its lend with plain steps (the process-wide objects of
+// foundation/core/Choice.h).  A walk unit compiles this check after each
+// header, so the check reads each marked object of foundation, fixy and
+// crucible that a header declares.  The fixtures
+// neg_process_wide_owning_sum and neg_process_wide_holder_of_owning_sum show
+// the refusals.  The check has three gaps:
+//   - A static local of a function that no marker names.  The check reads a
+//     static local only through the marked inline function that gives a
+//     reference to it.  The rule process-wide-state of the quarantine plugin
+//     holds each object of static storage to the marker or to its ledger.
+//   - An object of static storage in a source file of src/ or vessel/.  No
+//     header declares it, so no walk unit reads it.
+//   - A template.  The marker has no effect on a template, and the check
+//     reads no instance that no header names.  The concepts of the template
+//     bound its arguments.
+[[nodiscard]] consteval std::meta::info first_marked_owning_sum() {
+    std::meta::info found{};
+    auto const visit = [&found](std::meta::info member) {
+        if (!std::meta::is_namespace(member) || std::meta::is_namespace_alias(member)) return false;
+        if (!reflect::has_identifier_named(member, "foundation") && !reflect::has_identifier_named(member, "fixy")
+            && !reflect::has_identifier_named(member, "crucible")) {
+            return false;
+        }
+        found = core::detail::first_process_wide_owning_sum_(member);
+        return found != std::meta::info{};
+    };
+    static_cast<void>(reflect::find_member(^^::, std::meta::access_context::unprivileged(), visit));
+    return found;
+}
+static_assert(first_marked_owning_sum() == std::meta::info{},
+              "an object that CRUCIBLE_PROCESS_WIDE marks holds an owning sum by value.  Hold the sum in a ProofCell "
+              "of fixy/handle/ProofCell.h, or behind a door that takes the proof of one thread.  The next message "
+              "names the object");
+static_assert(first_marked_owning_sum() == std::meta::info{}, std::meta::display_string_of(first_marked_owning_sum()));
 
 }  // namespace detail::platform_checks
 

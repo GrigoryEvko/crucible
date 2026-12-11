@@ -2158,6 +2158,14 @@ foundation_neg_compile_test(neg_synchronized_mutable_word_in_plain_part
   "failed: .anonymous.::CachedOnce"
   "failed: .anonymous.::CachedOnce::holder_"
   "failed: .anonymous.::Cached")
+# An object that CRUCIBLE_PROCESS_WIDE marks, and the object that a marked
+# function gives, each refuse an owning sum by value.
+foundation_neg_compile_test(neg_process_wide_owning_sum
+  "static assertion failed"
+  "a marked object holds an owning sum by value")
+foundation_neg_compile_test(neg_process_wide_holder_of_owning_sum
+  "static assertion failed"
+  "a marked function gives an object that holds an owning sum by value")
 foundation_neg_compile_test(neg_synchronized_ring_cell_of_unsendable
   "a plain private part of it holds a mutable member that two threads cannot write"
   "failed: .anonymous.::LocalRing"
