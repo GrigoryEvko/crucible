@@ -1003,7 +1003,8 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     probe_linux_(alloc, io, block, sysfs_root);
 }
 
-Topology::~Topology() noexcept = default;
+// The members free their storage after this empty body.
+Topology::~Topology() noexcept {}
 
 namespace {
 
