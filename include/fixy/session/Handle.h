@@ -417,7 +417,111 @@ report_word_names_no_branch(LabelWord word, std::size_t branch_count, ::foundati
                               std::to_underlying(word), branch_count, protocol);
 }
 
+// True when the branch is an Otherwise arm (fixy/session/Protocol.h).
+template <typename Branch>
+inline constexpr bool is_otherwise_arm_v = false;
+template <typename K>
+inline constexpr bool is_otherwise_arm_v<Recv<UnknownWord, K>> = true;
+
+// The protocol after the Otherwise arm.
+template <typename Branch>
+struct otherwise_body;
+template <typename K>
+struct otherwise_body<Recv<UnknownWord, K>> {
+    using type = K;
+};
+
+// True when the last branch of the choice is an Otherwise arm.  The rules on
+// branches that are no label put the arm last, and the note of an Offer
+// stands first, so the last argument of an Offer is its last branch.
+template <typename Choice>
+inline constexpr bool has_otherwise_arm_v = false;
+template <typename... Branches>
+    requires(sizeof...(Branches) > 0)
+inline constexpr bool has_otherwise_arm_v<Offer<Branches...>> =
+    is_otherwise_arm_v<Branches...[sizeof...(Branches) - 1]>;
+
+// The protocol after the Otherwise arm of an Offer that has one.
+template <typename Choice>
+struct otherwise_arm_body;
+template <typename... Branches>
+    requires has_otherwise_arm_v<Offer<Branches...>>
+struct otherwise_arm_body<Offer<Branches...>> {
+    using type = typename otherwise_body<Branches...[sizeof...(Branches) - 1]>::type;
+};
+
+// The count of the branches that a word can name: each branch but the
+// Otherwise arm.
+template <typename Choice>
+inline constexpr std::size_t named_branch_count_v = Choice::branch_count - (has_otherwise_arm_v<Choice> ? 1 : 0);
+
 }  // namespace detail
+
+// The entry of the Otherwise arm of an Offer: the word that no branch of the
+// Offer names, and the handle at the protocol after the arm.  The handler
+// of branch() takes it for the arm.  It is linear, so the handler takes the
+// handle out of it, or the code does not compile.
+template <typename Handle>
+    requires std::is_nothrow_move_constructible_v<Handle>
+class [[nodiscard]][[= ::foundation::linear::linear{}]] OtherwiseEntry final {
+public:
+    constexpr OtherwiseEntry(LabelWord word, Handle&& handle) noexcept
+        : word_{word}, handle_{std::forward<Handle>(handle)} {}
+
+    OtherwiseEntry(OtherwiseEntry const&) = delete("an entry gives its handle out one time");
+    OtherwiseEntry& operator=(OtherwiseEntry const&) = delete("an entry gives its handle out one time");
+    constexpr OtherwiseEntry(OtherwiseEntry&&) noexcept = default;
+    OtherwiseEntry& operator=(OtherwiseEntry&&) = delete("an entry moves only into a new entry");
+    constexpr ~OtherwiseEntry() = default;
+
+    // The word that the peer sent.
+    [[nodiscard]] constexpr LabelWord word() const noexcept { return word_; }
+
+    // The handle at the protocol after the arm.
+    [[nodiscard]] constexpr Handle take_handle() && noexcept { return std::forward<Handle>(handle_); }
+
+private:
+    LabelWord word_{};
+    Handle handle_;
+    // The seal makes the entry not trivially copyable, which the shape of a
+    // linear class asks for (foundation/Linear.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The refusal of branch() on a carrier that leaves its process, when the
+// word names no branch and the Offer has no Otherwise arm.  A peer of a
+// later version, or a hostile peer, can send such a word, so the refusal is
+// an error that the caller routes and not an end of the process.  It gives
+// the Resource back, so the caller can close the carrier.  It is linear: the
+// caller takes the Resource out of it, or the code does not compile.  The
+// caller holds the version of the session from agree_version of
+// fixy/session/VersionedSession.h, so the refusal does not repeat it.
+template <typename Resource>
+    requires std::is_nothrow_move_constructible_v<Resource>
+class [[nodiscard]][[= ::foundation::linear::linear{}]] UnknownLabel final {
+public:
+    constexpr UnknownLabel(LabelWord word, Resource&& resource) noexcept
+        : word_{word}, resource_{std::forward<Resource>(resource)} {}
+
+    UnknownLabel(UnknownLabel const&) = delete("a refusal gives back its Resource one time");
+    UnknownLabel& operator=(UnknownLabel const&) = delete("a refusal gives back its Resource one time");
+    constexpr UnknownLabel(UnknownLabel&&) noexcept = default;
+    UnknownLabel& operator=(UnknownLabel&&) = delete("a refusal moves only into a new refusal");
+    constexpr ~UnknownLabel() = default;
+
+    // The word that the peer sent.
+    [[nodiscard]] constexpr LabelWord word() const noexcept { return word_; }
+
+    // The Resource, out of a refusal that the caller gives up.
+    [[nodiscard]] constexpr Resource take_resource() && noexcept { return std::forward<Resource>(resource_); }
+
+private:
+    LabelWord word_{};
+    Resource resource_;
+    // The seal makes the refusal not trivially copyable, which the shape of a
+    // linear class asks for (foundation/Linear.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
 
 // Each tag names one sanctioned reason for marking a handle consumed
 // without advancing its protocol.  The tag makes each class of
@@ -2065,9 +2169,9 @@ public:
     // branch that the word names (branch_of_wire_word).  In a keyed choice
     // the handle of a label branch stands at the value step of its message,
     // or past the message when its payload is void.  A word that names no
-    // branch ends the process with Word_Names_No_Branch: the peer has sent a
-    // label this protocol does not define, so the two endpoints no longer
-    // agree.  The source of the read is the transport of the caller, or for a
+    // branch enters the Otherwise arm, or gives an UnknownLabel on a carrier
+    // that leaves its process, or else ends the process with
+    // Word_Names_No_Branch (dispatch_ below).  The source of the read is the transport of the caller, or for a
     // pole of a channel the context of the step, and then the read of the
     // pole table moves the word.  A table that reads no word refuses a
     // branch.
@@ -2945,9 +3049,12 @@ public:
     // message, which reads the value next, or past the message when its
     // payload is void.
     //
-    // A word that names no branch aborts.  The peer has sent a label this
-    // protocol does not define, so the two endpoints no longer agree
-    // and no branch can be entered safely.
+    // A word that names no branch enters the Otherwise arm of the Offer, and
+    // the handler takes an OtherwiseEntry for it.  An Offer with no arm on a
+    // carrier that leaves its process gives a Result, whose error is an
+    // UnknownLabel with the word and the Resource.  Else the word aborts:
+    // the same build runs both ends in one process, so the two endpoints no
+    // longer agree and no branch can be entered safely.
     //
     // A pole of a channel takes the context of the step, when its table
     // reads the word.
@@ -3147,7 +3254,7 @@ template <bool PassesIndex, typename Choice, std::size_t First, typename Resourc
           AbandonmentPolicy Policy, typename PS, typename Handler>
 constexpr auto HandleFactory::dispatch_from_(std::size_t index, Resource&& res, HoldSlots<PS>&& slots,
                                              detail::step_origin origin, Handler&& handler) {
-    if constexpr (First + 1 < Choice::branch_count) {
+    if constexpr (First + 1 < detail::named_branch_count_v<Choice>) {
         if (index != First) {
             return dispatch_from_<PassesIndex, Choice, First + 1, Resource, LoopCtx, Policy, PS>(
                 index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler));
@@ -3158,17 +3265,51 @@ constexpr auto HandleFactory::dispatch_from_(std::size_t index, Resource&& res, 
         enter_<Choice, First, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(res), std::move(slots), origin));
 }
 
-// A word that names no branch ends the process with Word_Names_No_Branch.
+// A word that names no branch enters the Otherwise arm of the choice, when it
+// has one.  Else, on a carrier that leaves its process, the result is a
+// Result whose error is an UnknownLabel that gives the Resource back.  Else
+// the process ends with Word_Names_No_Branch, because the same build runs
+// both ends, and the word is a defect.
 template <bool PassesIndex, typename Choice, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
           typename Handler>
 constexpr auto HandleFactory::dispatch_(LabelWord word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
                                         Handler handler) {
     const std::size_t index = branch_of_wire_word<Choice>(word);
-    if (index >= Choice::branch_count) [[unlikely]] {
-        detail::report_word_names_no_branch(word, Choice::branch_count, type_display_text_v<Choice>);
+    const bool names_a_branch = index < detail::named_branch_count_v<Choice>;
+    if constexpr (detail::has_otherwise_arm_v<Choice>) {
+        if (!names_a_branch) [[unlikely]] {
+            constexpr std::size_t arm = Choice::branch_count - 1;
+            using Body = typename detail::otherwise_arm_body<Choice>::type;
+            auto entered =
+                step_<Body, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(res), std::move(slots), origin);
+            return call_branch_<PassesIndex, arm>(std::move(handler),
+                                                  OtherwiseEntry<decltype(entered)>{word, std::move(entered)});
+        }
+        return dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
+            index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler));
+    } else if constexpr (CarrierLeavesItsProcess<Resource>) {
+        using Taken = decltype(dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
+            index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler)));
+        using Value = std::conditional_t<std::is_void_v<Taken>, ::foundation::core::Unit, Taken>;
+        using Read = ::foundation::core::Result<Value, UnknownLabel<Resource>>;
+        if (!names_a_branch) [[unlikely]] {
+            return Read{::foundation::core::err(UnknownLabel<Resource>{word, std::forward<Resource>(res)})};
+        }
+        if constexpr (std::is_void_v<Taken>) {
+            dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
+                index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler));
+            return Read{::foundation::core::Unit{}};
+        } else {
+            return Read{dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
+                index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler))};
+        }
+    } else {
+        if (!names_a_branch) [[unlikely]] {
+            detail::report_word_names_no_branch(word, Choice::branch_count, type_display_text_v<Choice>);
+        }
+        return dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
+            index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler));
     }
-    return dispatch_from_<PassesIndex, Choice, 0, Resource, LoopCtx, Policy, PS>(
-        index, std::forward<Resource>(res), std::move(slots), origin, std::move(handler));
 }
 
 // ── Viewing a position ───────────────────────────────────────────────

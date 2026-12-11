@@ -1916,6 +1916,15 @@ inline constexpr StatedZero kZeros[] = {
      "what a hello frame says: two versions and a digest, which the hello exchange reads before a session, never a "
      "template argument of a kernel signature"},
     {^^::fixy::session::Named, kProtocol},
+    {^^::fixy::session::UnknownWord,
+     "the payload of the Otherwise arm of an Offer: no endpoint sends it, it holds nothing, and the handle that "
+     "steps through the protocol folds it"},
+    {^^::fixy::session::OtherwiseEntry,
+     "the entry of the Otherwise arm: a word and the handle after the arm, which the handler takes apart at once, "
+     "and the handle in it folds on its own"},
+    {^^::fixy::session::UnknownLabel,
+     "the refusal of a word that no branch names on a carrier that leaves its process: the word and the Resource "
+     "back, a value that the caller takes and never a kernel signature argument"},
     {^^::fixy::session::Crash,
      "the crash label of a session protocol: no endpoint sends it, an Offer receives it when a peer crashes, and "
      "the handle that steps through the protocol folds it"},

@@ -3617,6 +3617,19 @@ fixy_neg_compile_test(neg_sess_mint_mixed_label_keys
 fixy_neg_compile_test(neg_sess_label_number_repeated
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Select<fixy::session::Send<fixy::session::Labelled<neg_sess_label_number_repeated_types::Grow, void>"
   "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart")
+fixy_neg_compile_test(neg_sess_otherwise_not_last
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Offer<fixy::session::Recv<fixy::session::Labelled<neg_sess_otherwise_not_last_types::Grow, void>"
+  "a label branch follows a branch that is no label, so its wire label is not its position")
+fixy_neg_compile_test(neg_sess_otherwise_twice
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Offer<fixy::session::Recv<fixy::session::Labelled<neg_sess_otherwise_twice_types::Grow, void>"
+  "two branches that are no label receive the same payload, so the event that enters one is ambiguous")
+fixy_neg_compile_test(neg_sess_otherwise_in_a_select
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Select<fixy::session::Send<fixy::session::Labelled<neg_sess_otherwise_in_a_select_types::Grow, void>"
+  "an internal choice holds a branch that is no label, which no endpoint can pick")
+fixy_neg_compile_test(neg_sess_branch_result_dropped_on_a_wire
+  "ignoring returned value of type .foundation::core::Result<foundation::core::Unit, fixy::session::UnknownLabel<neg_sess_branch_result_dropped_on_a_wire_types::Socket> >., declared with attribute .nodiscard."
+  "unused-result"
+  "the code discards a temporary linear sum, so its payload can drop: main: temporary")
 fixy_neg_compile_test(neg_sess_label_numbers_mixed
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]"
   "some labels of the choice declare a wire number and some do not")
@@ -4517,6 +4530,7 @@ fixy_test(test_session_label_number)
 fixy_test(test_session_versioned)
 fixy_test(test_session_hello)
 fixy_test(test_session_versioned_open)
+fixy_test(test_session_otherwise)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")

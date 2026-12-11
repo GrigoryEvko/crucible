@@ -219,6 +219,25 @@ struct Versioned : Proto {
     static constexpr ::fixy::session::Versions versions = V;
 };
 
+// The payload of the Otherwise arm of an Offer.  No endpoint sends it, and
+// it is no label, so the arm has no word on the wire.
+struct UnknownWord {};
+
+// The arm of an Offer that a word enters when no branch of the Offer names
+// it:
+//
+//   using Reader = Offer<Recv<Labelled<Grow, int>, End>, Otherwise<End>>;
+//
+// The arm is a branch that is no label, so the rules on such branches of
+// fixy/session/Fold.h hold for it: it stands last, at most one time, and
+// only in an Offer.  branch() calls its handler with an OtherwiseEntry of
+// fixy/session/Handle.h, which holds the word and the handle at K.  The arm
+// is a policy of the reader for a sender of a later version, such as a log
+// that a later build replays.  So the digest of a versioned protocol reads
+// no Otherwise arm (fixy/session/VersionedSession.h).
+template <typename K>
+using Otherwise = Recv<UnknownWord, K>;
+
 // A named state.  Name is a class with a member type `protocol`, and the
 // state stands for that protocol at each place where it stands:
 //
@@ -374,6 +393,19 @@ inline constexpr ::fixy::session::transition::seal payload_rule_seal{
     .kind = ^^::fixy::session::transition::payload_rule, .count = 0};
 
 }  // namespace combinators::core
+
+// The family of the Otherwise arm.
+namespace combinators::otherwise {
+
+// No endpoint sends the payload of the arm, and it is no label, so no word
+// of the wire names the arm.
+inline constexpr ::fixy::session::transition::payload_rule unknown_word{
+    .shape = ^^UnknownWord, .is_sendable = false, .is_label = false};
+
+inline constexpr ::fixy::session::transition::seal payload_rule_seal{
+    .kind = ^^::fixy::session::transition::payload_rule, .count = 1};
+
+}  // namespace combinators::otherwise
 
 namespace detail {
 

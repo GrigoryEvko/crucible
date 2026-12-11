@@ -29,7 +29,9 @@
 // (numbered_labels_of of fixy/session/Fold.h), so a rename of a label keeps
 // it, and a change of a number or of the form of the protocol moves it.  It
 // reads the protocol and its dual in one order, so the two ends of a
-// channel, which run dual protocols, give the same digest.
+// channel, which run dual protocols, give the same digest.  It reads no
+// Otherwise arm, because the arm is a policy of the reader and no message
+// of the wire, so a reader with the arm and a sender with no arm agree.
 //
 // The door takes a binary protocol.  A role of a global type with three or
 // more roles opens one carrier for each peer.  The protocol of the carrier
@@ -54,10 +56,16 @@ namespace fixy::session {
 
 namespace detail::versioned {
 
-// The id of the canonical form of a protocol with its numbered labels.
+// The id of the canonical form of a protocol with its numbered labels and
+// with no Otherwise arm.  An Offer whose arm goes can keep one label branch,
+// and the canonical form writes that choice as its keyed step, as the dual
+// of the sender spells it.
 [[nodiscard]] consteval std::uint64_t canonical_id_of(std::meta::info protocol) {
-    return brand_erased_type_id(transition::binders_by_position(
-        protocol_registry, transition::numbered_labels_of(protocol_registry, protocol)));
+    const std::meta::info wire = transition::dropped_arms_of(protocol_registry, protocol, ^^UnknownWord);
+    const std::meta::info positional =
+        transition::binders_by_position(protocol_registry, transition::numbered_labels_of(protocol_registry, wire));
+    return brand_erased_type_id(
+        transition::fold(protocol_registry, positional, transition::canonical_algebra{protocol_registry}, 0));
 }
 
 // The digest of version `version` of the protocol: the ids of the protocol

@@ -2674,4 +2674,62 @@ struct numbered_labels_algebra {
     return fold(registry, type, numbered_labels_algebra{registry}, 0);
 }
 
+// The protocol with each branch dropped whose head step carries the payload
+// `arm`, in an Offer or in the Select of its dual.  Such a branch is a policy
+// of one endpoint and no message of the wire, so a digest of the wire reads
+// the protocol without it.  The
+// context is unused.  Complexity: one fold, and one read of the head of each
+// branch.
+struct dropped_arms_algebra {
+    using result = std::meta::info;
+    using context = int;
+    std::meta::info registry{};
+    std::meta::info arm{};
+
+    template <class Child>
+    consteval std::meta::info terminal(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info back(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
+        stack<std::meta::info> mapped{};
+        for (const std::meta::info branch : view.branches) {
+            const branch_head head = detail::head_of_branch(registry, branch);
+            if (head.payload != std::meta::info{} && std::meta::dealias(head.payload) == arm) continue;
+            push(mapped, child(branch, ctx));
+        }
+        return detail::rebuild_choice(registry, view, view.entry.shape, mapped);
+    }
+    template <class Child>
+    consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info named(const node& view, context ctx, const Child& child) const {
+        return detail::fold_named(registry, view, view.entry.shape, child(view.next, ctx), *this, ctx);
+    }
+    consteval std::meta::info unregistered(const node& view, context) const { return view.type; }
+};
+
+[[nodiscard]] consteval std::meta::info dropped_arms_of(std::meta::info registry, std::meta::info type,
+                                                        std::meta::info arm) {
+    return fold(registry, type, dropped_arms_algebra{registry, std::meta::dealias(arm)}, 0);
+}
+
 }  // namespace fixy::session::transition
