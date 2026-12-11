@@ -775,8 +775,11 @@ Record
     reads a request with no field queued as a request with no entry time.
 
     It also holds the wall time, the time of each configuration in its heavy
-    step and the logs.  It holds the focus of each configuration with a
-    problem too.  The work directory is the directory land of the work root
+    step and the logs.  The field step_times holds the wall time of each
+    step of the run, such as default.test or tsan.wait-built (the verdict
+    of assay.loop.gate).  The holder writes each line of a batch at the end
+    of the batch, so the field time is the end of the batch, and not the end
+    of its run.  It holds the focus of each configuration with a problem too.  The work directory is the directory land of the work root
     of assay.core.cache.  The field admitted holds each admitted row of the
     run (the admitted rows).
 

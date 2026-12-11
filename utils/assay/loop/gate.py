@@ -1180,7 +1180,8 @@ class Verdict:
     `host_busy_pct` is the busy share of all CPUs of the host over the run, for each process of the host, or 0.0 when
     STAT_FILE does not read.  `cpu_seconds` is the CPU time of the processes that the run started and waited for, and
     `host_cpus` the count of the CPUs of the host, so cpu_seconds / (seconds * host_cpus) is the share of the run (the
-    use of the host).
+    use of the host).  `step_times` gives the wall seconds of each step of the run, in the sequence of their ends
+    (Step.step_times).  Its first step, prepare, is the move of the warm tree and the selection.
     """
 
     configurations: tuple[str, ...]
@@ -1202,6 +1203,7 @@ class Verdict:
     host_busy_pct: float = 0.0
     cpu_seconds: float = 0.0
     host_cpus: int = 0
+    step_times: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""
@@ -2507,6 +2509,7 @@ class Gate:
         candidate, plan, others = selection.candidate, selection.runs, selection.others
         counted, is_each = selection.counted, selection.is_each
         step = Step(self, candidate, environment)
+        step.time_step("prepare", started)
         try:
             step.heal_parse_builds(plan)
             if is_each:
@@ -2602,6 +2605,7 @@ class Gate:
             busy_percent(host_before, host_jiffies()),
             round(children_cpu_seconds() - cpu_before, 1),
             os.cpu_count() or 0,
+            tuple(step.step_times),
         )
 
     def ratchet(
@@ -2648,7 +2652,9 @@ class Step:
     after the tests, and the round after a raise runs those checks (the raise of a budget).  The thread of the check
     writes it before that round.  `raise_problems` holds each line of a crossed row with no text, of an item that
     names no crossed row and of a raise that wrote nothing, and the verdict gives each one as a problem
-    (raise_budgets(), written_row_texts()).
+    (raise_budgets(), written_row_texts()).  `step_times` gets the name and the wall seconds of each step at its end:
+    each command of run_logged(), with the name of its log, and each wait of wait_built().  Each thread of the step
+    appends to it, and the check reads it after each thread ended.
     """
 
     __slots__ = (
@@ -2660,6 +2666,7 @@ class Step:
         "environment",
         "gate",
         "raise_problems",
+        "step_times",
         "stop",
         "unchecked",
     )
@@ -2675,9 +2682,14 @@ class Step:
         self.built: tuple[str, ...] = ()
         self.unchecked: frozenset[str] = frozenset()
         self.raise_problems: tuple[str, ...] = ()
+        self.step_times: list[tuple[str, float]] = []
         if not candidate.built:
             self.built_ready.set()
         self._said = threading.Lock()
+
+    def time_step(self, name: str, began: float) -> None:
+        """Append the wall seconds of one step since `began`, a time of time.monotonic(), with one decimal."""
+        self.step_times.append((name, round(time.monotonic() - began, 1)))
 
     def say(self, text: str) -> None:
         """Write one line of the gate, with no line of a different thread in it."""
@@ -2767,7 +2779,22 @@ class Step:
         """Run one command in the warm tree with its two outputs in a log, in one slot of a lease, and give its exit.
 
         The command gets MAKEFLAGS of the jobserver of the lease (the jobserver).  A command that runs longer than its
-        limit gives the exit of its end.  The command looks at the stop event each STOP_POLL_S seconds (the stop).
+        limit gives the exit of its end.  The command looks at the stop event each STOP_POLL_S seconds (the stop).  The
+        step gets the wall time of the call, with the wait for its slot, under the name of the log with no suffix .log,
+        also for a call that a stop or an error ends (step_times).
+
+        Raises:
+            Stopped: If the stop event is set before the command starts, or while it runs
+            GateError: If the program cannot start
+        """
+        began = time.monotonic()
+        try:
+            return self.logged_exit(command, log, share, timeout_s)
+        finally:
+            self.time_step(log.removesuffix(".log"), began)
+
+    def logged_exit(self, command: list[str], log: str, share: heavy.Share, timeout_s: float) -> int:
+        """Run one command of run_logged() and give its exit.
 
         Raises:
             Stopped: If the stop event is set before the command starts, or while it runs
@@ -2935,13 +2962,18 @@ class Step:
     def wait_built(self, configuration: Configuration) -> None:
         """Wait for the end of the write of the built files, watch the stop event, and write the time of a wait.
 
+        The step gets the wait as CONFIGURATION.wait-built (step_times).
+
         Raises:
             Stopped: If the stop event is set before or after the end of the write
         """
         began = time.monotonic()
-        while not self.built_ready.wait(STOP_POLL_S):
-            if self.stop.is_set():
-                raise Stopped
+        try:
+            while not self.built_ready.wait(STOP_POLL_S):
+                if self.stop.is_set():
+                    raise Stopped
+        finally:
+            self.time_step(f"{configuration.name}.wait-built", began)
         if self.stop.is_set():
             raise Stopped
         waited = time.monotonic() - began

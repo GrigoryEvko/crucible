@@ -4578,7 +4578,13 @@ def record_cases(expect: testing.Expect) -> None:
     with tempfile.TemporaryDirectory(prefix="land-record-") as work_text:
         work = Path(work_text)
         candidate = gate.Candidate("a" * 40, "b" * 40, ("x.txt",))
-        verdict = gate.Verdict(("debug", "release"), (), 3.5, logs="/logs/run-000001")
+        verdict = gate.Verdict(
+            ("debug", "release"),
+            (),
+            3.5,
+            logs="/logs/run-000001",
+            step_times=(("prepare", 0.5), ("debug.test", 2.5), ("release.wait-built", 0.0)),
+        )
         run = land.Run(candidate, (1, 2), ("A subject", "B subject"), (FIRST_ENTRY, ""), verdict)
         base = land.Run(gate.Candidate("a" * 40, "a" * 40, ("x.txt",)), (), (), (), verdict)
         land.write_records(work, "land", [land.RunRecord(run, (land.LANDED, land.REFUSED)), land.RunRecord(base, ())])
@@ -4587,8 +4593,8 @@ def record_cases(expect: testing.Expect) -> None:
         record = json.loads(lines[0])
         expect(
             "a run of the gate gives one record with its commits, each request with its entry time and its result, "
-            "its configurations and its logs, a run of the base gives a record with no request, and no run gives no "
-            "record",
+            "its configurations, its logs and the time of each step, a run of the base gives a record with no request, "
+            "and no run gives no record",
             len(lines) == 2
             and record["mode"] == "land"
             and record["commit"] == "b" * 40
@@ -4601,6 +4607,7 @@ def record_cases(expect: testing.Expect) -> None:
             and record["configurations"] == ["debug", "release"]
             and record["landed"] is True
             and record["logs"] == "/logs/run-000001"
+            and record["step_times"] == [["prepare", 0.5], ["debug.test", 2.5], ["release.wait-built", 0.0]]
             and record["problems"] == []
             and json.loads(lines[1])["base"] is True
             and json.loads(lines[1])["requests"] == [],

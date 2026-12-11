@@ -2552,6 +2552,14 @@ def thread_cases(expect: testing.Expect) -> None:
             and not any(fifo.exists() for fifo in fifos)
             and len(verdict.wait_seconds) == len(verdict.slot_seconds) == len(builds),
         )
+        timed = dict(verdict.step_times)
+        expect(
+            f"the verdict gives the wall time of each step, with the preparation first and the test step of each "
+            f"configuration: {verdict.step_times}",
+            verdict.step_times[0][0] == "prepare"
+            and all(f"{name}.test" in timed for name in verdict.configurations)
+            and all(seconds >= 0.0 for seconds in timed.values()),
+        )
         expect(
             f"the configurations of the full suite and the other configurations run at the same time, each with a "
             f"lease: each of {len(spans)} runs sees the start of each run before it ends {seen}, and "
