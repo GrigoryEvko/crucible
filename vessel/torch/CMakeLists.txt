@@ -263,6 +263,44 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # the two libraries, and no library waits for a module.
     add_custom_target(crucible_vessel_modules)
 
+    # The replay module _crucible_replay: the hot entries of the replay of a
+    # region, called from Python with no ctypes, and the dict watchers of the
+    # pins of a plan (replay_module.cpp).  The interpreter of the PyTorch of
+    # TORCH_DIR gives the include directory of Python and the suffix of an
+    # extension module.  The module links libtorch_python for the wrap of a
+    # tensor, and the dispatch library for the replay itself.
+    get_filename_component(_crucible_module_python "${TORCH_DIR}/../../../bin/python" ABSOLUTE)
+    execute_process(
+        COMMAND "${_crucible_module_python}" -c
+                "import sysconfig; print(sysconfig.get_paths()['include']); print(sysconfig.get_config_var('EXT_SUFFIX'))"
+        OUTPUT_VARIABLE _crucible_module_facts
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _crucible_module_facts_status)
+    find_library(TORCH_PYTHON_LIB torch_python HINTS "${TORCH_DIR}/torch/lib")
+    if(_crucible_module_facts_status EQUAL 0 AND TORCH_PYTHON_LIB)
+        string(REPLACE "\n" ";" _crucible_module_facts "${_crucible_module_facts}")
+        list(GET _crucible_module_facts 0 _crucible_python_include)
+        list(GET _crucible_module_facts 1 _crucible_module_suffix)
+        add_library(crucible_replay MODULE replay_module.cpp)
+        target_include_directories(crucible_replay SYSTEM PRIVATE "${_crucible_python_include}")
+        target_link_libraries(crucible_replay PRIVATE crucible fixy crucible_torch_headers crucible_dispatch
+                                                      crucible_vessel ${TORCH_PYTHON_LIB} ${C10_LIB} ${TORCH_CPU_LIB})
+        # An extension module takes the symbols of CPython from the
+        # interpreter that imports it, so its link leaves them undefined: the
+        # dialect gives a MODULE_LIBRARY no -z defs.
+        set_target_properties(crucible_replay PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "_crucible_replay"
+            SUFFIX "${_crucible_module_suffix}"
+            LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+            BUILD_RPATH "${TORCH_DIR}/torch/lib;${CMAKE_BINARY_DIR}/lib"
+            INSTALL_RPATH "\$ORIGIN")
+        add_dependencies(crucible_vessel_modules crucible_replay)
+    else()
+        message(WARNING "The interpreter ${_crucible_module_python} or libtorch_python is not there, "
+                        "so the build has no replay module")
+    endif()
+
     message(STATUS "Crucible: building native dispatch library (TORCH_DIR=${TORCH_DIR})")
 elseif(TORCH_DIR)
     message(WARNING "TORCH_DIR set but ${TORCH_DIR}/torch/include not found — "

@@ -19,6 +19,7 @@
 #include "gil_held.h"
 #include "layout_note.h"
 #include "record_kernel.h"
+#include "replay_api.h"
 #include "session_steps.h"
 #include "storage_generation.h"
 
@@ -55,6 +56,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -1352,21 +1354,22 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // ── The replay of a region through the kernels of ATen ──────────────
 //
-// crucible_dispatch_replay_prepare builds the plan of the active region of a
+// prepare_replay (replay_api.h) builds the plan of the active region of a
 // Vigil: the op handle and the template of the arguments of each op of depth
-// zero, and the source of each external slot.  crucible_dispatch_replay_region
-// then runs one forward of a bound module through that plan.  The replay keeps
-// a table of tensors by slot.  It binds the external slots first, then runs
-// each op of depth zero through its ATen kernel at the CPU key.  An op of a
-// larger depth runs inside its parent, so the replay does not run it again.
+// zero, and the source of each external slot.  run_replay then runs one
+// forward of a bound module through that plan.  The replay keeps a table of
+// tensors by slot.  It binds the external slots first, then runs each op of
+// depth zero through its ATen kernel at the CPU key.  An op of a larger depth
+// runs inside its parent, so the replay does not run it again.  The replay
+// module (replay_module.cpp) calls the three entries of replay_api.h.
 //
 // The copy of the region, the plan and its checks hold base types.  The lines
 // that hold a tensor, an operator handle, a schema, a boxed value or the boxed
-// stack of PyTorch stand in the ABI regions of the replay.
+// stack of PyTorch stand in the ABI region of the replay.
 //
 // The plans of the Vigils are one object of the process (replay_plans), whose
 // marker needs a named namespace, so the replay is in one.  Each function of
-// it is static, and each entry of the C ABI calls it.
+// it is static, apart from the entries of replay_api.h.
 
 namespace crucible::vessel::replay {
 
@@ -1597,47 +1600,33 @@ struct TensorBinding {
     uint32_t slot = 0;
 };
 
-// The two entries of the replay, which share the checks of the block.
-enum class ReplayEntry : uint8_t {
-    // crucible_dispatch_replay_prepare: build the plan of the active region.
-    Prepare,
-    // crucible_dispatch_replay_region: run one forward through the plan.
-    Replay,
-};
-
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
-// The tensor at the address of a TensorImpl that a C caller gives, with one
-// reference of its own.  Each caller refuses a null address first.
-[[nodiscard]] static at::Tensor tensor_at(void* address) {
-    CRUCIBLE_FATAL_INVARIANT(address != nullptr);
-    return at::Tensor{c10::intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>::unsafe_reclaim_from_nonowning(
-        static_cast<c10::TensorImpl*>(address))};
-}
+// The tensors of one call of a plan by their position: first the parameters
+// and the buffers of the bound module, then the tensor arguments of the
+// forward.  The caller holds each tensor for the call.
+struct CallTensors {
+    std::span<at::Tensor const> bound;
+    std::span<at::Tensor const> args;
 
-// The tensor at position in the block of a call.  The entry refused a block
-// with a null address before.
-[[nodiscard]] static at::Tensor tensor_of_call(CrucibleReplayArgs const& block, uint32_t position) {
-    CRUCIBLE_FATAL_INVARIANT(position < block.n_tensors);
-    return tensor_at(block.tensors[position]);
-}
-
-// True when the block of a call holds a null address of a tensor, or of the
-// output of a replay.  Linear in the tensors of the block.
-[[nodiscard]] static bool has_null_tensor(CrucibleReplayArgs const& block, ReplayEntry entry) noexcept {
-    if (entry == ReplayEntry::Replay && block.output == nullptr) return true;
-    if (block.n_tensors == 0) return false;
-    if (block.tensors == nullptr) return true;
-    for (uint32_t position = 0; position < block.n_tensors; ++position) {
-        if (block.tensors[position] == nullptr) return true;
+    [[nodiscard]] uint32_t n_bound() const noexcept {
+        return ::fixy::narrow<uint32_t>(bound.size()).expect("the bound tensors of one module");
     }
-    return false;
+    [[nodiscard]] uint32_t n_tensors() const noexcept {
+        return ::fixy::narrow<uint32_t>(bound.size() + args.size()).expect("the tensors of one call");
+    }
+};
+
+// The tensor at position of a call.
+[[nodiscard]] static at::Tensor const& tensor_of_call(CallTensors const& call, uint32_t position) {
+    CRUCIBLE_FATAL_INVARIANT(position < call.n_tensors());
+    return position < call.bound.size() ? call.bound[position] : call.args[position - call.bound.size()];
 }
 
-// The record of the tensor at position in the block of a call, into meta.
-// False for a tensor that a record cannot describe.
-[[nodiscard]] static bool fill_meta_at(crucible::TensorMeta& meta, CrucibleReplayArgs const& block, uint32_t position) {
-    return fill_meta(meta, tensor_of_call(block, position));
+// The record of the tensor at position of a call, into meta.  False for a
+// tensor that a record cannot describe.
+[[nodiscard]] static bool fill_meta_at(crucible::TensorMeta& meta, CallTensors const& call, uint32_t position) {
+    return fill_meta(meta, tensor_of_call(call, position));
 }
 
 // The key of the address of the first byte of the storage of a tensor, or
@@ -1648,20 +1637,17 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a regio
 }
 
 // The key of the address of the first byte of the storage of the tensor at
-// position in the block of a call, which the replay binds an external slot to
+// position of a call, which the replay binds an external slot to
 // (CrucibleContext::bind_external_read_), or none for a tensor with no
 // storage.  The key reads no byte of the storage.
-[[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_at(CrucibleReplayArgs const& block,
-                                                                       uint32_t position) {
-    const at::Tensor tensor = tensor_of_call(block, position);
-    return storage_key_of(*tensor.unsafeGetTensorImpl());
+[[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_at(CallTensors const& call, uint32_t position) {
+    return storage_key_of(*tensor_of_call(call, position).unsafeGetTensorImpl());
 }
 
-// The place of the tensor at position in the block of a call, into place.
-// False for a rank past kMaxTensorNDim.  Linear in the rank.
-[[nodiscard]] static bool fill_place_at(TensorPlace& place, CrucibleReplayArgs const& block, uint32_t position) {
-    const at::Tensor tensor = tensor_of_call(block, position);
-    c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
+// The place of the tensor at position of a call, into place.  False for a
+// rank past kMaxTensorNDim.  Linear in the rank.
+[[nodiscard]] static bool fill_place_at(TensorPlace& place, CallTensors const& call, uint32_t position) {
+    c10::TensorImpl const& impl = *tensor_of_call(call, position).unsafeGetTensorImpl();
     CRUCIBLE_LET_ELSE(ndim, ::fixy::narrow<uint8_t>(impl.dim()), false);
     if (ndim > crucible::kMaxTensorNDim) return false;
     place.ndim = ndim;
@@ -1895,6 +1881,10 @@ struct ReplayKernels {
     ::fixy::HeapArray<OpCall> calls{};
     std::vector<at::Tensor> table{};
     torch::jit::Stack stack{};
+    // The parameters and the buffers of the bound module at the prepare, in
+    // the order of their positions.  A call checks the place and the storage
+    // of each one, so a parameter whose data moved gives BINDING.
+    std::vector<at::Tensor> bound{};
 };
 
 // DONE when each op names an operator of the dispatcher whose schema takes
@@ -1948,9 +1938,9 @@ struct ReplayKernels {
 // the prepare.  Else the table holds no tensor, and false.  Each tensor takes
 // one reference.  Linear in the sources and their ranks.
 [[nodiscard]] static bool bind_call_sources(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
-                                            CrucibleReplayArgs const& block) {
+                                            CallTensors const& call) {
     for (SlotSource const& source : sources) {
-        at::Tensor tensor = tensor_of_call(block, source.position);
+        at::Tensor const& tensor = tensor_of_call(call, source.position);
         c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
         bool is_bindable = has_place(impl, source.place);
         for (::fixy::AddressKey const& held : source.storage) {
@@ -1964,23 +1954,26 @@ struct ReplayKernels {
                 bound.reset();
             return false;
         }
-        kernels.table[source.slot] = std::move(tensor);
+        kernels.table[source.slot] = tensor;
     }
     return true;
 }
 
+// The slot of no result: past each slot of a plan.
+inline constexpr uint32_t kNoResultSlot = UINT32_MAX;
+
 // The ops of a plan, at the CPU key, with the Crucible key excluded, so no
 // op of the replay reaches the Vigil.  The table takes the tensor of each
 // source first, and a source that left the place or the storage of the
-// prepare gives BINDING with no op run.  The output takes the first output of
-// the last op.  The table and the stack drop each tensor at the end, so the
-// plan holds none between two calls.  An error of PyTorch leaves them full,
-// and the caller drops the plan.  The prepare checked each slot against the
-// size of the table.  Linear in the sources, the ops and the arguments of
-// each.
+// prepare gives BINDING with no op run.  result takes the first output of the
+// last op, a tensor that the replay made.  The table and the stack drop each
+// tensor at the end, so the plan holds none between two calls.  An error of
+// PyTorch leaves them full, and the caller drops the plan.  The prepare
+// checked each slot against the size of the table.  Linear in the sources,
+// the ops and the arguments of each.
 [[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
-                                          CrucibleReplayArgs const& block) {
-    if (!bind_call_sources(kernels, sources, block)) return CRUCIBLE_REPLAY_BINDING;
+                                          CallTensors const& tensors, at::Tensor& result) {
+    if (!bind_call_sources(kernels, sources, tensors)) return CRUCIBLE_REPLAY_BINDING;
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     ::fixy::Option<uint32_t> last_slot{::fixy::none};
@@ -2000,21 +1993,18 @@ struct ReplayKernels {
         }
     }
     kernels.stack.clear();
+    // The result leaves the table one time, after the ops: the exchange moves
+    // the tensor out and leaves an empty tensor in its slot, with no copy.
     uint32_t outcome = CRUCIBLE_REPLAY_OUTPUT;
-    for (uint32_t const slot : last_slot) {
-        at::Tensor output = tensor_at(block.output);
-        at::Tensor const& last = kernels.table[slot];
-        if (last.defined() && last.scalar_type() == output.scalar_type()) {
-            output.set_(last);
-            outcome = CRUCIBLE_REPLAY_DONE;
-        }
+    const uint32_t result_slot = std::move(last_slot).value_or(kNoResultSlot);
+    if (result_slot != kNoResultSlot && kernels.table[result_slot].defined()) {
+        result = std::exchange(kernels.table[result_slot], at::Tensor{});
+        outcome = CRUCIBLE_REPLAY_DONE;
     }
     for (at::Tensor& held : kernels.table)
         held.reset();
     return outcome;
 }
-
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // True when two dispatch states are equal.  Linear in the autocast devices.
 [[nodiscard]] static bool is_same_dispatch_state(DispatchState const& left, DispatchState const& right) noexcept {
@@ -2026,11 +2016,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return true;
 }
 
-// The plan of the replay of the active region of one Vigil
-// (crucible_dispatch_replay_prepare).  Its key is the handle of the Vigil,
-// with its generation, and the content hash of the region.  The dispatch
-// state of the prepare is a part of the key too: a call under another state
-// gives DISPATCH_STATE.
+// The plan of the replay of the active region of one Vigil (prepare_replay).
+// Its key is the handle of the Vigil, with its generation, and the content
+// hash of the region.  The dispatch state of the prepare is a part of the key
+// too: a call under another state gives DISPATCH_STATE.
 //
 // The binding reads the live tensors that the wrapper passes on each call,
 // never an address cached in the plan.  The storage of each bound source is
@@ -2078,9 +2067,9 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // views a parameter.  A slot that an op writes before its read needs no
 // source.  Each argument of the call must be a source.  Linear in the inputs
 // of the ops times the tensors of the call.
-[[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CrucibleReplayArgs const& block,
-                                           crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                           ::foundation::effects::Alloc alloc, BoundSources& out) {
+[[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
+                                           crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
+                                           BoundSources& out) {
     uint32_t input_total = 0;
     for (RecordedOpPod const& pod : region.ops)
         input_total += pod.num_inputs;
@@ -2088,7 +2077,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                        .count = 0};
     ::fixy::HeapArray<uint8_t> is_held =
         ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{region.slot_count}, uint8_t{0});
-    const uint32_t n_args = block.n_tensors - block.n_bound;
+    const uint32_t n_args = block.n_tensors() - block.n_bound();
     ::fixy::HeapArray<uint8_t> is_arg_used = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n_args}, uint8_t{0});
     for (RecordedOpPod const& pod : region.ops) {
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
@@ -2100,7 +2089,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
             const ::fixy::AddressKey live_key = key_of(live);
             uint32_t matches = 0;
             uint32_t found = 0;
-            for (uint32_t candidate = 0; candidate < block.n_tensors; ++candidate) {
+            for (uint32_t candidate = 0; candidate < block.n_tensors(); ++candidate) {
                 const bool is_match =
                     storage_key_at(block, candidate).is_some_and([&live_key](::fixy::AddressKey const& key) noexcept {
                         return key == live_key;
@@ -2117,8 +2106,8 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                 || !has_same_layout(layout, pod.input_metas.at(input_index(position)))
                 || !fill_place_at(place, block, found))
                 return CRUCIBLE_REPLAY_BINDING;
-            const bool is_bound = found < block.n_bound;
-            if (!is_bound) is_arg_used.set(found - block.n_bound, uint8_t{1});
+            const bool is_bound = found < block.n_bound();
+            if (!is_bound) is_arg_used.set(found - block.n_bound(), uint8_t{1});
             bound.sources.set(bound.count,
                               SlotSource{.slot = slot,
                                          .position = found,
@@ -2138,13 +2127,13 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// The plan of the active region for the tensors of one call
-// (crucible_dispatch_replay_prepare) into plan, and DONE, or the outcome that
-// refuses it.  Linear in the ops of the region, the arguments of each, and
-// the inputs times the tensors of the call.
-[[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CrucibleReplayArgs const& block,
-                                           crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                           ::foundation::effects::Alloc alloc, ReplayPlan& plan) {
+// The plan of the active region for the tensors of one call (prepare_replay)
+// into plan, and DONE, or the outcome that refuses it.  Linear in the ops of
+// the region, the arguments of each, and the inputs times the tensors of the
+// call.
+[[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
+                                           crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
+                                           ReplayPlan& plan) {
     for (RecordedOpPod const& pod : region.ops) {
         if (pod.is_refused != 0) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
@@ -2161,40 +2150,43 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (calls != CRUCIBLE_REPLAY_DONE) return calls;
     const uint32_t sources = bind_sources(region, block, vigil, fg, alloc, plan.sources);
     if (sources != CRUCIBLE_REPLAY_DONE) return sources;
-    plan.n_bound = block.n_bound;
-    plan.n_args = block.n_tensors - block.n_bound;
+    plan.n_bound = block.n_bound();
+    plan.n_args = block.n_tensors() - block.n_bound();
     plan.kernels = build_kernels(region, alloc);
     plan.state = read_dispatch_state();
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// One forward through a plan (crucible_dispatch_replay_region).  The caller
-// checked the key of the plan.  Each source must have the layout of the
-// prepare, and each bound source its storage, else BINDING and no op runs.
-// Linear in the sources, the ops and the arguments of each.
-[[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, CrucibleReplayArgs const& block) {
-    if (block.n_bound != plan.n_bound || block.n_tensors - block.n_bound != plan.n_args) return CRUCIBLE_REPLAY_BINDING;
+// One forward through a plan (run_replay), with the tensor arguments of the
+// call and the bound tensors of the prepare.  The caller checked the key of
+// the plan.  Each source must have the place of the prepare, and each bound
+// source its storage, else BINDING and no op runs.  Linear in the sources,
+// the ops and the arguments of each.
+[[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, at::Tensor& result) {
+    if (args.size() != plan.n_args) return CRUCIBLE_REPLAY_BINDING;
     if (!is_same_dispatch_state(read_dispatch_state(), plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
-    return run_kernels(plan.kernels, sources, block);
+    const CallTensors call{.bound = plan.kernels.bound, .args = args};
+    return run_kernels(plan.kernels, sources, call, result);
 }
 
 // The prepare of the plan of the active region for the tensors of the call,
-// into the plan slot of the handle.  A refusal leaves the slot with no plan.
+// into the plan slot of the handle.  The plan keeps a reference of each
+// bound tensor.  A refusal leaves the slot with no plan.
 [[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                            CrucibleReplayArgs const& block, uint64_t content_hash) {
+                                            CrucibleHandle handle, CallTensors const& block, uint64_t content_hash) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
         replay_plans = ::fixy::mint_heap_array_with<::fixy::Option<ReplayPlan>>(
             alloc, ::fixy::ElementCount{crucible::vessel::kVigilSlots},
             [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
-    drop_plan(block.handle);
+    drop_plan(handle);
     auto copied = vigil.with_active_region(
         fg, [alloc](crucible::RegionNode const& active) noexcept { return copy_region(active, alloc); });
     CRUCIBLE_LET_ELSE(region, std::move(copied), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
-    ReplayPlan plan{.handle = block.handle,
+    ReplayPlan plan{.handle = handle,
                     .content_hash = content_hash,
                     .state = {},
                     .n_bound = 0,
@@ -2203,41 +2195,43 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                     .kernels = {}};
     const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, plan);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
-    replay_plans.set(plan_index_of(block.handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
+    plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
+    replay_plans.set(plan_index_of(handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return CRUCIBLE_REPLAY_DONE;
 }
 
 // One forward through the plan of the handle, when the plan is the plan of
 // the active region, else STALE.  The plan leaves its slot for the run, so an
 // error of PyTorch drops it, and the next call is STALE.
-[[nodiscard]] static uint32_t replay_entry(CrucibleReplayArgs const& block, uint64_t content_hash) {
-    const std::size_t index = plan_index_of(block.handle);
+[[nodiscard]] static uint32_t replay_entry(CrucibleHandle handle, std::span<at::Tensor const> args,
+                                           uint64_t content_hash, at::Tensor& result) {
+    const std::size_t index = plan_index_of(handle);
     if (index >= replay_plans.size()) return CRUCIBLE_REPLAY_STALE;
     CRUCIBLE_LET_ELSE(plan, replay_plans.exchange(index, ::fixy::Option<ReplayPlan>{::fixy::none}),
                       uint32_t{CRUCIBLE_REPLAY_STALE});
-    const bool is_current = plan.handle == block.handle && plan.content_hash == content_hash;
-    const uint32_t outcome = is_current ? run_plan(plan, block) : uint32_t{CRUCIBLE_REPLAY_STALE};
+    const bool is_current = plan.handle == handle && plan.content_hash == content_hash;
+    const uint32_t outcome = is_current ? run_plan(plan, args, result) : uint32_t{CRUCIBLE_REPLAY_STALE};
     replay_plans.set(index, ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return outcome;
 }
 
-// The common part of the two replay entries: the checks of the block, the
-// GIL, the Vigil of the handle, grad mode, and the content hash and the
-// cursor of the active region.  The entry writes the outcome into the block.
-// An error of PyTorch gives FOREIGN_ERROR.  Linear in the tensors of the
-// block.
-[[nodiscard]] static uint32_t enter_replay(CrucibleReplayArgs& block, ReplayEntry entry) noexcept {
-    if (block.pad0 != 0 || block.n_bound > block.n_tensors) return CRUCIBLE_HANDLE_REFUSED;
-    if (has_null_tensor(block, entry)) return CRUCIBLE_HANDLE_REFUSED;
-    return crucible::vessel::mint_gil_held().match(
-        [&block, entry](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{block.handle})
+// The common part of the replay entries: the GIL, the Vigil of the handle,
+// grad mode, and the content hash and the cursor of the active region, then
+// body(vigil, fg, content_hash), which gives the outcome.  An error of
+// PyTorch gives the handle status FOREIGN_ERROR, and crucible_dispatch_last_error
+// gives its text.
+template <class Body>
+[[nodiscard]] static ReplayStatus enter_replay(CrucibleHandle handle, Body&& body) noexcept {
+    ReplayStatus status{};
+    status.handle_status = crucible::vessel::mint_gil_held().match(
+        [handle, &status, &body](crucible::vessel::GilHeld /*gil*/) noexcept {
+            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
                 .match(
-                    [&block, entry](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
+                    [&status, &body](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
                         crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                        return run_foreign_call([&block, entry, &vigil]() -> uint32_t {
+                        return run_foreign_call([&status, &body, &vigil]() -> uint32_t {
                             if (is_grad_mode_enabled()) {
-                                block.outcome = CRUCIBLE_REPLAY_GRAD_MODE;
+                                status.outcome = CRUCIBLE_REPLAY_GRAD_MODE;
                                 return uint32_t{CRUCIBLE_HANDLE_LIVE};
                             }
                             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
@@ -2246,28 +2240,18 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                                     return active.content_hash.raw();
                                 });
                             if (active_hash.is_none()) {
-                                block.outcome = CRUCIBLE_REPLAY_NO_REGION;
+                                status.outcome = CRUCIBLE_REPLAY_NO_REGION;
                                 return uint32_t{CRUCIBLE_HANDLE_LIVE};
                             }
                             // The replay runs the region from its first op, so
                             // the forward must start where the region starts:
                             // at a cursor of zero.
                             if (vigil.replay_cursor(fg) != 0) {
-                                block.outcome = CRUCIBLE_REPLAY_PHASE;
+                                status.outcome = CRUCIBLE_REPLAY_PHASE;
                                 return uint32_t{CRUCIBLE_HANDLE_LIVE};
                             }
-                            const uint64_t content_hash =
-                                std::move(active_hash).expect("the read gave the content hash");
-                            switch (entry) {
-                                case ReplayEntry::Prepare:
-                                    block.outcome = prepare_entry(vigil, fg, block, content_hash);
-                                    break;
-                                case ReplayEntry::Replay:
-                                    block.outcome = replay_entry(block, content_hash);
-                                    break;
-                                default:
-                                    ::fixy::unreachable();
-                            }
+                            status.outcome =
+                                body(vigil, fg, std::move(active_hash).expect("the read gave the content hash"));
                             return uint32_t{CRUCIBLE_HANDLE_LIVE};
                         });
                     },
@@ -2276,7 +2260,51 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                     });
         },
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+    return status;
 }
+
+ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
+                            std::span<at::Tensor const> args) noexcept {
+    return enter_replay(handle,
+                        [handle, bound, args](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                                              uint64_t content_hash) -> uint32_t {
+                            return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args},
+                                                 content_hash);
+                        });
+}
+
+ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, at::Tensor& result) noexcept {
+    return enter_replay(handle,
+                        [handle, args, &result](crucible::Vigil& /*vigil*/, crucible::VigilFgCtx const& /*fg*/,
+                                                uint64_t content_hash) -> uint32_t {
+                            return replay_entry(handle, args, content_hash, result);
+                        });
+}
+
+uint32_t drop_replay(CrucibleHandle handle) noexcept {
+    return crucible::vessel::mint_gil_held().match(
+        [handle](crucible::vessel::GilHeld /*gil*/) noexcept {
+            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
+                .match(
+                    [handle](crucible::vessel::HeldVigil /*held*/) noexcept -> uint32_t {
+                        return run_foreign_call([handle]() -> uint32_t {
+                            drop_plan(handle);
+                            return CRUCIBLE_HANDLE_LIVE;
+                        });
+                    },
+                    [](crucible::vessel::HandleRefusal refused) noexcept {
+                        return crucible::vessel::handle_code_of(refused);
+                    });
+        },
+        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+}
+
+void drop_all_replays() noexcept {
+    for (std::size_t index = 0; index < replay_plans.size(); ++index)
+        replay_plans.set(index, ::fixy::Option<ReplayPlan>{::fixy::none});
+}
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace crucible::vessel::replay
 
@@ -2496,42 +2524,6 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
         result.dispatch.handle_status =
             ::fixy::narrow<uint8_t>(status).expect("a CRUCIBLE_HANDLE_* status fits its byte");
     return result;
-}
-
-// The plan of the active region for a bound module (dispatch_api.h).  The
-// region read copies the ops of depth zero, so an error of PyTorch in the
-// build of a template comes after the read.
-CRUCIBLE_API uint32_t crucible_dispatch_replay_prepare(CrucibleReplayArgs* io) noexcept {
-    CRUCIBLE_LET_ELSE(checked_io, crucible::vessel::as_array_typed(io, 1), CRUCIBLE_HANDLE_REFUSED);
-    return crucible::vessel::replay::enter_replay(*checked_io.value(), crucible::vessel::replay::ReplayEntry::Prepare);
-}
-
-// One forward of a bound module through the plan of the active region
-// (dispatch_api.h).  The tensors are read only while the GIL is held, and an
-// error of PyTorch in a kernel gives FOREIGN_ERROR.
-CRUCIBLE_API uint32_t crucible_dispatch_replay_region(CrucibleReplayArgs* io) noexcept {
-    CRUCIBLE_LET_ELSE(checked_io, crucible::vessel::as_array_typed(io, 1), CRUCIBLE_HANDLE_REFUSED);
-    return crucible::vessel::replay::enter_replay(*checked_io.value(), crucible::vessel::replay::ReplayEntry::Replay);
-}
-
-// Drops the plan of the handle (dispatch_api.h).  The calling thread holds the
-// Vigil of the handle.
-CRUCIBLE_API uint32_t crucible_dispatch_replay_drop(CrucibleHandle handle) noexcept {
-    return crucible::vessel::mint_gil_held().match(
-        [handle](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-                .match(
-                    [handle](crucible::vessel::HeldVigil /*held*/) noexcept -> uint32_t {
-                        return run_foreign_call([handle]() -> uint32_t {
-                            crucible::vessel::replay::drop_plan(handle);
-                            return CRUCIBLE_HANDLE_LIVE;
-                        });
-                    },
-                    [](crucible::vessel::HandleRefusal refused) noexcept {
-                        return crucible::vessel::handle_code_of(refused);
-                    });
-        },
-        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
 }
 
 // The mark of the entry of a forward (dispatch_api.h).  The calling thread

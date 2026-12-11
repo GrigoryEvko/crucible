@@ -5,11 +5,14 @@ CrucibleNative.enable_region_replay wraps the forward of a module before the
 Vigil forms its region.  Each eager forward marks its entry, so the region
 starts at the forward.  With no plan, a call runs eagerly, verifies that one
 forward is one iteration of the region, pins the Python state of the module
-and prepares a plan.  Each later call of tensor arguments under no_grad
-checks the pins, and goes to crucible_dispatch_replay_region, which binds
-each external slot to the tensor of the call that the plan names, and runs
-each op of depth zero through its ATen kernel at the CPU key.  Any refusal
-ran no op, and the forward runs eagerly.
+and prepares a plan through the replay module, which watches the dicts of
+the pins.  Each later call of tensor arguments under no_grad goes to the
+replay module, which checks the epoch of the watched dicts, binds each
+external slot to the tensor of the call that the plan names, and runs each
+op of depth zero through its ATen kernel at the CPU key.  Any refusal ran no
+op, and the forward runs eagerly.  Each case of a stale state checks the
+watch against the Python pins (ReplayPins.refusal), the oracle: the two give
+one verdict.
 
 The checks run in child processes, with one intra-op thread and one inter-op
 thread in each, so the replay and the eager forward run the same kernels in
@@ -18,7 +21,8 @@ the same order on one thread:
     equal      the mlp_infer model of bench_e2e, three equal hidden layers: the
                rarest window of the detector is the head layer, so with no
                mark its region would start inside the forward.  The replay
-               gives the bits of the eager forward, with the outcome DONE
+               gives the bits of the eager forward, with the outcome DONE, and
+               the watch and the pins both hold
     distinct   a model whose layers differ gives the same with its own region
     shape      an input of another batch size runs eagerly with the outcome
                BINDING, and gives the eager result
@@ -38,17 +42,31 @@ the same order on one thread:
                copy) gives BINDING, and the forward runs eagerly with the new
                weights
     swap       two weights of one shape that trade places keep their storages.
-               The pin of the owners refuses the call, and it runs eagerly
-               with the swapped weights
+               The watch and the pin of the owners refuse the call, and it
+               runs eagerly with the swapped weights
     extra      a loop with an op after the forward has a region that holds more
                than the forward.  The verify fails, no replay runs, and each
                forward gives the eager result
-    training   train() after the verify flips dropout.  The training pin
-               refuses the call, and it gives the result of dropout
-    modules    a ReLU replaced by a Tanh has no parameter.  The pin of the
-               owners refuses the call, and it gives the result of the Tanh
-    hooks      a forward hook on a layer after the verify.  The hook pin
-               refuses the call, and the hook runs
+    training   train() after the verify flips dropout.  The watch and the
+               training pin refuse the call, and it gives the result of
+               dropout
+    modules    a ReLU replaced by a Tanh has no parameter.  The watch and the
+               pin of the owners refuse the call, and it gives the result of
+               the Tanh
+    hooks      a forward hook on a layer after the verify.  The watch and the
+               hook pin refuse the call, and the hook runs
+    counter    a loop that writes an attribute of the module before each call
+               never replays, and the counts of the watch show the writes and
+               the stale calls
+    self write a forward that writes its own attribute (self.calls += 1)
+               refuses at the prepare with a ReplayContractError that names
+               the dict and the key, and never replays
+    freed      a layer deleted from a Sequential is a write to the watched
+               _modules of its parent: the watch and the pins refuse
+    global hook
+               a hook in the global table of PyTorch: the watch and the hook
+               pin refuse
+    unpinned   a write to a module that no plan pins leaves the plan live
     autocast   a call under autocast to bfloat16 gives DISPATCH_STATE, and the
                result of autocast
     inference  a call under inference mode gives DISPATCH_STATE, and runs
@@ -109,6 +127,15 @@ def wrap_and_verify(ctx, model, inputs):
     with torch.no_grad():
         model(inputs)
     return replays
+
+def watched_call(ctx, call):
+    # The verdict of the Python pins before the call (the oracle), the count
+    # of the calls that the watch sent eagerly as STALE, and the result.
+    verdict = ctx.replay_pins_refusal()
+    before = ctx.replay_outcomes[ReplayOutcome.STALE]
+    with torch.no_grad():
+        result = call()
+    return verdict, ctx.replay_outcomes[ReplayOutcome.STALE] - before, result
 """
 
 EQUAL = PRELUDE + """
@@ -119,9 +146,9 @@ with torch.no_grad():
 with CrucibleNative() as ctx:
     print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
     before = done(ctx)
-    with torch.no_grad():
-        replayed = model(inputs)
+    verdict, stale, replayed = watched_call(ctx, lambda: model(inputs))
     print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    print(f"the watch and the pins hold: {verdict is None and stale == 0}", flush=True)
     print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
 print("the child ended", flush=True)
 """
@@ -163,9 +190,8 @@ with torch.no_grad():
     eager = model(inputs)
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs)
-    bound = [parameter for _, parameter in model.named_parameters()]
     with torch.enable_grad():
-        outcome = ctx._dispatch.replay_region(ctx._handle, bound, [inputs], torch.empty(0))
+        outcome = ctx._dispatch.replay_module().replay(ctx._handle, inputs)
         result = model(inputs)
     print(f"the entry refuses grad mode: {outcome == ReplayOutcome.GRAD_MODE}", flush=True)
     print(f"grad mode runs eagerly: {torch.equal(result.detach(), eager) and result.requires_grad}", flush=True)
@@ -261,9 +287,8 @@ with CrucibleNative() as ctx:
     model[2].weight = model[4].weight
     model[4].weight = second
     before = done(ctx)
-    with torch.no_grad():
-        result = model(inputs)
-    print(f"the owners pin refuses: {ctx.replay_refusals.get('owners') == 1}", flush=True)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the owners pin refuse: {verdict == 'owners' and stale == 1}", flush=True)
     print(f"no replay ran: {done(ctx) == before}", flush=True)
 with torch.no_grad():
     eager = model(inputs)
@@ -303,9 +328,8 @@ with CrucibleNative() as ctx:
         model(inputs)
     model.train()
     torch.manual_seed(7)
-    with torch.no_grad():
-        result = model(inputs)
-    print(f"the training pin refuses: {ctx.replay_refusals.get('training') == 1}", flush=True)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the training pin refuse: {verdict == 'training' and stale == 1}", flush=True)
 torch.manual_seed(7)
 with torch.no_grad():
     eager = model(inputs)
@@ -321,9 +345,8 @@ with CrucibleNative() as ctx:
     with torch.no_grad():
         model(inputs)
     model[1] = nn.Tanh()
-    with torch.no_grad():
-        result = model(inputs)
-    print(f"the owners pin refuses: {ctx.replay_refusals.get('owners') == 1}", flush=True)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the owners pin refuse: {verdict == 'owners' and stale == 1}", flush=True)
 with torch.no_grad():
     eager = model(inputs)
 print(f"the tanh runs: {torch.equal(result, eager)}", flush=True)
@@ -338,12 +361,134 @@ with CrucibleNative() as ctx:
     with torch.no_grad():
         model(inputs)
     model[2].register_forward_hook(lambda module, args, output: output * 2.0)
-    with torch.no_grad():
-        result = model(inputs)
-    print(f"the hook pin refuses: {ctx.replay_refusals.get('hooks') == 1}", flush=True)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the hook pin refuse: {verdict == 'hooks' and stale == 1}", flush=True)
 with torch.no_grad():
     eager = model(inputs)
 print(f"the hook runs: {torch.equal(result, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A loop that writes a plain attribute of the module before each call writes
+# the watched __dict__ of the module, so the module never replays, and the
+# counts of the watch show why.
+COUNTER = PRELUDE + """
+model = mlp()
+inputs = torch.randn(32, 128)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    counts = ctx.replay_counts()
+    before = done(ctx)
+    for step in range(4):
+        model.step = step
+        with torch.no_grad():
+            model(inputs)
+    after = ctx.replay_counts()
+    print(f"no replay ran: {done(ctx) == before}", flush=True)
+    writes = after['watched_writes'] - counts['watched_writes']
+    stale = after['stale_calls'] - counts['stale_calls']
+    print(f"the watch counts the writes: {writes >= 4 and stale == 4}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A forward that writes its own attribute (self.calls += 1) would replay with
+# no write, because a replay runs no Python.  The armed eager forward sees the
+# write to the watched __dict__, so the module refuses with a
+# ReplayContractError that names the dict and the key, and never replays.
+SELF_WRITE = PRELUDE + """
+from crucible_native import ReplayContractError
+
+class Counted(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.inner = nn.Linear(16, 16)
+        self.calls = 0
+    def forward(self, x):
+        self.calls += 1
+        return self.inner(x).relu()
+
+model = Counted().eval()
+inputs = torch.randn(8, 16)
+calls = 0
+raised = None
+with CrucibleNative() as ctx:
+    ctx.enable_region_replay(model)
+    for _ in range(64):
+        calls += 1
+        try:
+            with torch.no_grad():
+                model(inputs)
+        except ReplayContractError as error:
+            raised = error
+            break
+        ctx.flush()
+    for _ in range(4):
+        calls += 1
+        with torch.no_grad():
+            model(inputs)
+    text = str(raised)
+    print(f"the prepare refuses: {raised is not None and '__dict__' in text and repr('calls') in text}", flush=True)
+    print(f"no replay ran: {done(ctx) == 0 and ctx.prepare_outcomes[ReplayOutcome.DONE] == 0}", flush=True)
+    print(f"each call ran the forward: {model.calls == calls}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A submodule deleted from _modules is a write to the watched _modules of its
+# parent, so the plan is stale before the dicts of the submodule go.
+FREED = PRELUDE + """
+model = mlp()
+inputs = torch.randn(32, 128)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    with torch.no_grad():
+        model(inputs)
+    del model[5]
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the owners pin refuse: {verdict == 'owners' and stale == 1}", flush=True)
+with torch.no_grad():
+    eager = model(inputs)
+print(f"the shorter model gives the eager result: {torch.equal(result, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A hook in the global table of PyTorch after the plan is a write to a
+# watched global dict.
+GLOBAL_HOOK = PRELUDE + """
+model = mlp()
+inputs = torch.randn(32, 128)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    with torch.no_grad():
+        model(inputs)
+    handle = torch.nn.modules.module.register_module_forward_hook(lambda module, args, output: output)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    handle.remove()
+    print(f"the watch and the hook pin refuse: {verdict == 'hooks' and stale == 1}", flush=True)
+with torch.no_grad():
+    eager = model(inputs)
+print(f"the global hook gives the eager result: {torch.equal(result, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A write to a module that no plan pins is no event of the watch, so the
+# plan replays.
+UNPINNED = PRELUDE + """
+model = mlp()
+other = mlp()
+inputs = torch.randn(32, 128)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    with torch.no_grad():
+        model(inputs)
+    other.train()
+    other[0].weight = nn.Parameter(other[0].weight.detach().clone())
+    before = done(ctx)
+    verdict, stale, result = watched_call(ctx, lambda: model(inputs))
+    print(f"the watch and the pins hold: {verdict is None and stale == 0}", flush=True)
+    print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(result, eager)}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -383,7 +528,7 @@ print("the child ended", flush=True)
 
 CASES = {
     "equal": (EQUAL, ("the session replays: True", "the outcome is DONE: True",
-                      "the replay gives the bits of eager: True")),
+                      "the watch and the pins hold: True", "the replay gives the bits of eager: True")),
     "distinct": (DISTINCT, ("the session replays: True", "the outcome is DONE: True",
                             "the replay gives the bits of eager: True")),
     "shape": (SHAPE, ("the outcome is BINDING: True", "another shape gives the eager result: True")),
@@ -396,13 +541,21 @@ CASES = {
                           "the refused region gives the eager result: True")),
     "storage": (STORAGE, ("the outcome is BINDING: True", "no replay ran: True",
                           "the new weights give the eager result: True")),
-    "swap": (SWAP, ("the owners pin refuses: True", "no replay ran: True",
+    "swap": (SWAP, ("the watch and the owners pin refuse: True", "no replay ran: True",
                     "the swapped weights give the eager result: True")),
     "extra": (EXTRA, ("the session replays: True", "no replay ran: True",
                       "each forward gives the eager result: True")),
-    "training": (TRAINING, ("the training pin refuses: True", "dropout runs: True")),
-    "modules": (MODULES, ("the owners pin refuses: True", "the tanh runs: True")),
-    "hooks": (HOOKS, ("the hook pin refuses: True", "the hook runs: True")),
+    "training": (TRAINING, ("the watch and the training pin refuse: True", "dropout runs: True")),
+    "modules": (MODULES, ("the watch and the owners pin refuse: True", "the tanh runs: True")),
+    "hooks": (HOOKS, ("the watch and the hook pin refuse: True", "the hook runs: True")),
+    "counter": (COUNTER, ("no replay ran: True", "the watch counts the writes: True")),
+    "self write": (SELF_WRITE, ("the prepare refuses: True", "no replay ran: True",
+                                "each call ran the forward: True")),
+    "freed": (FREED, ("the watch and the owners pin refuse: True", "the shorter model gives the eager result: True")),
+    "global hook": (GLOBAL_HOOK, ("the watch and the hook pin refuse: True",
+                                  "the global hook gives the eager result: True")),
+    "unpinned": (UNPINNED, ("the watch and the pins hold: True", "the outcome is DONE: True",
+                            "the replay gives the bits of eager: True")),
     "autocast": (AUTOCAST, ("the outcome is DISPATCH_STATE: True", "autocast runs: True")),
     "inference": (INFERENCE, ("the outcome is DISPATCH_STATE: True", "one replay ran: True",
                               "inference mode runs eagerly: True")),
