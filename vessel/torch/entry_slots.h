@@ -552,56 +552,80 @@ struct GuardInputCountField final {};
 struct GuardScalarCountField final {};
 struct GuardTagsField final {};
 struct GuardDataSlotsField final {};
-struct GuardForwardEntryField final {};
+struct GuardEntryMarksField final {};
 struct GuardDepthField final {};
 
 }  // namespace side
 
-// The bits of the tags and of the data slots in the header of the guard word.
+// The bits of the tags, of the data slots, of the marks and of the depth in
+// the header of the guard word.
 inline constexpr uint32_t kGuardTagBits = crucible::kScalarTypeBits * crucible::kScalarSlots;
 inline constexpr uint32_t kGuardDataBits = crucible::kScalarSlots;
+inline constexpr uint32_t kGuardMarkBits = 2;
+inline constexpr uint32_t kGuardDepthBits = 32 - kGuardTagBits - kGuardDataBits - kGuardMarkBits;
+
+// The largest depth that the header holds.  A deeper op folds this depth.
+// Each level of a nest is a call of the dispatcher on the stack of one
+// thread, so no nest gets near it.
+inline constexpr uint16_t kGuardDepthMax = (uint16_t{1} << kGuardDepthBits) - 1;
 
 // The header of the guard word: the input count in bits 0 to 15, the scalar
 // count in bits 16 to 31, the tags of the stored slots in bits 32 to 41, the
-// data slots in bits 42 to 46, the mark of the entry of a forward in bit 47
-// (ForwardEntry of crucible/Types.h), and the depth in bits 48 to 63.  The
-// tags and the data slots have the layout of the word of ScalarSlotKinds.  No
-// reader takes the header back out of the word: the replay, the alignment,
-// the detector, the region store and the Cipher compare the whole word.
+// data slots in bits 42 to 46, the marks of the front end in bits 47 and 48
+// (EntryMarks of crucible/Types.h: bit 47 for the entry of a forward, bit 48
+// for the first op after the step of an optimizer), and the depth in bits 49
+// to 63.  The tags and the data slots have the layout of the word of
+// ScalarSlotKinds.  No reader takes the header back out of the word: the
+// replay, the alignment, the detector, the region store and the Cipher
+// compare the whole word.
 using GuardHeader = ::fixy::PackedWord<
     uint64_t, ::fixy::BitField<side::GuardInputCountField, 16>, ::fixy::BitField<side::GuardScalarCountField, 16>,
     ::fixy::BitField<side::GuardTagsField, kGuardTagBits>, ::fixy::BitField<side::GuardDataSlotsField, kGuardDataBits>,
-    ::fixy::BitField<side::GuardForwardEntryField, 16 - kGuardTagBits - kGuardDataBits>,
-    ::fixy::BitField<side::GuardDepthField, 16>>;
+    ::fixy::BitField<side::GuardEntryMarksField, kGuardMarkBits>,
+    ::fixy::BitField<side::GuardDepthField, kGuardDepthBits>>;
 
-// The mark of the entry of a forward sets bit 47 of the header.  The first
-// op after the entry of a forward of a wrapped module thus has a guard word
-// of its own, so the window of the detector at that op is unique, and the
-// foreground aligns a region that starts there at one place.
-[[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
-                                                            crucible::TraceRing::Entry const& entry,
-                                                            crucible::OpDepth depth,
-                                                            crucible::ForwardEntry forward_entry) noexcept {
-    // The slots past the count hold zero, and their tags and data bits are
-    // zero.  The masks keep each bit of a slot past the count out of the word
-    // all the same.  Each mask has the width of the stored slots, which is
-    // known only at run time, so the masks stay in front of the fields.  The
-    // data slots come from the entry and not through its DataSlots, because
-    // the entry of a C caller is not yet checked here.
+// The header of the guard word of an op.  The depth saturates at
+// kGuardDepthMax, so a deeper op keeps its marks.
+//
+// The slots past the count hold zero, and their tags and data bits are zero.
+// The masks keep each bit of a slot past the count out of the word all the
+// same.  Each mask has the width of the stored slots, which is known only at
+// run time, so the masks stay in front of the fields.  The data slots come
+// from the entry and not through its DataSlots, because the entry of a C
+// caller is not yet checked here.
+[[nodiscard]] inline GuardHeader guard_header_of(crucible::TraceRing::Entry const& entry, crucible::OpDepth depth,
+                                                 crucible::EntryMarks marks) noexcept {
     const uint32_t stored = ::fixy::min(uint32_t{entry.num_scalar_args}, uint32_t{kInlineScalars});
     const uint32_t tags =
         uint32_t{entry.packed_scalar_types()} & ((uint32_t{1} << (crucible::kScalarTypeBits * stored)) - 1);
     const uint32_t data_bits = uint32_t{entry.data_slot_bits} & ((uint32_t{1} << stored) - 1);
     // At most five slots are stored, so each mask keeps at most the width of
     // its field, and the low bits of the field are each bit of the value.
-    const uint64_t header = GuardHeader{}
-                                .with_fitting<side::GuardInputCountField>(entry.num_inputs)
-                                .with_fitting<side::GuardScalarCountField>(entry.num_scalar_args)
-                                .with_fitting<side::GuardDepthField>(depth.raw())
-                                .with_low_bits<side::GuardTagsField>(tags)
-                                .with_low_bits<side::GuardDataSlotsField>(data_bits)
-                                .with_low_bits<side::GuardForwardEntryField>(::fixy::bit_cast<uint8_t>(forward_entry))
-                                .bits();
+    // The clamp keeps the depth at most kGuardDepthMax, so its low bits are
+    // each bit of it too.
+    return GuardHeader{}
+        .with_fitting<side::GuardInputCountField>(entry.num_inputs)
+        .with_fitting<side::GuardScalarCountField>(entry.num_scalar_args)
+        .with_low_bits<side::GuardDepthField>(::fixy::min(depth.raw(), kGuardDepthMax))
+        .with_low_bits<side::GuardTagsField>(tags)
+        .with_low_bits<side::GuardDataSlotsField>(data_bits)
+        .with_low_bits<side::GuardEntryMarksField>(::fixy::bit_cast<uint8_t>(marks));
+}
+
+// The marks of the front end set bits 47 and 48 of the header.  The first op
+// after the entry of a forward of a wrapped module, or after the step of an
+// optimizer, thus has a guard word of its own, so the window of the detector
+// at that op is unique, and the foreground aligns a region that starts there
+// at one place.  The two marks are two bits, so under gradient accumulation
+// the first op of the iteration differs from the first op of each later
+// forward of the iteration.
+[[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
+                                                            crucible::TraceRing::Entry const& entry,
+                                                            crucible::OpDepth depth,
+                                                            crucible::EntryMarks marks) noexcept {
+    const uint32_t stored = ::fixy::min(uint32_t{entry.num_scalar_args}, uint32_t{kInlineScalars});
+    const uint32_t data_bits = uint32_t{entry.data_slot_bits} & ((uint32_t{1} << stored) - 1);
+    const uint64_t header = guard_header_of(entry, depth, marks).bits();
 
     uint64_t word = ::foundation::reflect::combine_ids(kGuardSeed, header);
     for (crucible::TensorMeta const& input : inputs)

@@ -253,25 +253,48 @@ void test_guard_header_word() {
     CRUCIBLE_TEST_ASSERT(kTest, entry.packed_scalar_types() == 0x0024);
     CRUCIBLE_TEST_ASSERT(kTest, entry.data_slot_bits == 0x02);
 
-    uint64_t expected = combine_ids(crucible::vessel::kGuardSeed, 0xFFFF082400030002ULL);
-    expected = combine_ids(expected, 9);
-    expected = combine_ids(expected, 0);
-    expected = combine_ids(expected, 1);
-    const crucible::ShapeHash guard =
-        crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
-                                             crucible::OpDepth{uint16_t{0xFFFF}}, crucible::ForwardEntry::Inside);
-    CRUCIBLE_TEST_ASSERT(kTest, guard.raw() == expected && "the layout of the header of the guard word moved");
-
-    uint64_t marked = combine_ids(crucible::vessel::kGuardSeed, 0xFFFF882400030002ULL);
-    marked = combine_ids(marked, 9);
-    marked = combine_ids(marked, 0);
-    marked = combine_ids(marked, 1);
-    const crucible::ShapeHash marked_guard =
-        crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
-                                             crucible::OpDepth{uint16_t{0xFFFF}}, crucible::ForwardEntry::Starts);
-    CRUCIBLE_TEST_ASSERT(kTest, marked_guard.raw() == marked
-                                    && "the mark of the entry of a forward is not bit 47 of the header");
+    // The depth 0xFFFF saturates at 0x7FFF in bits 49 to 63, so the header of
+    // each mark is the low bits below, with the marks in bits 47 and 48.
+    struct MarkedHeader {
+        crucible::EntryMarks marks = crucible::EntryMarks::none;
+        uint64_t header = 0;
+    };
+    constexpr ::fixy::FixedArray<MarkedHeader, 4> kHeaders{
+        MarkedHeader{crucible::EntryMarks::none, 0xFFFE082400030002ULL},
+        MarkedHeader{crucible::EntryMarks::forward, 0xFFFE882400030002ULL},
+        MarkedHeader{crucible::EntryMarks::iteration, 0xFFFF082400030002ULL},
+        MarkedHeader{crucible::EntryMarks::forward_and_iteration, 0xFFFF882400030002ULL},
+    };
+    for (const MarkedHeader& expected_header : kHeaders) {
+        uint64_t expected = combine_ids(crucible::vessel::kGuardSeed, expected_header.header);
+        expected = combine_ids(expected, 9);
+        expected = combine_ids(expected, 0);
+        expected = combine_ids(expected, 1);
+        const crucible::ShapeHash guard =
+            crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
+                                                 crucible::OpDepth{uint16_t{0xFFFF}}, expected_header.marks);
+        CRUCIBLE_TEST_ASSERT(kTest, guard.raw() == expected && "the layout of the header of the guard word moved");
+    }
     ::fixy::check::pass(kTest, "  test_guard_header_word: PASSED\n");
+}
+
+// A depth at or past the largest depth of the header saturates there, and no
+// bit of it reaches the field of the marks.
+void test_guard_depth_saturates_below_the_marks() {
+    using crucible::vessel::guard_header_of;
+    using crucible::vessel::kGuardDepthMax;
+    namespace side = crucible::vessel::side;
+    TraceRing::Entry const entry{};
+    const auto at_bound = guard_header_of(entry, crucible::OpDepth{kGuardDepthMax}, crucible::EntryMarks::none);
+    const auto past_bound = guard_header_of(entry, crucible::OpDepth{uint16_t{0xFFFF}}, crucible::EntryMarks::none);
+    CRUCIBLE_TEST_ASSERT(kTest, kGuardDepthMax == 0x7FFF);
+    CRUCIBLE_TEST_ASSERT(kTest, past_bound.bits() == at_bound.bits());
+    CRUCIBLE_TEST_ASSERT(kTest, past_bound.get<side::GuardDepthField>() == kGuardDepthMax);
+    CRUCIBLE_TEST_ASSERT(kTest, past_bound.get<side::GuardEntryMarksField>() == 0);
+    const auto marked = guard_header_of(entry, crucible::OpDepth{uint16_t{0xFFFF}}, crucible::EntryMarks::iteration);
+    CRUCIBLE_TEST_ASSERT(kTest, marked.get<side::GuardDepthField>() == kGuardDepthMax);
+    CRUCIBLE_TEST_ASSERT(kTest, marked.get<side::GuardEntryMarksField>() == 2);
+    ::fixy::check::pass(kTest, "  test_guard_depth_saturates: PASSED\n");
 }
 
 // The flags of a ring entry: the inference mode at bit 0, the mutability at
@@ -368,6 +391,7 @@ int main() {
     test_undefined_dtype_keeps_each_field();
     test_overflow_placement_word();
     test_guard_header_word();
+    test_guard_depth_saturates_below_the_marks();
     test_entry_flags_word();
     test_entry_flags_doors();
     ::fixy::check::pass(kTest, "test_record_packed_words: PASS\n");

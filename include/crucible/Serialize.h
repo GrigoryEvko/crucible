@@ -97,8 +97,13 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // schema, so two regions with one hash have the same guard words.  A region
 // of version 21 holds a content hash that the current code no longer
 // computes, and the version refuses it.
+// 23 (2026-12-11): the header of the guard word of each op holds two marks of
+// the front end in bits 47 and 48, and the depth in bits 49 to 63.  The depth
+// of each nested op moved one bit up, so a region of version 22 with such an
+// op holds guard words and a content hash that the current code no longer
+// computes, and the version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{22});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{23});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

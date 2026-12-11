@@ -410,30 +410,30 @@ void test_built_device_has_one_host_index() {
     return scalars;
 }
 
-// The guard word of an op with the inputs, the scalars, the depth and the mark
-// of the entry of a forward.
+// The guard word of an op with the inputs, the scalars, the depth and the
+// marks of the front end.
 [[nodiscard]] crucible::ShapeHash guard_word_of(::fixy::View<const crucible::TensorMeta> inputs,
                                                 ScalarArgs<false> const& scalars, uint16_t depth = 0,
-                                                crucible::ForwardEntry forward_entry = crucible::ForwardEntry::Inside) {
+                                                crucible::EntryMarks marks = crucible::EntryMarks::none) {
     TraceRing::Entry entry{};
     entry.num_inputs = ::fixy::narrow<uint16_t>(inputs.size()).expect("a test op has few inputs");
     write_scalar_slots(entry, scalars);
-    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth}, forward_entry);
+    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth}, marks);
 }
 
 // The guard word of an op with the two inputs, the scalars, the depth and the
-// mark of the entry of a forward.
+// marks of the front end.
 [[nodiscard]] crucible::ShapeHash guard_word_of(crucible::TensorMeta const& first, crucible::TensorMeta const& second,
                                                 ScalarArgs<false> const& scalars, uint16_t depth = 0,
-                                                crucible::ForwardEntry forward_entry = crucible::ForwardEntry::Inside) {
+                                                crucible::EntryMarks marks = crucible::EntryMarks::none) {
     const ::fixy::FixedArray<crucible::TensorMeta, 2> inputs{first, second};
-    return guard_word_of(inputs.view(), scalars, depth, forward_entry);
+    return guard_word_of(inputs.view(), scalars, depth, marks);
 }
 
 // The guard word of an op with no input and the scalar slots of entry.
 [[nodiscard]] crucible::ShapeHash guard_word_of(TraceRing::Entry const& entry) {
     return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
-                              crucible::ForwardEntry::Inside);
+                              crucible::EntryMarks::none);
 }
 
 // Each field that changes the computation of the op changes its guard word.
@@ -499,11 +499,18 @@ void test_guard_word_reads_each_field_of_the_computation() {
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, one_scalar(1, ScalarType2::FLOAT)) == base)
                              && "the tag moves the word");
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 1) == base) && "the depth moves the word");
-    // The first op after the entry of a forward has a word of its own, at each
-    // depth, so a window of the detector at it is unique.
-    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 0, crucible::ForwardEntry::Starts) == base)
-                             && "the mark of the entry of a forward moves the word");
-    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 1, crucible::ForwardEntry::Starts)
+    // The first op after a mark has a word of its own, at each depth, so a
+    // window of the detector at it is unique.  The two marks give two words,
+    // so the first op of an iteration differs from the first op of a later
+    // forward of the same iteration.
+    const crucible::ShapeHash forward = guard_word_of(vector, matrix, alpha_one, 0, crucible::EntryMarks::forward);
+    const crucible::ShapeHash iteration = guard_word_of(vector, matrix, alpha_one, 0, crucible::EntryMarks::iteration);
+    const crucible::ShapeHash both =
+        guard_word_of(vector, matrix, alpha_one, 0, crucible::EntryMarks::forward_and_iteration);
+    CRUCIBLE_FATAL_INVARIANT(!(forward == base) && "the mark of the entry of a forward moves the word");
+    CRUCIBLE_FATAL_INVARIANT(!(iteration == base) && !(iteration == forward) && "the step mark moves the word");
+    CRUCIBLE_FATAL_INVARIANT(!(both == forward) && !(both == iteration) && "two marks give a word of their own");
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(vector, matrix, alpha_one, 1, crucible::EntryMarks::forward)
                                == guard_word_of(vector, matrix, alpha_one, 1))
                              && "the mark moves the word of a nested op");
 

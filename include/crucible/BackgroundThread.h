@@ -1290,6 +1290,10 @@ private:
         // The count of ops that the detect stage read.
         uint64_t stream_ops = 0;
 
+        // The count of the marks of the queue of the marks that the detect
+        // stage gave to the detector (ResetCells::take_due_marks).
+        uint64_t marks_read = 0;
+
         // The count of ops in the history of the detector (Stopped).
         [[nodiscard]] uint64_t history_count(DetectStage const& /*stage*/) const noexcept {
             return detector.pos_ - detector.base_;
@@ -1375,6 +1379,37 @@ public:
     // the foreground's copy on each push.  The foreground reads it while the
     // detect stage writes it, so the counter is atomic.
     alignas(64)::fixy::AtomicMonotonic<uint32_t> iterations_completed = ::fixy::mint_atomic_monotonic<uint32_t>(0);
+
+    // The count of the boundaries that each source of the iteration detector
+    // gave (IterationDetector::BoundarySource).  The detect stage writes each
+    // count, and any thread reads it.  Each count is a monotonic counter on
+    // its own cache line.
+    class BoundarySources {
+        // The count of the source.  The definition comes before each use,
+        // because its type is deduced.
+        template <class Self>
+        [[nodiscard]] static auto& count_of_(Self& self, IterationDetector::BoundarySource source) noexcept {
+            if (source == IterationDetector::BoundarySource::iteration_mark) return self.iteration_marks_;
+            if (source == IterationDetector::BoundarySource::forward_mark) return self.forward_marks_;
+            return self.periodicity_;
+        }
+
+    public:
+        // One more boundary of the source.  The detect stage calls it.
+        void bump(IterationDetector::BoundarySource source) noexcept { (void)count_of_(*this, source).bump(); }
+
+        // The count of the boundaries of the source, with an acquire read.
+        [[nodiscard]] uint32_t of(IterationDetector::BoundarySource source) const noexcept {
+            return count_of_(*this, source).get();
+        }
+
+    private:
+        using Count = ::fixy::AtomicMonotonic<uint32_t>;
+        Count periodicity_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
+        Count forward_marks_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
+        Count iteration_marks_ = ::fixy::mint_atomic_monotonic<uint32_t>(0);
+    };
+    BoundarySources boundary_sources{};
 
     // True while the detector holds an accepted period.
     enum class DetectorPeriod : uint32_t {
@@ -1674,13 +1709,18 @@ public:
         reset_.request_numerics(ops_before, numerics);
     }
 
-    // The stream point of the newest op that starts a forward of a wrapped
-    // module: the count of the ops that the producer put into the trace ring
-    // before it.  The detect stage gives the newest point to the detector
-    // before each op (IterationDetector::note_mark), and the detector cuts
-    // the iterations at the marks, or takes the phase of a period from them.
-    // A mark is no reset: the detector keeps its ops and its history.
-    void note_forward_entry(uint64_t ops_before) const noexcept { reset_.note_forward_entry(ops_before); }
+    // A mark of the front end at a stream point: the count of the ops that
+    // the producer put into the trace ring before the marked op.  The mark
+    // goes into the queue of the marks (ResetCells), and the detect stage
+    // gives it to the detector when the op at its point is the next op
+    // (IterationDetector::note_mark).  So the detector places each mark at
+    // its op, also when the detect stage runs far behind the producer.  The
+    // detector cuts the iterations at the marks, or takes the phase of a
+    // period from them.  A mark is no reset: the detector keeps its ops and
+    // its history.
+    void note_mark(IterationDetector::MarkKind kind, uint64_t ops_before) const noexcept {
+        reset_.note_mark(kind, ops_before);
+    }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 
@@ -1701,9 +1741,9 @@ private:
     //     handle while no pipeline runs.
     //   - divergent_op_: the op of the last restart request.  The producer
     //     writes it.
-    //   - forward_entry_: the point of the newest mark of the entry of a
-    //     forward.  The producer writes it, and the detect stage reads it
-    //     before each op.
+    //   - marks_ and marks_written_: the queue of the marks of the front end,
+    //     each with its stream point and its kind.  The producer writes each
+    //     slot and the count, and the detect stage reads them before each op.
     //   - applied_: the point of the last reset that the detect stage applied.
     //     The detect stage writes it (the writer of a counter of
     //     fixy/Mutation.h), with the proof that its stage token makes.
@@ -1734,15 +1774,41 @@ private:
         // Stopped handle.
         void set_numerics(FoldableNumericsHash numerics) const noexcept { numerics_.store_release(numerics.value()); }
 
-        // The cell holds the point plus one, so zero is no mark, and a mark at
-        // the first op of the stream is one.
-        void note_forward_entry(uint64_t ops_before) const noexcept {
-            (void)forward_entry_.try_advance(ops_before + 1);
+        // Puts a mark into the queue: the point in the high bits of the word
+        // of its slot, and the kind in bit 0.  The slot write is a release,
+        // and the count advances after it, so a reader that sees the count
+        // sees the slot.  The producer is the one writer.  O(1).
+        void note_mark(IterationDetector::MarkKind kind, uint64_t ops_before) const noexcept {
+            const uint64_t written = marks_written_.get();
+            const uint64_t word = (ops_before << 1) | uint64_t{::fixy::bit_cast<uint8_t>(kind)};
+            marks_.with_element(slot_of_(written),
+                                [word](::fixy::Atomic<uint64_t>& slot) noexcept { slot.store_release(word); });
+            (void)marks_written_.try_advance(written + 1);
         }
-        [[nodiscard]] ::fixy::Option<uint64_t> forward_entry() const noexcept {
-            const uint64_t word = forward_entry_.get();
-            if (word == 0) return ::fixy::Option<uint64_t>{};
-            return ::fixy::Option<uint64_t>::some(word - 1);
+
+        // Gives visit each mark of the queue past read whose point is at most
+        // next_op, in the order of the marks, and moves read past it.  A mark
+        // past next_op stays for a later op, so the detector gets each mark
+        // when the op at its point is the next op.  The slot read is an
+        // acquire.  A producer MARKS_QUEUED marks ahead writes the slot of a
+        // mark that the read did not take, so the read skips each mark that
+        // the count shows as written over.  O(the marks it gives).
+        template <class Visit>
+        void take_due_marks(uint64_t& read, uint64_t next_op, Visit&& visit) const noexcept {
+            uint64_t written = marks_written_.get();
+            while (read < written) {
+                if (written - read > MARKS_QUEUED) read = written - MARKS_QUEUED;
+                const uint64_t word = marks_.with_element(
+                    slot_of_(read), [](::fixy::Atomic<uint64_t>& slot) noexcept { return slot.load_acquire(); });
+                written = marks_written_.get();
+                if (written >= read + MARKS_QUEUED) {
+                    ++read;
+                    continue;
+                }
+                if ((word >> 1) > next_op) return;
+                visit(::fixy::enum_from_field<IterationDetector::MarkKind, 1>(word), word >> 1);
+                ++read;
+            }
         }
 
         [[nodiscard]] StreamPoint requested() const noexcept { return requested_.get(); }
@@ -1772,9 +1838,18 @@ private:
         // with the checked mint, one time for each reset that it applies.
         mutable ::fixy::Atomic<NumericsHash> numerics_{kDefaultNumerics.value()};
         mutable ::fixy::Atomic<IterationDetector::OpKey> divergent_op_{IterationDetector::OpKey{}};
-        // The newest mark of the entry of a forward, plus one, or zero with no
-        // mark.  The producer writes it.
-        mutable ::fixy::AtomicMonotonic<uint64_t> forward_entry_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
+        // The queue of the marks: the slot of mark n is n modulo
+        // MARKS_QUEUED, and marks_written_ counts the marks.  The producer
+        // writes both.  An iteration of the program gives a few marks, one for
+        // each step and each wrapped forward, so the queue holds the marks of
+        // many iterations that the detect stage did not reach.
+        static constexpr uint32_t MARKS_QUEUED = 64;
+        using MarkSlot = ::fixy::Index<MARKS_QUEUED>;
+        [[nodiscard]] static MarkSlot slot_of_(uint64_t mark) noexcept {
+            return MarkSlot::check(mark % MARKS_QUEUED).expect("a mark modulo MARKS_QUEUED is below MARKS_QUEUED");
+        }
+        mutable ::fixy::FixedArray<::fixy::Atomic<uint64_t>, MARKS_QUEUED> marks_{};
+        mutable ::fixy::AtomicMonotonic<uint64_t> marks_written_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
         struct AppliedWriter final {};
         ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =
             ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>>(

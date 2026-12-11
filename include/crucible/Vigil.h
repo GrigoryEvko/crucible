@@ -521,20 +521,29 @@ public:
     }
 
     // Marks the entry of a forward of a wrapped module: the next op that the
-    // front end gives takes the mark (take_forward_entry).  A second mark
+    // front end gives takes the mark (take_entry_marks).  A second mark
     // before that op changes nothing.
-    void mark_forward_entry(VigilFgCtx const& /*fg*/) noexcept { pending_forward_entry_ = ForwardEntry::Starts; }
+    void mark_forward_entry(VigilFgCtx const& /*fg*/) noexcept {
+        pending_entry_marks_ = joined_marks(pending_entry_marks_, EntryMarks::forward);
+    }
 
-    // The mark of the op that the front end gives next, which the front end
-    // folds into its guard word: Starts for the first op after a mark, and
-    // Inside for each other op.  The front end takes it one time for each op,
-    // before it builds the entry.  A mark also goes to the detect stage as
-    // the point of the next op of the trace ring, which the detector takes as
-    // the phase of an accepted period.
-    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE ForwardEntry take_forward_entry(VigilFgCtx const& fg) noexcept {
-        if (pending_forward_entry_ == ForwardEntry::Inside) [[likely]]
-            return ForwardEntry::Inside;
-        return take_marked_forward_entry_(fg);
+    // Marks the end of the step of an optimizer: the next op that the front
+    // end gives is the first op of an iteration, and takes the mark
+    // (take_entry_marks).  A second mark before that op changes nothing.
+    void mark_iteration_entry(VigilFgCtx const& /*fg*/) noexcept {
+        pending_entry_marks_ = joined_marks(pending_entry_marks_, EntryMarks::iteration);
+    }
+
+    // The marks of the op that the front end gives next, which the front end
+    // folds into its guard word, or EntryMarks::none for each op after the
+    // first one.  The front end takes them one time for each op, before it
+    // builds the entry.  Each mark also goes to the detect stage with the
+    // point of the next op of the trace ring, and the iteration detector cuts
+    // the iterations there.
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE EntryMarks take_entry_marks(VigilFgCtx const& fg) noexcept {
+        if (pending_entry_marks_ == EntryMarks::none) [[likely]]
+            return EntryMarks::none;
+        return take_pending_entry_marks_(fg);
     }
 
     // The cursor of the replay: the count of the ops of the active region
@@ -1695,12 +1704,18 @@ private:
         return true;
     }
 
-    // The cold half of take_forward_entry: clears the mark, and gives the
-    // detect stage the point of the op that takes it.
-    [[gnu::cold]] ForwardEntry take_marked_forward_entry_(VigilFgCtx const& /*fg*/) noexcept {
-        pending_forward_entry_ = ForwardEntry::Inside;
-        bg_.shared().note_forward_entry(ring_total_produced());
-        return ForwardEntry::Starts;
+    // The cold half of take_entry_marks: clears the marks, and gives the
+    // detect stage each mark with the point of the op that takes it: the
+    // count of the ops that the producer put into the trace ring before it.
+    [[gnu::cold]] EntryMarks take_pending_entry_marks_(VigilFgCtx const& /*fg*/) noexcept {
+        const EntryMarks marks = pending_entry_marks_;
+        pending_entry_marks_ = EntryMarks::none;
+        const uint64_t point = ring_total_produced();
+        if (holds_marks(marks, EntryMarks::forward))
+            bg_.shared().note_mark(IterationDetector::MarkKind::forward_entry, point);
+        if (holds_marks(marks, EntryMarks::iteration))
+            bg_.shared().note_mark(IterationDetector::MarkKind::iteration_entry, point);
+        return marks;
     }
 
     // A sliding-window match against the region's first K ops.
@@ -2058,9 +2073,9 @@ private:
     AlignmentPos alignment_pos_ = alignment_pos_at(0);
     // The ops that the alignment of pending_activation_ read (alignment_bound).
     uint32_t alignment_ops_ = 0;
-    // Starts from a mark of the entry of a forward until the front end takes
-    // it for the next op (take_forward_entry).
-    ForwardEntry pending_forward_entry_ = ForwardEntry::Inside;
+    // The marks of the front end since the last op, until the front end takes
+    // them for the next op (take_entry_marks).
+    EntryMarks pending_entry_marks_ = EntryMarks::none;
     // The eager word of the front end that the regions record under.  The
     // constructor sets the word of the Config, and only the producer thread
     // changes it (observe_eager_numerics).

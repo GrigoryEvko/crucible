@@ -297,6 +297,50 @@ void test_parked_stages_wake_for_records_and_jobs() {
 // The plan target of a thread that never started is PlanTarget{}, so a test
 // of a memory plan uses PlanTarget{} with no thread (PlanTarget of
 // BackgroundThread.h).
+// The ops of one marked iteration: three equal layers of 12 ops and a tail of
+// 10 ops.  The first op holds its own shape, as the step mark folded into its
+// guard word gives it.
+constexpr uint64_t kLayerOps = 12;
+constexpr uint64_t kMarkedIterationOps = 3 * kLayerOps + 10;
+constexpr uint64_t kMarkedIterations = 12;
+
+[[nodiscard]] TraceRing::Entry marked_iteration_op(uint64_t position) {
+    TraceRing::Entry entry{};
+    const bool is_layer = position < 3 * kLayerOps;
+    entry.schema_hash = crucible::SchemaHash{is_layer ? 0x500 + position % kLayerOps : 0x600 + position};
+    entry.shape_hash = crucible::ShapeHash{position == 0 ? uint64_t{0x4700} : uint64_t{0x470}};
+    return entry;
+}
+
+// The detect stage runs far behind the producer: the producer records each
+// iteration and puts its step mark into the queue before the pipeline starts,
+// so the detect stage reads each mark long after its op went into the ring.
+// Each mark carries the point at which the producer set it, and the detect
+// stage gives it to the detector when the op at that point is next.  So each
+// boundary is a whole iteration at a step mark, with no layer square of the
+// periodicity search: the iterations from the third one on, one boundary for
+// each.
+void test_marks_land_at_their_points_when_the_detect_stage_runs_behind() {
+    using crucible::IterationDetector;
+    using Source = IterationDetector::BoundarySource;
+    TraceRig rig{};
+    crucible::with_background_thread(
+        kAlloc, rig.ring_side(), rig.log_side(), {}, [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+            for (uint64_t iteration = 0; iteration < kMarkedIterations; ++iteration) {
+                bt.note_mark(IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
+                for (uint64_t position = 0; position < kMarkedIterationOps; ++position)
+                    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(marked_iteration_op(position), MetaIndex::none()));
+            }
+            auto running = std::move(stopped).start(startup());
+            wait_for_pipeline(bt, rig);
+            static_cast<void>(std::move(running).stop());
+            CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.of(Source::iteration_mark) == kMarkedIterations - 2);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.boundary_sources.of(Source::periodicity) == 0
+                                            && bt.boundary_sources.of(Source::forward_mark) == 0);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.iterations_completed.get() == kMarkedIterations - 2);
+        });
+}
+
 void test_plan_target_before_start_is_the_default() {
     TraceRig rig{};
     BackgroundThread::PlanTarget const unstarted = crucible::with_background_thread(
@@ -316,6 +360,7 @@ int main() {
     test_end_joins_a_running_pipeline();
     test_start_again_continues_the_stream();
     test_parked_stages_wake_for_records_and_jobs();
+    test_marks_land_at_their_points_when_the_detect_stage_runs_behind();
     test_plan_target_before_start_is_the_default();
     ::fixy::check::pass(test, "test_background_thread_start_stop: PASSED\n");
     return 0;

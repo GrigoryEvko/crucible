@@ -237,10 +237,15 @@ static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_
     {TrainingPhase::OTHER, 3},
 }));
 
-static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ForwardEntry>, 2>{
-    {ForwardEntry::Inside, 0},
-    {ForwardEntry::Starts, 1},
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<EntryMarks>, 4>{
+    {EntryMarks::none, 0},
+    {EntryMarks::forward, 1},
+    {EntryMarks::iteration, 2},
+    {EntryMarks::forward_and_iteration, 3},
 }));
+static_assert(joined_marks(EntryMarks::forward, EntryMarks::iteration) == EntryMarks::forward_and_iteration);
+static_assert(holds_marks(EntryMarks::forward_and_iteration, EntryMarks::iteration)
+              && !holds_marks(EntryMarks::forward, EntryMarks::iteration));
 
 static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarType2>, 4>{
     {ScalarType2::INT, 0},

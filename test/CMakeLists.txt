@@ -350,6 +350,8 @@ crucible_test(test_background_thread_copy_before_release)
 # order ends the process.
 crucible_test(test_background_thread_scalar_tails)
 crucible_test(test_vigil_record_count)
+# The marks of the front end go to the next op that reaches the Vigil, one time.
+crucible_test(test_vigil_entry_marks)
 # The start of a Vigil loads the host facts that its pipeline reads.
 crucible_test(test_vigil_loads_host_facts)
 crucible_test(test_region_hash_wiring)

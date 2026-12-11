@@ -1070,16 +1070,19 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                                                                                    Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
-        const auto detect_rows = [&stage, &ctx, alloc, log, can_spin](auto rows, ResetCells& reset,
-                                                                      ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                                                      DetectState& state, Output& output) noexcept {
+        const auto detect_rows = [&stage, &ctx, alloc, log,
+                                  can_spin](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                            BoundarySources& sources, DetectState& state, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
-                const ::fixy::Option<uint64_t> forward_entry = reset.forward_entry();
-                for (const uint64_t marked_op : forward_entry)
-                    state.detector.note_mark(IterationDetector::MarkKind::forward_entry, state.stream_ops, marked_op);
+                IterationDetector& detector = state.detector;
+                const uint64_t next_op = state.stream_ops;
+                reset.take_due_marks(state.marks_read, next_op,
+                                     [&detector, next_op](IterationDetector::MarkKind kind, uint64_t point) noexcept {
+                                         detector.note_mark(kind, next_op, point);
+                                     });
                 ++state.stream_ops;
 
                 state.pending_ops.push(
@@ -1092,6 +1095,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
 
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
                     (void)iterations.bump();
+                    sources.bump(state.detector.boundary_source());
                     detail::bg_pipeline::push_some(
                         ctx, output,
                         state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage)),
@@ -1106,10 +1110,10 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         const uint32_t op_count = ::foundation::core::with_view(
             batch,
             [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                           DetectState& state, Output& output) noexcept {
-                return ::fixy::with_rows(ops.ops, detect_rows, reset, iterations, state, output);
+                           BoundarySources& sources, DetectState& state, Output& output) noexcept {
+                return ::fixy::with_rows(ops.ops, detect_rows, reset, iterations, sources, state, output);
             },
-            owner.reset_, owner.iterations_completed, detect, sink);
+            owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink);
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.
         owner.reset_.apply_due(stage, detect);

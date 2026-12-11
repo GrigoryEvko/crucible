@@ -277,18 +277,36 @@ private:
     uint16_t depth_ = 0;
 };
 
-// Whether an op is the first op that the front end gives after the entry of a
-// forward of a wrapped module.  The front end folds the mark into the guard
-// word of the op (GuardHeader of vessel/torch/entry_slots.h), so the op has a
-// key of its own, and the iteration detector takes the phase of a period at
-// it.  The ops of a nest come in post-order (OpDepth), so the marked op is the
-// first op of the span of the first op of depth zero of the forward.
-enum class ForwardEntry : uint8_t {
-    // Each op that no entry of a forward marks.
-    Inside = 0,
+// The marks of the front end that an op takes: whether it is the first op
+// that the front end gives after the entry of a forward of a wrapped module,
+// after the step of an optimizer, or after both.  The front end folds the
+// marks into the guard word of the op (GuardHeader of
+// vessel/torch/entry_slots.h), so the op has a key of its own, and the
+// iteration detector cuts the iterations at it.  The ops of a nest come in
+// post-order (OpDepth), so the marked op is the first op of the span of the
+// first op of depth zero after the mark.  The value is a word of two bits:
+// bit 0 for the forward and bit 1 for the step.
+enum class EntryMarks : uint8_t {
+    // Each op that no mark names.
+    none = 0,
     // The first op after the entry of a forward.
-    Starts = 1,
+    forward = 1,
+    // The first op after the step of an optimizer: the first op of an
+    // iteration.
+    iteration = 2,
+    // The first op after both.
+    forward_and_iteration = 3,
 };
+
+// The marks of either word.
+[[nodiscard]] constexpr EntryMarks joined_marks(EntryMarks left, EntryMarks right) noexcept {
+    return ::fixy::enum_from_field<EntryMarks, 2>(::fixy::bit_cast<uint8_t>(left) | ::fixy::bit_cast<uint8_t>(right));
+}
+
+// True when marks holds each mark of mark.
+[[nodiscard]] constexpr bool holds_marks(EntryMarks marks, EntryMarks mark) noexcept {
+    return (::fixy::bit_cast<uint8_t>(marks) & ::fixy::bit_cast<uint8_t>(mark)) == ::fixy::bit_cast<uint8_t>(mark);
+}
 
 // How to read back a scalar of an op. Every scalar is stored as an int64
 // bit pattern, and a double bit-cast to int64 is indistinguishable from the

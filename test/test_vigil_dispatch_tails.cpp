@@ -72,7 +72,7 @@ struct FusedScalars {
     OpData d = make_op(iteration, op);
     if (op == kFusedOp) crucible::vessel::write_scalar_slots(d.entry, fused_args(scalars), InputOverflow{});
     d.entry.shape_hash = crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs),
-                                                              d.entry, OpDepth{}, crucible::ForwardEntry::Inside);
+                                                              d.entry, OpDepth{}, crucible::EntryMarks::none);
     return d;
 }
 
