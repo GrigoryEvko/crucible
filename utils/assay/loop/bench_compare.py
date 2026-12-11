@@ -5,7 +5,10 @@ The compare
     assay.loop.bench_record.  It refuses a pair with a run that is not
     valid, with each reason of the run and its steal time in ms.  It also
     refuses a pair of two targets, two hosts, two counts of cores or two
-    sets of report names.  For a valid pair it gives one line for each
+    sets of report names.  A busy host is only a note of a run on fenced
+    cores (the judgment of assay.loop.bench_record), so the compare also
+    refuses a pair whose shares of the other processes of the host are more
+    than OTHERS_GAP_PCT points apart, or not known.  For a valid pair it gives one line for each
     report: the p50, the p99 and the max of A and of B, the change of the
     p50 in percent, and the cv of each run.  A change of the p50 inside the
     larger cv of the two runs gives no decision, because one run of each
@@ -20,7 +23,9 @@ The A/B
     valid pairs.  For each report it gives the median p50 of A and of B
     over the valid pairs, the change of the medians, and the range of the
     change of each pair.  It decides only when each pair changes in one
-    direction.  `loop bench --ab` of assay.loop.bench holds the claim, and
+    direction.  It also gives the range of the shares of the other processes
+    of the host over the runs of the valid pairs.  `loop bench --ab` of
+    assay.loop.bench holds the claim, and
     it takes only a group of cores with no steal in the record.
 
 Usage
@@ -44,6 +49,9 @@ from assay.loop import bench_record
 
 VOICE = "loop bench"
 PERCENT = 100.0
+# The largest gap of the shares of the other processes of the host between two runs that compare, in points (the
+# compare).  A busy host is a note on fenced cores, so this gap bounds its effect on a compare.
+OTHERS_GAP_PCT = 25.0
 # The pairs of an A/B by default, the most pairs that an A/B runs for each pair that it needs, and the order of the two
 # programs in four runs, which cancels a drift of the host (the A/B).
 AB_PAIRS = 5
@@ -76,6 +84,15 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
         found.append(f"the runs have {len(first.cores)} and {len(second.cores)} cores")
     if sorted(first.report_map()) != sorted(second.report_map()):
         found.append("the runs give two sets of report names")
+    shares = (first.others_pct, second.others_pct)
+    if shares[0] is None or shares[1] is None:
+        shown = " and ".join("not known" if share is None else f"{share:.1f} %" for share in shares)
+        found.append(f"the share of the other processes of the host is not known for a run: A {shown} B")
+    elif abs(shares[0] - shares[1]) > OTHERS_GAP_PCT:
+        found.append(
+            f"the other processes used {shares[0]:.1f} % of the host in A and {shares[1]:.1f} % in B, more than "
+            f"{OTHERS_GAP_PCT:g} points apart, so the load of the host differs too much between the runs"
+        )
     return found
 
 
@@ -188,4 +205,19 @@ def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
             f"{verdict}"
         )
     lines.append(f"{VOICE}: the records of the valid pairs (A and B): {named}")
+    lines.append(shares_line(result))
     return 0, lines
+
+
+def shares_line(result: AbResult) -> str:
+    """Return the line of the range of the shares of the other processes of the host over the runs of the valid pairs."""
+    shares = [record.others_pct for pair in result.pairs for record in pair]
+    known = [share for share in shares if share is not None]
+    unknown = len(shares) - len(known)
+    missing = f", and not known for {unknown} runs" if unknown else ""
+    if not known:
+        return f"{VOICE}: the share of the other processes of the host is not known for the runs of the valid pairs"
+    return (
+        f"{VOICE}: the other processes used from {min(known):.1f} to {max(known):.1f} % of the host in the runs of "
+        f"the valid pairs{missing}"
+    )

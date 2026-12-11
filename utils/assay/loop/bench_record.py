@@ -1,21 +1,27 @@
 """bench_record — the judgment of one run of a bench, and the record of each run of `loop bench`.
 
 The judgment
-    reasons_of() gives each reason why a run of a bench is not valid, in
+    judgment_of() gives each reason why a run of a bench is not valid, in
     this sequence: an exit other than 0, a tail that does not read, a run
     with no pin, a busy host, steal time on a core of the run, and a report
     with a pause over the bound of the harness (the pause check of
     bench/bench_harness.h).  A run with no reason is valid.  `loop bench`
     and the evidence runner (assay.loop.evidence.measurement) judge a run
     with this one function.  The host is busy above QUIET_OTHERS_PCT of
-    assay.loop.history.
+    assay.loop.history.  The fence of a run is an input: on the cores of a
+    partition or of the isolated CPUs, a busy host is a note and not a
+    reason, because the fence keeps the other processes off those cores.
+    The gate runs for most of each day, and a busy host would make each run
+    on this host not valid.  Steal time and a pause reach a fenced core, so
+    they stay reasons.  The evidence runner judges with no fence, so a busy
+    host stays a reason there.
 
 The record
     Each run of `loop bench` writes one record, RUN.json in RUNS_DIR of the
     work root of the cache: the target, the tree, its HEAD, the sha256 of the
     program, the host, the cores, the steal time of each core in ms, the
     share of the other processes, the exit, the reports of the JSON tail
-    (assay.readers.bench) and the reasons.  The name RUN is the UTC time,
+    (assay.readers.bench), the reasons and the notes.  The name RUN is the UTC time,
     the target and a short random part, such as
     20261211T140203-bench_philox-3fa9.  A record older than RECORD_DAYS days
     goes at the next write, and so does each record past the newest
@@ -58,7 +64,8 @@ class RunRecord:
 
     `stolen_ms` maps the name of each core of the run, such as cpu224, to its steal time in ms.  `others_pct` is the
     share of the other processes of the host, or None when the host gave none.  `reports` holds the fields of each
-    report of the JSON tail.  `reasons` holds each reason of reasons_of(), and a valid run has none.
+    report of the JSON tail.  `reasons` holds each reason of judgment_of(), and a valid run has none.  `notes` holds
+    each note of judgment_of(), such as a busy host outside the fenced cores of the run.
     """
 
     run: str
@@ -74,10 +81,11 @@ class RunRecord:
     reports: tuple[dict[str, float | str], ...]
     reasons: tuple[str, ...]
     time: str = ""
+    notes: tuple[str, ...] = ()
 
     @property
     def is_valid(self) -> bool:
-        """True when the run has no reason of reasons_of()."""
+        """True when the run has no reason of judgment_of()."""
         return not self.reasons
 
     def report_map(self) -> dict[str, dict[str, float | str]]:
@@ -93,14 +101,26 @@ def steal_text(stolen: Mapping[int, float]) -> str:
     return ", ".join(f"cpu{core} {stolen_ms:.0f} ms" for core, stolen_ms in sorted(stolen.items()) if stolen_ms > 0)
 
 
-def reasons_of(
+@dataclass(frozen=True, slots=True)
+class Judgment:
+    """The judgment of one run: each reason why it is not valid, and each note that does not make it invalid."""
+
+    reasons: tuple[str, ...]
+    notes: tuple[str, ...] = ()
+
+
+def judgment_of(
     status: int | None,
     found: Sequence[bench_reader.Report] | str | None,
     stolen: Mapping[int, float] | None,
     others_pct: float | None,
     is_pinned: bool = True,
-) -> tuple[str, ...]:
-    """Return each reason why a run of a bench is not valid, in the sequence of the judgment (the judgment).
+    is_fenced: bool = False,
+) -> Judgment:
+    """Return the judgment of one run of a bench: each reason in the sequence of the judgment, and each note.
+
+    On fenced cores, a busy host, or a host that gives no busy time, is a note: the fence keeps the other processes
+    off the cores of the run.  Steal time and a pause reach a fenced core, so they stay reasons (the judgment).
 
     Args:
         status: The exit of the program, or None for a run past its time limit
@@ -108,8 +128,10 @@ def reasons_of(
         stolen: The steal time of each core in ms, or None when the statistics give none
         others_pct: The share of the other processes of the host in percent, or None when the host gives none
         is_pinned: False for a run with no pin
+        is_fenced: True for a run on the cores of a fence of the host: a partition or the isolated CPUs
     """
     reasons: list[str] = []
+    notes: list[str] = []
     if status is None:
         reasons.append("the bench ran for more time than its limit")
     elif status != 0:
@@ -119,10 +141,15 @@ def reasons_of(
     if not is_pinned:
         reasons.append("the bench ran with no pin, on cores that other work shares")
     quiet_pct = loop_history.QUIET_OTHERS_PCT
+    host = ""
     if others_pct is None:
-        reasons.append("the host gave no busy time")
+        host = "the host gave no busy time"
     elif others_pct > quiet_pct:
-        reasons.append(f"other processes used {others_pct:.1f} % of the host, more than {quiet_pct:g} %")
+        host = f"other processes used {others_pct:.1f} % of the host, more than {quiet_pct:g} %"
+    if host and is_fenced:
+        notes.append(f"{host}, outside the fenced cores of the run")
+    elif host:
+        reasons.append(host)
     lost = steal_text(stolen or {})
     if lost:
         total = sum(stolen_ms for stolen_ms in (stolen or {}).values() if stolen_ms > 0)
@@ -136,7 +163,7 @@ def reasons_of(
             f"the report {paused[0].name} lost {paused[0].pause_ns / 1e6:.2f} ms to a pause, more than the bound of "
             "the pause check of the harness"
         )
-    return tuple(reasons)
+    return Judgment(tuple(reasons), tuple(notes))
 
 
 # ── The record ─────────────────────────────────────────────────────────────
@@ -226,6 +253,7 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["cores"] = tuple(value["cores"])
         value["reports"] = tuple(value["reports"])
         value["reasons"] = tuple(value["reasons"])
+        value["notes"] = tuple(value.get("notes", ()))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None

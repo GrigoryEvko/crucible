@@ -52,9 +52,10 @@ def record_of(name: str, reasons: tuple[str, ...] = ()) -> bench_record.RunRecor
 def judgment_cases(expect: testing.Expect) -> None:
     """Hold the judgment: each reason in its sequence, and no reason for a valid run."""
     clean = (report(),)
-    is_clean = bench_record.reasons_of(0, clean, {224: 0.0}, 2.0) == ()
+    is_clean = bench_record.judgment_of(0, clean, {224: 0.0}, 2.0) == bench_record.Judgment(())
     expect("a quiet pinned run with exit 0 and no steal is valid", is_clean)
-    every = bench_record.reasons_of(3, (report(paused=1, pause_ns=2_400_000),), {224: 40.0, 226: 0.0}, 50.0, False)
+    paused = (report(paused=1, pause_ns=2_400_000),)
+    every = bench_record.judgment_of(3, paused, {224: 40.0, 226: 0.0}, 50.0, False).reasons
     expect(
         f"a run with each defect gives each reason in the sequence of the judgment: {every}",
         len(every) == 5
@@ -66,8 +67,20 @@ def judgment_cases(expect: testing.Expect) -> None:
     )
     expect(
         "a run past its time limit, a tail that does not read and a host with no busy time each give their reason",
-        bench_record.reasons_of(None, "the tail does not read", None, None)
+        bench_record.judgment_of(None, "the tail does not read", None, None).reasons
         == ("the bench ran for more time than its limit", "the tail does not read", "the host gave no busy time"),
+    )
+    fenced = bench_record.judgment_of(0, paused, {224: 40.0}, 50.0, is_fenced=True)
+    quiet_fenced = bench_record.judgment_of(0, clean, {224: 0.0}, 50.0, is_fenced=True)
+    expect(
+        f"on fenced cores a busy host is a note and not a reason, and steal and a pause stay reasons: {fenced}",
+        len(fenced.reasons) == 2
+        and "steal" in fenced.reasons[0]
+        and "pause" in fenced.reasons[1]
+        and fenced.notes
+        == ("other processes used 50.0 % of the host, more than 10 %, outside the fenced cores of the run",)
+        and quiet_fenced.reasons == ()
+        and len(quiet_fenced.notes) == 1,
     )
 
 
@@ -75,7 +88,7 @@ def record_cases(expect: testing.Expect) -> None:
     """Hold the record: a write and a read give the same record, and the prune removes old and surplus records."""
     with tempfile.TemporaryDirectory(prefix="bench-record-") as work_text:
         folder = Path(work_text)
-        record = record_of("20261211T140203-bench_a-3fa9", ("a reason",))
+        record = replace(record_of("20261211T140203-bench_a-3fa9", ("a reason",)), notes=("a note",))
         path = bench_record.written(record, folder)
         read = bench_record.read_record(record.run, folder)
         expect(

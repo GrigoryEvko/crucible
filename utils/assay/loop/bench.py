@@ -25,13 +25,15 @@ Record
     The bench gets JSON_VARIABLE of assay.readers.bench, so a bench of the
     harness prints its reports as a JSON tail.  The command prints the
     output before that tail when the bench ends.  It judges the run with
-    reasons_of() of assay.loop.bench_record: an exit other than 0, a tail
+    judgment_of() of assay.loop.bench_record: an exit other than 0, a tail
     that does not read, no pin, a busy host, steal time on a core, or a
     pause over the bound of the harness.  The evidence runner judges its
-    runs with the same function.  The command writes the record of the run
+    runs with the same function.  A run on the cores of a partition or of
+    the isolated CPUs is fenced, and a busy host is then a note and not a
+    reason.  The command writes the record of the run
     (assay.loop.bench_record) and prints its name, with "valid" or "NOT
-    VALID" and each reason.  A form --command writes the record of the
-    target "command".
+    VALID", each reason and each note.  A form --command writes the record
+    of the target "command".
 
     The form --command runs one command on a claim of cores in place of the
     benches: the same locks, the same slice and the same steal check, with no
@@ -1291,7 +1293,9 @@ def run_placed(
         warn(line)
         note_steal(where, before, after)
     stolen = stolen_ms_of(before, after)
-    reasons = bench_record.reasons_of(completed.exit, found, stolen, others_pct, bool(where.cores))
+    is_fenced = bool(where.cores) and where.reserved.source in ("partition", "isolated")
+    judgment = bench_record.judgment_of(completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced)
+    reasons = judgment.reasons
     moment = time.time()
     record = bench_record.RunRecord(
         bench_record.run_name(target, moment),
@@ -1307,16 +1311,18 @@ def run_placed(
         tuple(bench_record.report_fields(report) for report in found) if isinstance(found, tuple) else (),
         reasons,
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
+        judgment.notes,
     )
     try:
         bench_record.written(record, records)
     except bench_record.RecordError as problem:
         warn(f"the record of the run is not written: {problem}")
         return record
+    noted = f"; note: {'; '.join(judgment.notes)}" if judgment.notes else ""
     if record.is_valid:
-        log(f"the run is recorded as {record.run} (valid)")
+        log(f"the run is recorded as {record.run} (valid{noted})")
     else:
-        warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)})")
+        warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)}{noted})")
     return record
 
 

@@ -26,9 +26,10 @@ Run
       * A run counts when its status is 0, the host was quiet, the cores lost
         no time to steal, and no report has a pause over the bound of the
         harness (the pause check of bench/bench_harness.h).  The host is
-        quiet at QUIET_OTHERS_PCT of assay.loop.history.  reasons_of() of
-        assay.loop.bench_record gives this judgment, which `loop bench`
-        shares, and the first reason is the reason of the skip.  The run adds one
+        quiet at QUIET_OTHERS_PCT of assay.loop.history.  judgment_of() of
+        assay.loop.bench_record gives this judgment with no fence, which
+        `loop bench` shares, and the first reason is the reason of the skip.
+        The run adds one
         sample of the quantity 1.  A bench that does not use the reports of
         the harness prints no JSON tail.  Its run counts on a quiet host.
       * A run that counts gets the mark AGAIN_MARK in the fact `mark` when a
@@ -228,7 +229,7 @@ def judged(ran: Ran, core_facts: Sequence[tuple[str, str]]) -> Judged:
     largest = max((report.cv for report in found or ()), default=0.0)
     spread = max((report.window_spread for report in found or ()), default=0.0)
     facts = (*facts, ("cv", f"{largest:.4f}"), ("spread", f"{spread:.4f}"), ("reports", str(len(found or ()))))
-    reasons = bench_record.reasons_of(ran.completed.exit, found, ran.stolen, ran.others_pct)
+    reasons = bench_record.judgment_of(ran.completed.exit, found, ran.stolen, ran.others_pct).reasons
     if not reasons:
         return Judged(1.0, (*facts, *again_facts(largest, spread)))
     return Judged(0.0, (*facts, ("skip", reasons[0])))

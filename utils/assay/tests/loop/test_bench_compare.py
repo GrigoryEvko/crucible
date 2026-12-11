@@ -46,6 +46,15 @@ def refusal_cases(expect: testing.Expect) -> None:
     for label, other in kinds.items():
         status, lines = bench_compare.compared(first, other)
         expect(f"a pair of {label} is refused: {lines[0]}", status == 1 and "REFUSED" in lines[0])
+    status, lines = bench_compare.compared(first, replace(record_of("b", 9.0), others_pct=40.0))
+    expect(
+        f"a pair whose shares of the other processes are more than 25 points apart is refused with both: {lines[0]}",
+        status == 1 and "1.0 % of the host in A and 40.0 % in B, more than 25 points apart" in lines[0],
+    )
+    status, lines = bench_compare.compared(first, replace(record_of("b", 9.0), others_pct=None))
+    expect(f"a pair with no known share of a run is refused: {lines[0]}", status == 1 and "not known" in lines[0])
+    status, _lines = bench_compare.compared(first, replace(record_of("b", 9.0), others_pct=26.0))
+    expect("a pair whose shares are 25 points apart compares", status == 0)
 
 
 def change_cases(expect: testing.Expect) -> None:
@@ -84,7 +93,9 @@ def ab_cases(expect: testing.Expect) -> None:
         and [record.run for record in result.dropped] == ["run3"]
         and said == [f"loop bench: the run run3 is dropped: {STEAL}"]
         and status == 0
-        and "B is slower in each pair" in lines[1],
+        and "B is slower in each pair" in lines[1]
+        and lines[-1]
+        == "loop bench: the other processes used from 1.0 to 1.0 % of the host in the runs of the valid pairs",
     )
     order.clear()
     stolen_at.update(range(1, 100))
