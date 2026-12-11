@@ -916,15 +916,18 @@ void run_on_own_thread(Body body) {
 [[nodiscard]] ::fixy::AffinityMask planted_cpus(std::uint16_t first, std::uint16_t last, std::uint16_t step) {
     ::fixy::AffinityMask cpus{};
     for (std::uint32_t cpu = first; cpu <= last; cpu += step)
-        cpus = ::fixy::AffinityLattice::join(cpus, ::fixy::AffinityMask::single(static_cast<std::uint16_t>(cpu)));
+        cpus = ::fixy::AffinityLattice::join(cpus,
+                                             ::fixy::AffinityMask::single(::fixy::wrapping_narrow<std::uint16_t>(cpu)));
     return cpus;
 }
 
-// The planted mask of a list of CPUs.
-[[nodiscard]] ::fixy::AffinityMask planted_list(std::initializer_list<std::uint16_t> listed) {
+// The planted mask of a list of CPUs, each below the capacity of a mask.
+template <class... Listed>
+[[nodiscard]] ::fixy::AffinityMask planted_list(Listed... listed) {
     ::fixy::AffinityMask cpus{};
-    for (std::uint16_t const cpu : listed)
-        cpus = ::fixy::AffinityLattice::join(cpus, ::fixy::AffinityMask::single(cpu));
+    ((cpus = ::fixy::AffinityLattice::join(
+          cpus, ::fixy::AffinityMask::single(::fixy::wrapping_narrow<std::uint16_t>(listed)))),
+     ...);
     return cpus;
 }
 
@@ -960,14 +963,14 @@ void run_on_own_thread(Body body) {
 }
 
 void test_core_of_run_stays_in_the_affinity() {
-    ::fixy::AffinityMask const first = planted_list({224});
-    ::fixy::AffinityMask const second = planted_list({226});
+    ::fixy::AffinityMask const first = planted_list(224);
+    ::fixy::AffinityMask const second = planted_list(226);
     CHECK(core_of_run(first, ::fixy::none) == 224);
     CHECK(core_of_run(second, ::fixy::none) == 226);
     CHECK(core_of_run(first, asked_cpu(246)) == 224);
     CHECK(core_of_run(second, asked_cpu(246)) == 226);
     CHECK(core_of_run(first, asked_cpu(246)) != core_of_run(second, asked_cpu(246)));
-    ::fixy::AffinityMask const both = planted_list({224, 226});
+    ::fixy::AffinityMask const both = planted_list(224, 226);
     CHECK(core_of_run(both, asked_cpu(226)) == 226);
     CHECK(core_of_run(::fixy::AffinityMask{}, asked_cpu(224)) == -1);
 }
@@ -988,7 +991,7 @@ void test_slots_take_distinct_cores() {
     CHECK(core_of_slot(0) == 240 && core_of_slot(1) == 242 && core_of_slot(2) == 244 && core_of_slot(3) == 246);
     CHECK(core_of_slot(4) == -1);
 
-    ::fixy::AffinityMask const other = planted_list({224, 226});
+    ::fixy::AffinityMask const other = planted_list(224, 226);
     const bench::Cores second = planted_cores(other, planted_isolated());
     for (std::uint32_t slot = 0; slot < 2; ++slot) {
         CHECK(second.of_slot(bench::ThreadSlot{slot}).is_none_or([&claim](::fixy::CpuIndex cpu) noexcept {
@@ -1074,8 +1077,8 @@ void test_slots_follow_the_order_of_the_claim() {
 void test_spread_of_a_run() {
     using Slot = bench::ThreadSlot;
     const auto pairs = [](::fixy::CpuIndex cpu) noexcept {
-        return ::fixy::AffinityMask::range(static_cast<std::uint16_t>(cpu.raw() & ~1U),
-                                           static_cast<std::uint16_t>(cpu.raw() | 1U));
+        return ::fixy::AffinityMask::range(::fixy::wrapping_narrow<std::uint16_t>(cpu.raw() & ~1U),
+                                           ::fixy::wrapping_narrow<std::uint16_t>(cpu.raw() | 1U));
     };
     ::fixy::AffinityMask const shared = ::fixy::AffinityMask::range(0, 223);
     const bench::Spread luks = bench::Spread::of_topology(shared, pairs);
@@ -1085,8 +1088,8 @@ void test_spread_of_a_run() {
     CHECK(cpu_at(luks, Slot{222}) == 223 && cpu_at(luks, Slot{223}) == 1 && cpu_at(luks, Slot{224}) == -1);
 
     const auto sockets = [](::fixy::CpuIndex cpu) noexcept {
-        const auto core = static_cast<std::uint16_t>(cpu.raw() % 192);
-        return planted_list({core, static_cast<std::uint16_t>(core + 192)});
+        const std::uint16_t core = ::fixy::wrapping_narrow<std::uint16_t>(cpu.raw() % 192);
+        return planted_list(core, core + 192U);
     };
     ::fixy::AffinityMask const host = ::fixy::AffinityMask::range(0, 383);
     const bench::Spread bench_host = bench::Spread::of_topology(host, sockets);
@@ -1096,7 +1099,7 @@ void test_spread_of_a_run() {
     CHECK(cpu_at(bench_host, Slot{192}) == 193 && cpu_at(bench_host, Slot{223}) == 224);
     CHECK(cpu_at(bench_host, Slot{383}) == 192);
 
-    ::fixy::AffinityMask const odd = planted_list({1, 3, 4});
+    ::fixy::AffinityMask const odd = planted_list(1, 3, 4);
     const bench::Spread partial = bench::Spread::of_topology(odd, pairs);
     CHECK(partial.count() == 3u && cpu_at(partial, Slot{0}) == 3 && cpu_at(partial, Slot{1}) == 4
           && cpu_at(partial, Slot{2}) == 1);
@@ -1123,10 +1126,10 @@ void test_fan_out_core_of_a_claim() {
             ::fixy::side_as<bench::side::AllowedCpus>(allowed),
             ::fixy::side_as<bench::side::IsolatedCpus>(planted_isolated()), planted_order(order)));
     };
-    ::fixy::AffinityMask const claim = planted_list({240, 242, 244});
+    ::fixy::AffinityMask const claim = planted_list(240, 242, 244);
     CHECK(fan_out_core_of(claim, "244,240,242") == 244);
     CHECK(fan_out_core_of(claim, "") == 240);
-    ::fixy::AffinityMask const mixed = ::fixy::AffinityLattice::join(claim, planted_list({2}));
+    ::fixy::AffinityMask const mixed = ::fixy::AffinityLattice::join(claim, planted_list(2));
     CHECK(fan_out_core_of(mixed, "244,240,242") == -1);
     CHECK(fan_out_core_of(::fixy::AffinityMask{}, "") == -1);
 }
@@ -1144,19 +1147,19 @@ void test_measuring_core_of_a_claim() {
             planted_cores_in(claim, planted_isolated(), planted_order(order)).of_slot(bench::kMeasuringSlot));
     };
     ::fixy::AffinityMask const eight_and_one =
-        ::fixy::AffinityLattice::join(planted_list({224}), planted_cpus(240, 254, 2));
+        ::fixy::AffinityLattice::join(planted_list(224), planted_cpus(240, 254, 2));
     CHECK(measuring_in(eight_and_one, "242,240,244,246,248,250,252,254,224") == 242);
     CHECK(measuring_in(eight_and_one, "") == 224);
     ::fixy::AffinityMask const one_group = planted_cpus(240, 246, 2);
     CHECK(measuring_in(one_group, "244,240,246,242") == 244);
     CHECK(measuring_in(::fixy::AffinityMask{}, "") == -1);
     ::fixy::AffinityMask const two_apart =
-        ::fixy::AffinityLattice::join(planted_list({224, 226}), planted_cpus(240, 252, 2));
+        ::fixy::AffinityLattice::join(planted_list(224, 226), planted_cpus(240, 252, 2));
 
     using CoreCount = ::fixy::Quantity<::fixy::unit::Element, std::size_t>;
     const bench::Cores ordered = planted_cores_in(two_apart, planted_isolated(), planted_order("246,224,250,240"));
     ::fixy::AffinityMask const shards = ordered.first_slots_apart(::fixy::CpuIndex{224}, CoreCount{2});
-    CHECK(shards == planted_list({246, 250}));
+    CHECK(shards == planted_list(246, 250));
     ::fixy::AffinityMask const all = ordered.first_slots_apart(::fixy::CpuIndex{224}, CoreCount{64});
     CHECK(all.popcount() == 8u && !has_cpu(all, 224));
 
