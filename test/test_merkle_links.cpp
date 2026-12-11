@@ -161,9 +161,10 @@ void check_links(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& 
     CRUCIBLE_TEST_ASSERT(kTest, region_a.merkle_hash.raw() != 0 && region_b.merkle_hash.raw() != 0);
     CRUCIBLE_TEST_ASSERT(kTest, branch.merkle_hash.raw() == expected);
     // The store keeps the merkle hash of a branch, so the value of this
-    // branch is frozen.  It folds the hash of the default guard, and
-    // CDAG_VERSION 18 pins it.
-    CRUCIBLE_TEST_ASSERT(kTest, branch.merkle_hash.raw() == 0xCC66375416F9F4E9ULL);
+    // branch is frozen.  It folds the hash of the default guard and the
+    // merkle hashes of the two regions, whose content hashes fold the guard
+    // word of each op since CDAG_VERSION 22.
+    CRUCIBLE_TEST_ASSERT(kTest, branch.merkle_hash.raw() == 0xC19D087DCFDAE477ULL);
 
     // An image of the branch holds the merkle hash of each target.  A
     // resolver that knows only the first target gives the second arm no

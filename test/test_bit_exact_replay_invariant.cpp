@@ -287,10 +287,12 @@ struct Built {
 // and its storage offset.  They moved again when the word of a tensor takes
 // its element type as one byte (version 20 of the image): the output of each
 // op is a default meta of the element type Undefined, whose word changed.
+// They moved again when each op folds its guard word after its schema
+// (version 22 of the image), with the pool bytes at 12544 before and after.
 // The two builds agreed before and after, so no hidden state moved them.
-constexpr uint64_t kReferenceHeadContentHash = 0xed71784088a76930ULL;
-constexpr uint64_t kReferenceTailContentHash = 0x03ee2eac6f7824a3ULL;
-constexpr uint64_t kReferenceMerkleHash = 0xd75ee88c12838cbdULL;
+constexpr uint64_t kReferenceHeadContentHash = 0xa53f889a23b34246ULL;
+constexpr uint64_t kReferenceTailContentHash = 0x4eaa31006a571994ULL;
+constexpr uint64_t kReferenceMerkleHash = 0xe422fe301d0e875cULL;
 constexpr uint64_t kReferencePoolBytes = 12544;
 
 }  // namespace

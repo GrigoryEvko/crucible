@@ -93,8 +93,12 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // inline slots (crucible/ScalarTail.h).  The content hash folds the position
 // and the tag of each.  A region of version 20 has no tail, and its digest
 // slot folds the value of each such scalar, so the version refuses it.
+// 22 (2026-12-10): the content hash folds the guard word of each op after its
+// schema, so two regions with one hash have the same guard words.  A region
+// of version 21 holds a content hash that the current code no longer
+// computes, and the version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{21});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{22});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

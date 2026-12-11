@@ -1067,10 +1067,18 @@ private:
     // gives, so the hash keeps out each value that the build derives from an
     // address.
     //
+    // The guard word of the op (shape_hash, compute_shape_hash of
+    // vessel/torch/entry_slots.h) folds after the schema.  The replay, the
+    // alignment and the detector tell two ops apart by the schema and that
+    // word.  So two regions with one hash have the same guard words, and the
+    // suffix merge and the store of the Cipher, which compare hashes, never
+    // give a region the node of a region that the guard tells apart.
+    //
     // The arrays of the inputs hold one count (TraceEntry::set_inputs), so
     // one index reads the two.
     [[gnu::always_inline]] static void fold_entry_(uint64_t& content_hash_state, const TraceEntry& op_record) noexcept {
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.schema_hash.raw());
+        content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.shape_hash.raw());
         content_hash_state = ::foundation::reflect::combine_ids(
             content_hash_state, (uint64_t{op_record.depth.raw()} << 32) | (uint64_t{op_record.num_outputs()} << 16)
                                     | uint64_t{op_record.num_inputs()});
