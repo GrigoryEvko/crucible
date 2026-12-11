@@ -312,7 +312,11 @@ def across_runs(per_run: list[list[int]]) -> dict:
     # satisfy the gate however steady it looks.
     passes = len(per_run) >= 2 and spread <= VARIANCE_GATE
 
+    # The mean holds the cost of a rare slow iteration, such as a sampled
+    # follow of the REPLAY arm once in every calls, which the percentiles
+    # below p99 do not show.
     return {"p50_ns": percentile(pooled, 0.50),
+            "mean_ns": round(sum(pooled) / len(pooled), 1),
             "p99_ns": percentile(pooled, 0.99),
             "p999_ns": percentile(pooled, 0.999),
             "max_ns": pooled[-1],

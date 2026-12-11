@@ -493,19 +493,25 @@ FOLLOW_DIVERGENCES_TO_EAGER = 3
 class ReplayFollow:
     """The schedule of the sampled follow of a region replay (enable_region_replay).
 
-    A follow runs the call eagerly, in place of the replay, then replays the
-    same call through the plan and compares the two outputs bit for bit.  The
-    eager result is the result of the call.  The follow sees what no watch of
-    the pins sees, such as an attribute of a foreign object that a branch of
-    the forward reads.  A follow runs at each of the first `first` calls after
-    a plan is built, and then at each call whose count since the build is a
-    multiple of `every`.  The schedule is a counter, so it is the same on each
-    run.
+    A follow replays the call through the plan, then runs it eagerly, and
+    compares the two outputs bit for bit.  The eager result is the result of
+    the call.  The follow sees what no watch of the pins sees, such as an
+    attribute of a foreign object that a branch of the forward reads, or a
+    Python number of such an object, whose value no guard of the Vigil reads.
+    A follow runs at each of the first `first` calls after a plan is built, and
+    then at each call whose count since the build is a multiple of `every`.
+    The schedule is a counter, so it is the same on each run.
 
     The window: a change that no watch sees gives a wrong replay result for at
     most every - 1 calls, until the next follow sees it.  The follow then drops
     the plan, and no replay result returns until `first` follows of a new plan
     pass.
+
+    The cost: a follow costs one eager forward, one replay and one compare,
+    about two times a replay.  The mean of a call then grows by about 2 /
+    every of a replay: 1.6 % at the preset every of 128.  The REPLAY arm of
+    mlp_infer in bench_e2e measured 0.8 % at 256, 3.2 % at 64 and 13 % at 16,
+    against no follow.  The p50 of a call does not change.
 
     Attributes:
         first: The follows after each build of a plan, at least 1
