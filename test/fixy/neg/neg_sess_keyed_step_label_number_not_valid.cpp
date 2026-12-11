@@ -8,7 +8,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_keyed_step_label_number_not_valid_types {
-struct[[= s::label_number{3}]][[= s::label_number{4}]] Twice {};
+struct[[= ::foundation::reflect::stable_number{3}]][[= ::foundation::reflect::stable_number{4}]] Twice {};
 }  // namespace neg_sess_keyed_step_label_number_not_valid_types
 
 using namespace neg_sess_keyed_step_label_number_not_valid_types;

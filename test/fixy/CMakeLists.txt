@@ -3658,7 +3658,7 @@ fixy_neg_compile_test(neg_sess_versioned_positional_choice
   "a choice of a versioned protocol sends the position of a branch")
 fixy_neg_compile_test(neg_sess_versioned_label_without_number
   "fixy::session::diagnostic \\[Versioned_Label_Without_Number\\]"
-  "a label of a versioned protocol declares no label_number")
+  "a label of a versioned protocol declares no stable_number")
 fixy_neg_compile_test(neg_sess_versioned_since_after_current
   "fixy::session::diagnostic \\[Label_Since_After_Current\\]"
   "a label declares a label_since after the current version of the protocol")

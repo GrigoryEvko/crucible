@@ -22,8 +22,8 @@ namespace test_session_otherwise_types {
 namespace s = ::fixy::session;
 namespace tr = ::fixy::session::transition;
 
-struct[[= s::label_number{1}]] Grow {};
-struct[[= s::label_number{2}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{1}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{2}]] Shrink {};
 // A label of a later version, which no protocol below names.
 inline constexpr std::uint64_t kPauseNumber = 3;
 

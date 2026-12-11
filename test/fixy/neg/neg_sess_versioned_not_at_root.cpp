@@ -7,7 +7,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_versioned_not_at_root_types {
-struct[[= s::label_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
 }  // namespace neg_sess_versioned_not_at_root_types
 
 using namespace neg_sess_versioned_not_at_root_types;

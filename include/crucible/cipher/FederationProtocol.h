@@ -77,6 +77,7 @@
 #include <foundation/core/KeyedHash.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
+#include <foundation/reflect/StableNumber.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -435,10 +436,10 @@ struct ReceiverRole {};
 struct CoordRole {};
 
 // The label of each message of the global type, with its wire number.
-struct[[= ::fixy::session::label_number{1}]] HeaderLabel {};
-struct[[= ::fixy::session::label_number{2}]] AckLabel {};
-struct[[= ::fixy::session::label_number{3}]] PullLabel {};
-struct[[= ::fixy::session::label_number{4}]] BodyLabel {};
+struct[[= ::foundation::reflect::stable_number{1}]] HeaderLabel {};
+struct[[= ::foundation::reflect::stable_number{2}]] AckLabel {};
+struct[[= ::foundation::reflect::stable_number{3}]] PullLabel {};
+struct[[= ::foundation::reflect::stable_number{4}]] BodyLabel {};
 
 // The versions of the session protocol.  They are not the version of the
 // entry header, FEDERATION_PROTOCOL_V2, which the entry carries.

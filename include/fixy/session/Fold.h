@@ -77,7 +77,7 @@
 //      refuses such a key there with Label_Key_Without_Identity, which
 //      names this rule.
 //   8. A label can declare its wire number with the annotation
-//      label_number of fixy/session/LabelWord.h, on the label of the key
+//      stable_number of foundation/reflect/StableNumber.h, on the label of the key
 //      (the member type `label` of the key, or the key itself).  The word
 //      is then the number with the top bit set, so a rename of the label
 //      keeps it.  In a keyed choice, either each label declares a number
@@ -174,6 +174,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Hash.h>
+#include <foundation/reflect/StableNumber.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -884,29 +885,11 @@ using key_label_t = typename Key::label;
 
 }  // namespace detail
 
-// The numbers that the label of a key declares: their count, and the first.
-struct declared_label_number {
-    std::size_t count = 0;
-    std::uint64_t value = 0;
-};
-
-// The label_number annotations of the label of a key (rule 8 of the section
-// on branches and labels).  A label that is no complete class or
-// enumeration declares none.  Complexity: linear in the annotations of the
+// The stable_number annotations of the label of a key (rule 8 of the section
+// on branches and labels).  Complexity: linear in the annotations of the
 // label.
-[[nodiscard]] consteval declared_label_number declared_label_number_of(std::meta::info key) {
-    const std::meta::info name = detail::label_name_of(key);
-    const bool can_annotate = std::meta::is_class_type(name) || std::meta::is_enum_type(name);
-    if (!can_annotate || !std::meta::is_complete_type(name)) return {};
-    const ::foundation::reflect::TypedAnnotations found =
-        ::foundation::reflect::typed_annotations_of(name, ^^::fixy::session::label_number);
-    if (found.count == 0) return {};
-    return {found.count, std::meta::extract<::fixy::session::label_number>(found.first).value};
-}
-
-// True when the label of the key declares one number below 2^63.
-[[nodiscard]] consteval bool is_valid_label_number(declared_label_number declared) {
-    return declared.count == 1 && declared.value < label_word_bit;
+[[nodiscard]] consteval ::foundation::reflect::declared_stable_number declared_label_number_of(std::meta::info key) {
+    return ::foundation::reflect::declared_stable_number_of(detail::label_name_of(key));
 }
 
 // The wire word of a label key.  A label that declares a number has the
@@ -919,13 +902,13 @@ struct declared_label_number {
 // Complexity: linear in the length of the printed name of the key.
 [[nodiscard]] consteval std::uint64_t label_word_of(std::meta::info key) {
     const std::meta::info label = std::meta::dealias(key);
-    const declared_label_number declared = declared_label_number_of(label);
+    const ::foundation::reflect::declared_stable_number declared = declared_label_number_of(label);
     if (declared.count != 0) {
-        if (!is_valid_label_number(declared)) {
+        if (!::foundation::reflect::is_valid_stable_number(declared)) {
             throw std::meta::exception(
                 u8"fixy::session::diagnostic [Label_Number_Not_Valid]: the label of a keyed step declares a number "
                 u8"that is 2^63 or more, or declares two numbers (rule 8 of the section on branches and labels, "
-                u8"fixy/session/Fold.h).  Give the label one label_number below 2^63.",
+                u8"fixy/session/Fold.h).  Give the label one stable_number below 2^63.",
                 label);
         }
         return declared.value | label_word_bit;
@@ -1007,9 +990,9 @@ namespace detail {
     if (rule.entry.label_key != std::meta::info{} && std::meta::can_substitute(rule.entry.label_key, {head.payload})) {
         result.label_key = std::meta::dealias(std::meta::substitute(rule.entry.label_key, {head.payload}));
         result.has_stable_key = ::foundation::reflect::has_stable_identity(result.label_key);
-        const declared_label_number declared = declared_label_number_of(result.label_key);
+        const ::foundation::reflect::declared_stable_number declared = declared_label_number_of(result.label_key);
         result.has_declared_number = declared.count != 0;
-        result.is_number_valid = !result.has_declared_number || is_valid_label_number(declared);
+        result.is_number_valid = !result.has_declared_number || ::foundation::reflect::is_valid_stable_number(declared);
         if (result.has_stable_key && result.is_number_valid) result.label_word = label_word_of(result.label_key);
     }
     return result;
@@ -1150,10 +1133,10 @@ namespace detail {
                    "type.  Give the label a declared name in a named namespace";
         case choice_fault::mixed_label_numbers:
             return "some labels of the choice declare a wire number and some do not, so a rename of a label without "
-                   "a number changes its word.  Give each label of the choice a label_number";
+                   "a number changes its word.  Give each label of the choice a stable_number";
         case choice_fault::label_number_not_valid:
             return "a label of the choice declares a number that is 2^63 or more, or declares two numbers.  Give "
-                   "the label one label_number below 2^63";
+                   "the label one stable_number below 2^63";
         case choice_fault::repeated_label_number:
             return "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart";
         case choice_fault::retired_label_number:
@@ -2395,9 +2378,9 @@ enum class version_fault : std::uint8_t {
             return "the oldest version is after the current version";
         case version_fault::positional_choice:
             return "a choice of a versioned protocol sends the position of a branch, which a new place of the branch "
-                   "changes.  Give each label of the choice a label key with a label_number";
+                   "changes.  Give each label of the choice a label key with a stable_number";
         case version_fault::label_without_number:
-            return "a label of a versioned protocol declares no label_number, so a rename of the label changes its "
+            return "a label of a versioned protocol declares no stable_number, so a rename of the label changes its "
                    "word between two versions";
         case version_fault::label_span_not_valid:
             return "a label declares label_since or label_until two times, or its label_until is not after its "
@@ -2606,8 +2589,9 @@ namespace detail {
 [[nodiscard]] consteval std::meta::info payload_with_numbered_label(std::meta::info registry, const node& step) {
     const std::meta::info key = step_label_key(registry, step);
     if (key == std::meta::info{}) return step.payload;
-    const declared_label_number declared = declared_label_number_of(key);
-    if (!is_valid_label_number(declared) || !std::meta::has_template_arguments(step.payload)) return step.payload;
+    const ::foundation::reflect::declared_stable_number declared = declared_label_number_of(key);
+    if (!::foundation::reflect::is_valid_stable_number(declared) || !std::meta::has_template_arguments(step.payload))
+        return step.payload;
     const std::meta::info label = label_name_of(key);
     const std::meta::info number =
         std::meta::substitute(^^numbered_label, {std::meta::reflect_constant(declared.value)});

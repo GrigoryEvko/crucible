@@ -8,7 +8,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_label_numbers_mixed_types {
-struct[[= s::label_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
 struct Shrink {};
 }  // namespace neg_sess_label_numbers_mixed_types
 

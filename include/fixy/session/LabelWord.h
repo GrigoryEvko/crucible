@@ -16,24 +16,22 @@ namespace fixy::session {
 enum class LabelWord : std::uint64_t {
 };
 
-// The declared wire number of a label, an annotation of the type that names
-// the label:
+// A label declares its wire number with stable_number of
+// foundation/reflect/StableNumber.h, an annotation of the type that names the
+// label:
 //
-//   struct [[=::fixy::session::label_number{7}]] Shrink {};
+//   struct [[=::foundation::reflect::stable_number{7}]] Shrink {};
 //
 // The label word of a key whose label declares a number is the number with
 // the top bit set, so a rename of the label, a move to another namespace
 // and a new place of its branch keep the word.  A number is below 2^63, and
 // a label declares one number at most (rules 8 and 9 of the section on
 // branches and labels of fixy/session/Fold.h).
-struct label_number {
-    std::uint64_t value = 0;
-};
-
-// The first protocol version that has a label, and the first version that no
-// longer has it, annotations beside its label_number:
 //
-//   struct [[=label_number{7}]] [[=label_since{3}]] [[=label_until{5}]] Shrink {};
+// The first protocol version that has a label, and the first version that no
+// longer has it, annotations beside its stable_number:
+//
+//   struct [[=stable_number{7}]] [[=label_since{3}]] [[=label_until{5}]] Shrink {};
 //
 // A label with no label_since is in the oldest version, and a label with no
 // label_until is in each later version.  A Versioned protocol reads them

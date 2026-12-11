@@ -7,8 +7,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_versioned_choice_empty_in_a_version_types {
-struct[[= s::label_number{7}]][[= s::label_until{3}]] Grow {};
-struct[[= s::label_number{9}]][[= s::label_until{3}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{7}]][[= s::label_until{3}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]][[= s::label_until{3}]] Shrink {};
 }  // namespace neg_sess_versioned_choice_empty_in_a_version_types
 
 using namespace neg_sess_versioned_choice_empty_in_a_version_types;

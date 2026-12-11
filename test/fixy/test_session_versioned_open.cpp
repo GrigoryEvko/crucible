@@ -22,14 +22,14 @@ namespace test_session_versioned_open_types {
 namespace s = ::fixy::session;
 namespace tr = ::fixy::session::transition;
 
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]][[= s::label_until{3}]] Shrink {};
-struct[[= s::label_number{9}]] ShrinkOfTheOldBuild {};
-struct[[= s::label_number{11}]][[= s::label_since{2}]] Pause {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]][[= s::label_until{3}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{9}]] ShrinkOfTheOldBuild {};
+struct[[= ::foundation::reflect::stable_number{11}]][[= s::label_since{2}]] Pause {};
 
 // The same label as Grow, under another name in another namespace.
 namespace moved {
-struct[[= s::label_number{7}]] Grown {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grown {};
 }  // namespace moved
 
 template <class Label>
@@ -64,11 +64,11 @@ static_assert(s::version_digest_v<NewBuild, 2> != s::version_digest_v<OtherBuild
 struct Client {};
 struct Server {};
 struct Store {};
-struct[[= s::label_number{1}]] Ask {};
-struct[[= s::label_number{2}]] Load {};
-struct[[= s::label_number{3}]] Loaded {};
-struct[[= s::label_number{4}]] Hit {};
-struct[[= s::label_number{5}]] Miss {};
+struct[[= ::foundation::reflect::stable_number{1}]] Ask {};
+struct[[= ::foundation::reflect::stable_number{2}]] Load {};
+struct[[= ::foundation::reflect::stable_number{3}]] Loaded {};
+struct[[= ::foundation::reflect::stable_number{4}]] Hit {};
+struct[[= ::foundation::reflect::stable_number{5}]] Miss {};
 
 namespace g = ::fixy::session::global;
 using Lookup =

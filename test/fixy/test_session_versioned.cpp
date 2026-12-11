@@ -22,12 +22,12 @@ namespace test_session_versioned_types {
 namespace s = ::fixy::session;
 namespace tr = ::fixy::session::transition;
 
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]][[= s::label_until{3}]] Shrink {};
-struct[[= s::label_number{11}]][[= s::label_since{2}]] Pause {};
-struct[[= s::label_number{13}]][[= s::label_since{5}]] Later {};
-struct[[= s::label_number{15}]][[= s::label_since{3}]][[= s::label_until{3}]] Never {};
-struct[[= s::label_number{17}]][[= s::label_since{1}]][[= s::label_since{2}]] Twice {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]][[= s::label_until{3}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{11}]][[= s::label_since{2}]] Pause {};
+struct[[= ::foundation::reflect::stable_number{13}]][[= s::label_since{5}]] Later {};
+struct[[= ::foundation::reflect::stable_number{15}]][[= s::label_since{3}]][[= s::label_until{3}]] Never {};
+struct[[= ::foundation::reflect::stable_number{17}]][[= s::label_since{1}]][[= s::label_since{2}]] Twice {};
 struct Plain {};
 struct Other {};
 

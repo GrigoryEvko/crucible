@@ -8,8 +8,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_retired_number_in_use_types {
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]] Shrink {};
 }  // namespace neg_sess_retired_number_in_use_types
 
 using namespace neg_sess_retired_number_in_use_types;

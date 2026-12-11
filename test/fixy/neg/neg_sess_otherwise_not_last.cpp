@@ -7,8 +7,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_otherwise_not_last_types {
-struct[[= s::label_number{1}]] Grow {};
-struct[[= s::label_number{2}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{1}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{2}]] Shrink {};
 }  // namespace neg_sess_otherwise_not_last_types
 
 using namespace neg_sess_otherwise_not_last_types;

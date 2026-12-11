@@ -12,9 +12,9 @@
 namespace s = fixy::session;
 
 namespace neg_sess_select_dropped_in_a_version_types {
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]] Shrink {};
-struct[[= s::label_number{11}]][[= s::label_since{2}]] Pause {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{11}]][[= s::label_since{2}]] Pause {};
 struct Wire {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
 };

@@ -13,7 +13,7 @@ struct Socket {
     static constexpr s::SessionReach session_reach = s::SessionReach::Host;
 };
 struct Coordinator {};
-struct[[= s::label_number{1}]] Hello {};
+struct[[= ::foundation::reflect::stable_number{1}]] Hello {};
 using SenderLocal =
     s::Versioned<s::Versions{.oldest = 1, .current = 1}, s::Send<s::PeerMsg<Coordinator, Hello, int>, s::End>>;
 }  // namespace neg_sess_versioned_open_of_a_local_type_with_peers_types

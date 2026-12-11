@@ -22,18 +22,18 @@ namespace test_session_label_number_types {
 namespace s = ::fixy::session;
 namespace tr = ::fixy::session::transition;
 
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]] Shrink {};
-struct[[= s::label_number{7}]] Expand {};
-struct[[= s::label_number{11}]] Pause {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{7}]] Expand {};
+struct[[= ::foundation::reflect::stable_number{11}]] Pause {};
 struct Plain {};
 struct Other {};
-struct[[= s::label_number{std::uint64_t{1} << 63}]] Huge {};
-struct[[= s::label_number{3}]][[= s::label_number{4}]] Twice {};
+struct[[= ::foundation::reflect::stable_number{std::uint64_t{1} << 63}]] Huge {};
+struct[[= ::foundation::reflect::stable_number{3}]][[= ::foundation::reflect::stable_number{4}]] Twice {};
 
 // The same label under a different name, in a different namespace.
 namespace moved {
-struct[[= s::label_number{7}]] Grown {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grown {};
 }  // namespace moved
 
 template <class Label>

@@ -10,8 +10,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_branch_result_dropped_on_a_wire_types {
-struct[[= s::label_number{1}]] Grow {};
-struct[[= s::label_number{2}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{1}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{2}]] Shrink {};
 struct Socket {
     static constexpr s::SessionReach session_reach = s::SessionReach::Host;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};

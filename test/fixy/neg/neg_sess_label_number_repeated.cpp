@@ -7,8 +7,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_label_number_repeated_types {
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{7}]] Expand {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{7}]] Expand {};
 }  // namespace neg_sess_label_number_repeated_types
 
 using namespace neg_sess_label_number_repeated_types;

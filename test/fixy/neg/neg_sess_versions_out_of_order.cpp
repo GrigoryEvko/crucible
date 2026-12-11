@@ -6,7 +6,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_versions_out_of_order_types {
-struct[[= s::label_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
 }  // namespace neg_sess_versions_out_of_order_types
 
 using namespace neg_sess_versions_out_of_order_types;

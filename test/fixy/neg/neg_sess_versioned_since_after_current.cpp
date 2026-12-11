@@ -7,8 +7,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_versioned_since_after_current_types {
-struct[[= s::label_number{7}]] Grow {};
-struct[[= s::label_number{9}]][[= s::label_since{4}]] Later {};
+struct[[= ::foundation::reflect::stable_number{7}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{9}]][[= s::label_since{4}]] Later {};
 }  // namespace neg_sess_versioned_since_after_current_types
 
 using namespace neg_sess_versioned_since_after_current_types;

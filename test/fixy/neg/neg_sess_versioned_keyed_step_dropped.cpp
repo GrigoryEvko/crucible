@@ -8,7 +8,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_versioned_keyed_step_dropped_types {
-struct[[= s::label_number{11}]][[= s::label_since{2}]] Pause {};
+struct[[= ::foundation::reflect::stable_number{11}]][[= s::label_since{2}]] Pause {};
 }  // namespace neg_sess_versioned_keyed_step_dropped_types
 
 using namespace neg_sess_versioned_keyed_step_dropped_types;

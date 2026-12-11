@@ -10,8 +10,8 @@
 namespace s = fixy::session;
 
 namespace neg_sess_label_number_not_valid_types {
-struct[[= s::label_number{std::uint64_t{1} << 63}]] Huge {};
-struct[[= s::label_number{9}]] Shrink {};
+struct[[= ::foundation::reflect::stable_number{std::uint64_t{1} << 63}]] Huge {};
+struct[[= ::foundation::reflect::stable_number{9}]] Shrink {};
 }  // namespace neg_sess_label_number_not_valid_types
 
 using namespace neg_sess_label_number_not_valid_types;

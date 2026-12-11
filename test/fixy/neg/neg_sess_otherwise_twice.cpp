@@ -7,7 +7,7 @@
 namespace s = fixy::session;
 
 namespace neg_sess_otherwise_twice_types {
-struct[[= s::label_number{1}]] Grow {};
+struct[[= ::foundation::reflect::stable_number{1}]] Grow {};
 }  // namespace neg_sess_otherwise_twice_types
 
 using namespace neg_sess_otherwise_twice_types;

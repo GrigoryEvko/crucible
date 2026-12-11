@@ -1896,9 +1896,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::End, kProtocol},
     {^^::fixy::session::VendorPinned, kProtocol},
     {^^::fixy::session::Retired, kProtocol},
-    {^^::fixy::session::label_number,
-     "the annotation of the wire number of a label: it marks a type, it holds the number and makes no claim, and it "
-     "is never a template argument of a kernel signature"},
     {^^::fixy::session::label_since,
      "the annotation of the first version of a label: it marks a type, it holds the version and makes no claim, and "
      "it is never a template argument of a kernel signature"},
