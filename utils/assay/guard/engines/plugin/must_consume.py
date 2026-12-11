@@ -202,8 +202,9 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     return linear_family.line_findings(context, RULE, ACTIONS)
 
 
-def build_counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
-    """Return the count of each key of the lines of the rule in the build of the context (the write).
+def counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
+    """Return the count of each key of the lines of the rule in the build of the context (the write, the stored
+    counts).
 
     A line of a kind of SUM_KINDS is a problem of the build, so the write refuses the build (the sums, and the
     statics of a linear value).
@@ -222,4 +223,4 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
         0 when the ledger is written.  1 when a build has a problem, a count rose in the mode lower or an input cannot
         be read.  SKIPPED when the rule does not apply to a build
     """
-    return linear_family.write(rule, request, lambda context: build_counts(rule, context))
+    return linear_family.write(rule, request, lambda context: counts(rule, context))

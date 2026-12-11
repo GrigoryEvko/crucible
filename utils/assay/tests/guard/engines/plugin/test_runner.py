@@ -49,6 +49,7 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import ruletable, testing
+from assay.guard import counts_file
 from assay.guard.engines.plugin import counted, fixtures, quarantine, runner
 from assay.readers import cmake, compdb, elf
 from assay.readers import sections as quarantine_sections
@@ -1293,10 +1294,79 @@ def contract_cases(expect: testing.Expect) -> None:
         )
 
 
+def stored_cases(expect: testing.Expect) -> None:
+    """Hold the stored counts: a check writes the counts file of its build, and a reduce reads such a file as the
+    counts of one more build, so it lowers a row to the largest count over the builds and the files."""
+    with tempfile.TemporaryDirectory(prefix="plugin-stored-") as work_text:
+        work = Path(work_text)
+        scratch = Scratch(work / "tree")
+        folder = work / "counts"
+        with (
+            check_report.github_actions(False),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            runner.run([RULES[RULE]], scratch.root, scratch.build, None, counts_out=folder)
+        path = counts_file.path_of(folder, RULE)
+        stored = counts_file.read(path, RULE) if path.is_file() else None
+        expect(
+            f"a check with --counts-out writes the counts of its build, as the write counts them: {said.getvalue()}",
+            stored is not None and as_tuples(stored.counts) == scratch.counts(),
+        )
+        if stored is None:
+            return
+        key = next(item for item in stored.counts if item.kind == "std-object" and item.path == "include/crucible/")
+        build_count = stored.counts[key]
+
+        def planted(count: int, name: str) -> Path:
+            """Write a counts file of the rule with one count of the key changed, and return it."""
+            changed = {**stored.counts, key: count}
+            planted_path = work / f"{name}.json"
+            counts_file.written(planted_path, counts_file.StoredCounts(RULE, "planted", changed))
+            return planted_path
+
+        def stored_write(mode: rule_ledger.WriteMode, files: tuple[Path, ...]) -> int:
+            """Write the ledger from the planted build and the counts files, and return the status."""
+            request = runner.WriteRequest(scratch.root, scratch.build, mode, "a planted reason", stored=files)
+            with (
+                check_report.github_actions(False),
+                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                return runner.write(RULES[RULE], request)
+
+        raised = stored_write(rule_ledger.WriteMode.RAISE, (planted(build_count + 2, "high"),))
+        row_raised = scratch.base().get((key.path, key.kind, key.entity))
+        lowered = stored_write(rule_ledger.WriteMode.LOWER, (planted(build_count + 1, "lower"),))
+        row_lowered = scratch.base().get((key.path, key.kind, key.entity))
+        expect(
+            f"a write reads a counts file as one more build: a raise writes its count, and a reduce lowers the row to "
+            f"the largest count over the build and the file: {row_raised} then {row_lowered}",
+            raised == 0 and row_raised == build_count + 2 and lowered == 0 and row_lowered == build_count + 1,
+        )
+        before = scratch.ledger.read_text(encoding="utf-8")
+        wrong = work / "wrong.json"
+        counts_file.written(wrong, counts_file.StoredCounts("heavy-include", "planted", {}))
+        status = stored_write(rule_ledger.WriteMode.LOWER, (wrong,))
+        expect(
+            "a counts file of a different rule refuses the write, and the ledger stays",
+            status == 1 and scratch.ledger.read_text(encoding="utf-8") == before,
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (unit_cases, census_cases, ledger_cases, path_cases, layer_move_cases, fixture_cases, contract_cases),
+        (
+            unit_cases,
+            census_cases,
+            ledger_cases,
+            path_cases,
+            layer_move_cases,
+            fixture_cases,
+            contract_cases,
+            stored_cases,
+        ),
     )

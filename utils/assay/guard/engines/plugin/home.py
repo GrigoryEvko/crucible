@@ -412,8 +412,8 @@ def run(rule: rule_registry.Rule, context: runner.PluginContext, warnings_dir: P
     return status
 
 
-def build_counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
-    """Return the count of each key of the findings of the build of the context, for a write.
+def counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
+    """Return the count of each key of the findings of the build of the context, for a write and a counts file.
 
     The counts of one build are partial, and a write from one build keeps each row that the build does not judge
     (the write of assay.core.ledger).
@@ -449,7 +449,7 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     except (rows_grammar.RowsError, OSError) as problem:
         check_report.write_line(f"guard write: the ledger of {rule.id} is not written: {problem}", is_error=True)
         return 1
-    per_build = runner.counts_of_builds(rule.id, request, lambda context: build_counts(rule, context))
+    per_build = runner.counts_of_builds(rule.id, request, lambda context: counts(rule, context))
     if isinstance(per_build, int):
         return per_build
     try:

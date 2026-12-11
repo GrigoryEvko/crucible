@@ -265,14 +265,14 @@ def judge_cases(expect: testing.Expect) -> None:
             [(item.kind, item.line) for item in judged if item.level == "error"]
             == [(home.Kind.FEDERATION_OUTSIDE_HOME, DOOR.line)],
         )
-        counts = home.build_counts(rule, context)
+        counts = home.counts(rule, context)
         expect(
             "the counts of a build for a write hold each finding, and no row of a file that the build does not compile",
             counts == Counter({forged_key: 1, read_key: 1}),
         )
         refused = False
         try:
-            home.build_counts(rule, context_of(root, build_dir, [FORGED, AT_HOME, DOOR_AT_HOME, DOOR]))
+            home.counts(rule, context_of(root, build_dir, [FORGED, AT_HOME, DOOR_AT_HOME, DOOR]))
         except runner.BuildError as problem:
             refused = "no row admits" in str(problem)
         expect("a write refuses a build with a finding of a refused kind", refused)

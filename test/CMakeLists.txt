@@ -6169,7 +6169,7 @@ foreach(_assay_test guard.engines.elf.test_runner guard.engines.elf.test_artifac
         guard.engines.elf.test_one_set
         guard.engines.elf.test_codegen_shapes guard.engines.elf.test_static_tls
         guard.engines.elf.test_artifacts
-        guard.test_bom guard.test_asm_compare guard.test_admit)
+        guard.test_bom guard.test_asm_compare guard.test_admit guard.test_counts_file)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
   crucible_script_test(NAME ${_assay_test_name}
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})

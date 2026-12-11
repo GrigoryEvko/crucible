@@ -86,6 +86,17 @@ Rules
     run(rule, context, warnings_dir) and write(rule, request).  The module of
     the rule quarantine does that.
 
+Stored counts
+    rule_counts() gives the counts of a rule in one build as its write
+    counts them: the function counts(rule, context) of a module with a
+    write of its own, else the count of its errors (finding_counts()).  A
+    run with counts_out writes the counts file of each rule of the policy
+    count or admit, from the context of the check, so the build is read
+    once (assay.guard.counts_file).  A write reads each file of
+    WriteRequest.stored as the counts of one more build, after the counts of
+    its builds (counts_of_builds()).  A write with such a file is no partial
+    write.
+
 Status
     A run exits 0 with no error and 1 with an error.  It exits 77, SKIPPED of
     assay.guard.engines.meta.runner, when the rule does not apply to the
@@ -112,6 +123,7 @@ from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core import target as build_target
+from assay.guard import counts_file
 from assay.guard.engines.meta import runner as meta_runner
 from assay.readers import census as build_census
 from assay.readers import compdb
@@ -127,6 +139,8 @@ REGION_RULE = "quarantine"
 # The targets whose objects a census reads when the call names none (targets).
 ALL_TARGETS = (build_census.ALL_TARGET,)
 SKIPPED = meta_runner.SKIPPED
+# The policies of a rule whose counts a check writes into a counts file (the stored counts).
+COUNTED_POLICIES = (rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT)
 NotApplicable = meta_runner.NotApplicable
 
 
@@ -225,7 +239,8 @@ class WriteRequest:
     holds the paths of the rows that the write writes, or none for each row (the paths of assay.core.ledger).
     `build_targets` gives the targets of each build that made only some targets, such as the vessel build of the
     landing gate, and each other build reads the target all (targets).  `known_builds` holds the configured builds
-    of the presets of the tree, whose units a reduce must read to lower a row (the unread units).
+    of the presets of the tree, whose units a reduce must read to lower a row (the unread units).  `stored` holds the
+    counts files of more builds of a reduce, whose counts the write reads with no build (the stored counts).
     """
 
     root: Path
@@ -236,6 +251,7 @@ class WriteRequest:
     paths: tuple[str, ...] = ()
     build_targets: tuple[tuple[Path, tuple[str, ...]], ...] = ()
     known_builds: tuple[Path, ...] = ()
+    stored: tuple[Path, ...] = ()
 
     def targets_of(self, build: Path) -> tuple[str, ...]:
         """Return the targets whose objects the write reads in a build: its targets, or all."""
@@ -251,8 +267,9 @@ class WriteRequest:
 
     @property
     def is_partial(self) -> bool:
-        """True when the write reads one build, and its counts are partial (the write of assay.core.ledger)."""
-        return not self.more_builds
+        """True when the write reads the counts of one build only, and its counts are partial (the write of
+        assay.core.ledger)."""
+        return not self.more_builds and not self.stored
 
 
 # ── The sections ───────────────────────────────────────────────────
@@ -579,20 +596,41 @@ def run(
     warnings_dir: Path | None,
     targets: Sequence[str] = ALL_TARGETS,
     paths: Sequence[str] = (),
+    counts_out: Path | None = None,
 ) -> PluginRun:
     """Run the rules on one context of the targets, and give the status of each.  The call then reads each section
     one time.
 
     With paths, the context reads only the units under them, and each rule that read the census writes one line that
-    tells the read is partial (the partial read).
+    tells the read is partial (the partial read).  With `counts_out`, each rule of the policy count or admit that
+    applies writes its counts file into that folder from the same context (the stored counts).  A partial read writes
+    no counts file.
     """
     context = PluginContext(root, build_dir, targets=targets, paths=paths)
     statuses: list[int] = []
     for rule in rules:
-        statuses.append(run_rule(rule, context, warnings_dir))
+        status = run_rule(rule, context, warnings_dir)
+        statuses.append(status)
         if context.partial is not None:
             check_report.write_line(f"{rule.id}: {context.partial.text}")
+        elif counts_out is not None and status != SKIPPED and rule.policy in COUNTED_POLICIES:
+            stored_counts(rule, context, counts_out)
     return PluginRun(statuses, context.partial)
+
+
+def stored_counts(rule: rule_registry.Rule, context: PluginContext, folder: Path) -> None:
+    """Write the counts file of a rule in the build of the context into a folder, or one line why it cannot.
+
+    The file names the configuration of the build (assay.guard.counts_file).
+    """
+    path = counts_file.path_of(folder, rule.id)
+    try:
+        counts = rule_counts(rule, context)
+        configuration = build_config.read_configuration(context.build_dir).name if context.build_dir else ""
+        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts))
+    except (NotApplicable, BuildError, build_config.ConfigurationError, OSError) as problem:
+        path.unlink(missing_ok=True)
+        check_report.write_line(f"{rule.id}: no counts file: {problem}")
 
 
 def judged(rule: rule_registry.Rule, context: PluginContext) -> list[check_report.Finding]:
@@ -621,12 +659,18 @@ def counts_of_builds(
         The counts of each build, in the sequence of the builds.  SKIPPED when the rule does not apply to a build,
         and 1 when a build cannot be read or has a problem
     """
-    if not request.builds:
+    if not request.builds and not request.stored:
         check_report.write_line(
             f"guard write: the rule {rule_id} does not apply: the call gives no --build-dir DIR", is_error=True
         )
         return SKIPPED
     found: list[Mapping[rule_ledger.Key, int]] = []
+    for stored_path in request.stored:
+        try:
+            found.append(counts_file.read(stored_path, rule_id).counts)
+        except counts_file.CountsError as problem:
+            check_report.write_line(f"guard write: the ledger of {rule_id} is not written: {problem}", is_error=True)
+            return 1
     for build in request.builds:
         try:
             context = context_of(request.root, build)
@@ -716,6 +760,23 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
         return path in unread or path.rsplit("/", 1)[0] in directories
 
     return is_kept
+
+
+def rule_counts(rule: rule_registry.Rule, context: PluginContext) -> Mapping[rule_ledger.Key, int]:
+    """Return the count of each key of a rule in the build of the context, as the write of its ledger counts them.
+
+    A module with a count of its own gives the function counts(rule, context), and its write uses the same function.
+    Each other rule counts its errors (finding_counts()).
+
+    Raises:
+        NotApplicable: If the rule does not apply to the build
+        BuildError: If the build cannot be read, or its census has a problem
+    """
+    counts = getattr(meta_runner.rule_module(rule), "counts", None)
+    if counts is not None:
+        found: Mapping[rule_ledger.Key, int] = counts(rule, context)
+        return found
+    return finding_counts(rule, context)
 
 
 def finding_counts(rule: rule_registry.Rule, context: PluginContext) -> Counter[rule_ledger.Key]:

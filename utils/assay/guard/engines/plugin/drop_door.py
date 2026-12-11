@@ -33,6 +33,9 @@ Usage
 Complexity: linear in the lines of the rule.
 """
 
+from collections import Counter
+
+from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard.engines.plugin import linear_family, runner
@@ -57,6 +60,11 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     return linear_family.line_findings(context, RULE, ACTIONS)
 
 
+def counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
+    """Return the counts of the rule in the build of the context, as its write counts them (the stored counts)."""
+    return linear_family.build_counts(rule, context)
+
+
 def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     """Write the ledger of the rule from the lines of the builds of the request (the write of linear_family)."""
-    return linear_family.write(rule, request)
+    return linear_family.write(rule, request, lambda context: counts(rule, context))

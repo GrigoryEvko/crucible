@@ -3,7 +3,7 @@
 usage:
     guard check --rule ID [ARG]...                        a rule with a legacy module
     guard check [--rule ID]... [--engine E]... [--part K/N] [--build-dir DIR] [--warnings-dir DIR] [--root DIR]
-                [--path PATH]... [--target TARGET]...
+                [--path PATH]... [--target TARGET]... [--counts-out DIR]
 
 utils/registry.txt (assay.core.registry) gives each rule.  A rule with a
 legacy module runs alone: the command calls the function main of the module
@@ -36,6 +36,12 @@ that the read was partial, with the count of the units that it read, so a
 pass is no full check of the paths.  A rule with a holder has no run of its own: the
 holder applies it.
 
+--counts-out DIR writes the counts of each plugin rule of the policy count
+or admit that the call runs into DIR/RULE.json, from the read of its check
+(assay.guard.counts_file).  A reduce reads such a file with `guard write
+--counts FILE` as the counts of a build that it does not read again.  A
+partial read writes no counts file.
+
 Each run also holds the cache of the compiled modules of the package in its
 limit, when its turn is due (assay.core.cache, the compiled modules).  It
 holds the cost store of the build launcher in its limit in the same way
@@ -58,7 +64,8 @@ if TYPE_CHECKING:
     from assay.guard.engines.meta.runner import RuleContext
 
 USAGE = ("usage: guard check --rule ID [ARG]...  |  guard check [--rule ID]... [--engine E]... [--part K/N] "
-         "[--build-dir DIR] [--warnings-dir DIR] [--root DIR] [--path PATH]... [--target TARGET]...")
+         "[--build-dir DIR] [--warnings-dir DIR] [--root DIR] [--path PATH]... [--target TARGET]... "
+         "[--counts-out DIR]")
 # The engines with a runner at this time.
 RUNNERS = (rule_registry.Engine.META, rule_registry.Engine.TSAST, rule_registry.Engine.PLUGIN,
            rule_registry.Engine.ELF, rule_registry.Engine.BUILD)
@@ -172,6 +179,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("--path", dest="paths", action="append", default=[], metavar="PATH")
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="TARGET")
+    parser.add_argument("--counts-out", type=Path, default=None, metavar="DIR")
     options = parser.parse_args(argv)
     chosen = selected(registry, options.rules, options.engines)
     part = runner.parsed_part(options.part) if options.part is not None else None
@@ -210,7 +218,10 @@ def main(argv: list[str]) -> int:
         from assay.guard.engines.plugin import runner as plugin_runner
 
         targets = tuple(options.targets) or plugin_runner.ALL_TARGETS
-        plugin_run = plugin_runner.run(plugin_rules, root, build_dir, options.warnings_dir, targets, options.paths)
+        counts_out = options.counts_out.resolve() if options.counts_out is not None else None
+        plugin_run = plugin_runner.run(
+            plugin_rules, root, build_dir, options.warnings_dir, targets, options.paths, counts_out
+        )
         statuses += plugin_run.statuses
         partial = plugin_run.partial
     elf_rules = [rule for rule in chosen if rule.engine == rule_registry.Engine.ELF]

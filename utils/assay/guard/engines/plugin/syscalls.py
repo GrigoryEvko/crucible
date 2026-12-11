@@ -272,8 +272,8 @@ def run(rule: rule_registry.Rule, context: runner.PluginContext, warnings_dir: P
     return status
 
 
-def build_counts(context: runner.PluginContext) -> Counter[rule_ledger.Key]:
-    """Return the count of each key of the raw system calls of the build of the context (the write).
+def counts(_rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
+    """Return the count of each key of the raw system calls of the build of the context (the write, a counts file).
 
     Raises:
         NotApplicable: If the rule does not apply to the build
@@ -308,7 +308,7 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     except (rows_grammar.RowsError, OSError) as problem:
         check_report.write_line(f"guard write: the ledger of {RULE} is not written: {problem}", is_error=True)
         return 1
-    per_build = runner.counts_of_builds(RULE, request, build_counts)
+    per_build = runner.counts_of_builds(RULE, request, lambda context: counts(rule, context))
     if isinstance(per_build, int):
         return per_build
     try:

@@ -52,10 +52,12 @@ Usage
 Complexity: O(n log n) for the n lines of the rule in the census, and linear in the headers of the two layers.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from assay.core import kinds as plugin_kinds
+from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard.engines.plugin import declarations, linear_family, runner
@@ -224,6 +226,11 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     return found
 
 
+def counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
+    """Return the counts of the rule in the build of the context, as its write counts them (the stored counts)."""
+    return linear_family.build_counts(rule, context)
+
+
 def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     """Write the ledger of the rule from the findings of the builds of the request (the write of linear_family)."""
-    return linear_family.write(rule, request)
+    return linear_family.write(rule, request, lambda context: counts(rule, context))

@@ -1,7 +1,7 @@
 """guard write — write the ledger of one rule through assay.core.ledger, with the checks of its policy.
 
 usage: guard write --rule ID [--raise | --admit] [--reason TEXT] [--root DIR] [--build-dir DIR [--target TARGET]...]...
-                   [--path PATH]...
+                   [--path PATH]... [--counts FILE]...
        guard write --rule ID --row ITEM... [--kind KIND] --reason TEXT [--root DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --lower --reason TEXT [--root DIR] --build-dir DIR...
        guard write --rule ID --row ITEM... --reason TEXT [--root DIR] --build-dir DIR
@@ -82,7 +82,13 @@ Builds
     row (the write of assay.core.ledger).  More than one --build-dir is a
     reduce (the reduce of assay.core.ledger).  The builds must be one build
     of each configuration of the landing gate that checks the rule
-    (assay.loop.gate, the counted rules).  A rule of VESSEL_COUNTED_RULES of
+    (assay.loop.gate, the counted rules).  --counts FILE gives the counts of
+    one more build of a plugin rule from its counts file, which `guard check
+    --counts-out DIR` writes (assay.guard.counts_file).  Such a file counts
+    as the build of its configuration in a reduce, and the write does not
+    read that build.  A row of a unit that only such a configuration
+    compiles keeps its value, as a row of a build that the write does not
+    read does.  A rule of VESSEL_COUNTED_RULES of
     the gate also takes the vessel build.  The write then lowers each row to
     the largest count over the builds.  A row of a path with a unit that a
     configured build of the presets lists and no build of the target all in
@@ -115,7 +121,7 @@ from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core.paths import REPO_ROOT
-from assay.guard import check
+from assay.guard import check, counts_file
 
 # The name is only for a type, and the command imports the module of the rules of a budget only for a lower.
 TYPE_CHECKING = False
@@ -155,16 +161,18 @@ class BuildTarget(argparse.Action):
         setattr(namespace, self.dest, bound)
 
 
-def reduce_refusal(rule_id: str, root: Path, builds: Sequence[Path]) -> str:
+def reduce_refusal(rule_id: str, root: Path, builds: Sequence[Path], stored: Sequence[str] = ()) -> str:
     """Return the reason that the builds of a reduce are not one build of each configuration of the gate, or "".
 
-    The configurations are those of the landing gate that check the rule (the builds).  Complexity: one read of the
-    build kind and the CMake cache of each build, and one read of the presets of the tree.
+    The configurations are those of the landing gate that check the rule (the builds).  `stored` names the
+    configuration of each counts file of the reduce, which counts as a build of that configuration (the stored
+    counts).  Complexity: one read of the build kind and the CMake cache of each build, and one read of the presets of
+    the tree.
     """
     from assay.core import configuration as build_config
     from assay.loop import gate
 
-    names: list[str] = []
+    names: list[str] = list(stored)
     for build in builds:
         try:
             names.append(build_config.read_configuration(build).name)
@@ -388,6 +396,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--build-dir", dest="build_dirs", type=Path, action="append", default=[], metavar="DIR")
     parser.add_argument("--target", dest="build_targets", action=BuildTarget, default={}, metavar="TARGET")
     parser.add_argument("--path", dest="paths", action="append", default=[], metavar="PATH")
+    parser.add_argument("--counts", dest="counts_files", action="append", default=[], type=Path, metavar="FILE")
     parser.add_argument("--row", dest="rows", action="append", default=[], metavar="ITEM")
     parser.add_argument("--kind", default="", metavar="KIND")
     parser.add_argument("--lower", dest="is_lower", action="store_true")
@@ -462,9 +471,21 @@ def main(argv: list[str]) -> int:
             f"guard write: the rule {rule.id} reads the objects of a build: give --build-dir DIR", is_error=True
         )
         return 2
-    if len(builds) > 1:
+    stored = [path.resolve() for path in options.counts_files]
+    if stored and rule.engine != rule_registry.Engine.PLUGIN:
+        check_report.write_line(
+            "guard write: --counts applies only to a rule of the engine plugin, whose check writes a counts file",
+            is_error=True,
+        )
+        return 2
+    try:
+        stored_names = [counts_file.read(path, rule.id).configuration for path in stored]
+    except counts_file.CountsError as problem:
+        check_report.write_line(f"guard write: the ledger of {rule.id} is not written: {problem}", is_error=True)
+        return 2
+    if len(builds) + len(stored) > 1:
         refusal = (
-            reduce_refusal(rule.id, root, builds)
+            reduce_refusal(rule.id, root, builds, stored_names)
             if is_build_write
             else "more than one --build-dir applies only to a rule of the engine plugin or elf"
         )
@@ -489,9 +510,19 @@ def main(argv: list[str]) -> int:
         from assay.guard.engines.plugin import runner as plugin_runner
 
         build_targets = tuple((builds[index], tuple(names)) for index, names in sorted(options.build_targets.items()))
-        known = known_builds(root) if len(builds) > 1 else ()
+        # A reduce keeps each row of a unit that only a build that it does not read lists.  A counts file lists no
+        # unit, so the units of its configuration count as not read, and their rows only fall through a read build.
+        known = known_builds(root) if len(builds) + len(stored) > 1 else ()
         request = plugin_runner.WriteRequest(
-            root, build_dir, mode, options.reason, tuple(builds[1:]), tuple(options.paths), build_targets, known
+            root,
+            build_dir,
+            mode,
+            options.reason,
+            tuple(builds[1:]),
+            tuple(options.paths),
+            build_targets,
+            known,
+            tuple(stored),
         )
         return plugin_runner.write(rule, request)
     context = check.rule_context(rule, root, build_dir, options.paths)

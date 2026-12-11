@@ -217,6 +217,16 @@ def run(rule: rule_registry.Rule, context: runner.PluginContext, warnings_dir: P
     return counted.run(SPEC, rule, context, warnings_dir)
 
 
+def counts(_rule: rule_registry.Rule, context: runner.PluginContext) -> Mapping[rule_ledger.Key, int]:
+    """Return the counts of the build of the context, as the write counts them.
+
+    Raises:
+        NotApplicable: If the rule does not apply to the build
+        BuildError: If the build cannot be read, or an object of the build has a problem
+    """
+    return counted.build_counts(SPEC, context)
+
+
 def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     """Write the counts of the builds of the request (the ledger).
 
