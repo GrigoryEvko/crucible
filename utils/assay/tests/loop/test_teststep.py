@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from assay.core import budget as cost_budget
 from assay.core import cache_root, proc, scratch, testing, x86level
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
@@ -26,6 +27,8 @@ from assay.loop import teststep as test_launcher
 
 # The variable that names the build directory of the test: its level probe and its file of needs.
 BUILD_VARIABLE = "ASSAY_TEST_BUILD_DIR"
+# The planted count of the cases of the verdicts of step-cost, in G user instructions, above their limit of 1 G.
+GIVEN_COUNT_G = 10
 
 
 class Planted:
@@ -609,6 +612,12 @@ class Planted:
 
         A planted test that does more work than the limit, or than its row keeps, fails.  A run with no count, as on a
         host with no accurate counter, has no judge of its instructions.
+
+        A count is exact or absent (assay.core.meter, the instruction count).  On a loaded host the kernel can share
+        the hardware counter of a run with other counters, and that run then has no count, even on a host that gives
+        a counter.  So each case of a launched run judges by the record of that run: a run with an exact count must
+        get the verdict of the rule, and a run with no count must pass with no line.  The verdicts of the rule at a
+        fixed count come from judge() with a planted measurement, which no load changes (count_verdict_cases()).
         """
         self.ledger("step-memory", "")
         self.ledger("step-cost", "")
@@ -628,44 +637,62 @@ class Planted:
         status, said = self.launch(worker)
         count = self._count_of("test_working")
         expect(
-            f"a registry with no rule step-cost judges no count, and the record keeps the count {on_host}",
+            f"a registry with no rule step-cost judges no count, and the record keeps an exact count or none {on_host}",
             status == 0
             and "[step-cost]" not in said
-            and ((isinstance(count, int) and count > 0) if host_counts else count is None),
+            and ((count is None or (isinstance(count, int) and count > 0)) if host_counts else count is None),
         )
-        if not host_counts:
-            expect(f"skip the cases of the kind test of step-cost {on_host}", True)
-            return
         self.budget(2000, 0.0002)
         status, said = self.launch(worker)
         measured = self._count_of("test_working")
+        if isinstance(measured, int):
+            expect(
+                "a passed test with an exact count above the limit of the kind test of step-cost fails, with an "
+                "error line that gives its count",
+                status == 1 and ": error: [step-cost] " in said and " G user instructions" in said,
+            )
+        else:
+            expect(
+                f"a passed test with no exact count has no judge of its instructions above the limit, and it passes "
+                f"{on_host}",
+                status == 0 and "[step-cost]" not in said,
+            )
+        self.ledger("step-cost", "")
+
+    def count_verdict_cases(self, expect: testing.Expect) -> None:
+        """Check the verdicts of the kind test of step-cost at a fixed count, which no load of the host changes.
+
+        judge() gets a planted measurement of GIVEN_COUNT_G G user instructions above a limit of 1 G.
+        """
+        run = cost_meter.Measurement(0, 1.0, 0.0, 1.0, 1024, 1.0, 0.0, None, int(GIVEN_COUNT_G * test_launcher.GIGA))
+        budget = {cost_budget.STEP_MEMORY: 2000.0, cost_budget.STEP_COST: 1.0}
+
+        def judged(row: str) -> list[tuple[str, str]]:
+            """Judge the planted run with one row of the ledger of step-cost, or with no row."""
+            with tempfile.TemporaryDirectory(prefix="test-step-count-") as directory:
+                Path(cost_meter.ledger_file(cost_budget.STEP_COST, directory)).write_text(
+                    f"format 1\nrule step-cost\n{row}", encoding="utf-8"
+                )
+                return test_launcher.judge("test_working", "test/test_working", run, budget, directory)
+
+        found = judged("")
         expect(
-            "a passed test above the limit of the kind test of step-cost fails, with an error line that gives its count",
-            status == 1 and ": error: [step-cost] " in said and " G user instructions" in said,
+            f"a test of {GIVEN_COUNT_G} G above the limit of 1 G with no row fails, with a line that gives its count",
+            [rule for rule, _ in found] == [cost_budget.STEP_COST]
+            and f"ran {GIVEN_COUNT_G:.2f} G user instructions" in found[0][1],
         )
-        if not isinstance(measured, int):
-            expect("the record of a counted test keeps its count", False)
-            return
-        giga = measured / test_launcher.GIGA
-        self.ledger(
-            "step-cost",
-            f"- | test | {giga * 2:.6f} | test_working | a planted reason\n",
-        )
-        status, said = self.launch(worker)
-        expect(
-            "a ledger row keeps a test up to its kept value, with no line",
-            status == 0 and "[step-" not in said,
-        )
-        self.ledger(
-            "step-cost",
-            f"- | test | {giga / 2:.6f} | test_working | a planted reason\n",
-        )
-        status, said = self.launch(worker)
+        kept = judged(f"- | test | {GIVEN_COUNT_G * 2} | test_working | a planted reason\n")
+        expect("a ledger row keeps a test up to its kept value, with no finding", kept == [])
+        risen = judged(f"- | test | {GIVEN_COUNT_G / 2} | test_working | a planted reason\n")
         expect(
             "a test that does more work than its row keeps fails again",
-            status == 1 and ": error: [step-cost] " in said and "more than the row" in said,
+            [rule for rule, _ in risen] == [cost_budget.STEP_COST] and "more than the row" in risen[0][1],
         )
-        self.ledger("step-cost", "")
+        uncounted = cost_meter.Measurement(0, 1.0, 0.0, 1.0, 1024, 1.0, 0.0, None, None)
+        expect(
+            "a run with no exact count gets no finding of step-cost, whatever its row",
+            test_launcher.judge("test_working", "test/test_working", uncounted, budget) == [],
+        )
 
     def ledger_cases(self, expect: testing.Expect) -> None:
         """Check the rows of a ledger, and a test that cannot start."""
@@ -1250,6 +1277,7 @@ def main(argv: list[str]) -> int:
             planted_group(Planted.cpu_limit_cases),
             planted_group(Planted.limit_cases),
             planted_group(Planted.count_cases),
+            planted_group(Planted.count_verdict_cases),
             planted_group(Planted.ledger_cases),
             planted_group(Planted.core_cases),
             planted_group(Planted.emulator_cases),
