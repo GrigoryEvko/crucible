@@ -6875,16 +6875,16 @@ foundation_test(test_core_columns)
 # with no const call and an init that reaches a place that it could write
 # each bind to a deleted twin.
 foundation_neg_compile_test(neg_core_heap_columns_init_of_no_element
-  "no matching function for call to .mint_heap_columns\\(foundation::core::Alloc, int, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
+  "no matching function for call to .mint_heap_columns\\(foundation::core::Alloc, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
   "gives_heap_columns_<")
 foundation_neg_compile_test(neg_core_heap_columns_linear_capture
-  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, ElementCount, Inits ...\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_heap_columns_mutable_init
-  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, ElementCount, Inits ...\\)"
   "the mint of a HeapColumns calls each init as a const object, and this init has no const call")
 foundation_neg_compile_test(neg_core_heap_columns_init_bumps_a_counter
-  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, std::size_t, Inits ...\\)"
+  "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, ElementCount, Inits ...\\)"
   "an init of the mint of a HeapColumns reaches a place that it could write")
 
 # try_mint_heap_columns takes the inits of mint_heap_columns, and an init that

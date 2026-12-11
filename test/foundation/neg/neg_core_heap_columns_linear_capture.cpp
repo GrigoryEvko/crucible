@@ -28,7 +28,8 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 int main() {
     End end{1};
     auto columns = ::foundation::core::mint_heap_columns(
-        ::foundation::effects::testing::test().alloc, 4, [held = std::move(end)](std::size_t position) noexcept {
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
+        [held = std::move(end)](std::size_t position) noexcept {
             return std::uint64_t{position + static_cast<std::size_t>(held.handle)};
         });
     return static_cast<int>(columns.size());

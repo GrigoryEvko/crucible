@@ -975,7 +975,7 @@ template <std::size_t OpBytes, std::size_t MetaBytes>
 decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage const& image,
                       LoadedTrace& trace) noexcept {
     auto columns = ::fixy::mint_heap_columns(
-        allocation, image.op_records().size() / OpBytes,
+        allocation, ::fixy::ElementCount{image.op_records().size() / OpBytes},
         [](std::size_t /*position*/) noexcept { return TraceRing::Entry{}; },
         [](std::size_t /*position*/) noexcept { return MetaIndex::none(); },
         [](std::size_t /*position*/) noexcept { return ScopeHash{}; },

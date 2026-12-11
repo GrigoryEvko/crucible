@@ -489,7 +489,7 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
     const MetaIndex first = metalog.append_metas(records.view());
     CRUCIBLE_TEST_ASSERT(kTest, first.is_valid());
     const crucible::TraceOpColumns ops = ::fixy::mint_heap_columns(
-        test.alloc, kOps,
+        test.alloc, ::fixy::ElementCount{kOps},
         [](std::size_t position) noexcept {
             TraceRing::Entry entry =
                 Work::output_entry(::fixy::narrow<uint32_t>(position).expect("the ops fit 32 bits"));

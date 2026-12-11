@@ -251,7 +251,7 @@ template <class Stopped>
         entry.scalar_values.set(::fixy::index<0>(), value);
         entry.scalar_values.set(::fixy::index<1>(), int64_t{7});
         const crucible::TraceOpColumns ops = ::fixy::mint_heap_columns(
-            ::foundation::effects::testing::test().alloc, 1,
+            ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{1},
             [entry](std::size_t /*position*/) noexcept { return entry; },
             [](std::size_t /*position*/) noexcept { return MetaIndex::none(); },
             [](std::size_t /*position*/) noexcept { return crucible::ScopeHash{}; },

@@ -12,7 +12,7 @@
 
 int main() {
     auto columns = ::foundation::core::mint_heap_columns(
-        ::foundation::effects::testing::test().alloc, 4,
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
         [cursor = std::uint64_t{0}](std::size_t /*position*/) mutable noexcept { return cursor++; },
         [](std::size_t position) noexcept { return static_cast<std::uint32_t>(position); });
     return static_cast<int>(columns.size());

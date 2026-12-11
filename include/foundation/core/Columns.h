@@ -254,7 +254,8 @@ concept CanMintHeapColumns = AllocationCapability<Marker> && detail::gives_heap_
 // header defines it after HeapColumns.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
-[[nodiscard]] heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
+[[nodiscard]] heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count,
+                                                         Inits... inits) noexcept;
 
 // The HeapColumns of the try mint, or the AllocError of its storage.
 template <class... Inits>
@@ -567,7 +568,7 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
 
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
-    friend heap_columns_t<Inits...> mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) noexcept;
+    friend heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept;
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
     friend HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
@@ -750,8 +751,8 @@ private:
 // init.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
-heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, std::size_t count, Inits... inits) noexcept {
-    return heap_columns_t<Inits...>::build_(count, inits...);
+heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, ElementCount count, Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::build_(count.raw(), inits...);
 }
 
 // An init that holds a linear value by value binds to this overload, so the
@@ -759,7 +760,7 @@ heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, std::size_t co
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
              && (std::is_invocable_v<Inits&, std::size_t> && ...) && (LinearBody<Inits> || ...)
-void mint_heap_columns(Marker allocation, std::size_t count, Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The reason of the twin of an init that the mint cannot call as a const
 // object, such as a closure that is mutable.
@@ -783,7 +784,7 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
              && AllocationCapability<Marker> && (std::is_invocable_v<Inits&, std::size_t> && ...)
              && ArmsHoldNoLinearValue<Inits...> && (!(std::is_invocable_v<Inits const&, std::size_t> && ...))
-void mint_heap_columns(Marker allocation, std::size_t count,
+void mint_heap_columns(Marker allocation, ElementCount count,
                        Inits... inits) = delete(CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL);
 
 // An init that reaches a place that it could write binds to this overload.
@@ -791,7 +792,7 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
              && AllocationCapability<Marker> && (std::is_invocable_v<Inits const&, std::size_t> && ...)
              && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
-void mint_heap_columns(Marker allocation, std::size_t count,
+void mint_heap_columns(Marker allocation, ElementCount count,
                        Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
 
 // The try form of mint_heap_columns, for a count from data outside the

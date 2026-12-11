@@ -631,7 +631,7 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
             return BgBuildWork{.reset_point = reset_point,
                                .numerics = numerics,
                                .ops = ::fixy::mint_heap_columns(
-                                   alloc, completed_len,
+                                   alloc, ::fixy::ElementCount{completed_len},
                                    [&held](size_t index) noexcept -> TraceRing::Entry { return held.entry(index); },
                                    [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
                                    [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },

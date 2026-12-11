@@ -69,8 +69,8 @@ inline constexpr auto model_part = [](std::size_t position) noexcept {
 
 // The columns of the first count rows of the model.
 [[nodiscard]] HeapColumns<std::uint64_t, std::uint32_t, std::uint8_t> build_model_columns(std::size_t count) {
-    return mint_heap_columns(::foundation::effects::testing::test().alloc, count, model_part<0>, model_part<1>,
-                             model_part<2>);
+    return mint_heap_columns(::foundation::effects::testing::test().alloc, ElementCount{count}, model_part<0>,
+                             model_part<1>, model_part<2>);
 }
 
 // The mint calls each init one time for each position, for each count from 0
@@ -91,8 +91,8 @@ void test_mint_calls_each_init_once_in_column_order() {
                 return model_part<I>(position);
             };
         };
-        auto const columns = mint_heap_columns(::foundation::effects::testing::test().alloc, count, counted(index<0>()),
-                                               counted(index<1>()), counted(index<2>()));
+        auto const columns = mint_heap_columns(::foundation::effects::testing::test().alloc, ElementCount{count},
+                                               counted(index<0>()), counted(index<1>()), counted(index<2>()));
         CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 * count && calls_out_of_order.load_acquire() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, columns.size() == count);
         CRUCIBLE_TEST_ASSERT(kTest, holds_model_rows(columns));
@@ -124,7 +124,7 @@ public:
 void test_mint_builds_each_element_in_place() {
     std::size_t const moves_before = Placed::moves.load_acquire();
     auto const columns = mint_heap_columns(
-        ::foundation::effects::testing::test().alloc, 17,
+        ::foundation::effects::testing::test().alloc, ElementCount{17},
         [](std::size_t position) noexcept { return Placed{static_cast<std::uint32_t>(position + 5)}; },
         [](std::size_t position) noexcept { return std::uint64_t{position}; });
     CRUCIBLE_TEST_ASSERT(kTest, Placed::moves.load_acquire() == moves_before);
@@ -277,7 +277,7 @@ public:
 
 void test_column_of_no_default_value() {
     auto const columns = mint_heap_columns(
-        ::foundation::effects::testing::test().alloc, 6,
+        ::foundation::effects::testing::test().alloc, ElementCount{6},
         [](std::size_t position) noexcept { return Token{static_cast<std::uint32_t>(position * 2)}; },
         [](std::size_t position) noexcept { return std::uint64_t{position}; });
     bool const is_each = with_rows(columns.view(), [](auto rows) noexcept {

@@ -483,7 +483,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             return ::fixy::Index<4096>::check(position).expect("the drain fills at most the batch");
         };
         const TraceOpColumns drained = ::fixy::mint_heap_columns(
-            test.alloc, n,
+            test.alloc, ::fixy::ElementCount{n},
             [&entries = std::as_const(batch), slot_at](std::size_t position) noexcept -> TraceRing::Entry {
                 return entries.read(slot_at(position));
             },
