@@ -233,7 +233,8 @@ Lanes
 
 Holder
     The holder of the tree takes the requests of the queue in the sequence
-    of the numbers.  It takes each request with no verdict, with no claim of
+    of the numbers, with each request of --right-of-way first (the right of
+    way).  It takes each request with no verdict, with no claim of
     a different holder, and with a process that holds its lock (the lanes).  A request with a lock and no request file
     can come next.  The holder waits INCOMPLETE_S seconds for its request
     file, and then it takes the requests after it.  It takes the requests with
@@ -524,9 +525,27 @@ Right of way
     Only the one big-scope series of the coordinator gives --right-of-way,
     because it must land before each other change.  No other landing gives
     the option.  The request file holds it (encoded_request()).  The option
-    does not move a request ahead in the queue: a holder takes the requests
-    in the sequence of their numbers, and the batch takes the right of way
-    when its first round starts.  When the cut of a batch defers the request
+    moves a request ahead in three ways:
+      * A batch takes the branch of its first request of --right-of-way,
+        and such requests go first in the batch, in the sequence of their
+        numbers (batch_of()).  The request then composes on the branch as
+        text, and each other request composes on it.
+      * A batch that has not started, that is, whose first run of the gate
+        has not begun, takes each waiting request of --right-of-way of its
+        branch before its first composition (joined_pending()).  The request
+        goes first, and the batch takes the right of way.  The holder claims
+        the request itself, so no other process takes part.
+      * A batch that started keeps its requests.  A later request of the
+        option lands after it, and its batch takes the right of way when its
+        first round starts.
+    The first run of a batch writes the started mark NUMBER.started of each
+    of its claimed requests (Claims.mark_started()).  The mark goes with the
+    claim, and the sweep removes a mark whose claim no process holds.  The
+    client prints the landing order at the entry of its request: first each
+    request with a started mark, then each request of --right-of-way, then
+    each other request, each part in the sequence of the numbers
+    (landing_order()).  A refusal or a lost swap can change that order.
+    When the cut of a batch defers the request
     of the option, the batch keeps its right of way until it ends, and the
     next batch of that request takes the right of way again.  --check,
     --dry-run and --tree land nothing, so they refuse the option.
@@ -892,7 +911,12 @@ SERIES_SUFFIX = ".series"
 VERDICT_SUFFIX = ".verdict"
 JOURNAL_SUFFIX = ".journal"
 CLAIM_SUFFIX = ".claim"
+# The mark of a claimed request whose batch started its first run of the gate (the landing order).
+STARTED_SUFFIX = ".started"
 RIGHT_SUFFIX = ".right"
+# The words of the places of the landing order, and the most requests that the line of the order names (the order).
+ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+SHOWN_AHEAD = 6
 # The entry of a batch in the stack, its lock file, and the mark of a batch in the line of the full stack (the stack).
 # No suffix ends with LOCK_SUFFIX, because each such file is the lock of a request.
 STACK_SUFFIX = ".stack"
@@ -1223,6 +1247,10 @@ type Decide = Callable[[Queued, Decision], None]
 type IsAlive = Callable[[Queued], bool]
 # The function that frees the claim of a request that waits for the next batch (the lanes).
 type Release = Callable[[Queued], None]
+# The function that claims each waiting request of --right-of-way of the branch of a batch and gives them, and the
+# function that marks the claimed requests of a batch as started (the right of way, the landing order).
+type Join = Callable[[], list[Queued]]
+type Start = Callable[[], None]
 # The holder of the tree of a lane: it takes the work directory, the queue and the lane, and it tells if a batch was
 # there (the wait, the lanes).
 type Holder = Callable[[Path, Path, int], bool]
@@ -2837,6 +2865,9 @@ class BatchLanding:
         "is_entry_freed",
         "is_publishing",
         "is_stack_stuck",
+        "is_started",
+        "join",
+        "joined",
         "journal",
         "landed",
         "landed_run",
@@ -2850,6 +2881,7 @@ class BatchLanding:
         "stack",
         "stack_lock",
         "stack_rule",
+        "start",
     )
 
     def __init__(
@@ -2863,14 +2895,17 @@ class BatchLanding:
         right: RightOfWay | None = None,
         stack: Stack | None = None,
         release: Release | None = None,
+        join: Join | None = None,
+        start: Start | None = None,
     ) -> None:
         """Keep the gate, the receiver of the verdicts, the pause, the check of the processes, the journal, the right,
-        the stack and the release of a claim.
+        the stack, the release of a claim, the join and the start.
 
         The first request gives the shared git directory and the branch (the holder).  With no check of the processes,
         each request stays in the batch.  With no right of way, the batch neither takes one nor waits for one.  With no
         stack, the batch composes on the branch, and it writes no entry (the stack).  With no release, a request that
-        waits for the next batch keeps its claim until the end of the batch (the lanes).
+        waits for the next batch keeps its claim until the end of the batch (the lanes).  With no join, no request of
+        --right-of-way joins the batch, and with no start, the batch writes no started mark (the right of way).
         """
         self.repository = repository_of(batch[0])
         self.branch = batch[0].branch or branch_of(batch[0].root)
@@ -2883,6 +2918,10 @@ class BatchLanding:
         self.is_check = batch[0].options.is_check
         self.stack = None if self.is_check else stack
         self.release: Release = release if release is not None else (lambda _queued: None)
+        self.join: Join = join if join is not None else list
+        self.start: Start = start if start is not None else (lambda: None)
+        self.joined: list[Queued] = []
+        self.is_started = False
         self.is_publishing = False
         self.is_entry_freed = False
         self.stack_lock = threading.Lock()
@@ -2974,6 +3013,9 @@ class BatchLanding:
             self.is_publishing = False
             self.is_entry_freed = False
             self.stack.publish(self.branch, self.base, commit, False)
+        if not self.is_started:
+            self.is_started = True
+            self.start()
         started = time.monotonic()
         try:
             with self.gone_watch(chain, is_published):
@@ -3382,20 +3424,14 @@ class BatchLanding:
         restacks = 0
         is_on_branch = False
         while pending:
-            right = self.right
             is_asked = any(item.options.is_right_of_way for item in pending)
-            is_due = is_asked or swaps_refused >= RIGHT_AFTER
-            if right is not None and not self.is_check and is_due and not right.is_taken:
-                right.take()
-                cause = (
+            if is_asked or swaps_refused >= RIGHT_AFTER:
+                self.take_right(
                     "a request of the batch gives --right-of-way"
                     if is_asked
                     else f"the branch moved {swaps_refused} times"
                 )
-                check_report.write_line(
-                    f"loop land: {cause}, and the batch takes the right of way: the other lanes wait before their run "
-                    "and their swap until this batch ends"
-                )
+            right = self.right
             stack = self.stack
             if stack is not None:
                 stack.withdraw()
@@ -3411,6 +3447,11 @@ class BatchLanding:
             self.is_stack_stuck = False
             if not self.is_check:
                 self.wait_turn(RUN_STEP, is_stacking, pending)
+            if not self.is_started and not self.is_check:
+                joined = self.joined_pending(pending)
+                if len(joined) != len(pending):
+                    pending = joined
+                    is_stacking = False
             if self.is_stack_stuck:
                 is_stacking = False
                 self.is_stack_stuck = False
@@ -3474,6 +3515,40 @@ class BatchLanding:
                 is_error=True,
             )
             self.pause(random.uniform(*PAUSE_RANGE_S))
+
+    def take_right(self, cause: str) -> None:
+        """Take the right of way of the batch, once, and write the line of its cause (the right of way).
+
+        A batch of --check, and a batch with no right of way, takes none.
+        """
+        right = self.right
+        if right is None or self.is_check or right.is_taken:
+            return
+        right.take()
+        check_report.write_line(
+            f"loop land: {cause}, and the batch takes the right of way: the other lanes wait before their run and "
+            "their swap until this batch ends"
+        )
+
+    def joined_pending(self, pending: list[Queued]) -> list[Queued]:
+        """Return the requests of a batch that has not started, with each waiting request of --right-of-way first.
+
+        The join claims each live request of --right-of-way of the branch of the batch with no claim (Join).  Such a
+        request goes first in the batch, and the batch takes the right of way (the right of way).  Complexity: one read
+        of the queue.
+        """
+        numbers = {item.number for item in pending}
+        joined = [item for item in self.join() if item.number not in numbers]
+        if not joined:
+            return pending
+        self.joined += joined
+        for item in joined:
+            check_report.write_line(
+                f"loop land: the request {item.name} of --right-of-way joins the batch before its first run, and it "
+                "composes first"
+            )
+        self.take_right("a request of --right-of-way joins the batch")
+        return priority_first([*joined, *pending])
 
     def stacked_round(
         self, pending: list[Queued], below: Sequence[StackEntry]
@@ -3966,7 +4041,7 @@ def remove_request(queue: Path, number: int) -> None:
     the request left.  The holder removes it at the end of the batch, and the sweep removes the file of a holder that
     ended (the right of way).
     """
-    for suffix in (REQUEST_SUFFIX, SERIES_SUFFIX, VERDICT_SUFFIX, JOURNAL_SUFFIX, CLAIM_SUFFIX):
+    for suffix in (REQUEST_SUFFIX, SERIES_SUFFIX, VERDICT_SUFFIX, JOURNAL_SUFFIX, STARTED_SUFFIX, CLAIM_SUFFIX):
         queue_file(queue, number, suffix).unlink(missing_ok=True)
     for path in paths.listing(queue, f"{number:0{NUMBER_WIDTH}d}{PATCH_MARK}*"):
         path.unlink(missing_ok=True)
@@ -4107,15 +4182,25 @@ class Claims:
             found.append(queued)
         return found
 
+    def mark_started(self) -> None:
+        """Write the started mark of each claimed request, as its batch starts its first run (the landing order).
+
+        A mark lives as long as its claim, so the sweep removes a mark with no held claim (removed_dead_holders()).
+        """
+        for number in self.descriptors:
+            queue_file(self.queue, number, STARTED_SUFFIX).touch()
+
     def free(self, queued: Queued) -> None:
         """Free the claim of one request, so the holder of a different lane can take it.  A free claim stays free."""
         descriptor = self.descriptors.pop(queued.number, -1)
         if descriptor >= 0:
+            queue_file(self.queue, queued.number, STARTED_SUFFIX).unlink(missing_ok=True)
             os.close(descriptor)
 
     def free_all(self) -> None:
-        """Free each claim that the batch still holds."""
-        for descriptor in self.descriptors.values():
+        """Free each claim that the batch still holds, with its started mark."""
+        for number, descriptor in self.descriptors.items():
+            queue_file(self.queue, number, STARTED_SUFFIX).unlink(missing_ok=True)
             os.close(descriptor)
         self.descriptors.clear()
 
@@ -4168,9 +4253,10 @@ def removed_dead_holders(queue: Path, now: float | None = None) -> list[str]:
 
     A holder frees its files at the end of its batch (Right.free(), Stack.free()).  A holder that a signal or a stop of
     the host ended leaves them, and each reader skips a file with no lock (the right of way, the stack).  The function
-    removes a file NUMBER.right or NUMBER.stacked whose lock no process holds, and a file NUMBER.stack or NUMBER.line
-    whose file NUMBER.stacked no process holds.  It keeps a file younger than DEAD_HOLDER_AGE_S, because a holder makes
-    its file before it takes the lock.  Complexity: linear in the files of the queue.
+    removes a file NUMBER.right or NUMBER.stacked whose lock no process holds, a file NUMBER.stack or NUMBER.line
+    whose file NUMBER.stacked no process holds, and a started mark NUMBER.started whose claim no process holds.  It
+    keeps a file younger than DEAD_HOLDER_AGE_S, because a holder makes its file before it takes the lock.
+    Complexity: linear in the files of the queue.
 
     Args:
         queue: The directory of the queue
@@ -4183,6 +4269,7 @@ def removed_dead_holders(queue: Path, now: float | None = None) -> list[str]:
         *paths.listing(queue, f"*{STACK_LOCK_SUFFIX}"),
         *paths.listing(queue, f"*{STACK_SUFFIX}"),
         *paths.listing(queue, f"*{LINE_SUFFIX}"),
+        *paths.listing(queue, f"*{STARTED_SUFFIX}"),
     )
     for path in paths_of:
         number = number_of(path)
@@ -4190,6 +4277,8 @@ def removed_dead_holders(queue: Path, now: float | None = None) -> list[str]:
             continue
         is_entry_file = path.name.endswith((STACK_SUFFIX, LINE_SUFFIX))
         lock = queue_file(queue, number, STACK_LOCK_SUFFIX) if is_entry_file else path
+        if path.name.endswith(STARTED_SUFFIX):
+            lock = queue_file(queue, number, CLAIM_SUFFIX)
         try:
             age_s = moment - path.stat().st_mtime
         except FileNotFoundError:
@@ -4252,15 +4341,74 @@ def waiting_requests(queue: Path, pause: heavy.Pause = time.sleep) -> list[Queue
         waited += INCOMPLETE_POLL_S
 
 
-def batch_of(found: Sequence[Queued]) -> list[Queued]:
-    """Return the requests of the next batch, in their sequence (the holder).
+def landing_order(queue: Path, own: Queued) -> list[int]:
+    """Return the numbers of the live requests of the branch of a request with no verdict, in the order they land.
 
-    The batch holds the requests with the git directory and the branch of the first request.
+    The order: each request with a started mark, then each request of --right-of-way, then each other request, each
+    part in the sequence of the numbers (the landing order).  A request whose file does not read is not in the order.
+    Complexity: linear in the files of the queue.
+    """
+    ranked: list[tuple[int, int]] = []
+    for lock in paths.listing(queue, f"*{LOCK_SUFFIX}"):
+        number = number_of(lock)
+        if number is None or not heavy.is_held(lock) or queue_file(queue, number, VERDICT_SUFFIX).is_file():
+            continue
+        try:
+            queued = decoded_request(queue, number, request_file_of(queue, number).read_bytes())
+        except OSError, ValueError, TypeError:
+            continue
+        if (queued.common, queued.branch) != (own.common, own.branch):
+            continue
+        if queue_file(queue, number, STARTED_SUFFIX).is_file():
+            rank = 0
+        else:
+            rank = 1 if queued.options.is_right_of_way else 2
+        ranked.append((rank, number))
+    return [number for _rank, number in sorted(ranked)]
+
+
+def order_line(own: Queued, order: Sequence[int]) -> str:
+    """Return the line of the place of a request in the landing order, with the requests that land before it.
+
+    The line names at most SHOWN_AHEAD of them.  A refusal or a lost swap can change the order (the landing order).
+    """
+    if own.number not in order:
+        return f"loop land: the request {own.name} is not in the landing order of the queue"
+    place = order.index(own.number)
+    ordinal = ORDINALS[place] if place < len(ORDINALS) else f"as number {place + 1}"
+    if place == 0:
+        return f"loop land: the request {own.name} lands first"
+    names = [f"{number:0{NUMBER_WIDTH}d}" for number in order[:place]]
+    shown = names[:SHOWN_AHEAD]
+    rest = len(names) - len(shown)
+    listed = " and ".join([", ".join(shown[:-1]), shown[-1]]) if len(shown) > 1 else shown[0]
+    if rest:
+        listed = f"{', '.join(shown)} and {rest} more"
+    return (
+        f"loop land: the request {own.name} lands {ordinal}, after {listed}.  A refusal or a lost swap of an earlier "
+        "request can change the order"
+    )
+
+
+def batch_of(found: Sequence[Queued]) -> list[Queued]:
+    """Return the requests of the next batch, in their sequence (the holder, the right of way).
+
+    The batch holds the requests with the git directory and the branch of the first request of --right-of-way, or of
+    the first request.  The requests of --right-of-way go first (priority_first()).
     """
     if not found:
         return []
-    first = found[0]
-    return [item for item in found if (item.common, item.branch) == (first.common, first.branch)]
+    first = next((item for item in found if item.options.is_right_of_way), found[0])
+    return priority_first([item for item in found if (item.common, item.branch) == (first.common, first.branch)])
+
+
+def priority_first(items: Sequence[Queued]) -> list[Queued]:
+    """Return requests with each request of --right-of-way first, each part in the sequence of the numbers.
+
+    The batch composes its chain in this sequence, so a request of --right-of-way composes on the branch as text, and
+    each other request composes on it (the right of way).  Complexity: O(n log n) in the requests.
+    """
+    return sorted(items, key=lambda item: (not item.options.is_right_of_way, item.number))
 
 
 def held_gate(
@@ -4338,7 +4486,19 @@ def hold(work: Path, queue: Path, check: Check | None = None, pause: heavy.Pause
             return refused_queue(queue, problem)
         if not batch:
             return False
-        return held_batch(work, queue, batch, check, pause, lane, claims.free)
+        key = (batch[0].common, batch[0].branch)
+
+        def join() -> list[Queued]:
+            """Claim each waiting request of --right-of-way of the branch of the batch, and give them."""
+            waiting = waiting_requests(queue, pause)
+            wanted = [
+                item
+                for item in waiting
+                if item.options.is_right_of_way and item.is_claiming and (item.common, item.branch) == key
+            ]
+            return claims.take(wanted)
+
+        return held_batch(work, queue, batch, check, pause, lane, claims.free, join, claims.mark_started)
     finally:
         claims.free_all()
 
@@ -4351,10 +4511,14 @@ def held_batch(
     pause: heavy.Pause,
     lane: int,
     release: Release | None = None,
+    join: Join | None = None,
+    start: Start | None = None,
 ) -> bool:
     """Land a claimed batch as the holder of the warm tree of a lane, write the records, and give True (the holder).
 
-    `release` frees the claim of a request that waits for the next batch (the lanes).
+    `release` frees the claim of a request that waits for the next batch (the lanes).  `join` claims the waiting
+    requests of --right-of-way before the first run, and `start` writes the started marks at the first run (the right
+    of way, the landing order).  A batch that stops on an error gives each request a verdict, also each joined one.
     """
     decided: set[int] = set()
 
@@ -4375,12 +4539,14 @@ def held_batch(
             right = RightOfWay(queue, batch[0].number, pause)
             stack = Stack(queue, batch[0].number)
             alive = functools.partial(is_alive, queue)
-            landing = BatchLanding(batch, gated, decide, pause, alive, Journal(queue), right, stack, release)
+            landing = BatchLanding(
+                batch, gated, decide, pause, alive, Journal(queue), right, stack, release, join, start
+            )
             landing.land(batch)
     except Exception as problem:  # noqa: BLE001
         failure = stopped_batch(problem)
         check_report.write_line(failure.lines[0].content, is_error=True)
-        settle(batch, decide, landing, failure)
+        settle([*batch, *(landing.joined if landing is not None else [])], decide, landing, failure)
     finally:
         try:
             write_records(work, "land", landing.records() if landing is not None else [], lane)
@@ -4445,6 +4611,7 @@ def landing(
     queue = queue_of(work, root)
     with entered(queue, root, request, options) as own:
         check_report.write_line(f"loop land: the request waits in the queue as {own.name}")
+        check_report.write_line(order_line(own, landing_order(queue, own)))
         decision = read_decision(queue, own.number, own.token)
         while decision is None:
             with gate.free_lane(work) as lane:

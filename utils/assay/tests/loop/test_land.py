@@ -2516,6 +2516,151 @@ def branch_mover(root: Path, right_file: Path, held_on_run: list[bool], label: s
     return move_unless_right
 
 
+def priority_cases(expect: testing.Expect) -> None:
+    """Hold the place of a request of --right-of-way: first in its batch, joined to a batch that has not started, and
+    first in the landing order that the client prints, after each started batch (the right of way)."""
+    with tempfile.TemporaryDirectory(prefix="land-priority-") as work_text:
+        work = Path(work_text)
+        root, queue = work / "repo", work / "queue"
+        queue.mkdir()
+        planted_repository(root)
+        priority_batch_cases(expect, root)
+        join_cases(expect, root, queue)
+        started_cases(expect, root, queue)
+        order_cases(expect, work, root)
+
+
+def priority_batch_cases(expect: testing.Expect, root: Path) -> None:
+    """Hold the sequence of a batch: each request of --right-of-way first, by number, and the composition in it."""
+    head = git.head(root)
+    requests = own_requests(root, ("plain\n", "first priority\n", "second priority\n"))
+    plain = land.Queued(1, root, requests[0], options())
+    first = land.Queued(2, root, requests[1], right_options(True))
+    second = land.Queued(3, root, requests[2], right_options(True))
+    batch = land.batch_of([plain, first, second])
+    decisions: dict[int, land.Decision] = {}
+
+    def decide(queued: land.Queued, decision: land.Decision) -> None:
+        decisions[queued.number] = decision
+
+    landing = land.BatchLanding(batch, passing([]), decide, no_pause)
+    testing.captured(lambda: landing.land(batch))
+    expect(
+        "a batch puts its two requests of --right-of-way first in the sequence of their numbers, and composes them on "
+        "the branch before the plain request",
+        [item.number for item in batch] == [2, 3, 1]
+        and subjects_since(root, head) == ["Add r2", "Add r3", "Add r1"]
+        and all(decisions[number].status == 0 for number in (1, 2, 3)),
+    )
+
+
+def join_cases(expect: testing.Expect, root: Path, queue: Path) -> None:
+    """Hold the join: a batch that has not started takes a waiting request of --right-of-way first, with the right of
+    way and the started mark."""
+    head = git.head(root)
+    requests = own_requests(root, ("plain of the batch\n", "joins the batch\n"))
+    batch = [land.Queued(21, root, requests[0], options())]
+    priority = land.Queued(25, root, requests[1], right_options(True))
+    calls: list[int] = []
+    starts: list[int] = []
+    held_on_run: list[bool] = []
+    right_file = land.queue_file(queue, 21, land.RIGHT_SUFFIX)
+
+    def join() -> list[land.Queued]:
+        calls.append(len(calls))
+        return [priority]
+
+    def keep_right() -> None:
+        held_on_run.append(heavy.is_held(right_file))
+
+    def decide(_queued: land.Queued, _decision: land.Decision) -> None:
+        """Take a verdict."""
+
+    right = land.RightOfWay(queue, 21, no_pause)
+    landing = land.BatchLanding(
+        batch, passing([], keep_right), decide, no_pause, right=right, join=join, start=lambda: starts.append(1)
+    )
+    _, printed = testing.captured(lambda: landing.land(batch))
+    expect(
+        f"a batch that has not started takes a waiting request of --right-of-way first, holds the right of way on its "
+        f"run and marks its start one time: {calls} {held_on_run} {starts}",
+        subjects_since(root, head) == ["Add r2", "Add r1"]
+        and "the request 00000025 of --right-of-way joins the batch before its first run, and it composes first"
+        in printed
+        and calls == [0]
+        and held_on_run == [True]
+        and starts == [1]
+        and landing.joined == [priority],
+    )
+
+
+def started_cases(expect: testing.Expect, root: Path, queue: Path) -> None:
+    """Hold a batch that started: a request of --right-of-way that comes after the first run does not join it."""
+    requests = own_requests(root, ("started first\n", "comes after the start\n"))
+    batch = [land.Queued(31, root, requests[0], options())]
+    late = land.Queued(35, root, requests[1], right_options(True))
+    calls: list[int] = []
+    moves: list[int] = []
+
+    def join() -> list[land.Queued]:
+        calls.append(len(calls))
+        return [late] if calls[1:] else []
+
+    def move_on_first_run() -> None:
+        if not moves:
+            moves.append(1)
+            short_landing(root, "moved after the start\n")
+
+    def decide(_queued: land.Queued, _decision: land.Decision) -> None:
+        """Take a verdict."""
+
+    landing = land.BatchLanding(batch, passing([], move_on_first_run), decide, no_pause, join=join)
+    _, printed = testing.captured(lambda: landing.land(batch))
+    expect(
+        f"a batch whose first run started reads no join in its next round, so a later request of --right-of-way lands "
+        f"after it: {calls} {landing.joined}",
+        calls == [0] and not landing.joined and "joins the batch" not in printed and moves == [1],
+    )
+
+
+def order_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold the landing order of the client: started batches, then --right-of-way, then the others, and the marks."""
+    queue = land.queue_of(work, root)
+    plain = request_of(("Plain",), own=("own.txt",))
+    with (
+        land.entered(queue, root, plain, options()) as first,
+        land.entered(queue, root, plain, options()) as second,
+        land.entered(queue, root, plain, right_options(True)) as priority,
+        land.entered(queue, root, plain, options()) as own,
+    ):
+        claims = land.Claims(queue)
+        claims.take([second])
+        claims.mark_started()
+        order = land.landing_order(queue, own)
+        lines = [land.order_line(item, order) for item in (second, priority, own)]
+        marked = land.queue_file(queue, second.number, land.STARTED_SUFFIX).is_file()
+        claims.free_all()
+        freed = not land.queue_file(queue, second.number, land.STARTED_SUFFIX).exists()
+        stale = land.queue_file(queue, first.number, land.STARTED_SUFFIX)
+        stale.touch()
+        swept = land.removed_dead_holders(queue, time.time() + land.DEAD_HOLDER_AGE_S + 1)
+    names = [f"{item.number:08d}" for item in (first, second, priority, own)]
+    expect(
+        f"the order puts the started request first, then the request of --right-of-way, then the others, and the "
+        f"started mark goes with its claim and with the sweep: {order} {lines} {swept}",
+        order == [second.number, priority.number, first.number, own.number]
+        and lines[0] == f"loop land: the request {names[1]} lands first"
+        and lines[1].startswith(f"loop land: the request {names[2]} lands second, after {names[1]}.  ")
+        and lines[2].startswith(
+            f"loop land: the request {names[3]} lands fourth, after {names[1]}, {names[2]} and {names[0]}."
+        )
+        and marked
+        and freed
+        and swept == [stale.name]
+        and not stale.exists(),
+    )
+
+
 def right_option_cases(expect: testing.Expect) -> None:
     """Hold --right-of-way: the batch holds the right of way from its first composition, a later batch waits before
     its run, two holders land in the sequence of their numbers, and a batch with no such word takes the right of way
@@ -4620,6 +4765,7 @@ def main(argv: list[str]) -> int:
             right_cases,
             right_word_cases,
             right_option_cases,
+            priority_cases,
             right_leave_cases,
             stack_cases,
             lost_run_cases,
