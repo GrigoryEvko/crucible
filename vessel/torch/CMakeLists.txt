@@ -243,6 +243,20 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # for a test.
     add_custom_target(crucible_vessel_tests)
 
+    # The arms of the generation allocator that no public ATen path reaches:
+    # an inner allocator with no raw deleter, an inner allocation whose
+    # context is not its data, and a storage that shrinks in place.  The test
+    # links c10 and the allocator.  test/CMakeLists.txt registers one test for
+    # each arm, each in a process of its own, because the inner allocator is
+    # set one time for a process.
+    add_executable(test_generation_allocator test_generation_allocator.cpp storage_generation.cpp)
+    target_link_libraries(test_generation_allocator PRIVATE crucible fixy crucible_torch_headers)
+    if(C10_LIB)
+        target_link_libraries(test_generation_allocator PRIVATE ${C10_LIB})
+    endif()
+    set_target_properties(test_generation_allocator PROPERTIES BUILD_RPATH "${TORCH_DIR}/torch/lib")
+    add_dependencies(crucible_vessel_tests test_generation_allocator)
+
     message(STATUS "Crucible: building native dispatch library (TORCH_DIR=${TORCH_DIR})")
 elseif(TORCH_DIR)
     message(WARNING "TORCH_DIR set but ${TORCH_DIR}/torch/include not found — "

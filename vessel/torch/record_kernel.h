@@ -368,7 +368,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
         // A storage that the generation allocator did not make has an
         // unknown generation in the period of the read, and the build keys
         // it on its address in that period.
-        meta.storage_generation = generation_of(storage_data);
+        meta.storage_generation = generation_of(*impl->storage().unsafeGetStorageImpl());
     }
     if (strided && tensor.storage_offset() != 0) {
         flags |= crucible::meta_flags::IS_VIEW;

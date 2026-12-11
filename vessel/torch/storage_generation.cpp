@@ -22,33 +22,61 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the CPU allocator of PyTorch is a class with
 
 class GenerationAllocator final : public c10::Allocator {
 public:
-    // The allocator of the first attach.  Each later allocation goes
-    // through it, also an allocation of a storage after the detach, such as
-    // a resize of a tensor that the session made.  The attach stores it with
-    // release order before it sets this allocator in PyTorch, and an
-    // allocation on another thread loads it with acquire order.
-    void set_inner(c10::Allocator* inner) noexcept { inner_.store_release(std::bit_cast<uint64_t>(inner)); }
+    // The allocator of the first attach, and its raw deleter.  Each later
+    // allocation goes through it, also an allocation of a storage after the
+    // detach, such as a resize of a tensor that the session made, and each
+    // free of an allocation goes through its raw deleter.  So the first
+    // attach sets it, one time for the process, and a later attach keeps it.
+    // The attach stores it with release order before it sets this allocator
+    // in PyTorch, and an allocation on another thread loads it with acquire
+    // order.
+    void set_inner(c10::Allocator* inner) noexcept {
+        if (this->inner() != nullptr) return;
+        inner_raw_deleter_.store_release(std::bit_cast<uint64_t>(inner->raw_deleter()));
+        inner_.store_release(std::bit_cast<uint64_t>(inner));
+    }
     [[nodiscard]] c10::Allocator* inner() const noexcept {
         return std::bit_cast<c10::Allocator*>(inner_.load_acquire());
     }
 
-    // The header and the data, as storage_generation.h states.  O(1), and the
-    // cost of the inner allocation.
+    // The raw deleter of the inner allocator, or null when it has none.
+    [[nodiscard]] c10::DeleterFnPtr inner_raw_deleter() const noexcept {
+        return std::bit_cast<c10::DeleterFnPtr>(inner_raw_deleter_.load_acquire());
+    }
+
+    // The data and the trailer, as storage_generation.h states.  O(1), and
+    // the cost of the inner allocation and of one store of the trailer.
     c10::DataPtr allocate(std::size_t bytes) override {
         c10::Allocator* const inner = this->inner();
         if (inner == nullptr) ::fixy::fatal("the generation allocator allocates only after its first attach");
-        if (bytes == 0 || bytes > SIZE_MAX - kGenerationHeaderBytes) return inner->allocate(bytes);
-        c10::DataPtr allocation = inner->allocate(bytes + kGenerationHeaderBytes);
-        void* const base = allocation.get();
-        if (base == nullptr) return allocation;
+        const c10::DeleterFnPtr inner_raw = inner_raw_deleter();
+        if (bytes == 0 || bytes > SIZE_MAX - 2 * kGenerationTrailerBytes || inner_raw == nullptr)
+            return inner->allocate(bytes);
+        const std::size_t offset = generation_trailer_offset(bytes);
+        c10::DataPtr allocation = inner->allocate(offset + kGenerationTrailerBytes);
+        void* const data = allocation.get();
+        // The trailer and the raw free need an allocation whose context is
+        // its data and whose deleter is the raw deleter.  Another one goes
+        // back untouched, larger than asked, with no trailer.  The CPU
+        // allocator of PyTorch has a raw deleter and gives no such
+        // allocation, so no public ATen path reaches this arm or the arm of
+        // no raw deleter above today.  test_generation_allocator covers each.
+        if (data == nullptr || allocation.get_context() != data || allocation.get_deleter() != inner_raw)
+            return allocation;
+        std::construct_at(static_cast<GenerationTrailer*>(static_cast<void*>(static_cast<char*>(data) + offset)),
+                          GenerationTrailer{.check = generation_check_word(std::bit_cast<uint64_t>(data), bytes,
+                                                                           g_generation_check_key.load_acquire()),
+                                            .size = bytes,
+                                            .generation = next_generation(),
+                                            .pad = 0});
         const c10::Device device = allocation.device();
-        std::construct_at(static_cast<GenerationHeader*>(base),
-                          GenerationHeader{.generation = next_generation(), .pad = 0, .inner = std::move(allocation)});
-        void* const data = static_cast<char*>(base) + kGenerationHeaderBytes;
+        static_cast<void>(allocation.release_context());
         return c10::DataPtr{data, data, &delete_generation_allocation, device};
     }
 
-    [[nodiscard]] c10::DeleterFnPtr raw_deleter() const override { return &delete_generation_allocation; }
+    [[nodiscard]] c10::DeleterFnPtr raw_deleter() const override {
+        return inner_raw_deleter() == nullptr ? nullptr : &delete_generation_allocation;
+    }
 
     // False for an allocation with the header, so lazy_clone_storage gives
     // no copy-on-write storage of it.
@@ -74,6 +102,9 @@ private:
     ::fixy::Atomic<uint64_t> allocations_{};
     // The address of the inner allocator, or 0 before the first attach.
     ::fixy::Atomic<uint64_t> inner_{};
+    // The address of the raw deleter of the inner allocator, or 0 when it has
+    // none or before the first attach.
+    ::fixy::Atomic<uint64_t> inner_raw_deleter_{};
 };
 
 // The allocator and the state of its sessions: one object for the process,
@@ -154,12 +185,11 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the deleter and the doors take and give the 
 
 void delete_generation_allocation(void* data) noexcept {
     if (data == nullptr) return;
-    auto* const header =
-        static_cast<GenerationHeader*>(static_cast<void*>(static_cast<char*>(data) - kGenerationHeaderBytes));
-    // The DataPtr of the inner allocation ends after the header ends, and it
-    // gives the bytes of the header and of the data back.
-    c10::DataPtr allocation = std::move(header->inner);
-    std::destroy_at(header);
+    // An allocation with a trailer exists only after an inner allocator with
+    // a raw deleter, and so does a raw free through this deleter.
+    const c10::DeleterFnPtr inner_raw = the_generation_state().allocator.inner_raw_deleter();
+    CRUCIBLE_FATAL_INVARIANT(inner_raw != nullptr);
+    inner_raw(data);
 }
 
 // The priority of the CPU allocator of PyTorch is private.  A set with a
@@ -187,6 +217,10 @@ void delete_generation_allocation(void* data) noexcept {
         change_at(crucible::ContextMode::COMPILED);
         return true;
     }
+    // The key of the check words comes before the first allocation of the
+    // allocator, one time for the process (g_generation_check_key).
+    if (g_generation_check_key.load_acquire() == 0)
+        g_generation_check_key.store_release(::foundation::reflect::fmix64(std::bit_cast<uint64_t>(&allocator)) | 1U);
     allocator.set_inner(prior);
     for (uint32_t priority = 0; priority <= UINT8_MAX; ++priority) {
         c10::SetCPUAllocator(&allocator, static_cast<uint8_t>(priority));

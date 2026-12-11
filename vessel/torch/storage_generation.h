@@ -55,21 +55,35 @@
 // allocator over the generation allocator in the session, no change touches
 // it, and each change to a replay still starts a new period.
 //
-// The allocation.  Each allocation of n > 0 bytes takes n + 64 bytes from the
-// inner allocator.  The first 64 bytes hold the header: the generation and
-// the DataPtr of the inner allocation.  The data starts after the header.  The
-// default CPU allocator of PyTorch aligns each allocation to 64 bytes
-// (c10/core/alignment.h), so the data keeps that alignment.  When
-// THP_MEM_ALLOC_ENABLE asks for the alignment of a page for a large
-// allocation, the data keeps 64 bytes and not the page.  An allocation of zero
-// bytes goes to the inner allocator with no header, so an empty tensor has no
-// data address, as before.
+// The allocation.  Each allocation of n > 0 bytes takes round_up(n, 64) + 64
+// bytes from the inner allocator.  The data starts at the first byte of the
+// inner allocation, and the 64 bytes after round_up(n, 64) hold the trailer:
+// the size n, the generation, and a check word that mixes the address of the
+// data, the size and a key of the process.  The cost of an allocation is the
+// 64 bytes of the trailer and one store of it.  An allocation of zero bytes
+// goes to the inner allocator with no trailer, so an empty tensor has no data
+// address, as before.  An inner allocator with no raw deleter, or one whose
+// allocation has another context or another deleter than its raw deleter,
+// gives its allocation untouched, with no trailer.
 //
-// The data pointer.  The context of the DataPtr is the data pointer, and its
-// deleter finds the header 64 bytes before the data.  raw_allocate of PyTorch
-// needs a context equal to the data, and oneDNN allocates through it.
-// raw_deleter() gives the same deleter.  is_simple_data_ptr() is false for an
-// allocation of the generation allocator, so _lazy_clone refuses its storage
+// The data pointer and the raw interface.  The context of the DataPtr is the
+// data pointer, which raw_allocate of PyTorch needs, and its deleter calls the
+// raw deleter of the inner allocator.  raw_deleter() gives the same deleter.
+// oneDNN allocates through raw_allocate and frees through the raw deleter of
+// the CPU allocator that is current at the free (IDeepRegistration.cpp of
+// PyTorch), and the CPU allocator changes at the attach, at the detach and at
+// each change of the mode.  The data is the first byte of the inner
+// allocation, so a free through the inner allocator frees the right block,
+// and a free of an allocation of the inner allocator through the generation
+// allocator frees the right block too.
+//
+// The generation.  generation_of reads the trailer at round_up(nbytes, 64)
+// after the data, where nbytes is the size of the storage now, and it takes
+// the generation only when the check word matches.  A storage that shrinks
+// with no new allocation reads a word inside its own block, and the check
+// fails.  A failed check, and a storage of another deleter, give an unknown
+// generation.  is_simple_data_ptr() is false for an allocation of the
+// generation allocator, so _lazy_clone refuses its storage
 // (lazy_clone_storage gives no storage).  A copy-on-write deleter would hide
 // the generation in the middle of a region, and the key of one live storage
 // would change.
@@ -100,16 +114,20 @@
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
+#include <foundation/reflect/Mix.h>
 
 #include <c10/core/Allocator.h>
+#include <c10/core/StorageImpl.h>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
 namespace crucible::vessel {
 
-// The bytes before the data of each allocation of the generation allocator.
-inline constexpr std::size_t kGenerationHeaderBytes = 64;
+// The bytes of the trailer of each allocation of the generation allocator,
+// and the alignment of its offset after the data.
+inline constexpr uint64_t kGenerationTrailerBytes = 64;
 
 // The value of AllocatorFollow::switch_mode when no Vigil of a session
 // records or replays: no mode of a Vigil has it.
@@ -134,33 +152,68 @@ struct AllocatorFollow {
 // fallback.
 inline AllocatorFollow g_allocator_follow{};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the generation allocator gives PyTorch a deleter and a header of c10 types")
-
-// The header of one allocation of the generation allocator, at the address
-// that the inner allocator gave.  The generation comes first, so the record
-// path reads it at a fixed offset.
-struct GenerationHeader {
+// The trailer of one allocation of the generation allocator, at
+// round_up(size, kGenerationTrailerBytes) after the data.  check is
+// generation_check_word of the data address and the size.
+struct GenerationTrailer {
+    uint64_t check = 0;
+    uint64_t size = 0;
     crucible::StorageGeneration generation{};
     uint32_t pad = 0;  // zero
-    c10::DataPtr inner;
 };
 
-static_assert(sizeof(GenerationHeader) <= kGenerationHeaderBytes, "the header fits the bytes before the data");
+// The offset of the trailer after the data of an allocation of size bytes.
+// The allocator refuses a size within kGenerationTrailerBytes * 2 of the top
+// of size_t, so the sum does not wrap.
+[[nodiscard]] constexpr uint64_t generation_trailer_offset(uint64_t size) noexcept {
+    return (size + kGenerationTrailerBytes - 1) & ~(kGenerationTrailerBytes - 1);
+}
 
-// The deleter of each allocation of the generation allocator.  It takes the
-// data pointer, ends the header 64 bytes before it, and the end of the inner
-// DataPtr gives the bytes back to the inner allocator.  A null pointer is a
-// no-op, as the free of zero bytes through raw_deallocate is.
+// The key of the check words of the process: the address of the allocator
+// object, which address space randomization moves from process to process,
+// mixed once.  A stale word of an older block then matches the check of a new
+// one only by chance.  The thread of the first attach writes it before the
+// first allocation, with release order.  The key is one object for the
+// process (CRUCIBLE_PROCESS_WIDE): a second copy in a second library would
+// hold a second key, and each trailer that one copy wrote would fail the check
+// of the other.
+CRUCIBLE_PROCESS_WIDE inline ::fixy::Atomic<uint64_t> g_generation_check_key{};
+
+// The check word of the trailer of an allocation: the address of its data,
+// its size and the key of the process, mixed.
+[[nodiscard]] constexpr uint64_t generation_check_word(uint64_t data_address, uint64_t size, uint64_t key) noexcept {
+    return ::foundation::reflect::fmix64(data_address ^ ::foundation::reflect::fmix64(size ^ key));
+}
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the generation allocator gives PyTorch a deleter and a header of c10 types")
+
+// The deleter of each allocation of the generation allocator, and its raw
+// deleter.  The data is the first byte of the inner allocation, so the raw
+// deleter of the inner allocator frees it.  A null pointer is a no-op, as the
+// free of zero bytes through raw_deallocate is.
 void delete_generation_allocation(void* data) noexcept;
 
-// The generation of the storage of data: the known generation of an
-// allocation of the generation allocator, and else an unknown generation in
-// the period of the read.  A DataPtr with that deleter always has data.  One
-// compare, and one load of the header or of the period.
-[[nodiscard]] inline crucible::StorageGeneration generation_of(const c10::DataPtr& data) noexcept {
+// The generation of a storage: the known generation of an allocation of the
+// generation allocator whose trailer holds its check word, and else an
+// unknown generation in the period of the read.  The trailer sits at
+// generation_trailer_offset of the size of the storage now.  A storage that
+// shrank with no new allocation reads a word inside its own block there, and
+// its check fails.  No public ATen path shrinks a CPU storage in place today,
+// because resize_bytes_cpu makes a new allocation, and
+// test_generation_allocator covers the arm.  A DataPtr with that deleter
+// always has data.  One compare, and the loads of the trailer or of the
+// period.
+[[nodiscard]] inline crucible::StorageGeneration generation_of(const c10::StorageImpl& storage) noexcept {
+    const c10::DataPtr& data = storage.data_ptr();
     if (data.get_deleter() == &delete_generation_allocation) {
-        const void* const header_bytes = static_cast<const char*>(data.get()) - kGenerationHeaderBytes;
-        return static_cast<const GenerationHeader*>(header_bytes)->generation;
+        const std::size_t size = storage.nbytes();
+        const void* const trailer_bytes = static_cast<const char*>(data.get()) + generation_trailer_offset(size);
+        const GenerationTrailer& trailer = *static_cast<const GenerationTrailer*>(trailer_bytes);
+        if (trailer.size == size
+            && trailer.check
+                   == generation_check_word(std::bit_cast<uint64_t>(data.get()), trailer.size,
+                                            g_generation_check_key.load_acquire()))
+            return trailer.generation;
     }
     return crucible::StorageGeneration::unknown(crucible::AllocatorEpoch{g_allocator_follow.epoch.load_acquire()});
 }

@@ -1240,7 +1240,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the read takes the address of a StorageImpl that the C caller gives")
 crucible::StorageGeneration crucible::vessel::storage_generation_at(const GilHeld& /*gil*/, void* storage) noexcept {
     CRUCIBLE_PRE(storage != nullptr);
-    return generation_of(static_cast<const c10::StorageImpl*>(storage)->data_ptr());
+    return generation_of(*static_cast<const c10::StorageImpl*>(storage));
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
