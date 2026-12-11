@@ -57,6 +57,27 @@ static_assert(s::version_digest_v<NewBuild, 2> != s::version_digest_v<NewBuild, 
 static_assert(s::version_digest_v<NewBuild, 2> != s::version_digest_v<OtherBuild, 2>,
               "a payload of another type moves the digest");
 
+// A payload and the same payload under another name in another namespace,
+// with one number.  The digest reads the number of each payload and no name,
+// so the rename keeps it, and a payload of another number moves it.
+struct[[= ::foundation::reflect::stable_number{20}]] Reading {
+    int value = 0;
+};
+struct[[= ::foundation::reflect::stable_number{21}]] Sample {
+    int value = 0;
+};
+namespace moved {
+struct[[= ::foundation::reflect::stable_number{20}]] Measure {
+    int value = 0;
+};
+}  // namespace moved
+template <class Payload>
+using Report = s::Versioned<s::Versions{.oldest = 1, .current = 1}, s::Send<s::Labelled<Grow, Payload>, s::End>>;
+static_assert(s::version_digest_v<Report<Reading>, 1> == s::version_digest_v<Report<moved::Measure>, 1>,
+              "a rename of a payload keeps the digest");
+static_assert(s::version_digest_v<Report<Reading>, 1> != s::version_digest_v<Report<Sample>, 1>,
+              "a payload of another number moves the digest");
+
 // A global type with three roles.  The client asks the server, the server
 // loads from the store, and the server answers the client with a hit or a
 // miss.  The store does not see the answer, and the client and the store

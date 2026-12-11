@@ -12,6 +12,7 @@
 // label or a payload.  test_session_combinator_numbers checks that each
 // shape of the registry has a row, and that no two rows share a number.
 
+#include <fixy/Tagged.h>
 #include <fixy/session/Checkpoint.h>
 #include <fixy/session/Classification.h>
 #include <fixy/session/Classified.h>
@@ -82,6 +83,8 @@ inline constexpr entry roster[] = {
     {.entity = ^^detach_reason::TestInstrumentation, .number = base + 40},
     {.entity = ^^detach_reason::AsyncCancellation, .number = base + 41},
     {.entity = ^^detach_reason::OwnerLifetimeBoundEarlyExit, .number = base + 42},
+    {.entity = ^^transition::numbered_label, .number = base + 43},
+    {.entity = ^^::fixy::Tagged, .number = base + 44},
 };
 
 }  // namespace detail::shape_numbers
@@ -97,9 +100,18 @@ inline constexpr ::foundation::reflect::numbered_family persisted_protocol_famil
 // role or a permission set, with each brand erased (brand_erased of
 // fixy/session/Classification.h).  Complexity: linear in the nodes of the
 // tree of the type, at compile time.
-[[nodiscard]] consteval std::uint64_t persisted_type_id(std::meta::info type) {
-    return ::foundation::reflect::numbered_id(detail::brand_erased(type), persisted_protocol_family);
+[[nodiscard]] consteval std::uint64_t
+persisted_type_id(std::meta::info type, ::foundation::reflect::numbered_family family = persisted_protocol_family) {
+    return ::foundation::reflect::numbered_id(detail::brand_erased(type), family);
 }
+
+// The family of the hello digest of a versioned protocol: the roster of the
+// shapes, and the name that a refusal gives.  Two builds of two versions
+// compare the digest, so it reads numbers and no name.
+inline constexpr ::foundation::reflect::numbered_family versioned_protocol_family{
+    .name = "a versioned session protocol",
+    .roster = detail::shape_numbers::roster,
+    .roster_size = persisted_protocol_family.roster_size};
 
 namespace detail::shape_numbers {
 

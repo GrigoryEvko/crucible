@@ -95,6 +95,29 @@ void mint_session(Ctx const&, Resource, MintSite = {}) =
            "versions.  Give the protocol a Versioned at its root (fixy/session/Protocol.h), and open the session with "
            "mint_versioned_session.");
 
+namespace detail {
+
+// True when the first fault of the versions of the protocol is a label with
+// no stable_number.
+[[nodiscard]] consteval bool has_wire_label_without_number(std::meta::info protocol) {
+    namespace tr = ::fixy::session::transition;
+    return tr::first_version_fault(protocol_registry, protocol).fault == tr::version_fault::label_without_number;
+}
+
+}  // namespace detail
+
+// A label of a protocol over a carrier that leaves its process goes on the
+// wire as its word, and a label with no number would have the hash of its
+// name as its word, which a rename moves between two builds.  So such a
+// label refuses the mint with the name of its rule.
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
+    requires PlainSessionResource<Resource> && CarrierLeavesItsProcess<Resource> && is_versioned_v<Proto>
+              && (detail::has_wire_label_without_number(^^Proto))
+void mint_session(Ctx const&, Resource, MintSite = {}) =
+    delete("[Wire_Label_Without_Number] the carrier leaves its process, and a label of the protocol declares no "
+           "stable_number, so its wire word would be the hash of its name, which a rename moves between two builds.  "
+           "Give each label of the protocol a stable_number (foundation/reflect/StableNumber.h).");
+
 // The gate of the context-bound callback: the gate of mint_session, and a
 // body that returns the End handle of its own session, which opens on the
 // thread of the context.

@@ -331,7 +331,7 @@ that the axis does not apply to the row.
 | `mint_recorded_session(T0_0, T0_1, fixy::session::RoleTagId, fixy::session::RoleTagId)` | `include/fixy/session/Recording.h` | Y | Y | Y | Y | token | · | HS14: 14 |
 | `mint_recorded_session(T0_0, fixy::session::SessionEventWriter, fixy::session::RoleTagId, fixy::session::RoleTagId)` | `include/fixy/session/Recording.h` | Y | Y | Y | Y | token | · | HS14: 14 |
 | `mint_replayed_session` | `include/fixy/session/Replay.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
-| `mint_session` | `include/fixy/session/Entry.h` | Y | Y | Y | Y | ctx | Y | HS14: 117 |
+| `mint_session` | `include/fixy/session/Entry.h` | Y | Y | Y | Y | ctx | Y | HS14: 118 |
 | `mint_session_event_writer` | `include/fixy/session/EventLog.h` | Y | - | Y | · | token | · | HS14: 21 |
 | `mint_session_from_machine` | `include/fixy/session/MachineBridge.h` | Y | Y | Y | Y | token | · | HS14: 7 |
 | `mint_test_channel` | `include/fixy/session/Mint.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |

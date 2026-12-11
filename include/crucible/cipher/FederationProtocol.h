@@ -204,7 +204,9 @@ struct[[= ::fixy::derive_protocol{}]] FederationEntryStamp {
     std::uint16_t universe_cardinality = 0;
 };
 
-struct[[= ::fixy::derive_protocol{}]] FederationEntryHeader {
+// The header is the payload of the header message of the session protocol
+// below, so it declares its number of that protocol.
+struct[[= ::fixy::derive_protocol{}]][[= ::foundation::reflect::stable_number{5}]] FederationEntryHeader {
     FederationEntryStamp stamp{};
     std::uint32_t payload_size = 0;
     FederationKey key{};
@@ -431,11 +433,14 @@ deserialize_federation_entry(const ::foundation::permissions::Permission<
 // No production file makes the handle of a role, so this header carries
 // the types and no mint.
 
-struct SenderRole {};
-struct ReceiverRole {};
-struct CoordRole {};
+struct[[= ::foundation::reflect::stable_number{10}]] SenderRole {};
+struct[[= ::foundation::reflect::stable_number{11}]] ReceiverRole {};
+struct[[= ::foundation::reflect::stable_number{12}]] CoordRole {};
 
-// The label of each message of the global type, with its wire number.
+// The label of each message of the global type, with its wire number.  Each
+// payload, tag and role of the protocol declares a number of its own too, so
+// the hello digest of a pair reads numbers and no name
+// (fixy/session/VersionedSession.h).
 struct[[= ::foundation::reflect::stable_number{1}]] HeaderLabel {};
 struct[[= ::foundation::reflect::stable_number{2}]] AckLabel {};
 struct[[= ::foundation::reflect::stable_number{3}]] PullLabel {};
@@ -445,15 +450,15 @@ struct[[= ::foundation::reflect::stable_number{4}]] BodyLabel {};
 // entry header, FEDERATION_PROTOCOL_V2, which the entry carries.
 inline constexpr ::fixy::session::Versions FEDERATION_SESSION_VERSIONS{.oldest = 1, .current = 1};
 
-struct AnyFederationKey {};
+struct[[= ::foundation::reflect::stable_number{9}]] AnyFederationKey {};
 
 // The acknowledgement of a header by the coordinator: the key of the entry.
-struct FederationAck {
+struct[[= ::foundation::reflect::stable_number{6}]] FederationAck {
     FederationKey key{};
 };
 
 // The request of the coordinator for the body of an entry: its key.
-struct FederationPull {
+struct[[= ::foundation::reflect::stable_number{7}]] FederationPull {
     FederationKey key{};
 };
 
@@ -461,7 +466,7 @@ struct FederationPull {
 // its bytes, and a borrow of the input buffer cannot stand in a message.
 // The codec reads an entry in place through the View of FederationEntryView,
 // and copy_federation_body below makes the one copy of the body.
-struct FederationEntryBody {
+struct[[= ::foundation::reflect::stable_number{8}]] FederationEntryBody {
     ::fixy::HeapArray<std::byte> bytes{};
 };
 

@@ -895,7 +895,12 @@ using key_label_t = typename Key::label;
 // The wire word of a label key.  A label that declares a number has the
 // number with the top bit set as its word (rule 8 of the section on
 // branches and labels).  Each other key has its stable type id with the
-// top bit set.  A key with no stable identity has no word, by rule 7.  The
+// top bit set.  That word reads the name of the label, so only a protocol
+// that stays in one process, whose two ends run one build, reaches it: the
+// rules of versions refuse a label with no number in a versioned protocol,
+// and a carrier that leaves its process takes only a versioned protocol
+// (Wire_Label_Without_Number of fixy/session/Entry.h).  A key with no
+// stable identity has no word, by rule 7.  The
 // choice check refuses such a key, and a number that is not valid, before
 // it reads a word.  A keyed step outside a choice reads its word here, so
 // the evaluation that asks stops with a refusal that names the rule.

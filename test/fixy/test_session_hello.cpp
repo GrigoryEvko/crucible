@@ -26,7 +26,7 @@ inline constexpr s::HelloFrame kFrame{.versions = s::Versions{.oldest = 2, .curr
 inline constexpr s::HelloBytes kGolden{
     std::byte{0x43}, std::byte{0x52}, std::byte{0x55}, std::byte{0x58},  // "CRUX"
     std::byte{0x48}, std::byte{0x45}, std::byte{0x4C}, std::byte{0x4F},  // "HELO"
-    std::byte{0x01}, std::byte{0x00},  // layout version 1
+    std::byte{0x02}, std::byte{0x00},  // layout version 2
     std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // reserved
     std::byte{0x00}, std::byte{0x00},  // reserved
     std::byte{0x02}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // oldest 2
@@ -73,7 +73,10 @@ void run_golden_frame() {
     CRUCIBLE_TEST_ASSERT(kTest, decoded.is_err()
                                     && decoded.err().expect("the reason of the refusal") == s::HelloRefusal::truncated);
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(0, std::byte{0x44}), s::HelloRefusal::wrong_magic));
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(8, std::byte{0x02}), s::HelloRefusal::unknown_layout));
+    // A frame of layout 1 holds a digest of the names of the types, so this
+    // build refuses it, and a frame of layout 3 too.
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(8, std::byte{0x01}), s::HelloRefusal::unknown_layout));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(8, std::byte{0x03}), s::HelloRefusal::unknown_layout));
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(9, std::byte{0x01}), s::HelloRefusal::unknown_layout));
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(12, std::byte{0x01}), s::HelloRefusal::reserved_not_zero));
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(with_byte(15, std::byte{0x80}), s::HelloRefusal::reserved_not_zero));

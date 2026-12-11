@@ -26,8 +26,11 @@
 //
 // The digest of a version reads the canonical form of the protocol of that
 // version with each numbered label replaced by its number
-// (numbered_labels_of of fixy/session/Fold.h), so a rename of a label keeps
-// it, and a change of a number or of the form of the protocol moves it.  It
+// (numbered_labels_of of fixy/session/Fold.h), and the numbered id of each
+// payload and shape (persisted_type_id of fixy/session/ShapeNumbers.h).  So
+// a rename of a label, a payload or a namespace keeps it, and a change of a
+// number or of the form of the protocol moves it.  A payload of a versioned
+// protocol declares a stable_number, or the digest stops the build.  It
 // reads the protocol and its dual in one order, so the two ends of a
 // channel, which run dual protocols, give the same digest.  It reads no
 // Otherwise arm, because the arm is a policy of the reader and no message
@@ -43,6 +46,7 @@
 #include <fixy/session/Entry.h>
 #include <fixy/session/Hello.h>
 #include <fixy/session/Protocol.h>
+#include <fixy/session/ShapeNumbers.h>
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/OneOf.h>
@@ -56,16 +60,20 @@ namespace fixy::session {
 
 namespace detail::versioned {
 
-// The id of the canonical form of a protocol with its numbered labels and
-// with no Otherwise arm.  An Offer whose arm goes can keep one label branch,
-// and the canonical form writes that choice as its keyed step, as the dual
-// of the sender spells it.
+// The numbered id of the canonical form of a protocol with its numbered
+// labels and with no Otherwise arm.  An Offer whose arm goes can keep one
+// label branch, and the canonical form writes that choice as its keyed step,
+// as the dual of the sender spells it.  The id reads the stable_number of
+// each payload and the roster number of each shape, and no name, so two
+// builds give one digest, and a payload with no number stops the build
+// (numbered_id of foundation/reflect/NumberedId.h).
 [[nodiscard]] consteval std::uint64_t canonical_id_of(std::meta::info protocol) {
     const std::meta::info wire = transition::dropped_arms_of(protocol_registry, protocol, ^^UnknownWord);
     const std::meta::info positional =
         transition::binders_by_position(protocol_registry, transition::numbered_labels_of(protocol_registry, wire));
-    return brand_erased_type_id(
-        transition::fold(protocol_registry, positional, transition::canonical_algebra{protocol_registry}, 0));
+    return persisted_type_id(
+        transition::fold(protocol_registry, positional, transition::canonical_algebra{protocol_registry}, 0),
+        versioned_protocol_family);
 }
 
 // The digest of version `version` of the protocol: the ids of the protocol

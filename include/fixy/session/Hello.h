@@ -11,16 +11,18 @@
 // decode_hello, never by a copy of a struct:
 //
 //   bytes  0 to  7   the magic, the ASCII text "CRUXHELO"
-//   bytes  8 to  9   the version of this layout, 1
+//   bytes  8 to  9   the version of this layout, 2
 //   bytes 10 to 15   reserved, each zero
 //   bytes 16 to 19   the oldest version that the sender speaks
 //   bytes 20 to 23   the current version of the sender
 //   bytes 24 to 31   a digest of the protocol that the sender runs
 //
-// A decoder of layout version 1 refuses a frame of another layout version,
-// and a frame whose reserved bytes are not zero, so a later layout cannot
-// pass for this one.  It also refuses a frame whose oldest version is after
-// its current one.
+// The digest of layout 2 reads the numbered id of the protocol, and the
+// digest of layout 1 read the names of its types, so the two digests of
+// one protocol differ.  A decoder of layout version 2 refuses a frame of
+// another layout version, and a frame whose reserved bytes are not zero,
+// so a frame of an earlier or a later layout cannot pass for this one.  It
+// also refuses a frame whose oldest version is after its current one.
 
 #include <fixy/session/LabelWord.h>
 
@@ -45,7 +47,7 @@ inline constexpr std::size_t hello_digest_at = 24;
 
 // "CRUXHELO", read as eight little-endian bytes.
 inline constexpr std::uint64_t hello_magic = 0x4F4C454858555243ULL;
-inline constexpr std::uint16_t hello_layout_version = 1;
+inline constexpr std::uint16_t hello_layout_version = 2;
 
 using HelloBytes = ::foundation::core::FixedArray<std::byte, hello_frame_size>;
 
@@ -75,7 +77,7 @@ namespace detail::hello {
 
 }  // namespace detail::hello
 
-// The 32 bytes of a frame of layout version 1.  Complexity: constant.
+// The 32 bytes of a frame of layout version 2.  Complexity: constant.
 [[nodiscard]] constexpr HelloBytes encode_hello(HelloFrame frame) noexcept {
     return ::foundation::core::build_fixed_array<std::byte, hello_frame_size>([frame](auto run) noexcept {
         std::size_t at = 0;

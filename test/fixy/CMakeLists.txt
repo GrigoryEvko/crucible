@@ -3695,6 +3695,12 @@ fixy_neg_compile_test(neg_sess_carrier_states_no_reach
 fixy_neg_compile_test(neg_sess_unversioned_protocol_on_a_wire
   "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
   "\\[Unversioned_Protocol_On_A_Wire\\] the carrier leaves its process")
+fixy_neg_compile_test(neg_sess_wire_label_without_number
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  "\\[Wire_Label_Without_Number\\] the carrier leaves its process, and a label of the protocol declares no stable_number")
+fixy_neg_compile_test(neg_sess_versioned_digest_of_an_unnumbered_payload
+  "Identity_Not_Numbered"
+  "the type neg_sess_versioned_digest_of_an_unnumbered_payload_types::Reading of the family a versioned session protocol declares no number")
 fixy_neg_compile_test(neg_sess_versioned_open_of_an_unversioned_protocol
   "no matching function for call to .mint_versioned_session<fixy::session::Send<int, fixy::session::End> >"
   "required for the satisfaction of .is_versioned_v<P>. \\[with P = fixy::session::Send<int, fixy::session::End>\\]")
