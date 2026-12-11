@@ -191,7 +191,9 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
     std::size_t started = 0;
     for (thread_task& task : tasks) {
-        task.name = &options.name;
+        // A task with a name of its own keeps it, such as a stage of a
+        // pipeline, and each other task takes the name of the options.
+        if (task.name == nullptr) task.name = &options.name;
         task.start_gate = StartGate::wait;
         ::pthread_t handle{};
         int code = attributes.place_task(options, TaskPosition{started});

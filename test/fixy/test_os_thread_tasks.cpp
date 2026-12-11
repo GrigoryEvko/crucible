@@ -1,10 +1,12 @@
 // Tests of the thread door of fixy/os/ThreadTasks.h.  Each test starts
-// threads through run_joined and reads back, on the started thread, what
-// the C library reports for that thread: the stack, the guard area, the
-// name and the CPUs.  The tsan preset runs the same binary.
+// threads through run_joined, run_beside or the run of a pipeline, and reads
+// back, on the started thread, what the C library reports for that thread:
+// the stack, the guard area, the name and the CPUs.  The tsan preset runs the
+// same binary.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/Pipeline.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ByteSeal.h>
@@ -353,6 +355,56 @@ void test_each_option_reaches_each_thread() {
     expect_probe_options(beside_facts, options, main_facts);
 }
 
+// The stages of a named pipeline chain, so each handle names one channel.
+// The working set is past each private cache, so the pipeline starts one
+// thread for each stage.
+struct NamedStageChannel {};
+
+struct NamedStageConsumer {
+    using channel_type = NamedStageChannel;
+    static constexpr std::size_t per_call_working_set = std::size_t{64} << 20;
+    static constexpr std::size_t channel_capacity = 0;
+    [[nodiscard]] ::foundation::core::Option<int> try_pop() noexcept {
+        return ::foundation::core::Option<int>::some(1);
+    }
+};
+
+struct NamedStageProducer {
+    using channel_type = NamedStageChannel;
+    static constexpr std::size_t per_call_working_set = std::size_t{64} << 20;
+    static constexpr std::size_t channel_capacity = 0;
+    [[nodiscard]] bool try_push(int const&) noexcept { return true; }
+};
+
+// The facts of the thread of each stage.  Each stage writes only its own
+// element, and the join of the run orders the writes before the reads.
+::foundation::core::FixedArray<ThreadFacts, 2> named_stage_facts{};
+
+template <std::size_t Stage>
+void read_facts_of_stage(NamedStageConsumer&&, NamedStageProducer&&) noexcept {
+    named_stage_facts.set(::foundation::core::index<Stage>(), read_calling_thread_facts());
+}
+
+// Each stage thread of a pipeline takes the name that the run gives it, and a
+// stage with an empty name keeps the name of the thread that runs the
+// pipeline.  The thread door keeps the name of a task that has one, and the
+// name of the options goes only to a task with no name.
+void test_each_stage_takes_its_name() {
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto pipeline = ::fixy::concurrent::mint_pipeline(
+        ctx, ::fixy::concurrent::mint_stage<&read_facts_of_stage<0>>(ctx, NamedStageConsumer{}, NamedStageProducer{}),
+        ::fixy::concurrent::mint_stage<&read_facts_of_stage<1>>(ctx, NamedStageConsumer{}, NamedStageProducer{}));
+    CRUCIBLE_FATAL_INVARIANT(!pipeline.will_run_inline());
+    typename decltype(pipeline)::thread_names_type const names{::fixy::thread::ThreadName{"own-name"},
+                                                               ::fixy::thread::ThreadName{}};
+    CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(ctx, names).is_ok());
+    ThreadFacts expected_own{};
+    expected_own.name_low = 0x656d616e2d6e776fULL;  // "own-name"
+    CRUCIBLE_FATAL_INVARIANT(have_same_name(named_stage_facts.at(::foundation::core::index<0>()), expected_own));
+    CRUCIBLE_FATAL_INVARIANT(
+        have_same_name(named_stage_facts.at(::foundation::core::index<1>()), read_calling_thread_facts()));
+}
+
 // Under OneCpuEach the thread of the task k takes only the CPU k of the mask,
 // modulo the count of its CPUs.  Three tasks on a mask of two CPUs take the
 // first CPU, the second CPU and the first CPU again, each as a mask of one CPU.
@@ -570,6 +622,7 @@ int main() {
     test_each_index_runs_beside_the_continuation();
     test_default_options();
     test_each_option_reaches_each_thread();
+    test_each_stage_takes_its_name();
     test_one_cpu_each();
     test_refused_option_runs_no_thread();
     test_each_body_is_an_object_of_the_door();

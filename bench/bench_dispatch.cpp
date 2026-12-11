@@ -38,14 +38,17 @@ constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foregrou
 
 // The cores of a run (bench/bench_harness.h).  The measuring thread of each
 // row takes the core of slot 0.  A Vigil starts its pipeline thread and its
-// four stages with the core of slot 1 as their mask, so no thread of the
-// pipeline shares the core of the measuring thread.  A thread that starts on
-// an isolated core stays on the core of the thread that started it: a Vigil
-// made on the measuring core keeps its pipeline there, and the harness marks
-// each record row not valid, because the pipeline takes that core for
-// milliseconds of the sampled loop.  bench/CMakeLists.txt states CORES 2.  A
-// run with no claim, such as the run of ctest, has no core for slot 1, and
-// the pipeline keeps the affinity of the process.
+// four stages with the cores of slots 1 to 5 as their mask, so no thread of
+// the pipeline shares the core of the measuring thread.  The pipeline thread
+// starts on one of these cores, and each stage takes a core of its own
+// (fixy/concurrent/StageCpus.h), so the five threads wait on no run queue.
+// A thread that starts on an isolated core stays on the core of the thread
+// that started it: a Vigil made on the measuring core keeps its pipeline
+// there, and the harness marks each record row not valid, because the
+// pipeline takes that core for milliseconds of the sampled loop.
+// bench/CMakeLists.txt states CORES 6.  A run with no claim, such as the run
+// of ctest, has no core for slot 1, and the pipeline keeps the affinity of
+// the process.
 [[nodiscard]] Vigil make_vigil(crucible::warden::CpuSet const& pipeline_cores) {
     return bench::run_on_cores(
         pipeline_cores, [] { return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}); });
@@ -1084,23 +1087,28 @@ int main() {
     // pipeline.  The destroy stops the pipeline and gives back the memory of
     // the two rings.  The create row keeps each Vigil that it makes, and the
     // destroy row ends them, one in each sample.  So each row times one of
-    // the two halves alone.
+    // the two halves alone.  The create runs on the cores of the pipeline,
+    // as make_vigil does, so the threads of each Vigil start off the
+    // measuring core, and the destroy row joins them there.  The time of the
+    // create holds the move of the measuring thread to these cores and back.
     {
         constexpr size_t kVigilSamples = 16;
         constexpr size_t kVigilWarmup = 2;
         ::fixy::FixedList<::fixy::Box<Vigil>, kVigilSamples + kVigilWarmup> made{};
-        bench::add_report(reports, [&made] {
+        bench::add_report(reports, [&made, &pipeline_cores] {
             return bench::Run("Vigil create (in a Box)")
                 .samples(kVigilSamples)
                 .warmup(kVigilWarmup)
                 .batch(1)
                 .fan_out()
-                .measure([&made] {
-                    ::fixy::Box<Vigil> vigil =
-                        ::fixy::mint_box_built<Vigil>(::foundation::effects::testing::test().alloc, []() noexcept {
-                            return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
-                                                        Vigil::Config{});
-                        });
+                .measure([&made, &pipeline_cores] {
+                    ::fixy::Box<Vigil> vigil = bench::run_on_cores(pipeline_cores, [] {
+                        return ::fixy::mint_box_built<Vigil>(
+                            ::foundation::effects::testing::test().alloc, []() noexcept {
+                                return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                                            Vigil::Config{});
+                            });
+                    });
                     static_cast<void>(made.append(std::move(vigil)).expect("the list holds each Vigil of the row"));
                 });
         }());

@@ -378,10 +378,11 @@ enum class StartGate : std::uint32_t {
     cancel,
 };
 
-// One task.  The caller writes the frame and the function, and the door
-// writes the name, the start gate and the handle.  The frame and the options
-// of the name live in the frame of the caller, which waits in the door until
-// each thread has joined.  The frame is the erased address of the frame
+// One task.  The caller writes the frame and the function, and it can write
+// the name of the thread of the task.  The door writes the name of the
+// options into a task with no name, and it writes the start gate and the
+// handle.  The frame and the name live in the frame of the caller, which
+// waits in the door until each thread has joined.  The frame is the erased address of the frame
 // object (foundation/core/CallRef.h), and the function reads it back as the
 // type of that object.
 struct thread_task {

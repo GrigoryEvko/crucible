@@ -100,4 +100,8 @@ void test_views_of_an_external_bind_its_storage();
 void test_internal_slot_of_a_nest_keeps_its_pool_bytes();
 void test_register_external_checks_the_plan();
 
+// Each thread of the pipeline of a Vigil has its name
+// (test_vigil_thread_names.cpp).
+void test_each_pipeline_thread_has_its_name();
+
 }  // namespace test_vigil

@@ -754,6 +754,8 @@ template <class... Stages>
 class StageRunner {
 public:
     static constexpr std::size_t arity = sizeof...(Stages);
+    // The name of the thread of each stage, in the order of the stages.
+    using thread_names_type = ::foundation::core::FixedArray<::fixy::thread::ThreadName, arity>;
     static constexpr std::size_t aggregate_per_call_working_set = aggregate_per_call_ws_v<Stages...>;
     static constexpr bool inline_safe = is_pipeline_inline_safe_v<Stages...>;
     static constexpr bool aggregate_working_set_known = aggregate_per_call_ws_known_v<Stages...>;
@@ -812,15 +814,20 @@ public:
     // The run gives the error number of a stage thread that did not start.
     // Then no stage ran (the errors of fixy/os/ThreadTasks.h), and each stage
     // ends with the runner.
+    //
+    // The names give the thread of each stage its name, in the order of the
+    // stages (ThreadName of fixy/os/ThreadTasks.h).  A stage with an empty
+    // name keeps the name of the thread that runs the pipeline.  A run inline
+    // starts no thread, so it names none.
     template <class Ctx>
         requires CtxStartsStageThreads<Ctx>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run_stages(Ctx const& ctx) && noexcept {
+    run_stages(Ctx const& ctx, thread_names_type const& names) && noexcept {
         if (will_run_inline()) {
             std::move(*this).run_inline_(ctx, std::index_sequence_for<Stages...>{});
             return ::foundation::core::Unit{};
         }
-        return std::move(*this).run_threaded_(ctx, std::index_sequence_for<Stages...>{});
+        return std::move(*this).run_threaded_(ctx, names, std::index_sequence_for<Stages...>{});
     }
 
 private:
@@ -882,7 +889,7 @@ private:
     // case.
     template <class Ctx, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run_threaded_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
+    run_threaded_(Ctx const& ctx, thread_names_type const& names, std::index_sequence<Is...>) && noexcept {
         // The cache clusters come from the topology that the load of the host
         // facts keeps.  Before the load no cluster orders the CPUs, and the
         // stages take the CPUs of the mask in their order.
@@ -900,9 +907,11 @@ private:
         ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{
             stage_frame_<Stages, Ctx>{&stages_.at(::foundation::core::index<Is>()), &ctx,
                                       affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};
+        // Each task holds the name of its stage, which lives in the frame of
+        // the caller until the join.
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
             ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
-            &run_threaded_stage_<Stages, Ctx>}...};
+            &run_threaded_stage_<Stages, Ctx>, &names.at(::foundation::core::index<Is>())}...};
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
             ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
                                                      ::fixy::thread::ThreadOptions{});
@@ -972,6 +981,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;
     using runner_type::will_run_inline;
@@ -988,12 +998,13 @@ public:
     // again on it.  A pipeline can move to another thread after the mint,
     // so the context of the mint says nothing about the thread that starts
     // the stages.  The run gives the error number of a stage thread that did
-    // not start, and then no stage ran.
+    // not start, and then no stage ran.  The names give the thread of each
+    // stage its name (run_stages).
     template <::foundation::effects::IsCtx RunCtx>
         requires CtxFitsPipeline<RunCtx, Stages...>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run(RunCtx const& ctx) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx);
+    run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names);
     }
 
 private:
@@ -1049,6 +1060,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
+    using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;
     using runner_type::will_run_inline;
@@ -1063,12 +1075,13 @@ public:
     PipelineDag& operator=(PipelineDag&&) noexcept = default;
 
     // As for a linear pipeline, the caller presents its own context, and the
-    // run gives the error number of a stage thread that did not start.
+    // run gives the error number of a stage thread that did not start, and the
+    // names give the thread of each stage its name (run_stages).
     template <::foundation::effects::IsCtx RunCtx>
         requires CtxFitsPipelineDag<RunCtx, graph_type>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run(RunCtx const& ctx) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx);
+    run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names);
     }
 
 private:

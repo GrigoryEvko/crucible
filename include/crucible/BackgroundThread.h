@@ -782,6 +782,16 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
     struct BuildTag {};
     struct PublishTag {};
 
+    // The names of the threads of the pipeline: the pipeline thread, and its
+    // four stages in the order of the pipeline.  A trace and a list of the
+    // threads of the process show these names.  A name holds 15 characters at
+    // most, so the stage of the publish is crucible-pub.
+    static constexpr ::fixy::thread::ThreadName pipeline_thread_name{"crucible-pipe"};
+    static constexpr ::fixy::thread::ThreadName drain_thread_name{"crucible-drain"};
+    static constexpr ::fixy::thread::ThreadName detect_thread_name{"crucible-detect"};
+    static constexpr ::fixy::thread::ThreadName build_thread_name{"crucible-build"};
+    static constexpr ::fixy::thread::ThreadName publish_thread_name{"crucible-pub"};
+
     // The proof of a stage (its definition below), and its four instances.
     template <class Tag>
     class StageProof;

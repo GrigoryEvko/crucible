@@ -1347,9 +1347,10 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     // The lambda is the entry of the pipeline thread, so it takes the
     // background context of that thread from the door.  It borrows this
     // object through the door, which keeps the thread in thread_.  The
-    // process ends when the host has no resource for one more thread.
+    // process ends when the host has no resource for one more thread.  The
+    // thread takes its name at its start.
     ::fixy::thread::mint_owner_thread<&BackgroundThread::thread_, &BackgroundThread::request_stop_>(
-        startup, ::fixy::thread::ThreadOptions{}, *this,
+        startup, ::fixy::thread::ThreadOptions{.name = pipeline_thread_name}, *this,
         [](BackgroundThread& owner) noexcept {
             const PipelineCtx ctx{
                 ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
@@ -1472,11 +1473,15 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
 
         // The pipeline is the background of the process, and it has no other
         // arm, so a stage thread that did not start ends the process here.
-        std::move(pipeline).run(ctx).match([](::fixy::Unit /*ran*/) noexcept {},
-                                           [](::foundation::os::Errno /*refused*/) noexcept {
-                                               ::fixy::fatal("the background pipeline could not start its stage "
-                                                             "threads");
-                                           });
+        // Each stage thread takes its name at its start.
+        typename decltype(pipeline)::thread_names_type const stage_names{drain_thread_name, detect_thread_name,
+                                                                         build_thread_name, publish_thread_name};
+        std::move(pipeline)
+            .run(ctx, stage_names)
+            .match([](::fixy::Unit /*ran*/) noexcept {},
+                   [](::foundation::os::Errno /*refused*/) noexcept {
+                       ::fixy::fatal("the background pipeline could not start its stage threads");
+                   });
     };
 
     // A frame door of each channel opens its two ends and gives them to its
