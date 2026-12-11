@@ -241,7 +241,7 @@ public:
                 ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
                     ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
                                                          hardening_key_v<HardeningCall::sched_setaffinity>,
-                                                         ::fixy::sched::CpuIndex{index});
+                                                         ::fixy::CpuIndex{index});
                 for (::foundation::os::Errno const error : prior.err()) {
                     detail::warn("sched_getaffinity or sched_setaffinity", error);
                 }

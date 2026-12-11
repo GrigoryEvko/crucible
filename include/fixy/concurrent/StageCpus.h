@@ -106,37 +106,36 @@ namespace detail {
 // that object call std::terminate, which the rule artifact-symbols refuses.
 class StageCpuOrder {
     using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
+    using CpuIndex = ::foundation::algebra::lattices::CpuIndex;
     using Position = ::foundation::core::Index<AffinityMask::kBits>;
 
 public:
     explicit StageCpuOrder(AffinityMask const& allowed) noexcept : allowed_{allowed} {}
 
     // Puts the CPU at the end of the order, when the mask holds it and the
-    // order does not.  A negative CPU id, or one past kMaxCore, is no
-    // candidate.  The order holds each position one time, so a CPU that it
-    // holds keeps its first place.
-    void add(int cpu) noexcept {
-        for (Position const position : position_of_(cpu)) {
-            if (allowed_.contains(static_cast<std::uint16_t>(position.raw()))) {
-                static_cast<void>(order_.insert(position));
-            }
+    // order does not.  A CPU past kMaxCore is no candidate.  The order holds
+    // each position one time, so a CPU that it holds keeps its first place.
+    void add(CpuIndex cpu) noexcept {
+        if (!allowed_.holds(cpu)) return;
+        for (Position const position : Position::check(cpu.raw())) {
+            static_cast<void>(order_.insert(position));
         }
     }
 
     // Puts each CPU of the mask that the order does not hold at the end, in
-    // increasing order.  Complexity: O(AffinityMask::kBits).
+    // increasing order.  Complexity: O(AffinityMask::kWords + the CPUs of the
+    // mask).
     void add_rest_of_mask() noexcept {
-        for (std::size_t cpu = 0; cpu < AffinityMask::kBits; ++cpu) {
-            add(static_cast<int>(cpu));
+        for (CpuIndex const cpu : allowed_) {
+            add(cpu);
         }
     }
 
     // The count of the CPUs of a cluster that the order can still take.
-    // Complexity: O(size of the cluster).
-    template <class Cluster>
-    [[nodiscard]] std::size_t count_open(Cluster const& cluster) const noexcept {
+    // Complexity: O(AffinityMask::kWords + the CPUs of the cluster).
+    [[nodiscard]] std::size_t count_open(AffinityMask const& cluster) const noexcept {
         std::size_t open = 0;
-        for (int const cpu : cluster) {
+        for (CpuIndex const cpu : cluster) {
             if (is_open(cpu)) ++open;
         }
         return open;
@@ -147,17 +146,11 @@ public:
     void claim_into(StageCpuClaims& claims, ::foundation::core::View<int> cpus) const noexcept;
 
 private:
-    // The position of a CPU id in a mask, or no value for a negative id or one
-    // past kMaxCore.
-    [[nodiscard]] static ::foundation::core::Option<Position> position_of_(int cpu) noexcept {
-        if (cpu < 0) return ::foundation::core::none;
-        return Position::check(static_cast<std::size_t>(cpu));
-    }
-
     // True when the mask holds the CPU and the order does not.
-    [[nodiscard]] bool is_open(int cpu) const noexcept {
-        for (Position const position : position_of_(cpu)) {
-            return allowed_.contains(static_cast<std::uint16_t>(position.raw())) && !order_.contains(position);
+    [[nodiscard]] bool is_open(CpuIndex cpu) const noexcept {
+        if (!allowed_.holds(cpu)) return false;
+        for (Position const position : Position::check(cpu.raw())) {
+            return !order_.contains(position);
         }
         return false;
     }
@@ -275,7 +268,7 @@ template <std::size_t Count, class Clusters>
         position = 0;
         for (auto const& cluster : clusters) {
             if (position == best_position) {
-                for (int const cpu : cluster) {
+                for (::foundation::algebra::lattices::CpuIndex const cpu : cluster) {
                     order.add(cpu);
                 }
             }

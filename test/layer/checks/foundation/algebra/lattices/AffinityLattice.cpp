@@ -209,28 +209,34 @@ static_assert(verify_distributive_lattice<AffinityLattice>(AffinityMask::range(0
 static_assert(verify_distributive_lattice<AffinityLattice>(AffinityMask::single(0), AffinityMask::single(127),
                                                            AffinityMask::single(255)));
 
-// The walk of a mask gives each core of the mask one time, in increasing
-// order, and no other core.  The checks keep the edges of each word and of
+// The walk of a mask gives each CPU of the mask one time, in increasing
+// order, and no other CPU.  The checks keep the edges of each word and of
 // the mask.
 consteval bool walks_each_core_in_order(AffinityMask const mask) {
     std::uint32_t walked = 0;
     std::uint32_t next = 0;
-    for (std::uint16_t const core : mask) {
-        if (core < next || !mask.contains(core)) return false;
-        next = std::uint32_t{core} + 1;
+    for (CpuIndex const cpu : mask) {
+        if (cpu.raw() < next || !mask.holds(cpu)) return false;
+        next = cpu.raw() + 1;
         ++walked;
     }
     return walked == mask.popcount();
 }
 
 consteval std::uint32_t first_walked_core(AffinityMask const mask) {
-    for (std::uint16_t const core : mask) {
-        return core;
+    for (CpuIndex const cpu : mask) {
+        return cpu.raw();
     }
     return AffinityMask::kBits;
 }
 
 static_assert(AffinityMask::kEndCore == AffinityMask::kBits);
+// A CPU past the last core is in no mask, and has no mask of its own.
+static_assert(!AffinityLattice::top().holds(CpuIndex{AffinityMask::kEndCore}));
+static_assert(mask_of_cpu(CpuIndex{AffinityMask::kEndCore}).is_none());
+static_assert(mask_of_cpu(CpuIndex{1023}).is_some_and([](AffinityMask const& mask) noexcept {
+    return mask == AffinityMask::single(1023);
+}));
 static_assert(walks_each_core_in_order(AffinityMask{}));
 static_assert(walks_each_core_in_order(AffinityLattice::top()));
 static_assert(walks_each_core_in_order(AffinityMask::range(60, 70)));

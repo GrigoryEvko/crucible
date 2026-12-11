@@ -19,7 +19,6 @@
 //   of the proof changes no setting of the thread.
 
 #include <fixy/Ctx.h>
-#include <fixy/os/CpuIndex.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/SchedClass.h>
 #include <fixy/os/ThreadName.h>

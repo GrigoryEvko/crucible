@@ -80,6 +80,7 @@ namespace fixy {
 
 using ::foundation::algebra::lattices::AffinityLattice;
 using ::foundation::algebra::lattices::AffinityMask;
+using ::foundation::algebra::lattices::CpuIndex;
 
 // Ordered by pin strength.
 enum class PinningPosture : std::uint8_t {

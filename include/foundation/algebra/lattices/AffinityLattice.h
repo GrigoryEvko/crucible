@@ -19,6 +19,8 @@
 #include <foundation/algebra/Lattice.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Text.h>
 
 #include <array>
@@ -29,6 +31,12 @@
 #include <type_traits>
 
 namespace foundation::algebra::lattices {
+
+// The index of a CPU, as the kernel numbers the CPUs from zero.  An index is
+// no integer, and its number comes out only through raw().  A walk of an
+// AffinityMask gives the index of each CPU of the mask.
+struct CpuIndexTag final {};
+using CpuIndex = ::foundation::core::Id<CpuIndexTag, std::uint32_t>;
 
 struct AffinityMask {
     static constexpr std::size_t kWords = 16;
@@ -58,6 +66,11 @@ struct AffinityMask {
         return (words[core / 64] & (std::uint64_t{1} << (core % 64))) != 0;
     }
 
+    // True when the mask holds the CPU.  A CPU past kMaxCore is in no mask.
+    [[nodiscard]] constexpr bool holds(CpuIndex cpu) const noexcept {
+        return cpu.raw() <= kMaxCore && contains(::foundation::core::wrapping_narrow<std::uint16_t>(cpu.raw()));
+    }
+
     [[nodiscard]] constexpr std::uint16_t popcount() const noexcept {
         std::uint16_t count = 0;
         for (auto w : words) {
@@ -82,50 +95,81 @@ struct AffinityMask {
     }
 
     // The position past the last core, where a walk ends: kBits.
-    static constexpr std::uint16_t kEndCore = 1024;
+    static constexpr std::uint32_t kEndCore = 1024;
 
-    // The position of a walk over the cores of a mask, in increasing order
-    // (begin and end below).  The cursor reads the mask that it names, so
-    // the mask lives for the walk.  A cursor stands on a core of the mask or
-    // on kEndCore: the constructor moves from to the first core of the mask
-    // at from or past it.
+    // The position of a walk over the CPUs of a mask, in increasing order
+    // (begin and end below): the word of the next CPU, and the bits of that
+    // word from that CPU on.  The cursor reads the mask that it names, so the
+    // mask lives for the walk.  A cursor stands on a CPU of the mask or on
+    // kEndCore: the constructor moves from to the first CPU of the mask at
+    // from or past it.
     class Cursor {
     public:
-        constexpr Cursor(AffinityMask const& mask, std::uint16_t from) noexcept
-            : mask_{&mask}, core_{mask.first_core_from_(from)} {}
+        constexpr Cursor(AffinityMask const& mask, std::uint32_t from) noexcept : mask_{&mask} {
+            if (from >= kEndCore) return;
+            word_ = from / 64;
+            bits_ = mask.word_at_(word_) & (~std::uint64_t{0} << (from % 64));
+            settle_();
+        }
 
-        [[nodiscard]] constexpr std::uint16_t operator*() const noexcept { return core_; }
+        [[nodiscard]] constexpr CpuIndex operator*() const noexcept { return CpuIndex{core_}; }
 
+        // Clears the bit of this CPU, and moves to the next bit of the word or
+        // to the next word with a bit.
         constexpr Cursor& operator++() noexcept {
-            std::uint16_t next = core_;
-            ++next;
-            core_ = mask_->first_core_from_(next);
+            bits_ &= bits_ - 1;
+            settle_();
             return *this;
         }
 
         [[nodiscard]] constexpr bool operator==(Cursor const& other) const noexcept { return core_ == other.core_; }
 
     private:
+        // Moves past each word with no bit, and names the lowest bit of the
+        // word, or kEndCore past the last word.
+        constexpr void settle_() noexcept {
+            while (bits_ == 0) {
+                ++word_;
+                if (word_ >= kWords) {
+                    core_ = kEndCore;
+                    return;
+                }
+                bits_ = mask_->word_at_(word_);
+            }
+            core_ = word_ * 64 + ::foundation::core::wrapping_narrow<std::uint32_t>(__builtin_ctzg(bits_));
+        }
+
         AffinityMask const* mask_ = nullptr;
-        std::uint16_t core_ = kEndCore;
+        std::uint32_t word_ = 0;
+        std::uint64_t bits_ = 0;
+        std::uint32_t core_ = kEndCore;
     };
 
-    // The cores of the mask in increasing order, for a range-for:
-    // for (std::uint16_t core : mask).  Complexity: O(kBits) for the whole
-    // walk, one test of each core.
+    // The CPUs of the mask in increasing order, for a range-for:
+    // for (CpuIndex cpu : mask).  Complexity: O(kWords + the CPUs of the
+    // mask) for the whole walk, with the count of the trailing zeros of each
+    // word.
     [[nodiscard]] constexpr Cursor begin() const noexcept { return Cursor{*this, 0}; }
     [[nodiscard]] constexpr Cursor end() const noexcept { return Cursor{*this, kEndCore}; }
 
 private:
-    // The first core of the mask at from or past it, or kEndCore when the
-    // mask holds no such core.
-    [[nodiscard]] constexpr std::uint16_t first_core_from_(std::uint16_t from) const noexcept {
-        for (std::uint16_t core = from; core <= kMaxCore; ++core) {
-            if (contains(core)) return core;
-        }
-        return kEndCore;
+    // The words of a mask as a plain array, for the walk.
+    struct Words {
+        std::uint64_t word[kWords];
+    };
+
+    // The word at the position, which the walk keeps below kWords.
+    [[nodiscard]] constexpr std::uint64_t word_at_(std::uint32_t position) const noexcept {
+        return __builtin_bit_cast(Words, *this).word[position];
     }
 };
+
+// The mask of the one CPU, or no value for a CPU past AffinityMask::kMaxCore.
+[[nodiscard]] constexpr ::foundation::core::Option<AffinityMask> mask_of_cpu(CpuIndex cpu) noexcept {
+    if (cpu.raw() > AffinityMask::kMaxCore) return ::foundation::core::none;
+    return ::foundation::core::Option<AffinityMask>::some(
+        AffinityMask::single(::foundation::core::wrapping_narrow<std::uint16_t>(cpu.raw())));
+}
 
 struct AffinityLattice {
     using element_type = AffinityMask;

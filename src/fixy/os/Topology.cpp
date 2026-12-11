@@ -423,17 +423,16 @@ private:
     return base_core::Option<int>::some(parsed.value);
 }
 
-// The ids of the entries of a directory whose names are prefix and then an
+// The CPUs of the entries of a directory whose names are "cpu" and then an
 // id, as a set.  No value when the listing fails, as the probe gave no entry
 // when a walk of std::filesystem threw, and when an id is past the last core
 // of a mask.  Complexity: linear in the entries.
-[[nodiscard]] base_core::Option<AffinityMask> numbered_entries(PathBuilder const& directory,
-                                                               std::string_view prefix) noexcept {
+[[nodiscard]] base_core::Option<AffinityMask> numbered_cpus(PathBuilder const& directory) noexcept {
     if (!directory.is_whole()) return base_core::none;
     AffinityMask ids{};
     bool is_past_the_mask = false;
-    auto visit_entry = [&ids, &is_past_the_mask, prefix](base_core::CText name) noexcept {
-        for (int const id : id_of_entry(name, prefix)) {
+    auto visit_entry = [&ids, &is_past_the_mask](base_core::CText name) noexcept {
+        for (int const id : id_of_entry(name, "cpu")) {
             base_core::Option<std::uint16_t> const core = core_of(id);
             is_past_the_mask = core.is_none();
             for (std::uint16_t const in_mask : core) {
@@ -446,6 +445,42 @@ private:
         os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
     if (!is_listed || is_past_the_mask) return base_core::none;
     return base_core::Option<AffinityMask>::some(ids);
+}
+
+// The numbers of the NUMA nodes of a node directory, in ascending order.
+using NodeNumbers = base_core::FixedList<std::uint8_t, numa_node_capacity>;
+
+// The numbers of the entries of a directory whose names are "node" and then a
+// number, in ascending order.  No value when the listing fails, and when a
+// number is past the last concrete NumaNodeId.  Complexity: linear in the
+// entries times the nodes.
+[[nodiscard]] base_core::Option<NodeNumbers> numbered_nodes(PathBuilder const& directory) noexcept {
+    if (!directory.is_whole()) return base_core::none;
+    NodeNumbers numbers{};
+    bool is_refused = false;
+    auto visit_entry = [&numbers, &is_refused](base_core::CText name) noexcept {
+        for (int const id : id_of_entry(name, "node")) {
+            base_core::Option<std::uint8_t> number = base_core::narrow<std::uint8_t>(id);
+            is_refused = number.is_none() || id >= int{numa_node_capacity};
+            if (is_refused) break;
+            std::uint8_t const node = std::move(number).value_or(0);
+            std::size_t position = 0;
+            for (std::uint8_t const held : numbers.view()) {
+                if (held >= node) break;
+                ++position;
+            }
+            is_refused = base_core::Index<numa_node_capacity>::check(position).match(
+                [&numbers, node](base_core::Index<numa_node_capacity> at) noexcept {
+                    return numbers.insert(at, node).is_err();
+                },
+                [] noexcept { return true; });
+        }
+        return is_refused ? os_door::Visit::stop : os_door::Visit::proceed;
+    };
+    bool const is_listed =
+        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
+    if (!is_listed || is_refused) return base_core::none;
+    return base_core::Option<NodeNumbers>::some(numbers);
 }
 
 // The CPUs that the kernel reports ONLINE, from the CPU directory of the tree.
@@ -471,14 +506,13 @@ private:
 // that the probe cannot read therefore reads as online.  That is the
 // fail-open direction, and it keeps this probe working on those kernels.
 [[nodiscard]] AffinityMask enumerate_cpus_(PathBuilder const& root) noexcept {
-    AffinityMask const listed =
-        numbered_entries(PathBuilder{root}.add("/devices/system/cpu"), "cpu").value_or(AffinityMask{});
+    AffinityMask const listed = numbered_cpus(PathBuilder{root}.add("/devices/system/cpu")).value_or(AffinityMask{});
     AffinityMask cpus{};
-    for (std::uint16_t const cpu : listed) {
+    for (CpuIndex const cpu : listed) {
         Value const online =
-            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/online"));
+            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/online"));
         if (online.text() == "0") continue;
-        cpus = AffinityLattice::join(cpus, AffinityMask::single(cpu));
+        cpus = AffinityLattice::join(cpus, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
     }
     return cpus;
 }
@@ -623,9 +657,8 @@ struct CacheGeometry {
 // Reads the cache directory of one CPU into geometry.  A CPU with no cache
 // directory keeps the fallback sizes.  An entry of the directory is an index
 // directory when its name is "index" and at least one more character.
-[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, std::uint16_t cpu,
-                                             CacheGeometry& geometry) noexcept {
-    PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
+[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, CpuIndex cpu, CacheGeometry& geometry) noexcept {
+    PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
     if (!cache_dir.is_whole()) return;
     auto visit_index = [&](base_core::CText name) noexcept {
         std::string_view const entry = view_of(name.view());
@@ -680,9 +713,11 @@ struct PackageTable {
 };
 
 // The id of the package of a CPU (the packages).
-[[nodiscard]] std::size_t package_of_cpu_(PackageTable const& table, std::uint16_t cpu) noexcept {
-    Value const package_text = read_value(
-        PathBuilder{table.root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/physical_package_id"));
+[[nodiscard]] std::size_t package_of_cpu_(PackageTable const& table, CpuIndex cpu) noexcept {
+    Value const package_text = read_value(PathBuilder{table.root}
+                                              .add("/devices/system/cpu/cpu")
+                                              .add_number(cpu.raw())
+                                              .add("/topology/physical_package_id"));
     ParsedInt const package = parse_leading_int(package_text.text());
     return package.is_number && package.value > 0 ? static_cast<std::size_t>(package.value) : 0;
 }
@@ -719,9 +754,9 @@ struct PackageTable {
 [[nodiscard, gnu::noinline]] std::size_t count_cores_and_packages_(PathBuilder const& root, AffinityMask const& cpus,
                                                                    PackageTable& table) noexcept {
     std::vector<std::uint64_t> keys;
-    for (std::uint16_t const cpu : cpus) {
+    for (CpuIndex const cpu : cpus) {
         Value const core_text =
-            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/core_id"));
+            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/topology/core_id"));
         ParsedInt const core = parse_leading_int(core_text.text());
         if (!core.is_number || core.value < 0) {
             table.is_refused = true;
@@ -759,7 +794,7 @@ struct PackageTable {
 // Counts the L3 group of one CPU for the package of the group (the packages).
 // The first CPU of the group gives the package, and the CPU must name the
 // same package.  A new group counts one time.
-void place_l3_group_(std::uint16_t cpu, std::uint16_t first_cpu, bool is_new, PackageTable& table) noexcept {
+void place_l3_group_(CpuIndex cpu, CpuIndex first_cpu, bool is_new, PackageTable& table) noexcept {
     if (table.is_refused) return;
     std::size_t const package_id = package_of_cpu_(table, first_cpu);
     std::size_t const position = package_position_(table, package_id);
@@ -799,8 +834,9 @@ struct L3Groups {
                                                        PackageTable& table) noexcept {
     L3Groups groups{.slots =
                         base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{})};
-    for (std::uint16_t const cpu : cpus) {
-        PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
+    for (CpuIndex const cpu : cpus) {
+        PathBuilder const cache_dir =
+            PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
         if (!cache_dir.is_whole()) continue;
         // The listing keeps the CPU list of the first L3 of the CPU, and the
         // group comes from that list after the listing.  A visitor of the
@@ -851,22 +887,18 @@ struct NumaTables {
 [[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(Alloc alloc, PathBuilder const& root,
                                                            PackageTable& table) noexcept {
     NumaTables tables{};
-    AffinityMask const nodes =
-        numbered_entries(PathBuilder{root}.add("/devices/system/node"), "node").value_or(AffinityMask{});
-    std::size_t const count = nodes.popcount();
-    if (count == 0 || count > numa_node_capacity) return tables;
-    for (std::uint16_t const node : nodes) {
-        if (node >= numa_node_capacity) return tables;
-    }
+    NodeNumbers const nodes = numbered_nodes(PathBuilder{root}.add("/devices/system/node")).value_or(NodeNumbers{});
+    std::size_t const count = nodes.size();
+    if (count == 0) return tables;
 
     tables.node_ids = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::None);
     tables.cores_on_node = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
     tables.distance = base_core::mint_heap_array(alloc, base_core::ElementCount{count * count}, kRemoteDistance);
 
     std::size_t position = 0;
-    for (std::uint16_t const node : nodes) {
+    for (std::uint8_t const node : nodes.view()) {
         PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(node);
-        tables.node_ids.set(position, NumaNodeId{base_core::narrow<std::uint8_t>(node).value_or(0)});
+        tables.node_ids.set(position, NumaNodeId{node});
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
         AffinityMask const cpus_on_node = cpus_of_list(cpulist_text.text()).value_or(AffinityMask{});
         tables.cores_on_node.set(position, cpus_on_node);
@@ -875,7 +907,7 @@ struct NumaTables {
         // table.  Complexity: linear in the CPUs of the node times the
         // packages.
         bool is_counted[Topology::package_capacity]{};
-        for (std::uint16_t const cpu : cpus_on_node) {
+        for (CpuIndex const cpu : cpus_on_node) {
             if (table.is_refused) break;
             std::size_t const package = package_position_(table, package_of_cpu_(table, cpu));
             if (package == table.count) {
@@ -1005,16 +1037,13 @@ AffinityMask Topology::cores_on_node(NumaNodeId node) const noexcept {
 }
 
 Option<NumaNodeId> Topology::numa_node_of_cpu(CpuIndex cpu) const noexcept {
-    for (std::uint16_t const core : ::foundation::core::narrow<std::uint16_t>(cpu.raw())) {
-        if (core > AffinityMask::kMaxCore) return none;
-        std::size_t position = 0;
-        for (AffinityMask const& cpus : cores_on_node_.view()) {
-            if (cpus.contains(core)) {
-                return Option<NumaNodeId>::some(
-                    *numa_node_ids_.view().get(position).expect("the node ids hold an entry for each node"));
-            }
-            ++position;
+    std::size_t position = 0;
+    for (AffinityMask const& cpus : cores_on_node_.view()) {
+        if (cpus.holds(cpu)) {
+            return Option<NumaNodeId>::some(
+                *numa_node_ids_.view().get(position).expect("the node ids hold an entry for each node"));
         }
+        ++position;
     }
     return none;
 }

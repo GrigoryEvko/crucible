@@ -196,7 +196,7 @@ void test_counters_of_a_node_of_this_host() {
     IoBlockCtx const ctx{eff::testing::test()};
     fixy::InitLoadCtx const startup{eff::testing::init()};
     fixy::topology::Topology const host = fixy::topology::Topology::load(startup);
-    fixy::NumaNodeId const node = host.numa_node_of_cpu(fixy::sched::CpuIndex{0}).value_or(fixy::NumaNodeId{0});
+    fixy::NumaNodeId const node = host.numa_node_of_cpu(fixy::topology::CpuIndex{0}).value_or(fixy::NumaNodeId{0});
     auto first_read = fixy::numa::read_allocation_counters(ctx, node);
     if (first_read.is_err()) {
         fixy::numa::NumaQueryError const error = first_read.err().expect("the read failed");

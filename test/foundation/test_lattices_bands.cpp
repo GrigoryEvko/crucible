@@ -841,14 +841,14 @@ void affinity_lattice_runs_at_run_time() {
     std::uint32_t walked = 0;
     std::uint32_t sum = 0;
     std::uint32_t next = 0;
-    for (std::uint16_t const core : three) {
-        CRUCIBLE_TEST_ASSERT(kTest, core >= next && three.contains(core));
-        next = std::uint32_t{core} + 1;
-        sum += core;
+    for (CpuIndex const cpu : three) {
+        CRUCIBLE_TEST_ASSERT(kTest, cpu.raw() >= next && three.holds(cpu));
+        next = cpu.raw() + 1;
+        sum += cpu.raw();
         ++walked;
     }
     CRUCIBLE_TEST_ASSERT(kTest, walked == 3 && sum == 0 + 191 + 255);
-    for ([[maybe_unused]] std::uint16_t const core : bot) {
+    for ([[maybe_unused]] CpuIndex const cpu : bot) {
         CRUCIBLE_TEST_ASSERT(kTest, false);
     }
 

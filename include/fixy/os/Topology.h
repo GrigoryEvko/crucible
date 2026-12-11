@@ -10,8 +10,9 @@
 // A NUMA node is named by its NumaNodeId, and node ids can be sparse: a
 // host can have node0 and node2 and no node1.  Every NUMA accessor takes
 // a node id and never uses it as a position.  A CPU is named by its
-// CpuIndex (fixy/os/CpuIndex.h), and a set of CPUs is an AffinityMask, so a
-// group of CPUs holds each CPU one time, in increasing order.
+// CpuIndex, and a set of CPUs is an AffinityMask, whose walk gives the
+// CpuIndex of each CPU one time, in increasing order
+// (foundation/algebra/lattices/AffinityLattice.h).
 //
 // Each probe takes a context with Alloc, IO and Block, because it reads
 // files and keeps the groups and the nodes in storage of the allocation
@@ -23,7 +24,6 @@
 // door of foundation/os, with the tags of the context.
 
 #include <fixy/Core.h>
-#include <fixy/os/CpuIndex.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -37,8 +37,8 @@
 namespace fixy::topology {
 
 using ::foundation::algebra::lattices::AffinityMask;
+using ::foundation::algebra::lattices::CpuIndex;
 using ::foundation::algebra::lattices::NumaNodeId;
-using ::fixy::sched::CpuIndex;
 
 // The distance between two NUMA nodes, as the kernel writes it in the
 // distance file of a node: 10 from a node to itself, and more for a node

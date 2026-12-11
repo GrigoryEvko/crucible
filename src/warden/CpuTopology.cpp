@@ -32,9 +32,8 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 // the topology holds on no node.  The cursor of a CpuSet gives no negative
 // id, and the narrow refuses one.
 [[nodiscard]] ::fixy::Option<::fixy::topology::NumaNodeId> node_of_cpu(TopologyRef topology, int cpu) noexcept {
-    return ::fixy::narrow<std::uint32_t>(cpu).and_then([topology](std::uint32_t index) noexcept {
-        return (*topology).numa_node_of_cpu(::fixy::sched::CpuIndex{index});
-    });
+    return ::fixy::narrow<std::uint32_t>(cpu).and_then(
+        [topology](std::uint32_t index) noexcept { return (*topology).numa_node_of_cpu(::fixy::CpuIndex{index}); });
 }
 
 // The characters of text with no newline or carriage return at its end.
@@ -273,7 +272,7 @@ CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::
     // the topology holds on no node.
     ::fixy::Option<::fixy::topology::NumaNodeId> const hot_node = hot_cpu.match(
         [topology](CpuId const cpu) noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> {
-            return (*topology).numa_node_of_cpu(::fixy::sched::CpuIndex{cpu.raw()});
+            return (*topology).numa_node_of_cpu(::fixy::CpuIndex{cpu.raw()});
         },
         [] noexcept -> ::fixy::Option<::fixy::topology::NumaNodeId> { return ::fixy::none; });
 

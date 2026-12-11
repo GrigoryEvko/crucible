@@ -966,8 +966,8 @@ namespace detail {
 
 // The index of the CPU for the pin door of fixy/os/Sched.h.  The caller tests
 // is_valid() first, so a negative id ends the process.
-[[nodiscard]] inline ::fixy::sched::CpuIndex cpu_index_of(int cpu) noexcept {
-    return ::fixy::sched::CpuIndex{::fixy::narrow<std::uint32_t>(cpu).expect("the pin takes a CPU of no negative id")};
+[[nodiscard]] inline ::fixy::CpuIndex cpu_index_of(int cpu) noexcept {
+    return ::fixy::CpuIndex{::fixy::narrow<std::uint32_t>(cpu).expect("the pin takes a CPU of no negative id")};
 }
 
 }  // namespace detail
@@ -1676,7 +1676,7 @@ namespace detail {
 [[nodiscard]] inline CpuId calling_cpu() noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     return ::fixy::sched::read_current_cpu(startup).match(
-        [](::fixy::sched::CpuIndex cpu) noexcept { return CpuId{::fixy::narrow<int>(cpu.raw()).value_or(-1)}; },
+        [](::fixy::CpuIndex cpu) noexcept { return CpuId{::fixy::narrow<int>(cpu.raw()).value_or(-1)}; },
         []() noexcept { return CpuId::none(); });
 }
 

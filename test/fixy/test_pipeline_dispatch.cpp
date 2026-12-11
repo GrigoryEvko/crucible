@@ -259,9 +259,9 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
         if (cluster.popcount() > largest.popcount()) largest = cluster;
     }
     std::vector<int> mask_blind;
-    for (std::uint16_t const cpu : largest) {
+    for (::fixy::CpuIndex const cpu : largest) {
         if (mask_blind.size() == kPinnedStages) break;
-        mask_blind.push_back(cpu);
+        mask_blind.push_back(::fixy::narrow<int>(cpu.raw()).expect("a CPU of a mask fits an int"));
     }
 
     int target = -1;
@@ -278,7 +278,7 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
     auto pinned = fixy::sched::apply_affinity_to_cpu(
         bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
         crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>,
-        fixy::sched::CpuIndex{fixy::narrow<std::uint32_t>(target).expect("the target is a CPU of the mask")});
+        fixy::CpuIndex{fixy::narrow<std::uint32_t>(target).expect("the target is a CPU of the mask")});
     require(pinned.is_ok(), "cannot narrow the affinity mask of the caller");
     fixy::sched::PriorAffinity prior = std::move(pinned).expect("the require above found the pin");
     require(prior.is_held(), "the pin of the caller holds no prior mask");

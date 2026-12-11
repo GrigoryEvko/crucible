@@ -760,7 +760,7 @@ void pin_current_pipeline_thread_(Ctx const& ctx, int cpu) noexcept {
                 ctx,
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>(),
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, pipeline_syscall_atoms>(),
-                ::fixy::sched::CpuIndex{index}));
+                ::fixy::CpuIndex{index}));
         }
     } else {
         (void)ctx;
