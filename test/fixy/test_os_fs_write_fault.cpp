@@ -35,8 +35,8 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 // The row of the file calls of a store: a test context and a background
 // context narrowed to it.
 using FileRow = eff::Row<eff::Effect::IO, eff::Effect::Block>;
-using TestFileCtx = eff::ExecCtx<eff::Test, FileRow>;
-using BgFileCtx = eff::ExecCtx<eff::Bg, FileRow>;
+using TestFileCtx = eff::Ctx<eff::Test, FileRow>;
+using BgFileCtx = eff::Ctx<eff::Bg, FileRow>;
 
 using WriteTruncate = ::fixy::atom::fs::mode<fs::open_mode::WriteTruncate>;
 using WriteFile = fs::FileOf<WriteTruncate>;

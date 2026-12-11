@@ -7,7 +7,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO>> const background{fe::testing::bg()};
+    fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO>> const background{fe::testing::bg()};
     fixy::BudgetAuthority authority = fixy::mint_budget_authority(background);
     return static_cast<int>(authority.grant(fixy::BitsBudgetBound{0}, fixy::PeakBytesBound{0}).bits().raw());
 }

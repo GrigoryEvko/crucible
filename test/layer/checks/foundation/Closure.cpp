@@ -67,7 +67,7 @@ struct OwnsToken {
     Token token{};
     void operator()() && noexcept {}
 };
-using BgContext = ::foundation::effects::ExecCtx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
+using BgContext = ::foundation::effects::Ctx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
 struct NamesScalar {
     int& scalar;
 };

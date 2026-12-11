@@ -17,7 +17,7 @@ namespace {
 struct AnonRegion final {
     using permission_row = eff::Row<>;
 };
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 using WriteAnon = fixy::atom::mmap::with_prot<fixy::mmap::prot::WriteCopy>;
 using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 }  // namespace
@@ -25,7 +25,7 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
     perm::SharedPermissionPool pool{perm::mint_permission_root<AnonRegion>()};
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Nondet>> pool_ctx{eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Nondet>> pool_ctx{eff::testing::test()};
     auto guard = pool.lend(pool_ctx).expect("an idle pool lends a share");
     auto const share = guard.token();
     [[maybe_unused]] auto refused = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, share, 4096);

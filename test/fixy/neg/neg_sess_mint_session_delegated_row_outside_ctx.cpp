@@ -29,7 +29,7 @@ using Proto = s::Send<int, s::Send<Handed, s::End>>;
 
 int main() {
     using namespace delegated_row_fixture;
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
     auto head = s::mint_session<Proto>(ctx, Wire{});
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;

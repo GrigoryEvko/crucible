@@ -34,8 +34,8 @@ struct[[= ::foundation::transfer::thread_bound{}]] OwnerThreadValue {
     int value = 0;
 };
 
-using BgCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg,
-                                             ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+using BgCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
+                                         ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 }  // namespace
 
 int main() {

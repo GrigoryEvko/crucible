@@ -36,7 +36,7 @@ int main() {
     using namespace swmr_direction_fixture;
     namespace perm = ::foundation::permissions;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     In in{};
     auto in_tokens = perm::mint_permission_split<In::producer_tag, In::consumer_tag>(in_root());
     auto consumer_token = c::with_ends(

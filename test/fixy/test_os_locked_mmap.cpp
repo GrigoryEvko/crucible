@@ -45,8 +45,9 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // One context for each door: the rows of a map and of an advice, and the row
 // of a pool.
-using MapCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                eff::Effect::Block, eff::Effect::Nondet>>;
+using MapCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 constexpr MapCtx kCtx{eff::testing::test()};
 constexpr eff::Alloc kAlloc = eff::testing::test().alloc;
 

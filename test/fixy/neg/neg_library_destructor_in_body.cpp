@@ -14,7 +14,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoBlockCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
+using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
 
 [[maybe_unused]] int calls_after_end(IoBlockCtx const& ctx, ::fixy::os::LoaderDiagnostic& diagnostic) {
     return ::fixy::os::with_library(

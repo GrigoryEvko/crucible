@@ -54,7 +54,7 @@ constexpr auto kPrctl = crucible::test::door_key_v<crucible::test::DoorCall::prc
 // this holds in each build: the allocator of ThreadSanitizer writes each
 // byte of a zeroed block, and AddressSanitizer writes the first page of a
 // block.
-using IoBlockCtx = ::foundation::effects::ExecCtx<
+using IoBlockCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Alloc,
                                ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>>;

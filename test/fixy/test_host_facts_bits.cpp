@@ -28,7 +28,7 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // The parallel_for starts one thread for each worker, which is background
 // work, so its context owns Bg.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The tag of the regions of the region scope door.
 struct RegionWhole {

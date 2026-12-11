@@ -22,7 +22,7 @@ namespace crucible::test::parallel_tree {
 
 namespace eff = ::foundation::effects;
 
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 [[nodiscard]] inline ::foundation::core::Alloc test_alloc() noexcept { return eff::testing::test().alloc; }
 

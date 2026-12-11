@@ -9,7 +9,7 @@ namespace net = fixy::net;
 
 namespace {
 using SocketCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

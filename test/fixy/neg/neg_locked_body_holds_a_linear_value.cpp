@@ -19,7 +19,7 @@ struct CountTag final {};
 struct HeldTag final {
     using permission_row = eff::Row<>;
 };
-using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
+using BlockCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
 
 }  // namespace
 

@@ -43,7 +43,7 @@ struct Right {
 
 struct Msg {};
 struct Wire {};
-using DrainCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using DrainCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Proto = s::Send<Msg, s::End>;
 constexpr auto write_msg = [](Wire&, Msg&) noexcept { return true; };
 constexpr auto read_msg = [](Wire&, s::watch::wait_scope&) noexcept { return Msg{}; };

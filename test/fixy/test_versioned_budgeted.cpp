@@ -41,8 +41,8 @@ namespace fe = ::foundation::effects;
 // The scope of process startup, which alone mints a version source and a
 // budget authority, and a test scope that owns IO, which reads a count
 // image.
-using InitCtx = fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
-using IoCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using InitCtx = fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
+using IoCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 static_assert(fa::GradedWrapper<fixy::EpochVersioned<int>>);
 static_assert(fa::GradedWrapper<fixy::Budgeted<int>>);

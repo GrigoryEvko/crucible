@@ -32,7 +32,7 @@ namespace channels = ::fixy::channels;
 namespace s = ::fixy::session;
 namespace eff = ::foundation::effects;
 
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The channel is a sink with no peer, so it states the Local network, and
 // a choice over it puts no label.

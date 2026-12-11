@@ -790,7 +790,7 @@ using NumaPolicyWitness = ::fixy::NumaPolicyPlacement<::fixy::NumaPolicy::interl
 using PlainHandle = ::fixy::session::SessionHandle<::fixy::session::End, int>;
 using CrashWatchedHandle =
     ::fixy::session::CrashWatched<PlainHandle, SelfRole, PeerRole, ::fixy::session::ReliableSet<>,
-                                  fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg>>>;
+                                  fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg>>>;
 using RecordedHandle = ::fixy::session::Recorded<PlainHandle>;
 using RecordedCrashWatchedHandle = ::fixy::session::Recorded<CrashWatchedHandle>;
 using ReplayedHandle =
@@ -829,7 +829,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^fe::Init, ^^fe::Init},
     {^^fe::Test, ^^fe::Test},
     {^^fe::Row, ^^fe::Row<>},
-    {^^fe::ExecCtx, ^^fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>},
+    {^^fe::Ctx, ^^fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>},
     {^^fe::Computation, ^^fe::Computation<fe::Row<>, int>},
     {^^fe::Capability, ^^fe::Capability<fe::Effect::Alloc, fe::Bg>},
     {^^fe::ConcurrentRow, ^^fe::ConcurrentRow<fe::resource::SmBudget<32>>},

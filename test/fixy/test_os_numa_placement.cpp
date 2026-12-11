@@ -40,8 +40,7 @@ namespace eff = foundation::effects;
 
 namespace {
 
-using BgCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // A mapping is minted with the exclusive permission of its region, so the
 // region tag declares the row a permission needs.

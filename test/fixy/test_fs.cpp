@@ -34,7 +34,7 @@ namespace src = fixy::tags::source;
 namespace {
 
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 // The root door takes an AbsolutePath, and the only way to one from a text
 // is through the sanitizer: tag the text External, then launder it.

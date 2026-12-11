@@ -31,7 +31,7 @@ struct Right {
     using permission_parent = Whole;
 };
 struct SampleException {};
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 template <typename Marker>
 struct MarkedBody {

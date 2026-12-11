@@ -75,7 +75,7 @@ static_assert(!CtxFitsPriorityMint<BgWitness, 50>,
               "not in the immediate context of the function template, so GCC 16 raises a hard error instead "
               "of discarding the candidate.");
 
-// The shared scheduling gate, on each of the three mints.  IsExecCtx
+// The shared scheduling gate, on each of the three mints.  IsCtx
 // alone admits the foreground context, and the shared gate refuses it.
 static_assert(CtxFitsSchedPolicyMint<InitWitness, SchedulerPolicy_v::Other>);
 static_assert(!CtxFitsSchedPolicyMint<FgWitness, SchedulerPolicy_v::Other>,

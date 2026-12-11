@@ -29,7 +29,7 @@ void write_region(Token const& /*proof*/, ::foundation::core::Atomic<int>& cell)
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     auto token = ::foundation::permissions::mint_permission_root<Region>();
     auto const& proof = token;
     ::foundation::core::Atomic<int> cell{0};

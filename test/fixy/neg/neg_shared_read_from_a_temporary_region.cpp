@@ -16,7 +16,7 @@ namespace {
 struct Cache {
     using permission_row = ::foundation::effects::Row<>;
 };
-using BgCtx = ::foundation::effects::ExecCtx<
+using BgCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Nondet>>;
 

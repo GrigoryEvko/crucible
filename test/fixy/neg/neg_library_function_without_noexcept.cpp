@@ -13,7 +13,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoBlockCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
+using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
 
 struct FindsThrowingFunction final {
     IoBlockCtx context;

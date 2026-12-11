@@ -11,7 +11,7 @@ namespace eff = foundation::effects;
 
 namespace {
 
-using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using ForegroundCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 [[maybe_unused]] void attempt(ForegroundCtx const& ctx,
                               fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_getaffinity> read_key,

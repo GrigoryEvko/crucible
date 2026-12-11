@@ -36,7 +36,7 @@ using Channel = c::channel_t<Message, 8, decltype(channel_root())>;
 int main() {
     using namespace factory_pole_keyed_send_fixture;
     namespace perm = ::foundation::permissions;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Channel channel{};
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(channel_root());
     c::with_producer(channel, std::move(tokens.at(::foundation::core::index<0>())), [&ctx](auto producer) noexcept {

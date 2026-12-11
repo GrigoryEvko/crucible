@@ -96,12 +96,13 @@ static_assert(!std::is_copy_constructible_v<UnwitnessedBlockingLock>
 // Design note 2 as cells: each clause admits the contexts its wait allows
 // and refuses the rest.  The contexts are built here, the way the sibling
 // os headers build theirs.
-using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
-using ForegroundCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>;
-using BackgroundCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-using BackgroundSpinCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Div>>;
-using BackgroundBlockCtx = eff::ExecCtx<
-    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using ForegroundCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
+using BackgroundCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BackgroundSpinCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Div>>;
+using BackgroundBlockCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 static_assert(CtxMayAcquire<SpinnerCtx, WaitStrategy::BoundedSpin>,
               "a context that owns Div and neither IO nor Block must be able to spin on a gate.");
@@ -126,10 +127,10 @@ static_assert(!CtxMayAcquire<int, WaitStrategy::BoundedSpin> && !CtxMayAcquire<i
 // spin, even with Div, and each may take the blocking gate when it owns
 // Block.  A context that owns Alloc and Div may spin.
 using InitIoDivShape =
-    eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Div>>;
-using AllocDivShape = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
-using TestRunnerShape = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                         eff::Effect::Block, eff::Effect::Div, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Div>>;
+using AllocDivShape = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
+using TestRunnerShape = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
+                                                     eff::Effect::Block, eff::Effect::Div, eff::Effect::Nondet>>;
 static_assert(!CtxMayAcquire<InitIoDivShape, WaitStrategy::BoundedSpin>,
               "a context that owns IO must NOT spin: the holder could make a system call inside the section.");
 static_assert(CtxMayAcquire<AllocDivShape, WaitStrategy::BoundedSpin>,
@@ -158,7 +159,7 @@ static_assert(SpinLocked<LockedData, ProbeTag, kProbeLevel>::cache_tier == cache
 // caller with the level of the gate.
 using HeldProbe = LockedCtx<BackgroundBlockCtx, kProbeLevel>;
 static_assert(
-    std::is_same_v<HeldProbe, eff::ExecCtx<eff::ctx_cap::Held<eff::Bg, kProbeLevel>, BackgroundBlockCtx::row_type>>);
+    std::is_same_v<HeldProbe, eff::Ctx<eff::ctx_cap::Held<eff::Bg, kProbeLevel>, BackgroundBlockCtx::row_type>>);
 static_assert(CtxMayTake<BackgroundBlockCtx, WaitStrategy::AcquireWait, kProbeLevel>
               && CtxMayTake<HeldProbe, WaitStrategy::AcquireWait, kDeeperLevel>);
 static_assert(!CtxMayTake<HeldProbe, WaitStrategy::AcquireWait, kProbeLevel>

@@ -39,7 +39,7 @@ using ::foundation::core::Index;
 using ::fixy::topology::Topology;
 
 [[nodiscard]] Topology planted_topology() noexcept {
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>> test_ctx{
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>> test_ctx{
         eff::testing::test()};
     return Topology::probe_tree(test_ctx, STAGE_CPUS_SYSFS_ROOT);
 }
@@ -197,7 +197,7 @@ FixedArray<AffinityMask, kStagesOfTwoRuns> stage_masks{};
 // the futex word of the gate and do not spin, because many threads that spin
 // on one word can starve the threads that still have to arrive.
 void pinned_stage(PinConsumer&&, PinProducer&&) noexcept {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
         eff::testing::bg()};
     std::uint32_t const arrival = stage_arrivals.fetch_add_acq_rel(1);
     if (arrival + 1 == kStagesOfTwoRuns) {

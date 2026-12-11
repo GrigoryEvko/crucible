@@ -34,14 +34,14 @@ static_assert(!std::is_trivially_copyable_v<Placement> && !std::is_implicit_life
 // region has no path to the mint.
 static_assert(std::is_same_v<Region::share_type, mmap::share::Anonymous>);
 
-using IoBlockCtx = ::foundation::effects::ExecCtx<
+using IoBlockCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::IO,
                                ::foundation::effects::Effect::Block>>;
-using IoOnlyCtx = ::foundation::effects::ExecCtx<
+using IoOnlyCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::IO>>;
-using ForegroundCtx = ::foundation::effects::ExecCtx<>;
+using ForegroundCtx = ::foundation::effects::Ctx<>;
 
 static_assert(numa::CtxFitsNumaBind<IoBlockCtx>);
 static_assert(!numa::CtxFitsNumaBind<IoOnlyCtx>,

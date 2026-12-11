@@ -11,7 +11,7 @@ namespace perf = fixy::perf;
 
 namespace {
 // Admits IO but NOT Block: the row of the cold init context.
-using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
 }  // namespace
 
 int main() {

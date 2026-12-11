@@ -22,7 +22,7 @@
 namespace version_attacks {
 
 namespace fe = ::foundation::effects;
-using InitCtx = fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
+using InitCtx = fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
 using fixy::EpochLattice;
 using fixy::GenerationLattice;
 using fixy::VersionStamp;

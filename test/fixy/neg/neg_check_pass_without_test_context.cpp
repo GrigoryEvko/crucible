@@ -12,7 +12,7 @@
 namespace eff = foundation::effects;
 
 namespace {
-using InitCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
+using InitCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
 }  // namespace
 
 int main() {

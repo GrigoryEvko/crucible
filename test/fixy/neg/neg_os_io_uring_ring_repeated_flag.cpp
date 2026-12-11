@@ -8,7 +8,7 @@
 namespace eff = foundation::effects;
 
 namespace {
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 using Engine = fixy::atom::io::engine<fixy::io::engine::IoUring>;
 using Sq8 = fixy::atom::io::sq_entries<8>;
 using SqPoll = fixy::atom::io::ring_flag<fixy::io::ring_flag::SqPoll>;

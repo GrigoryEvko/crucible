@@ -36,7 +36,7 @@ namespace eff = ::foundation::effects;
 namespace {
 
 using BgCtx = eff::detail::ctx_witnesses::BgWitness;
-using BgIoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
+using BgIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
 
 struct Payload {
     int ticks = 0;

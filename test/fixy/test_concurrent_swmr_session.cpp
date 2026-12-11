@@ -39,7 +39,7 @@ namespace perm = ::foundation::permissions;
 namespace ses = ::fixy::channels::swmr_session;
 namespace s = ::fixy::session;
 
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 
 struct WriterTag {
     using permission_row = ::foundation::effects::Row<>;

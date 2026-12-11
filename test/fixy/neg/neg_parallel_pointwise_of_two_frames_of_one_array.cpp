@@ -17,7 +17,7 @@
 namespace {
 
 namespace eff = ::foundation::effects;
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 constexpr std::size_t kCount = 4096;
 

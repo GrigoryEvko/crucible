@@ -14,7 +14,7 @@ namespace src = fixy::tags::source;
 namespace {
 // Admits IO and Block: the row every call here needs.
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 }  // namespace
 
 int main() {

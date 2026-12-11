@@ -74,7 +74,7 @@ struct word_log_protocols {
                                              pole_words_test::Consumer, pole_words_test::Producer>;
     using peer_protocol = ::fixy::session::dual_of_t<self_protocol>;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
     [[nodiscard]] static constexpr bool write(Ctx const& /*ctx*/, Pole& /*pole*/, int& value) noexcept {
         // The test sends no negative value, so a value that does not fit has
         // no room in the log.
@@ -82,14 +82,14 @@ struct word_log_protocols {
             [](std::uint64_t slot) noexcept { return pole_words_test::g_slots.append(slot).is_ok(); },
             []() noexcept { return false; });
     }
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
     [[nodiscard]] static constexpr bool write(Ctx const& /*ctx*/, Pole& /*pole*/,
                                               ::fixy::session::LabelWord& word) noexcept {
         return pole_words_test::g_slots.append(std::to_underlying(word)).is_ok();
     }
     // The write of the marker of a token: it takes the token by move and
     // ends it, so the pole never lacks room.
-    template <::foundation::effects::IsExecCtx Ctx, typename Brand>
+    template <::foundation::effects::IsCtx Ctx, typename Brand>
     [[nodiscard]] static constexpr ::fixy::Option<
         ::foundation::permissions::Permission<pole_words_test::TokenTag, Brand>>
     write(Ctx const& /*ctx*/, Pole& /*pole*/,
@@ -97,12 +97,12 @@ struct word_log_protocols {
         ::foundation::linear::drop(std::move(token));
         return ::fixy::none;
     }
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
     [[nodiscard]] static constexpr ::fixy::Option<int> read(Ctx const& /*ctx*/, Pole& /*pole*/) noexcept {
         return pole_words_test::take_slot().match([](std::uint64_t slot) noexcept { return ::fixy::narrow<int>(slot); },
                                                   []() noexcept { return ::fixy::Option<int>{}; });
     }
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
     [[nodiscard]] static constexpr ::fixy::Option<::fixy::session::LabelWord> read_word(Ctx const& /*ctx*/,
                                                                                         Pole& /*pole*/) noexcept {
         return pole_words_test::take_slot().match(

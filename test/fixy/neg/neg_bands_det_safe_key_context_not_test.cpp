@@ -8,7 +8,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
+    eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
     [[maybe_unused]] auto refused = fixy::mint_det_safe_key(ctx);
     return 0;
 }

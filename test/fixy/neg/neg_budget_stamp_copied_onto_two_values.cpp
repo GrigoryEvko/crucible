@@ -7,7 +7,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>> const init{fe::testing::init()};
+    fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>> const init{fe::testing::init()};
     fixy::BudgetAuthority authority = fixy::mint_budget_authority(init);
     fixy::BudgetStamp const stamp = authority.grant(fixy::BitsBudgetBound{8}, fixy::PeakBytesBound{64});
     fixy::BudgetStamp copy = stamp;

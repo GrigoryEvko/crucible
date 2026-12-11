@@ -7,7 +7,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>> const background{fe::testing::bg()};
+    fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>> const background{fe::testing::bg()};
     fixy::VersionSource source = fixy::mint_version_source(background);
     return static_cast<int>(source.stamp().epoch().raw());
 }

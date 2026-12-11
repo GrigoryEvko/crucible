@@ -18,7 +18,7 @@ namespace {
 struct Cache {
     using permission_row = eff::Row<>;
 };
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

@@ -26,7 +26,7 @@ public:
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     PlainChannel channel{};
     [[maybe_unused]] auto started = ::fixy::thread::run_beside(
         ctx, ::fixy::thread::ThreadOptions{}, [binding = channel.bind()]() noexcept { ++binding->count; },

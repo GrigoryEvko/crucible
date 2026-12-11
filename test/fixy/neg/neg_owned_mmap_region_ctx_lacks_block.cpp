@@ -15,7 +15,7 @@ namespace {
 struct Region final {
     using permission_row = eff::Row<>;
 };
-using IoOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
 }  // namespace
 
 int main() {

@@ -60,7 +60,7 @@ using ::foundation::os::Errno;
 using ::fixy::thread::OwnedThread;
 using ::fixy::thread::ThreadOptions;
 
-using StarterCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 constinit thread_local bool is_main_thread = false;
 

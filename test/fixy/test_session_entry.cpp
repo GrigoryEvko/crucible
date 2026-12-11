@@ -107,7 +107,7 @@ static_assert(!s::CtxFitsPermissionedSession<BgCtx, Once, Counter>, "the permiss
 // The row of a protocol is the union of the rows of its payloads.  The
 // background context holds Bg and Alloc, and the compile context holds
 // IO too.
-using BgIoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
+using BgIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
 using IoWork = eff::Computation<eff::Row<eff::Effect::IO>, int>;
 using AllocWork = eff::Computation<eff::Row<eff::Effect::Alloc>, int>;
 

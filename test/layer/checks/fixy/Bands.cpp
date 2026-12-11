@@ -82,8 +82,8 @@ inline constexpr auto opaque_lifetime_door = [] { return mint_opaque_lifetime_ke
 // a key takes no argument.  The fixtures of the test doors show the refusals
 // of a call.
 static_assert(CtxMintsTestBandKey<TestRunnerCtx>);
-static_assert(!CtxMintsTestBandKey<
-              ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
+static_assert(
+    !CtxMintsTestBandKey<::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
 static_assert(!CtxMintsTestBandKey<int>);
 static_assert(!std::is_default_constructible_v<DetSafeKey> && !std::is_default_constructible_v<AllocClassKey>);
 

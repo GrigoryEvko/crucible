@@ -18,7 +18,7 @@ namespace {
 struct RegionWhole {
     using permission_row = ::foundation::effects::Row<>;
 };
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 }  // namespace
 
 int main() {

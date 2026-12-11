@@ -45,7 +45,7 @@ namespace {
 // The context of each session in this file.  No payload of Example 3.2
 // carries an effect row, so the background context admits it.
 using BgCtx = eff::detail::ctx_witnesses::BgWitness;
-using BgIoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
+using BgIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
 [[nodiscard]] BgCtx bg_ctx() noexcept { return BgCtx{eff::testing::bg()}; }
 
 struct P {};  // role p of Example 3.2

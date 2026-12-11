@@ -17,8 +17,8 @@
 namespace {
 
 struct FixtureBrand {};
-using BrandedCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::BrandedFg<FixtureBrand>,
-                                                  ::foundation::effects::Row<>>;
+using BrandedCtx =
+    ::foundation::effects::Ctx<::foundation::effects::ctx_cap::BrandedFg<FixtureBrand>, ::foundation::effects::Row<>>;
 
 template <typename T>
 struct ForegroundConsumer {

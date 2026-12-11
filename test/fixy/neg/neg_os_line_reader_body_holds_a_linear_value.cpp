@@ -16,7 +16,7 @@
 namespace {
 namespace eff = ::foundation::effects;
 using ReadCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 struct Spent {
     using permission_row = ::foundation::effects::Row<>;
 };

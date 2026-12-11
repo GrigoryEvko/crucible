@@ -14,7 +14,7 @@ namespace eff = ::foundation::effects;
 namespace {
 struct LowTag final {};
 struct HighTag final {};
-using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
+using BlockCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

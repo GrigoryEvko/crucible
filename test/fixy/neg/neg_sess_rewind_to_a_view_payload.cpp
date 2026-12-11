@@ -30,7 +30,7 @@ int main() {
     namespace s = ::fixy::session;
     using neg_sess_rewind_to_a_view_payload_types::SendsAView;
     using neg_sess_rewind_to_a_view_payload_types::Wire;
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
     auto at_end = s::mint_session<s::End>(ctx, Wire{});
     auto rewound = s::HandleFactory::rewind<SendsAView, void>(std::move(at_end));
     std::move(rewound).detach(s::detach_reason::TestInstrumentation{});

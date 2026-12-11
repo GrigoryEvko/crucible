@@ -31,7 +31,7 @@ Engine make_engine() noexcept;
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     auto body = [engine = make_engine()]() mutable noexcept { engine.step(); };
     auto continuation = []() noexcept {};
     [[maybe_unused]] auto started = ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{},

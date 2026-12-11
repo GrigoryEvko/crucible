@@ -31,7 +31,7 @@ using Channel = c::channel_t<int, 8, decltype(channel_root())>;
 int main() {
     using namespace recorded_pole_send_fixture;
     namespace perm = ::foundation::permissions;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Channel channel{};
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(channel_root());
     s::SessionEventLog log;

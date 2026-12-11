@@ -76,8 +76,8 @@ struct ContextLoader {
         return 0;
     }
 };
-using BgCtx = fe::ExecCtx<fe::Bg, Row<Effect::Bg>>;
-using BgIoCtx = fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::IO>>;
+using BgCtx = fe::Ctx<fe::Bg, Row<Effect::Bg>>;
+using BgIoCtx = fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::IO>>;
 using NvEnd = sess::VendorPinned<::foundation::algebra::lattices::VendorBackend::NV, sess::End>;
 
 // A region split in two, and one nothrow body per half, for the spawn fit.
@@ -134,7 +134,7 @@ struct InlineUnclaimed {};
 struct EndpointTag1 {};
 struct EndpointTag2 {};
 struct EndpointBrand {};
-using EndpointFgCtx = fe::ExecCtx<fe::ctx_cap::Fg, Row<>>;
+using EndpointFgCtx = fe::Ctx<fe::ctx_cap::Fg, Row<>>;
 using EndpointCh1 = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64,
                                                             EndpointTag1, EndpointBrand>;
 using EndpointCh2 = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64,
@@ -515,7 +515,7 @@ struct foundation::contracts::armed_instances<^^::fixy::concurrent::detail::can_
 static_assert(::fixy::spawn::CtxFitsSpawn<w::BgCtx, w::SpawnWhole, w::SpawnBrand,
                                           ::foundation::reflect::Pack<w::SpawnLeft, w::SpawnRight>,
                                           ::foundation::reflect::Pack<w::LeftBody, w::RightBody>>);
-static_assert(!::fixy::spawn::CtxFitsSpawn<fe::ExecCtx<>, w::SpawnWhole, w::SpawnBrand,
+static_assert(!::fixy::spawn::CtxFitsSpawn<fe::Ctx<>, w::SpawnWhole, w::SpawnBrand,
                                            ::foundation::reflect::Pack<w::SpawnLeft, w::SpawnRight>,
                                            ::foundation::reflect::Pack<w::LeftBody, w::RightBody>>);
 static_assert(!::fixy::spawn::CtxFitsSpawn<w::BgCtx, w::SpawnWhole, w::SpawnBrand,

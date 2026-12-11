@@ -9,7 +9,7 @@ namespace {
 struct GateTag {
     using permission_row = ::foundation::effects::Row<>;
 };
-using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
 }  // namespace
 
 int main() {

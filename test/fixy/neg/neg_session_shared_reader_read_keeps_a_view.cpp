@@ -20,8 +20,8 @@ struct Region {
 
 int main() {
     fp::SharedPermissionPool pool{fp::mint_permission_root<Region>()};
-    const ::foundation::effects::ExecCtx<::foundation::effects::Test,
-                                         ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
+    const ::foundation::effects::Ctx<::foundation::effects::Test,
+                                     ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
         pool_ctx{::foundation::effects::testing::test()};
     sess::SharedReader reader{pool.lend(pool_ctx).expect("an idle pool lends a share")};
     ::foundation::core::View<int const> kept{};

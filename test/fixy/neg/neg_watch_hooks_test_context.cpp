@@ -7,7 +7,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>> const scope{fe::testing::test()};
+    fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>> const scope{fe::testing::test()};
     [[maybe_unused]] auto const hooks = ::fixy::session::watch::mint_watch_hooks(scope);
     return 0;
 }

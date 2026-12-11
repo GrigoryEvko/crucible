@@ -17,8 +17,8 @@ struct spilled_tag {
 };
 struct unrowed_tag {};
 
-using FgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using FgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 
 // The permission of a handle below is spelled at a named brand rather
 // than at the erased one.  A permission spelled with no brand argument is

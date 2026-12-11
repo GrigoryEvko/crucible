@@ -14,7 +14,7 @@
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     ::fixy::TestRunnerCtx const test{eff::testing::test()};
     ::foundation::core::TextView const built{"a probe"};
     auto body = []() noexcept {};

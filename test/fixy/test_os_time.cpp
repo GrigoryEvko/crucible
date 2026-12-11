@@ -642,7 +642,7 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
 // out-of-range nanosecond field and a count that does not fit in 64 bits.
 [[nodiscard]] int ptp_reader_refuses_what_it_cannot_stamp() {
     using BgFsWitness =
-        eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+        eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
     BgFsWitness bg{eff::testing::bg()};
 
     std::uint16_t absent_index = 254;

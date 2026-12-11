@@ -93,7 +93,7 @@ static_assert(proto::ChannelSidesAgree<proto::pole_protocol_t<SpscProducer>, pro
                                        SpscProducer, SpscProducer>);
 
 // The mint takes a frame handle of the end of its direction, by move.
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 static_assert(CtxFitsSubstrateSessionHandle<Spsc, Direction::Producer, FgCtx, SpscProducer>);
 static_assert(!CtxFitsSubstrateSessionHandle<Spsc, Direction::Consumer, FgCtx, SpscProducer>);
 static_assert(!CtxFitsSubstrateSessionHandle<Spsc, Direction::Producer, FgCtx, SpscProducer&>);

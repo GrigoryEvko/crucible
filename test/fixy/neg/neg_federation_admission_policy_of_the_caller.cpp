@@ -19,7 +19,7 @@ struct AnyPolicy {
     static constexpr bool admits = true;
 };
 
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 
 [[maybe_unused]] void attempt(IoCtx const& ctx, fixy::Secret<foundation::core::SipKeyBytes>&& key) {
     [[maybe_unused]] auto admission =

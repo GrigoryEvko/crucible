@@ -6,8 +6,8 @@
 
 namespace fixy::fs::detail::fd_surface_invariants {
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
-using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
 
 static_assert(CtxAdmitsFs<IoBlockCtx>);
 static_assert(!CtxAdmitsFs<IoOnlyCtx>);

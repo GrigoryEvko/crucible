@@ -30,7 +30,7 @@ int main() {
     using namespace swmr_writer_session_role_fixture;
     namespace ses = ::fixy::channels::swmr_session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     // The lend of the reader share takes Nondet, so the reader door takes the
     // context of the test.
     const ::fixy::TestRunnerCtx reader_ctx{eff::testing::test()};

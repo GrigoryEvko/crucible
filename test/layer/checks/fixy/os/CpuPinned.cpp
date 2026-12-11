@@ -69,9 +69,9 @@ static_assert(!std::is_same_v<PinnedC0, CpuPinned<kCore7, PinningPosture::Pinned
 // NotPinned is refused by the mint's own gate, so this type has no
 // constructor at all.  The cell states that, because an unbuildable
 // type is easy to reintroduce by accident.
-using InitOnlyCtx = ::foundation::effects::ExecCtx<::foundation::effects::Init,
-                                                   ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
-using ForegroundCtx = ::foundation::effects::ExecCtx<>;
+using InitOnlyCtx = ::foundation::effects::Ctx<::foundation::effects::Init,
+                                               ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
+using ForegroundCtx = ::foundation::effects::Ctx<>;
 
 static_assert(CtxFitsAffinityMint<InitOnlyCtx, PinningPosture::PinnedExplicit>);
 static_assert(!CtxFitsAffinityMint<InitOnlyCtx, PinningPosture::NotPinned>,

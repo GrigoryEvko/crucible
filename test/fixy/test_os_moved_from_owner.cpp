@@ -42,8 +42,9 @@ namespace {
 
 using foundation::os::Errno;
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 [[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
     return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))

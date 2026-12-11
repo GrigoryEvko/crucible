@@ -21,7 +21,7 @@ struct CellRole {};
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     auto writer = ::foundation::core::mint_sole_writer<CellRole>();
     using Writer = decltype(writer);
     ::foundation::core::Atomic<unsigned long, Writer> cell{writer};

@@ -53,7 +53,7 @@ using ::foundation::core::Atomic;
 using ::foundation::permissions::mint_permission_root;
 using ::foundation::permissions::WriteView;
 
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 // The context of the test, which the checks of the Check family take.
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};

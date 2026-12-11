@@ -23,7 +23,7 @@ namespace src = ::fixy::tags::source;
 using ::foundation::os::Errno;
 
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 [[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
     return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))

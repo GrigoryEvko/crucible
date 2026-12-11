@@ -100,9 +100,9 @@ using ExpectedMmapRow = eff::Row<eff::Effect::IO, eff::Effect::Block>;
 static_assert(std::is_same_v<::fixy::atom_pack::atoms_row_t<A_RO, A_Shared>, ExpectedMmapRow>);
 static_assert(std::is_same_v<::fixy::atom_pack::atoms_row_t<A_Exec, A_Private, A_Jit>, ExpectedMmapRow>);
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
-using IoOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
-using FgCtx = eff::ExecCtx<>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
+using FgCtx = eff::Ctx<>;
 
 static_assert(CtxFitsMmapMint<IoBlockCtx, A_RO, A_Shared>);
 static_assert(!CtxFitsMmapMint<IoOnlyCtx, A_RO, A_Shared>,

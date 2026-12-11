@@ -33,7 +33,7 @@ namespace detail::trusted_refinement_key_self_test {
 // of a call.
 static_assert(CtxMintsTestRefinementKey<TestRunnerCtx>);
 static_assert(!CtxMintsTestRefinementKey<
-              ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
+              ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
 static_assert(!CtxMintsTestRefinementKey<int>);
 static_assert(!std::is_default_constructible_v<TrustedRefinementKey>);
 static_assert(!std::is_copy_constructible_v<TrustedRefinementKey>);

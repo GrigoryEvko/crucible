@@ -37,7 +37,7 @@ struct Spent {
 
 struct Msg {};
 struct Wire {};
-using DrainCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using DrainCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Proto = s::Send<Msg, s::End>;
 }  // namespace
 

@@ -19,7 +19,7 @@ struct AppendRole final {};
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     ::foundation::core::LiveList<int, ::foundation::SoleWriterProof<LogWriter, AppendRole>> list;
     auto body = [held = list.prefix()]() noexcept { return held.size(); };
     [[maybe_unused]] auto started = ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(body),

@@ -31,7 +31,7 @@ int main() {
     using namespace swmr_writer_session_lvalue_fixture;
     namespace ses = ::fixy::channels::swmr_session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Swmr swmr{reader_root(), 1};
     auto token = ses::with_writer(swmr, writer_root(), [&ctx](auto writer) noexcept {
         auto session = ses::mint_writer_runtime_session<Swmr>(ctx, writer);

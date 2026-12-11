@@ -7,7 +7,7 @@
 namespace eff = foundation::effects;
 
 namespace {
-using IoOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
 using Engine = fixy::atom::io::engine<fixy::io::engine::IoUring>;
 using Sq8 = fixy::atom::io::sq_entries<8>;
 }  // namespace

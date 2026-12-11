@@ -70,9 +70,9 @@ template <class C>
 [[nodiscard]] consteval bool context_invariants_hold_() noexcept {
     static_assert(sizeof(C) == 1, "A context must be 1 byte.  Its capability members are empty and "
                                   "collapse into the object's own byte.");
-    static_assert(std::is_empty_v<C>, "A context must be an empty class, so that ExecCtx holds it at no cost.");
+    static_assert(std::is_empty_v<C>, "A context must be an empty class, so that Ctx holds it at no cost.");
     static_assert(std::is_nothrow_copy_constructible_v<C> && std::is_trivially_destructible_v<C>,
-                  "A context is passed by value and copied into ExecCtx, so its copy must not throw and its "
+                  "A context is passed by value and copied into Ctx, so its copy must not throw and its "
                   "destructor must stay trivial.");
     static_assert(!std::is_trivially_copyable_v<C> && !std::is_implicit_lifetime_v<C>,
                   "A context must have no trivial constructor.  A trivially copyable context is built by "

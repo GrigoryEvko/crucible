@@ -127,7 +127,7 @@ static_assert(std::is_same_v<::fixy::session::pole_peer_protocol_t<Reader>, Writ
 // of a reader session.  A context of the drain owns no Nondet, and a context
 // with Div and no Nondet loads nothing.
 using NoNondetCtx = ::fixy::BgDrainCtx;
-using DivNoNondetCtx = ::foundation::effects::ExecCtx<
+using DivNoNondetCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Div>>;
 using NondetCtx = ::fixy::BgLoadCtx;

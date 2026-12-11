@@ -9,7 +9,7 @@ namespace eff = foundation::effects;
 namespace net = fixy::net;
 
 namespace {
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 struct NotASocketKind final {};
 }  // namespace

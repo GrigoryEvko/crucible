@@ -27,7 +27,7 @@ struct Right {
     using permission_row = ::foundation::effects::Row<>;
     using permission_parent = Whole;
 };
-using FgCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>;
+using FgCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
 }  // namespace
 
 int main() {

@@ -13,7 +13,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoOnlyCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using IoOnlyCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 [[maybe_unused]] bool mints(IoOnlyCtx const& ctx, ::foundation::core::View<std::byte const> bytes) {
     return fixy::fs::mint_immutable_memory(ctx, bytes).is_ok();

@@ -40,7 +40,7 @@ struct Right {
 
 struct Msg {};
 struct Wire {};
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Proto = s::Send<Msg, s::End>;
 }  // namespace
 

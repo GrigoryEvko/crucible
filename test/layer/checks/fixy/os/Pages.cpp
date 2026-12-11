@@ -11,7 +11,7 @@ namespace fixy::pages::detail::pages_surface_invariants {
 static_assert(std::is_same_v<page_call_row_t, eff::Row<eff::Effect::IO, eff::Effect::Block>>);
 static_assert(std::is_same_v<thp_call_row_t, eff::Row<eff::Effect::IO, eff::Effect::Block>>);
 
-using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
 
 static_assert(CtxFitsPageCall<::fixy::InitLoadCtx>);
 static_assert(CtxFitsPageCall<::fixy::BgLoadCtx>);

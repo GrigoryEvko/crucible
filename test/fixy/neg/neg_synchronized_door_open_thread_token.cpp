@@ -21,7 +21,7 @@
 namespace {
 
 namespace eff = ::foundation::effects;
-using WorkerCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 constexpr std::uint32_t kRounds = 2000000;
 

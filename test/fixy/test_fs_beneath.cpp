@@ -41,7 +41,7 @@ namespace {
 using foundation::os::Errno;
 
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 

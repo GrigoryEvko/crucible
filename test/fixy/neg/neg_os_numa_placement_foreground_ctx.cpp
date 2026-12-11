@@ -12,7 +12,7 @@ namespace eff = foundation::effects;
 namespace {
 struct Region final {};
 using AnonRegion = fixy::NumaBindableRegion<Region, fixy::mmap::prot::WriteCopy>;
-using ForegroundCtx = eff::ExecCtx<>;
+using ForegroundCtx = eff::Ctx<>;
 
 [[maybe_unused]] void attempt(ForegroundCtx const& ctx, fixy::Linear<AnonRegion>&& region) {
     [[maybe_unused]] auto refused = fixy::numa::mint_numa_placement(ctx, std::move(region), fixy::NumaNodeId{0});

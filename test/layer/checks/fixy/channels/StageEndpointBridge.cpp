@@ -14,7 +14,7 @@ struct UTag1 {};
 struct UTag2 {};
 struct UBrand {};
 
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 using Ch1 = concurrent::PermissionedChannel<concurrent::ChannelForm::wire, int, 64, UTag1, UBrand>;
 using Ch2 = concurrent::PermissionedChannel<concurrent::ChannelForm::wire, int, 64, UTag2, UBrand>;
 

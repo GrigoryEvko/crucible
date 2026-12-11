@@ -12,7 +12,7 @@ namespace {
 
 namespace fe = ::foundation::effects;
 
-using NondetCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::Nondet>>;
+using NondetCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::Nondet>>;
 
 template <class CtxT, class Bound>
     requires ::fixy::CtxAdmitsBinding<CtxT, Bound>

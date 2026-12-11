@@ -14,7 +14,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoBlockCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
+using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
 
 [[maybe_unused]] bool keeps_function(IoBlockCtx const& ctx, ::fixy::os::LoaderDiagnostic& diagnostic) {
     auto const kept = ::fixy::os::with_library(ctx, "libc.so.6", ::foundation::core::to(diagnostic),

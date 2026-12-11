@@ -34,7 +34,7 @@ struct Right {
 }  // namespace tags
 
 namespace {
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 struct Job {};
 struct RingEnd {
     static constexpr std::size_t channel_capacity = 1;

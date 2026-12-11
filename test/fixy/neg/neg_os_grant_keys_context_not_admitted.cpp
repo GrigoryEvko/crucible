@@ -11,7 +11,7 @@ namespace eff = ::foundation::effects;
 namespace sc = ::fixy::atom::syscall;
 
 int main() {
-    eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
+    eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
     [[maybe_unused]] auto refused = ::fixy::mint_grant_keys<sc::SyscallId::openat, sc::SyscallId::read>(ctx);
     return 0;
 }

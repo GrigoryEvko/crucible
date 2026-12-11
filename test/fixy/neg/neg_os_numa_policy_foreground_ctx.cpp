@@ -12,7 +12,7 @@ namespace eff = foundation::effects;
 namespace {
 struct Region final {};
 using AnonRegion = fixy::NumaBindableRegion<Region, fixy::mmap::prot::WriteCopy>;
-using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using ForegroundCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 [[maybe_unused]] void attempt(ForegroundCtx const& ctx, fixy::Linear<AnonRegion>&& region,
                               fixy::NumaNodeMask const& nodes) {

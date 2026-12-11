@@ -10,7 +10,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using ForegroundCtx = fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>;
+using ForegroundCtx = fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>;
 
 [[maybe_unused]] bool loads(ForegroundCtx const& ctx, fixy::os::LoaderDiagnostic& diagnostic) {
     return fixy::os::with_library(ctx, "libc.so.6", ::foundation::core::to(diagnostic), [](auto const&) noexcept {})

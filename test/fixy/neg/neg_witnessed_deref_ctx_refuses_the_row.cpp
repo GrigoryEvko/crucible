@@ -31,7 +31,7 @@ struct Wire {
     int last_sent = 0;
 };
 using Sending = s::Send<Ping, s::End>;
-using FgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using FgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 ::fixy::FixedArray<std::uint64_t, 3> storage{1, 2, 3};
 }  // namespace
 

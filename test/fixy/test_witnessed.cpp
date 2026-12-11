@@ -46,8 +46,8 @@ struct Spilled {
     using permission_row = eff::Row<eff::Effect::IO>;
 };
 
-using FgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using FgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 
 struct Ping {
     int value = 0;

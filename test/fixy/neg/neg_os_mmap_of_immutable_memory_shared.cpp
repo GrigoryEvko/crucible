@@ -14,7 +14,7 @@ struct ImmutableRegion final {
     using permission_row = eff::Row<>;
 };
 // Admits IO and Block: the row of a mapping.
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 using ReadOnly = fixy::atom::mmap::with_prot<fixy::mmap::prot::ReadOnly>;
 using Shared = fixy::atom::mmap::with_share<fixy::mmap::share::Shared>;
 }  // namespace

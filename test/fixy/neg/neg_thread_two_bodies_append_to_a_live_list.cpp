@@ -25,7 +25,7 @@ using Numbers = ::foundation::core::LiveList<int, Proof>;
 class LogWriter final {
 public:
     static void append_from_two_threads(Numbers& list) {
-        eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+        eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
         Proof const proof{};
         auto first = [&list, &proof]() noexcept { list.append(proof, eff::testing::test().alloc, 1); };
         auto second = [&list, &proof]() noexcept { list.append(proof, eff::testing::test().alloc, 2); };

@@ -409,8 +409,8 @@ static_assert(row_hash_contribution_v<RecordedCrashWatchedHandle> != row_hash_co
 // carry.
 static_assert(row_hash_contribution_v<fe::Bg> != row_hash_contribution_v<fe::Init>);
 static_assert(row_hash_contribution_v<fe::Bg> != row_hash_contribution_v<fe::Test>);
-static_assert(row_hash_contribution_v<fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>>
-              != row_hash_contribution_v<fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg>>>);
+static_assert(row_hash_contribution_v<fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>>
+              != row_hash_contribution_v<fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg>>>);
 static_assert(row_hash_contribution_v<fe::Capability<fe::Effect::Alloc, fe::Bg>>
               != row_hash_contribution_v<fe::Capability<fe::Effect::IO, fe::Bg>>);
 

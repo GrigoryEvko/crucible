@@ -10,7 +10,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>> const ctx{eff::testing::bg()};
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Realtime>(ctx);
     auto const earlier = clock.read(eff::testing::bg().nondet).expect("the realtime clock gives a reading");
     auto const later = clock.read(eff::testing::bg().nondet).expect("the realtime clock gives a reading");

@@ -14,7 +14,7 @@
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     ::foundation::core::FixedArray<int, 2> limits{};
     ::foundation::core::FixedArray<int, 2> const& read_limits = limits;
     auto body = [reads = read_limits.view()]() noexcept { return reads.size(); };

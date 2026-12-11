@@ -566,7 +566,7 @@ fixy_test(test_collision)
 fixy_test(test_corpus)
 fixy_test(test_role)
 fixy_test(test_insights)
-# test_ctx is foundation's sentinel for ExecCtx; this one is fixy's for
+# test_ctx is foundation's sentinel for Ctx; this one is fixy's for
 # the five named contexts.
 fixy_test(test_contexts)
 
@@ -1817,7 +1817,7 @@ fixy_neg_compile_test(neg_federation_fresh_nonce_copy
   "a fresh nonce is recorded one time")
 fixy_neg_compile_test(neg_federation_admission_foreground_ctx
   "no matching function for call to .foundation::permissions::FederationAdmission<NegFederationOrg>::mint_federation_admission<fixy::federation::policy::admit_orgs<NegFederationOrg> >\\(const \\{anonymous\\}::ForegroundCtx&"
-  "required for the satisfaction of .CtxFitsFederationAdmission<Ctx, Org, Policy>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
+  "required for the satisfaction of .CtxFitsFederationAdmission<Ctx, Org, Policy>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "required for the satisfaction of .CtxAdmitsPermission<fixy::federation::LocalCipherTag, Ctx>.")
 
 # A policy that does not name the organization refuses its admission.
@@ -2182,10 +2182,10 @@ fixy_neg_compile_test(neg_stale_at_in_place_without_a_source
 # A sequence source is minted only with a context that owns Init.
 fixy_neg_compile_test(neg_sequence_source_without_init
   "no matching function for call to .mint_sequence_source"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_sequence_source_in_foreground
   "no matching function for call to .mint_sequence_source"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 fixy_neg_compile_test(neg_budgeted_built_at_zero_outside_its_door
   ".constexpr fixy::Budgeted<T>::Budgeted\\(T, budget_t\\) .with T = int. budget_t = .* is private within this context"
   "fixy/Budgeted\\.h:[0-9]+:[0-9]+: note: declared private here")
@@ -2288,10 +2288,10 @@ fixy_neg_compile_test(neg_version_stamp_start_as_array
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = fixy::VersionStamp.")
 fixy_neg_compile_test(neg_version_source_without_init
   "no matching function for call to .mint_version_source"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_version_source_in_foreground
   "no matching function for call to .mint_version_source"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 fixy_neg_compile_test(neg_budget_stamp_forged
   ".constexpr fixy::BudgetStamp::BudgetStamp\\(foundation::algebra::lattices::BitsBudget, foundation::algebra::lattices::PeakBytes\\). is private within this context"
   "fixy::BudgetStamp::BudgetStamp")
@@ -2311,18 +2311,18 @@ fixy_neg_compile_test(neg_budget_stamp_start_as_array
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = fixy::BudgetStamp.")
 fixy_neg_compile_test(neg_budget_authority_without_init
   "no matching function for call to .mint_budget_authority"
-  "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Test,")
+  "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::Ctx<foundation::effects::Test,")
 # The hooks of the session watch take a context that owns Init: a test
 # context and a background context are refused.
 fixy_neg_compile_test(neg_watch_hooks_test_context
   "no matching function for call to .mint_watch_hooks"
-  "required for the satisfaction of .CtxFitsWatchHooks<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test,")
+  "required for the satisfaction of .CtxFitsWatchHooks<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test,")
 fixy_neg_compile_test(neg_watch_hooks_background_context
   "no matching function for call to .mint_watch_hooks"
-  "required for the satisfaction of .CtxFitsWatchHooks<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxFitsWatchHooks<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_budget_authority_in_background
   "no matching function for call to .mint_budget_authority"
-  "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::Ctx<foundation::effects::Bg,")
 
 # A source or an authority has no copy and no move, so no byte route
 # builds a second one.
@@ -3857,7 +3857,7 @@ fixy_neg_compile_test(neg_sess_token_in_a_member_of_a_payload
 # from the empty set, and the Resource.
 fixy_neg_compile_test(neg_sess_mint_session_not_a_context
   "no matching function for call to .mint_session<not_a_context_fixture::Proto>"
-  "satisfaction of .IsExecCtx<Ctx>. .with Ctx = int."
+  "satisfaction of .IsCtx<Ctx>. .with Ctx = int."
   "satisfaction of .CtxFitsSession<Ctx, Proto, Resource>.")
 fixy_neg_compile_test(neg_sess_mint_session_flow_open
   "no matching function for call to .mint_session<flow_open_fixture::SendsRegion>"
@@ -3915,10 +3915,10 @@ fixy_neg_compile_test(neg_sess_send_a_forked_head
 # release takes only a context of that brand.  A pin takes only a context of
 # a brand that names one thread, so a context of calling_thread pins nothing.
 fixy_neg_compile_test(neg_sess_release_under_another_thread
-  "no matching function for call to .fixy::session::HandleFactory::release\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, neg_sess_release_under_another_thread_types::Elsewhere>"
+  "no matching function for call to .fixy::session::HandleFactory::release\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, neg_sess_release_under_another_thread_types::Elsewhere>"
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = neg_sess_release_under_another_thread_types::Elsewhere. _Up = neg_sess_release_under_another_thread_types::Here\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_sess_pin_under_calling_thread
-  "no matching function for call to .fixy::session::HandleFactory::pin\\(const foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<"
+  "no matching function for call to .fixy::session::HandleFactory::pin\\(const foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<"
   "the expression .!\\(same_as<Brand, foundation::effects::calling_thread>\\) \\[with Brand = foundation::effects::calling_thread\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_sess_pin_body_captures_the_handle
   "use of deleted function"
@@ -4167,10 +4167,10 @@ fixy_neg_compile_test(neg_sess_atomic_cell_not_pinned
 # does.
 fixy_neg_compile_test(neg_sess_atomic_ctx_row_refused
   "no matching function for call to .mint_atomic_session<SendsIo>"
-  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_sess_machine_view_ctx_row_refused
   "no matching function for call to .fixy::session::SessionFromMachine<neg_sess_machine_view_ctx_row_refused_types::Payload,"
-  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 
 # A view is a borrow of the machine of the bridge, and one view lives at a
 # time.  A body that captures the bridge could open a second view or
@@ -4263,7 +4263,7 @@ fixy_neg_compile_test(neg_sess_crash_cell_temporary
 # The context of a crash session admits the effect row of each payload.
 fixy_neg_compile_test(neg_sess_crash_ctx_row_refused
   "no matching function for call to .mint_crash_session<ReceivesIo,"
-  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "satisfaction of .CtxAdmitsProtocolRow<Ctx, Proto>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 
 # The door of the crash session builds each decorator and does each step.
 # Its opening member states the whole gate of the mint, and the class is
@@ -5913,7 +5913,7 @@ fixy_neg_compile_test(neg_stage_body_names_another_ctx
   "no matching function for call to .mint_stage<neg_stage_body_names_another_ctx_types::body>"
   "required for the satisfaction of .StageBodyTakesCtx<FnPtr, Ctx>.")
 fixy_neg_compile_test(neg_stage_parks_with_no_block
-  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinThenPark<0> >\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<neg_stage_parks_with_no_block_types::DrainStage> >, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
+  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinThenPark<0> >\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<neg_stage_parks_with_no_block_types::DrainStage> >, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
   "required from .void neg_stage_parks_with_no_block_types::drain\\(Input&&, Sink&&, const Ctx&\\)")
 # A handle that reaches a context or a bare tag is no handle of a stage, so a
 # body takes no effect that the context of its stage does not own.
@@ -6248,7 +6248,7 @@ fixy_neg_compile_test(neg_sess_forked_sides_not_duals
 # gate of the session that the endpoint can start.
 fixy_neg_compile_test(neg_endpoint_int_as_ctx
   "no matching function for call to .mint_endpoint<endpoint_ctx_fixture::Channel"
-  "satisfaction of .IsExecCtx<CtxT>. .with CtxT = int.")
+  "satisfaction of .IsCtx<CtxT>. .with CtxT = int.")
 fixy_neg_compile_test(neg_endpoint_payload_row_outside_ctx
   "no matching function for call to .mint_endpoint<endpoint_row_fixture::Channel"
   "satisfaction of .CtxAdmitsProtocolRow<Ctx, fixy::session::pole_protocol_t<Pole> >."
@@ -6409,7 +6409,7 @@ fixy_neg_compile_test(neg_swmr_session_reader_const_channel
 # The lend of a reader share and the read with no wait take Nondet, so a
 # context with no Nondet and a call with no tag fail.
 fixy_neg_compile_test(neg_swmr_session_reader_ctx_without_nondet
-  "no matching function for call to .with_reader\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >&, swmr_reader_nondet_fixture::Swmr&, "
+  "no matching function for call to .with_reader\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >&, swmr_reader_nondet_fixture::Swmr&, "
   "required for the satisfaction of .PoolCtx<typename Swmr::reader_tag, Ctx>."
   "CtxOwnsCapability<CtxT, foundation::effects::Effect::Nondet>")
 fixy_neg_compile_test(neg_swmr_session_try_load_without_nondet
@@ -6546,7 +6546,7 @@ target_compile_definitions(test_topology PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCI
 # context that owns the Test capability reaches it.
 fixy_neg_compile_test(neg_topology_probe_tree_needs_test_ctx
   "no matching function for call to .fixy::topology::Topology::probe_tree\\("
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 
 # ── The stage and the pipeline ────────────────────────────────────────
 #
@@ -6590,10 +6590,10 @@ fixy_neg_compile_test(neg_stage_cpus_give_back_outside_a_claim
 fixy_neg_compile_test(neg_stage_mint_body_not_a_stage
   "no matching function for call to .mint_stage<\\{anonymous\\}::consumer_only>"
   "I < foundation::reflect::signature_traits<FnPtr>::arity \\[with I = 1. FnPtr = &consumer_only")
-fixy_neg_compile_test(neg_stage_mint_ctx_not_exec_ctx
+fixy_neg_compile_test(neg_stage_mint_ctx_not_a_ctx
   "no matching function for call to .mint_stage<\\{anonymous\\}::pass_through>\\(int&"
-  "required for the satisfaction of .IsExecCtx<Ctx>. \\[with Ctx = int\\]"
-  "is_exec_ctx\\(.* \\[with T = int\\]. evaluated to .false.")
+  "required for the satisfaction of .IsCtx<Ctx>. \\[with Ctx = int\\]"
+  "is_ctx\\(.* \\[with T = int\\]. evaluated to .false.")
 
 # The row gate, one fixture per direction and one for both at once.
 # The gate is a conjunction and the compiler reports the first conjunct
@@ -6615,10 +6615,10 @@ fixy_neg_compile_test(neg_stage_mint_input_member_row_not_admitted
   "FakeConsumer<<unnamed>::IoPayload>&&, <unnamed>::FakeProducer<int>&&\\)")
 fixy_neg_compile_test(neg_stage_mint_output_row_not_admitted
   "required for the satisfaction of .StageOutputRowAdmitted<FnPtr, Ctx>."
-  "Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init")
+  "Ctx = foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init")
 fixy_neg_compile_test(neg_stage_mint_both_rows_not_admitted
   "required for the satisfaction of .StageInputRowAdmitted<FnPtr, Ctx>."
-  "FakeProducer<foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int> >&&\\). Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg")
+  "FakeProducer<foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int> >&&\\). Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg")
 fixy_neg_compile_test(neg_stage_mint_capability_payload_not_admitted
   "required for the satisfaction of .StageInputRowAdmitted<FnPtr, Ctx>."
   "FakeConsumer<foundation::effects::Capability<foundation::effects::Effect::Alloc, foundation::effects::Bg> >&&")
@@ -6689,10 +6689,10 @@ fixy_neg_compile_test(neg_pipeline_mint_chain_across_root_sites
 fixy_neg_compile_test(neg_pipeline_mint_empty_pack
   "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&\\)."
   "sizeof \\.\\.\\. \\(Stages \\.\\.\\.\\) >= 1 \\[with Stages = \\{\\}\\]. evaluated to .false.")
-fixy_neg_compile_test(neg_pipeline_mint_ctx_not_exec_ctx
+fixy_neg_compile_test(neg_pipeline_mint_ctx_not_a_ctx
   "no matching function for call to .mint_pipeline\\(int&"
-  "required for the satisfaction of .IsExecCtx<Ctx>. \\[with Ctx = int\\]"
-  "is_exec_ctx\\(.* \\[with T = int\\]. evaluated to .false.")
+  "required for the satisfaction of .IsCtx<Ctx>. \\[with Ctx = int\\]"
+  "is_ctx\\(.* \\[with T = int\\]. evaluated to .false.")
 
 # The authority to start threads.  A pipeline starts one thread per stage
 # unless the cache sizes probed at run time say it fits inline, so the
@@ -6701,13 +6701,13 @@ fixy_neg_compile_test(neg_pipeline_mint_ctx_not_exec_ctx
 # second is run on a pipeline that a background context minted, and the
 # third is the graph mint.
 fixy_neg_compile_test(neg_pipeline_mint_ctx_starts_no_threads
-  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "no matching function for call to .mint_pipeline\\(fixy::HotFgCtx&")
 fixy_neg_compile_test(neg_pipeline_run_ctx_starts_no_threads
-  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "::run\\(fixy::HotFgCtx&\\).")
 fixy_neg_compile_test(neg_pipeline_dag_mint_ctx_starts_no_threads
-  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "required for the satisfaction of .CtxStartsStageThreads<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "no matching function for call to .mint_pipeline_dag\\(fixy::HotFgCtx&")
 
 # The coordinator's row admission: the payloads chain and every stage fits
@@ -7095,7 +7095,7 @@ fixy_neg_compile_test(neg_handle_one_shot_flag_proof_outside_its_door
 fixy_test(test_handle_lazy_channel)
 fixy_neg_compile_test(neg_handle_lazy_channel_mint_without_context
   "no matching function for call to .fixy::channels::LazyEstablishedChannel<.*>::mint_established_session\\(int\\)."
-  "IsExecCtx")
+  "IsCtx")
 fixy_neg_compile_test(neg_published_mint_without_a_proof
   "required for the satisfaction of .CanPublish<Proof, typename std::remove_const<T>::type>. \\[with Proof = <unnamed>::NamesNothing. T = const <unnamed>::Plain\\]"
   "no matching function for call to .mint_published")
@@ -7172,13 +7172,13 @@ fixy_neg_compile_test(neg_handle_once_call_no_context
   "neg_handle_once_call_no_context.cpp:17")
 fixy_neg_compile_test(neg_handle_once_call_no_div
   "no matching function for call to .fixy::handle::Once::call\\(const fixy::HotFgCtx&, "
-  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_atomic_snapshot_load_no_context
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::load\\(\\) const."
   "neg_atomic_snapshot_load_no_context.cpp:23")
 fixy_neg_compile_test(neg_atomic_snapshot_load_no_div
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::load\\(const fixy::HotFgCtx&\\) const."
-  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Div>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 # A snapshot names its one writer in its type, so a publish takes the proof
 # of that writer.
 fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof
@@ -7244,11 +7244,11 @@ fixy_neg_compile_test(neg_os_wait_for_change_of_a_plain_arm
   "error: could not convert")
 fixy_neg_compile_test(neg_os_clock_reader_foreground_ctx
   "no matching function for call to .mint_clock_reader<foundation::algebra::lattices::ClockSource::Monotonic>\\(const \\{anonymous\\}::ForegroundCtx&\\)"
-  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_os_clock_reader_ctx_without_nondet
   "no matching function for call to .mint_clock_reader<foundation::algebra::lattices::ClockSource::Monotonic>\\(const fixy::BgDrainCtx&\\)"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
 # The other doors of Nondet.  A pop of an MPSC channel is a merge, so it
 # takes the bare tag of Nondet: a pop with no tag has no overload, and a
 # context with no Nondet cannot mint the tag.  An endpoint of an MPSC
@@ -7407,7 +7407,7 @@ fixy_neg_compile_test(neg_channel_unminted_whole_built_outside
   "neg_channel_unminted_whole_built_outside\\.cpp:[0-9]+:[0-9]+: error: .constexpr fixy::concurrent::PermissionedChannel<Form, T, Capacity, UserTag, Brand, Lanes>::UnmintedWhole::UnmintedWhole\\(\\) "
   "is private within this context")
 fixy_neg_compile_test(neg_nondet_tag_from_the_source_of_a_narrow_ctx
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::cap\\(\\) const."
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::cap\\(\\) const."
   "required for the satisfaction of .Subrow<foundation::effects::cap_permitted_row_t<Cap>, Row>.")
 fixy_neg_compile_test(neg_os_clock_reader_direct_ctor
   "is private within this context"
@@ -7423,7 +7423,7 @@ fixy_neg_compile_test(neg_os_clock_reader_tsc_source
 # deadline in 64 bits.  One fixture for each.
 fixy_neg_compile_test(neg_os_bounded_sleep_ctx_lacks_block
   "no matching function for call to .mint_bounded_sleep<1000>\\(const fixy::BgDrainCtx&\\)."
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Block>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Block>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
 fixy_neg_compile_test(neg_os_bounded_sleep_bound_past_limit
   "no matching function for call to .mint_bounded_sleep<\\(4611686018427387904 \\+ 1\\)>\\(const fixy::TestRunnerCtx&\\)."
   "the expression .MaxNanos <= fixy::time::max_bounded_sleep_nanos \\[with MaxNanos = 4611686018427387905\\]. evaluated to .false.")
@@ -7439,13 +7439,13 @@ fixy_neg_compile_test(neg_os_bounded_sleep_bound_past_limit
 # and the source spells none of them.
 fixy_neg_compile_test(neg_os_ptp_clock_reader_foreground_ctx
   "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::ForegroundCtx&, fixy::time::PtpDeviceIndex&\\)"
-  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
-  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
+  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_os_ptp_clock_reader_ctx_lacks_block
   "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundIoCtx&, fixy::time::PtpDeviceIndex&\\)"
-  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx, fixy::atom::syscall::SyscallId::ioctl>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
-  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]")
+  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx, fixy::atom::syscall::SyscallId::ioctl>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
+  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]")
 # The reader of no device.  Only a context that owns Test gets one, so an
 # init context and a background context that opens files are refused at the
 # mint.  The first regex names the call, and the second names the gate.
@@ -7577,14 +7577,14 @@ fixy_neg_compile_test(neg_thread_ctx_unwrapped_to_a_thread
 # A context of calling_thread stays on the thread that holds it, and no route
 # goes from it back to a named brand.
 fixy_neg_compile_test(neg_calling_thread_ctx_crosses_to_a_thread
-  "run_joined: the body captures .erased. \\(field __erased, type const foundation::effects::ExecCtx<foundation::effects::Bg,"
+  "run_joined: the body captures .erased. \\(field __erased, type const foundation::effects::Ctx<foundation::effects::Bg,"
   "A context names the thread of its owner.  Take the context that the door gives to the body as its parameter, and capture no context")
 fixy_neg_compile_test(neg_calling_thread_ctx_to_a_named_brand
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
   "neg_calling_thread_ctx_to_a_named_brand.cpp:20:[0-9]+: error")
 fixy_neg_compile_test(neg_os_thread_name_bg_ctx
   "no matching function for call to .mint_thread_name<\"crux-bg\">\\(const \\{anonymous\\}::BgDrainCtx&\\)."
-  "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_os_thread_name_not_a_ctx
   "no matching function for call to .mint_thread_name<\"crux-int\">\\(int\\)."
   "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = int\\]")
@@ -7620,7 +7620,7 @@ fixy_neg_compile_test(neg_os_pin_meets_posture_specialized
   "neg_os_pin_meets_posture_specialized\\.cpp:12:[0-9]+: error:")
 fixy_neg_compile_test(neg_os_tsc_reader_foreground_ctx
   "no matching function for call to .mint_tsc_reader<fixy::time::TscMode::Raw>\\(const fixy::HotFgCtx&"
-  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 # TscMode has no mode of std::chrono::steady_clock.  A TSC reader reads the
 # counter in each mode, so such a mode is a copy of Raw under a false name.
 fixy_neg_compile_test(neg_os_tsc_mode_steady_clock_fallback
@@ -7671,27 +7671,27 @@ fixy_neg_compile_test(neg_os_grant_keys_subset_outside
 # the compiler spells its context, which the fixture source does not.
 fixy_neg_compile_test(neg_os_sched_mint_affinity_foreground_ctx
   "no matching function for call to .mint_affinity<"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_mint_affinity_test_ctx
   "no matching function for call to .mint_affinity<"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_mint_scheduler_policy_foreground_ctx
   "no matching function for call to .mint_scheduler_policy<"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_mint_scheduler_policy_test_ctx
   "no matching function for call to .mint_scheduler_policy<"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_mint_priority_foreground_ctx
   "no matching function for call to .mint_priority<5>"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_mint_priority_test_ctx
   "no matching function for call to .mint_priority<5>"
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 
 # A scheduling proof exists only inside the frame of its mint.  A body that
@@ -7724,11 +7724,11 @@ fixy_neg_compile_test(neg_os_sched_priority_frame_holds_linear
 # calls it.  The same two contexts.
 fixy_neg_compile_test(neg_os_sched_apply_affinity_to_mask_foreground_ctx
   "no matching function for call to .apply_affinity_to_mask."
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_sched_apply_affinity_to_mask_test_ctx
   "no matching function for call to .apply_affinity_to_mask."
-  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
+  "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 
 # ── The positive tests of the mapping and io_uring surfaces ───────────
@@ -7836,28 +7836,28 @@ fixy_neg_compile_test(neg_os_locked_mmap_read_body_gives_a_view_out
   "use of deleted function .void fixy::SharedLocked<T, Tag, Brand>::with_read\\(const Ctx&, Body&&\\)"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
 fixy_neg_compile_test(neg_os_locked_mmap_write_body_assigns_the_region
-  "neg_os_locked_mmap_write_body_assigns_the_region\\.cpp:35:[0-9]+: error: no match for .operator=."
+  "neg_os_locked_mmap_write_body_assigns_the_region\\.cpp:36:[0-9]+: error: no match for .operator=."
   "operand types are .fixy::mmap::LockedRegion<")
 fixy_neg_compile_test(neg_os_locked_mmap_safe_advice_on_release_door
   "advise_release_aware<fixy::mmap::advice::WillNeed>\\(const \\{anonymous\\}::MapCtx&\\)."
   "required for the satisfaction of .DiscardsPages<Advice>. .with Advice = fixy::mmap::advice::WillNeed.")
 fixy_neg_compile_test(neg_os_locked_mmap_policy_in_a_read_body
-  "neg_os_locked_mmap_policy_in_a_read_body\\.cpp:29:[0-9]+: error: passing .const fixy::mmap::LockedRegion<.*. as .this. argument discards qualifiers"
+  "neg_os_locked_mmap_policy_in_a_read_body\\.cpp:30:[0-9]+: error: passing .const fixy::mmap::LockedRegion<.*. as .this. argument discards qualifiers"
   "in call to .*fixy::mmap::LockedRegion<Tag, Prot, Share, Brand>::set_memory_policy\\(const Ctx&, const fixy::NumaNodeMask&\\) &")
 fixy_neg_compile_test(neg_os_locked_mmap_policy_of_a_shared_mapping
-  "neg_os_locked_mmap_policy_of_a_shared_mapping\\.cpp:30:[0-9]+: error: no matching function for call to .fixy::mmap::LockedRegion<.*::set_memory_policy<fixy::NumaPolicy::bind>"
+  "neg_os_locked_mmap_policy_of_a_shared_mapping\\.cpp:31:[0-9]+: error: no matching function for call to .fixy::mmap::LockedRegion<.*::set_memory_policy<fixy::NumaPolicy::bind>"
   "required for the satisfaction of .CtxFitsRegionPolicy<Ctx, Share>.*Share = fixy::mmap::share::Shared")
 fixy_neg_compile_test(neg_os_locked_mmap_end_ctx_lacks_nondet
   "neg_os_locked_mmap_end_ctx_lacks_nondet\\.cpp:28:[0-9]+: error: no matching function for call to .fixy::LockedMmap<.*::end_lock\\(const \\{anonymous\\}::MapCtx&\\)."
   "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Nondet>.")
 fixy_neg_compile_test(neg_os_locked_mmap_end_of_a_const_object
-  "neg_os_locked_mmap_end_of_a_const_object\\.cpp:29:[0-9]+: error: passing .const fixy::LockedMmap<.*. as .this. argument discards qualifiers"
+  "neg_os_locked_mmap_end_of_a_const_object\\.cpp:30:[0-9]+: error: passing .const fixy::LockedMmap<.*. as .this. argument discards qualifiers"
   "in call to .*fixy::LockedMmap<Tag, Prot, Share, Brand>::end_lock\\(const Ctx&\\)")
 fixy_neg_compile_test(neg_os_locked_mmap_write_body_takes_the_mapping
-  "neg_os_locked_mmap_write_body_takes_the_mapping\\.cpp:32:[0-9]+: error: .constexpr fixy::SharedLockEndKey<T>::SharedLockEndKey\\(\\)"
+  "neg_os_locked_mmap_write_body_takes_the_mapping\\.cpp:33:[0-9]+: error: .constexpr fixy::SharedLockEndKey<T>::SharedLockEndKey\\(\\)"
   "T = fixy::mmap::LockedRegion<.* is private within this context")
 fixy_neg_compile_test(neg_os_locked_mmap_discard_after_the_end
-  "neg_os_locked_mmap_discard_after_the_end\\.cpp:34:[0-9]+: error: .class fixy::OwnedMmap<"
+  "neg_os_locked_mmap_discard_after_the_end\\.cpp:35:[0-9]+: error: .class fixy::OwnedMmap<"
   "has no member named .advise_release_aware.")
 # The three mints of a LockedMmap have the gates of the mints of a mapping.
 # Two fixtures for each mint: a context without Block, and the licence of a
@@ -7930,7 +7930,7 @@ fixy_neg_compile_test(neg_os_mmap_shared_permission
 
 fixy_neg_compile_test(neg_os_mmap_ctx_lacks_io
   "no matching function for call to .mint_mmap<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Shared, \\{anonymous\\}::Faults>\\(\\{anonymous\\}::BlockOnlyCtx&"
-  "required for the satisfaction of .CtxFitsMmapMint<Ctx, Atoms ...>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >"
+  "required for the satisfaction of .CtxFitsMmapMint<Ctx, Atoms ...>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >"
   "the expression .is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block>.. evaluated to .false.")
 
 fixy_neg_compile_test(neg_os_mmap_file_lacks_map_right
@@ -8002,7 +8002,7 @@ fixy_neg_compile_test(neg_os_file_copy_ctx_lacks_block
 
 fixy_neg_compile_test(neg_os_mmap_non_ctx
   "no matching function for call to .mint_mmap<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Shared, \\{anonymous\\}::Faults>\\(const foundation::effects::Test&"
-  "required for the satisfaction of .IsExecCtx<Ctx>. .with Ctx = foundation::effects::Test.")
+  "required for the satisfaction of .IsCtx<Ctx>. .with Ctx = foundation::effects::Test.")
 
 fixy_neg_compile_test(neg_os_mmap_anon_pool_share
   "no matching function for call to .mint_mmap_anon<\\{anonymous\\}::WriteAnon, \\{anonymous\\}::Anonymous>\\(\\{anonymous\\}::IoBlockCtx&, const foundation::permissions::SharedPermission<"
@@ -8010,12 +8010,12 @@ fixy_neg_compile_test(neg_os_mmap_anon_pool_share
 
 fixy_neg_compile_test(neg_os_mmap_anon_ctx_lacks_io
   "no matching function for call to .mint_mmap_anon<\\{anonymous\\}::WriteAnon, \\{anonymous\\}::Anonymous>\\(\\{anonymous\\}::BlockOnlyCtx&"
-  "required for the satisfaction of .CtxFitsAnonMmapMint<Ctx, Atoms ...>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >"
+  "required for the satisfaction of .CtxFitsAnonMmapMint<Ctx, Atoms ...>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >"
   "the expression .is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block>.. evaluated to .false.")
 
 fixy_neg_compile_test(neg_os_mmap_anon_non_ctx
   "no matching function for call to .mint_mmap_anon<\\{anonymous\\}::WriteAnon, \\{anonymous\\}::Anonymous>\\(const foundation::effects::Test&"
-  "required for the satisfaction of .IsExecCtx<Ctx>. .with Ctx = foundation::effects::Test.")
+  "required for the satisfaction of .IsCtx<Ctx>. .with Ctx = foundation::effects::Test.")
 
 # ── A NUMA placement comes only from a successful mbind ─────────────
 #
@@ -8059,20 +8059,20 @@ fixy_neg_compile_test(neg_os_numa_placement_shared_region
 
 fixy_neg_compile_test(neg_os_numa_placement_io_only_ctx
   "no matching function for call to .mint_numa_placement\\("
-  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >\\]")
+  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >\\]")
 
 fixy_neg_compile_test(neg_os_numa_placement_foreground_ctx
   "no matching function for call to .mint_numa_placement\\("
-  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 
 # The policy mint has the gate of the bind mint, and the same two contexts.
 fixy_neg_compile_test(neg_os_numa_policy_io_only_ctx
   "no matching function for call to .mint_numa_policy<fixy::NumaPolicy::interleave>\\("
-  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >\\]")
+  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >\\]")
 
 fixy_neg_compile_test(neg_os_numa_policy_foreground_ctx
   "no matching function for call to .mint_numa_policy<fixy::NumaPolicy::preferred>\\("
-  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+  "required for the satisfaction of .CtxFitsNumaBind<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 
 # ── OwnedMmap has one door, and it is the one that maps ──────────────
 #
@@ -8206,7 +8206,7 @@ fixy_neg_compile_test(neg_owned_mmap_region_exec_without_jit
 
 fixy_neg_compile_test(neg_owned_mmap_region_ctx_lacks_block
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "
-  "required for the satisfaction of .CtxAdmitsMapping<Ctx, Prot, Share, Modifiers \\.\\.\\.>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxAdmitsMapping<Ctx, Prot, Share, Modifiers \\.\\.\\.>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >")
 
 # The end of a shared file: a shared map of a regular file needs the licence
 # faults_on_truncate, and sealed memory has only shared maps.
@@ -8283,11 +8283,11 @@ fixy_neg_compile_test(neg_temporary_file_without_io
 fixy_test(test_os_sealed_memory)
 fixy_neg_compile_test(neg_sealed_memory_without_block
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::IoOnlyCtx&, fixy::fs::FileOffset\\)"
-  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
 
 fixy_neg_compile_test(neg_sealed_memory_without_io
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::BlockOnlyCtx&, fixy::fs::FileOffset\\)"
-  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >.")
+  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >.")
 
 # ── Frozen kinds and the frozen map ──────────────────────────────────
 #
@@ -8301,7 +8301,7 @@ fixy_neg_compile_test(neg_sealed_memory_without_io
 fixy_test(test_os_frozen_memory)
 fixy_neg_compile_test(neg_immutable_memory_without_block
   "no matching function for call to .mint_immutable_memory\\(const \\{anonymous\\}::IoOnlyCtx&, foundation::core::View<const std::byte>&\\)"
-  "required for the satisfaction of .CtxFitsImmutableMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+  "required for the satisfaction of .CtxFitsImmutableMemoryMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
 fixy_neg_compile_test(neg_immutable_memory_of_a_text
   "no matching function for call to .mint_immutable_memory\\(const fixy::TestRunnerCtx&, foundation::core::TextView\\)"
   "cannot convert .foundation::core::TextView\\(\"bytes\"\\). \\(type .foundation::core::TextView.\\) to type .foundation::core::View<const std::byte>.")
@@ -8310,13 +8310,13 @@ fixy_neg_compile_test(neg_os_fs_verity_file_at_lacks_lookup
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync. Needed = fixy::os::RightSet::lookup\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_fs_verity_file_at_ctx_lacks_block
   "no matching function for call to .mint_verity_file_at\\(\\{anonymous\\}::IoOnlyCtx&"
-  "required for the satisfaction of .CtxFitsVerityOpenAt<Ctx, Rights>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxFitsVerityOpenAt<Ctx, Rights>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >")
 fixy_neg_compile_test(neg_os_fs_adopt_immutable_memory_of_an_int
   "no matching function for call to .adopt_immutable_memory\\(\\{anonymous\\}::IoBlockCtx&, int\\)"
   "cannot convert .3. \\(type .int.\\) to type .fixy::mmap::ForeignDescriptor.")
 fixy_neg_compile_test(neg_os_fs_adopt_immutable_memory_without_block
   "no matching function for call to .adopt_immutable_memory\\(\\{anonymous\\}::IoOnlyCtx&, fixy::mmap::ForeignDescriptor\\)"
-  "required for the satisfaction of .CtxFitsImmutableMemoryAdopt<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+  "required for the satisfaction of .CtxFitsImmutableMemoryAdopt<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
 fixy_neg_compile_test(neg_os_frozen_map_of_a_regular_file
   "no matching function for call to .mint_frozen_map\\(\\{anonymous\\}::IoBlockCtx&, .*fixy::os::HandleRef<fixy::os::kind::File,"
   "required for the satisfaction of .FrozenFileKind<Kind>. .with Kind = fixy::os::kind::File.")
@@ -8552,7 +8552,7 @@ fixy_test(test_os_handle_transit)
 fixy_neg_compile_test(neg_os_handle_send_with_a_kept_borrow
   "the body captures .moved. \\(field __moved, type fixy::os::Handle<fixy::os::kind::Socket<fixy::net::socket_kind::TcpStream>"
   "The value moves to another thread, and its type is not Sendable"
-  "neg_os_handle_send_with_a_kept_borrow\\.cpp:30:[0-9]+: error: this use reads a borrow of socket in borrow after a call of fixy::thread::run_joined with closer")
+  "neg_os_handle_send_with_a_kept_borrow\\.cpp:31:[0-9]+: error: this use reads a borrow of socket in borrow after a call of fixy::thread::run_joined with closer")
 fixy_neg_compile_test(neg_os_handle_transit_dropped
   "use of deleted function"
   "the drop door ends no class that owes a consume at its end")
@@ -8598,10 +8598,10 @@ fixy_test(test_os_stream_halves)
 # the Handle after the split, and a borrow of the write half after
 # shut_down_and_close().
 fixy_neg_compile_test(neg_os_stream_halves_ref_after_the_split
-  "neg_os_stream_halves_ref_after_the_split\\.cpp:31:[0-9]+: error: this use reads a borrow of socket in borrow"
+  "neg_os_stream_halves_ref_after_the_split\\.cpp:32:[0-9]+: error: this use reads a borrow of socket in borrow"
   "after a call of fixy::net::with_stream_halves with socket, which ends the number of the resource that it owns")
 fixy_neg_compile_test(neg_os_stream_half_ref_after_its_end
-  "neg_os_stream_half_ref_after_its_end\\.cpp:31:[0-9]+: error: this use reads a borrow of write in borrow"
+  "neg_os_stream_half_ref_after_its_end\\.cpp:32:[0-9]+: error: this use reads a borrow of write in borrow"
   "after a call of fixy::net::StreamWriteHalf::shut_down_and_close with write, which ends the number of the resource that it owns")
 # The gate of the frame: a socket of the message shape, a context without
 # Block, a spelled brand, and the shape of the Record that a body gives back.
@@ -8760,7 +8760,7 @@ fixy_neg_compile_test(neg_os_fs_write_fault_arm_background_ctx
 
 fixy_neg_compile_test(neg_os_fs_write_fault_arm_narrowed_ctx
   "no matching function for call"
-  "fixy::fs::WriteFaultScope::arm\\(const foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<")
+  "fixy::fs::WriteFaultScope::arm\\(const foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<")
 
 fixy_neg_compile_test(neg_os_fs_write_fault_scope_copy
   "use of deleted function"
@@ -8774,7 +8774,7 @@ fixy_neg_compile_test(neg_os_fs_rename_fault_arm_background_ctx
 
 fixy_neg_compile_test(neg_os_fs_rename_fault_arm_narrowed_ctx
   "no matching function for call"
-  "fixy::fs::RenameFaultScope::arm\\(const foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<")
+  "fixy::fs::RenameFaultScope::arm\\(const foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<")
 
 fixy_neg_compile_test(neg_os_fs_rename_fault_scope_copy
   "use of deleted function"
@@ -9419,7 +9419,7 @@ fixy_neg_compile_test(neg_thread_run_beside_takes_a_lent_box
 # A body of run_joined captures no context, no object of one owner thread,
 # and no atomic cell of a reference to such an object.
 fixy_neg_compile_test(neg_thread_run_joined_captures_a_kernel_context
-  "static assertion failed: run_joined: the body captures .ctx. \\(field [_a-z]+, type const foundation::effects::ExecCtx<foundation::effects::ctx_cap::KernelSource<"
+  "static assertion failed: run_joined: the body captures .ctx. \\(field [_a-z]+, type const foundation::effects::Ctx<foundation::effects::ctx_cap::KernelSource<"
   "A context names the thread of its owner")
 fixy_neg_compile_test(neg_thread_run_joined_captures_a_timing_sink
   "static assertion failed: run_joined: the body captures .sink. \\(field [_a-z]+, type fixy::observe::TimingSink<2>&\\)"
@@ -9683,7 +9683,7 @@ fixy_neg_compile_test(neg_futex_wait_from_the_foreground
 # carries Div.
 fixy_neg_compile_test(neg_futex_wait_under_nondet_ctx
   "no matching function for call to .wait"
-  "required for the satisfaction of .CtxMayUseFutex<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Nondet> >\\]")
+  "required for the satisfaction of .CtxMayUseFutex<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Nondet> >\\]")
 fixy_neg_compile_test(neg_fn_bounded_spin_row_under_foreground_ctx
   "required for the satisfaction of .CtxAdmits<Ctx, fixy::binding_row_t<F> >."
   "R1 = foundation::effects::Row<foundation::effects::Effect::Nondet>. R2 = foundation::effects::Row<>")
@@ -9770,11 +9770,11 @@ fixy_neg_compile_test(neg_spin_unlock_door_is_private
 # owns IO and no Div, and the spin gate refuses it as well.
 fixy_neg_compile_test(neg_spin_gate_under_init_ctx
   "no operand of the disjunction is satisfied"
-  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<")
+  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<")
 
 fixy_neg_compile_test(neg_spin_gate_under_bg_ctx
   "no operand of the disjunction is satisfied"
-  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Div> >; Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
+  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Div> >; Strategy = foundation::algebra::lattices::WaitStrategy::BoundedSpin\\]")
 
 fixy_neg_compile_test(neg_spin_gate_without_permission
   "no matching function for call to .fixy::spin::Gate<\\{anonymous\\}::GateTag, foundation::algebra::lattices::WaitStrategy::BoundedSpin, \\(fixy::GateLevel\\)1>::with\\(\\{anonymous\\}::SpinnerCtx&, "
@@ -9784,7 +9784,7 @@ fixy_neg_compile_test(neg_spin_gate_without_permission
 # so a context that owns no Block is refused at the door.
 fixy_neg_compile_test(neg_blocking_gate_without_block
   "no operand of the disjunction is satisfied"
-  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; Strategy = foundation::algebra::lattices::WaitStrategy::AcquireWait\\]")
+  "required for the satisfaction of .CtxMayAcquire<CtxT, Strategy>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; Strategy = foundation::algebra::lattices::WaitStrategy::AcquireWait\\]")
 
 # Design note 8 of fixy/os/SpinLock.h: a body takes gates only in the order
 # of their levels.  A body that holds level 2 and takes level 1, a body that
@@ -9794,22 +9794,22 @@ fixy_neg_compile_test(neg_blocking_gate_without_block
 # caller gets the refusal of the context twin, a Locked of data that holds a
 # context does not compile, and a gate states its level with no default.
 fixy_neg_compile_test(neg_locked_takes_a_lower_level
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)2>, "
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)2>, "
   "the context holds a gate whose level is not below the level of this gate")
 fixy_neg_compile_test(neg_locked_takes_the_gate_it_holds
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
   "the context holds a gate whose level is not below the level of this gate")
 fixy_neg_compile_test(neg_locked_two_objects_of_one_gate_type
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)1>, "
   "the context holds a gate whose level is not below the level of this gate")
 fixy_neg_compile_test(neg_locked_base_gate_takes_a_product_gate
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)0>, "
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) const & .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(fixy::GateLevel\\)0>, "
   "the context holds a gate whose level is not below the level of this gate")
 fixy_neg_compile_test(neg_spin_gate_takes_a_lower_level
-  "use of deleted function .void fixy::spin::Gate<Tag, Strategy, Level>::with\\(const CtxT&, foundation::permissions::Permission<Tag, Brand>&, Body&&\\) .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Test, \\(fixy::GateLevel\\)2>, "
+  "use of deleted function .void fixy::spin::Gate<Tag, Strategy, Level>::with\\(const CtxT&, foundation::permissions::Permission<Tag, Brand>&, Body&&\\) .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Test, \\(fixy::GateLevel\\)2>, "
   "the context holds a gate whose level is not below the level of this gate")
 fixy_neg_compile_test(neg_locked_body_captures_the_outer_context
-  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) & .with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, "
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) & .with CtxT = foundation::effects::Ctx<foundation::effects::Bg, "
   "a body of a gate reaches a context that can take a gate, so it could take the next gate with no level of this one")
 fixy_neg_compile_test(neg_locked_data_holds_a_context
   "static assertion failed: fixy::spin::Locked<T, Tag, Strategy, Level>: the data reaches a context that can take a gate"
@@ -10019,10 +10019,10 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_holds_a_linear_value
 # context must own Test and its first context must own Bg.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_with_thread_options_needs_test_ctx
   "no matching function for call to .mint_parallel_for_with_thread_options<fixy::spawn::BodyCoupling::Independent, 2>\\("
-  "required for the satisfaction of .CtxOwnsCapability<TestCtx, foundation::effects::Effect::Test>. \\[with TestCtx = foundation::effects::ExecCtx<foundation::effects::Bg,")
+  "required for the satisfaction of .CtxOwnsCapability<TestCtx, foundation::effects::Effect::Test>. \\[with TestCtx = foundation::effects::Ctx<foundation::effects::Bg,")
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_with_thread_options_ctx_lacks_bg
   "no matching function for call to .mint_parallel_for_with_thread_options<fixy::spawn::BodyCoupling::Independent, 2>\\("
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test,")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test,")
 
 # ── The two Qtt discipline recognisers, armed ─────────────────────────
 #
@@ -10375,7 +10375,7 @@ fixy_neg_compile_test(neg_owned_region_read_only_arena
 fixy_neg_compile_test(neg_shared_read_ctx_refuses_the_row
   "required for the satisfaction of .CtxAdmitsPermission<Tag, CtxT>."
   "required for the satisfaction of .CtxFitsSharedRead<T, Tag, Ctx>."
-  "is_subrow\\(.*\\^\\^ typename CtxT::row_type\\) .with Tag = <unnamed>::Spilled. CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, .*evaluated to .false.")
+  "is_subrow\\(.*\\^\\^ typename CtxT::row_type\\) .with Tag = <unnamed>::Spilled. CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, .*evaluated to .false.")
 
 # The region a read points into has to outlive it.
 fixy_neg_compile_test(neg_shared_read_from_a_temporary_region
@@ -10502,14 +10502,14 @@ fixy_neg_compile_test(neg_witnessed_deref_at_a_later_protocol_position
 fixy_neg_compile_test(neg_witnessed_deref_without_a_handle
   "no matching function for call to .deref\\("
   "Witness = fixy::session::witness::AtProtocol<fixy::session::SessionHandle<fixy::session::Send<"
-  "Presented = foundation::effects::ExecCtx<")
+  "Presented = foundation::effects::Ctx<")
 
 # Effect: the region's tag says the read costs IO, and the context's row
 # is empty.  The same Subrow test a lend already runs, on the borrow.
 fixy_neg_compile_test(neg_witnessed_deref_ctx_refuses_the_row
   "no matching function for call to .deref\\("
   "Witness = fixy::session::witness::UnderRow<<unnamed>::Spilled>"
-  "Presented = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg")
+  "Presented = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg")
 
 # Effect, presented the wrong kind of thing entirely.  With the one
 # above, this pair is what shows the two kinds share a gate and not an

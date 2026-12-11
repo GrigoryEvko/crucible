@@ -10,7 +10,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using BlockOnlyCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::Block>>;
+using BlockOnlyCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::Block>>;
 
 [[maybe_unused]] bool mints(BlockOnlyCtx const& ctx) {
     return fixy::fs::mint_sealed_memory(ctx, fixy::fs::FileOffset{4096}).is_ok();

@@ -11,7 +11,7 @@ namespace fs = fixy::fs;
 
 namespace {
 // Admits IO but not Block: the row of the cold init context.
-using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
 }  // namespace
 
 int main() {

@@ -30,11 +30,12 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // The shape a spinner has: a context that owns Div, because the wait has no
 // exit until the release, and owns neither IO nor Block.
-using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
 
 // The shape background work that may wait has: it owns Block.
-using BackgroundBlockCtx = eff::ExecCtx<
-    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+using BackgroundBlockCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 struct GateTag {
     using permission_row = eff::Row<>;

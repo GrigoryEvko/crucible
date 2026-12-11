@@ -28,7 +28,7 @@ namespace spin = ::fixy::spin;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // A context that may spin: it owns Div, and neither IO nor Block.
-using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
+using SpinnerCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
 
 struct CountTag final {};
 struct MiddleTag final {};

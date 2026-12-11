@@ -12,7 +12,7 @@ namespace eff = ::foundation::effects;
 
 namespace {
 struct StateTag final {};
-using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
+using BlockCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
 struct StateWithContext {
     BlockCtx ctx;
     std::uint64_t count = 0;

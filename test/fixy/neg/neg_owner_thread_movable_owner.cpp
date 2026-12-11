@@ -12,7 +12,7 @@
 namespace {
 
 namespace eff = ::foundation::effects;
-using StarterCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 class Owner {
 public:

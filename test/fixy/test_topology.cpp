@@ -41,7 +41,7 @@ namespace eff = foundation::effects;
 
 // The context of a probe of a planted tree: Test, and IO and Block for the
 // reads of the files of the tree.
-using TreeCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using TreeCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 namespace {
 
@@ -157,7 +157,7 @@ void test_process_cpu_count_sane(::fixy::TestRunnerCtx const& test) {
 // CPU, the two counts are equal for each probe, and the test says so.
 void test_process_cpu_count_ignores_the_pin_of_the_reader(::fixy::TestRunnerCtx const& test) {
     using ::foundation::algebra::lattices::AffinityMask;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     std::size_t const main_count = host().process_cpu_count();
     AffinityMask const allowed =
         ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)

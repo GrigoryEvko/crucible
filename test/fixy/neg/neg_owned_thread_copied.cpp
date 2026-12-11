@@ -13,7 +13,7 @@
 
 int main() {
     namespace eff = ::foundation::effects;
-    using StarterCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+    using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
     auto started = ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
                                                      []() noexcept {});
     ::fixy::thread::OwnedThread thread = std::move(started).expect("the thread starts");

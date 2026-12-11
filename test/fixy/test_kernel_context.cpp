@@ -127,7 +127,7 @@ template <core::FpMode Mode>
 }
 
 // The type of the context: the empty row, no Nondet, the mode, one thread.
-static_assert(eff::IsExecCtx<KernelCtx<core::kFpModeIeee>>);
+static_assert(eff::IsCtx<KernelCtx<core::kFpModeIeee>>);
 static_assert(std::is_same_v<typename KernelCtx<core::kFpModeIeee>::row_type, eff::Row<>>);
 static_assert(!eff::CtxOwnsCapability<KernelCtx<core::kFpModeIeee>, eff::Effect::Nondet>);
 static_assert(

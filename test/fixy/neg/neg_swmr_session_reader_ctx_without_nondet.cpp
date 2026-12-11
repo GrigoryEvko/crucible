@@ -30,7 +30,7 @@ int main() {
     using namespace swmr_reader_nondet_fixture;
     namespace ses = ::fixy::channels::swmr_session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Swmr swmr{reader_root(), 1};
     auto lent = ses::with_reader(ctx, swmr, [](auto reader) noexcept { return reader.version(); });
     return lent.is_some() ? 0 : 1;

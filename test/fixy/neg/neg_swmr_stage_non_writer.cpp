@@ -35,7 +35,7 @@ int main() {
     using namespace swmr_writer_fixture;
     namespace perm = ::foundation::permissions;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     In in{};
     auto in_tokens = perm::mint_permission_split<In::producer_tag, In::consumer_tag>(in_root());
     c::with_consumer(in, std::move(in_tokens.at(::foundation::core::index<1>())), [&ctx](auto in_handle) noexcept {

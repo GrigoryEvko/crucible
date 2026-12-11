@@ -10,7 +10,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using ForegroundCtx = fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>;
+using ForegroundCtx = fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>;
 
 [[maybe_unused]] bool makes(ForegroundCtx const& ctx) { return fixy::fs::mint_temporary_directory(ctx).is_ok(); }
 

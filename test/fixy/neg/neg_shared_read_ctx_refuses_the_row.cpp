@@ -16,11 +16,11 @@ namespace {
 struct Spilled {
     using permission_row = ::foundation::effects::Row<::foundation::effects::Effect::IO>;
 };
-using IoCtx = ::foundation::effects::ExecCtx<
+using IoCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO,
                                ::foundation::effects::Effect::Nondet>>;
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 }  // namespace
 
 int main() {

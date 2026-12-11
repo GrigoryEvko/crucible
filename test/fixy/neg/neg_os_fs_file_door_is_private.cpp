@@ -10,7 +10,7 @@
 
 namespace eff = ::foundation::effects;
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 int main() {
     IoBlockCtx const ctx{eff::testing::test()};

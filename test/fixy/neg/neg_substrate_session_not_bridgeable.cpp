@@ -25,7 +25,7 @@ struct FakeChannel {
 
 int main() {
     using namespace substrate_table_fixture;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     auto head =
         channels::mint_substrate_session<FakeChannel, channels::Direction::Producer>(ctx, FakeChannel::ProducerEnd{});
     std::move(head).detach(::fixy::session::detach_reason::TestInstrumentation{});

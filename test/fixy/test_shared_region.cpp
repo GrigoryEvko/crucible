@@ -40,7 +40,7 @@ using ::fixy::check::pass;
 
 // A lend and an upgrade of a pool read the schedule, so the context holds
 // Nondet.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
 
 struct Cache {
     using permission_row = eff::Row<>;
@@ -232,9 +232,9 @@ void test_each_region_reads_its_own_run(TestRunnerCtx const& test) {
 // The effect axis.  A context that does not admit the tag's row cannot take
 // the read at all, and a context with no Nondet cannot lend.
 void test_a_context_that_refuses_the_row_refuses_the_read(TestRunnerCtx const& test) {
-    using PureCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
-    using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Nondet>>;
-    using FixedCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+    using PureCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
+    using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Nondet>>;
+    using FixedCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
     static_assert(::fixy::CtxFitsSharedRead<std::uint64_t, Cache, PureCtx>);
     static_assert(!::fixy::CtxFitsSharedRead<std::uint64_t, Spilled, PureCtx>,

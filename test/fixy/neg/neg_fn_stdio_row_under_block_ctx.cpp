@@ -26,7 +26,7 @@ namespace fe = ::foundation::effects;
 
 using StderrWrite = ::fixy::atom::stdio::write<::fixy::atom::stdio::streams::Stderr>;
 using StderrBinding = ::fixy::fn<int, StderrWrite, ::fixy::atom::as_public>;
-using BlockOnlyCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>;
+using BlockOnlyCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>;
 
 // The row is not written here.  It is read off the binding.
 template <class CtxT, class Bound>

@@ -172,17 +172,17 @@ inline constexpr std::meta::info template_witnesses[] = {
     ^^fe::Capability<fe::Effect::Alloc, fe::Bg>,
     ^^fe::Capability<fe::Effect::Init, fe::Init>,
     ^^fe::Capability<fe::Effect::Block, fe::Test>,
-    ^^fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg>>,
-    ^^fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>,
-    ^^fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test>>,
-    ^^fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>,
-    ^^fe::ExecCtx<fe::ctx_cap::BrandedFg<Region>, fe::Row<>>,
+    ^^fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg>>,
+    ^^fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>,
+    ^^fe::Ctx<fe::Test, fe::Row<fe::Effect::Test>>,
+    ^^fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>,
+    ^^fe::Ctx<fe::ctx_cap::BrandedFg<Region>, fe::Row<>>,
     ^^fe::ctx_cap::BrandedFg<Region>,
-    ^^fe::ExecCtx<fe::ctx_cap::KernelSource<Region, ::foundation::core::kFpModeIeee>, fe::Row<>>,
+    ^^fe::Ctx<fe::ctx_cap::KernelSource<Region, ::foundation::core::kFpModeIeee>, fe::Row<>>,
     ^^fe::ctx_cap::KernelSource<Region, ::foundation::core::kFpModeIeee>,
-    ^^fe::ExecCtx<fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>, fe::Row<fe::Effect::Bg>>,
+    ^^fe::Ctx<fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>, fe::Row<fe::Effect::Bg>>,
     ^^fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>,
-    ^^fe::ExecCtx<fe::ctx_cap::OnThread<fe::Bg, Region>, fe::Row<fe::Effect::Bg>>,
+    ^^fe::Ctx<fe::ctx_cap::OnThread<fe::Bg, Region>, fe::Row<fe::Effect::Bg>>,
     ^^fe::ctx_cap::OnThread<fe::Bg, Region>,
     ^^fe::MainThreadKeyGrant<::fixy::process::detail::MainThreadGrant>,
     ^^fe::ctx_cap::HeldAtoms<fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO, fe::Effect::Block,
@@ -700,7 +700,7 @@ static_assert(is_proof_shape(^^KeyedProbe) && is_forgeable(^^KeyedProbe),
               "a public constructor that takes a proof type is a gate, and a defaulted copy leaves it open");
 static_assert(!is_proof_shape(^^OpenProbe), "a public constructor from an int is no gate");
 static_assert(!is_proof_shape(^^Region), "an empty aggregate is not a proof type");
-static_assert(is_proof_shape(^^fe::ExecCtx<>) && !is_forgeable(^^fe::ExecCtx<>),
+static_assert(is_proof_shape(^^fe::Ctx<>) && !is_forgeable(^^fe::Ctx<>),
               "the foreground context is built only from the key of the producer claim");
 
 // ── the route ledger ────────────────────────────────────────────────
@@ -816,7 +816,7 @@ static_assert(every_closed_route_refused<fe::detail::ctx_mint::bg_key>
               "a mint key is built without its door again");
 static_assert(every_closed_route_refused<fe::Capability<fe::Effect::Block, fe::Bg>>,
               "a capability is built without its key again");
-static_assert(every_closed_route_refused<fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>,
+static_assert(every_closed_route_refused<fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>,
               "an execution context over Bg is built without a Bg again");
 static_assert(checked_start_refuses_every_route<fe::Bg>
                   && checked_start_refuses_every_route<fe::detail::ctx_mint::bg_key>

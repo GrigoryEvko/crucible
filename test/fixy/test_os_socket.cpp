@@ -93,7 +93,7 @@ namespace {
 // A socket call can park the caller and reads the live state of a peer, so
 // its row holds IO, Block and Nondet.
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // True when the test runs under the emulator of a cross build, qemu user mode.
 constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;

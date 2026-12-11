@@ -29,7 +29,7 @@ int main() {
     using namespace unreadable_fixture;
     namespace s = ::fixy::session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     auto head = s::mint_session<s::Send<int, s::End>>(ctx, RefersToOpaque{.opaque = opaque_of()});
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;

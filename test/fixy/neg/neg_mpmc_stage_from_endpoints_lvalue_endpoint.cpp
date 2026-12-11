@@ -41,7 +41,7 @@ int main() {
     using namespace mpmc_lvalue_fixture;
     namespace perm = ::foundation::permissions;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Left left{};
     Right right{};
     Out out{};

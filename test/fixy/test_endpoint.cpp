@@ -44,10 +44,10 @@ namespace perm = foundation::permissions;
 
 namespace {
 
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 // A context that holds Nondet and no other atom, for a snapshot.
-using SnapshotCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test,
-                                                   ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>;
+using SnapshotCtx = ::foundation::effects::Ctx<::foundation::effects::Test,
+                                               ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>;
 
 // The tag of a snapshot of a channel.  The test context holds Nondet.
 constexpr ::foundation::effects::cap::Nondet kSnapshot = ::foundation::effects::testing::test().nondet;

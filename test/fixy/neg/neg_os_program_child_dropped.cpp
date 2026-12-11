@@ -10,8 +10,9 @@ namespace fp = fixy::process;
 
 namespace {
 // Admits IO, Block and Nondet: the row of the start and of its clock wait.
-using ProgramCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using ProgramCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

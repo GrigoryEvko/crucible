@@ -29,7 +29,7 @@ struct Recorder {
     fc::Keyed<fc::FixedArray<int, 4>, RingBrand> ring{};
 };
 
-using DispatchCtx = eff::ExecCtx<eff::ctx_cap::BrandedFg<Recorder>, eff::Row<>>;
+using DispatchCtx = eff::Ctx<eff::ctx_cap::BrandedFg<Recorder>, eff::Row<>>;
 
 constexpr fc::TextView kNested{"fixy::dispatch: a dispatch opened inside a dispatch window of the same thread"};
 

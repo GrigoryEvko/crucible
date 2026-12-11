@@ -12,8 +12,9 @@ namespace eff = foundation::effects;
 namespace net = fixy::net;
 
 namespace {
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 using UnixSocket = net::SocketHandle<net::socket_kind::UnixStream>;
 
 // The door gives no value for a body that it refuses, so the split stands in

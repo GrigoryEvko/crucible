@@ -9,7 +9,7 @@ namespace eff = foundation::effects;
 namespace fs = fixy::fs;
 
 namespace {
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 }  // namespace
 
 int main() {

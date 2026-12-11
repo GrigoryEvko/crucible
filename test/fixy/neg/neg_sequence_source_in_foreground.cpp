@@ -6,7 +6,7 @@
 #include <foundation/effects/Ctx.h>
 
 int main() {
-    ::foundation::effects::ExecCtx<> const foreground = ::foundation::effects::testing::foreground();
+    ::foundation::effects::Ctx<> const foreground = ::foundation::effects::testing::foreground();
     fixy::SequenceSource source = fixy::mint_sequence_source(foreground);
     return static_cast<int>(source.stamp().position());
 }

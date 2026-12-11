@@ -11,7 +11,7 @@ namespace fp = fixy::process;
 namespace {
 // Admits IO and Nondet but not Block.
 using NoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

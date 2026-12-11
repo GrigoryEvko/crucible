@@ -51,9 +51,10 @@ namespace perm = foundation::permissions;
 
 namespace {
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
-using WorkerCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 using ReadWrite = fixy::atom::mmap::with_prot<mm::prot::ReadWrite>;
 using Shared = fixy::atom::mmap::with_share<mm::share::Shared>;
 

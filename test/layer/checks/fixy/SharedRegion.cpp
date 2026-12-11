@@ -15,11 +15,11 @@ struct io_tag {
 };
 
 // A lend of a pool reads the schedule, so a context of a read holds Nondet.
-using Bg = ::foundation::effects::ExecCtx<
+using Bg = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Nondet>>;
-using BgNoNondet = ::foundation::effects::ExecCtx<::foundation::effects::Bg,
-                                                  ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+using BgNoNondet = ::foundation::effects::Ctx<::foundation::effects::Bg,
+                                              ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 using Erased = ::foundation::brand::DefaultBrand;
 struct probe_brand {};
 

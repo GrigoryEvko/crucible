@@ -9,7 +9,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>> const init{fe::testing::init()};
+    fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>> const init{fe::testing::init()};
     fixy::BudgetAuthority authority = fixy::mint_budget_authority(init);
     // The grant is the one use of the two bounds.  A Budgeted built from a
     // refused grant gives a second error for the same cause.

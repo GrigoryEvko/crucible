@@ -12,7 +12,7 @@ namespace perf = fixy::perf;
 
 namespace {
 // Admits IO and Nondet but NOT Block.
-using IoNondetCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO, eff::Effect::Nondet>>;
+using IoNondetCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

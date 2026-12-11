@@ -15,7 +15,7 @@ namespace parallel_loop_rig {
 
 namespace eff = ::foundation::effects;
 
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Word = std::uint64_t;
 
 // The tag of the region that the shards write.

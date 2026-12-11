@@ -100,7 +100,7 @@ void test_a_deadline_after_a_budget(::fixy::BgLoadCtx const& ctx) {
 // A spin that ends at a time budget carries Nondet and no Block, so a
 // context that owns only its own atom and Nondet runs it.
 void test_a_spin_under_a_nondet_row() {
-    using NondetCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Nondet>>;
+    using NondetCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Nondet>>;
     NondetCtx const ctx{eff::testing::test()};
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     SpinDeadline const passed = SpinDeadline::after(nondet, SpinBudget{0});

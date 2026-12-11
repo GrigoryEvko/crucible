@@ -35,8 +35,9 @@ namespace perm = foundation::permissions;
 
 namespace {
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 struct ScratchRegion final {
     using permission_row = eff::Row<>;

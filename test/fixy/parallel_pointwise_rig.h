@@ -35,7 +35,7 @@ using ::fixy::check::pass;
 using ::fixy::spawn::BodyCoupling;
 
 // The context of the parallel form: it owns Bg for the threads of the shards.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The layout of a view of rank Rank in the run of a case.
 template <std::size_t Rank>

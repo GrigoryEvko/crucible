@@ -37,7 +37,7 @@ int main() {
     using namespace binding_fixture;
     namespace s = ::fixy::session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     Log log{};
     ::foundation::ChannelBinding<Log> binding = log.bind();
     auto held = ::fixy::to(binding);

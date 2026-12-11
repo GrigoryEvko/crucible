@@ -46,7 +46,7 @@ namespace fs = fixy::fs;
 namespace {
 
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 using Engine = fixy::atom::io::engine<fixy::io::engine::IoUring>;
 using Sq8 = fixy::atom::io::sq_entries<8>;
@@ -369,8 +369,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // runs in a child, so a SIGPIPE that ends the process shows as a child that
 // does not exit with 0.  The source is a file with no name in /tmp.
 [[nodiscard]] static int sendfile_to_a_socket_with_no_peer_gives_epipe() {
-    using SocketCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                       eff::Effect::Block, eff::Effect::Nondet>>;
+    using SocketCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
+                                                   eff::Effect::Block, eff::Effect::Nondet>>;
     using TcpStream = fixy::net::socket_kind::TcpStream;
     const fixy::TestRunnerCtx test_ctx{eff::testing::test()};
     const fixy::process::ChildReport report =

@@ -31,7 +31,7 @@ Device open_device() noexcept;
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     auto poll = [device = open_device()]() mutable noexcept { device.poll(); };
     auto idle = []() noexcept {};
     [[maybe_unused]] auto started =

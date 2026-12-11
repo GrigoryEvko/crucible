@@ -16,7 +16,7 @@ namespace eff = foundation::effects;
 
 namespace {
 
-using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using ForegroundCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 [[maybe_unused]] void attempt(ForegroundCtx const& foreground, fixy::time::PtpDeviceIndex index) {
     [[maybe_unused]] auto reader = fixy::time::mint_ptp_clock_reader(foreground, index);

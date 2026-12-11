@@ -13,7 +13,7 @@ namespace eff = foundation::effects;
 namespace {
 
 using BackgroundFsCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 [[maybe_unused]] void attempt(BackgroundFsCtx const& background) {
     [[maybe_unused]] auto reader = fixy::time::mint_empty_ptp_clock_reader(background);

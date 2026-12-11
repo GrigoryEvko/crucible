@@ -33,7 +33,7 @@ namespace {
 
 // The fork's spawning arm starts one thread per child, which is
 // background work, so the context has to own Bg.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The parent states its children, and each child states its parent: a
 // split of a parent into children declares nothing by itself.
@@ -239,7 +239,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
 // each host.  An independent spawn still follows the budget and the host.
 [[nodiscard]] int spawn_exchange_ends_under_each_budget() noexcept {
     BgCtx ctx{eff::testing::bg()};
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
     int failures = 0;
     ::fixy::FixedArray<fixy::concurrent::WorkBudget, 4> const budgets{
         fixy::concurrent::WorkBudget{.read_bytes = 64}, fixy::concurrent::WorkBudget{.read_bytes = 1 * MiB},
@@ -517,7 +517,7 @@ template <std::size_t Shards>
             static_cast<void>(stuck_shards.fetch_add_acq_rel(1));
             return;
         }
-        const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
+        const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
             eff::testing::bg()};
         if (arrivals.fetch_add_acq_rel(1) + 1 == Shards) {
             gate.store_release(1);
@@ -542,7 +542,7 @@ template <std::size_t Shards>
 template <std::size_t Shards>
 void run_waiting_shards_with_refused_workers() noexcept {
     BgCtx ctx{eff::testing::bg()};
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
     const fixy::thread::ThreadOptions refused_options{
         .affinity = ::foundation::algebra::lattices::AffinityMask::single(
             ::foundation::algebra::lattices::AffinityMask::kMaxCore),
@@ -659,7 +659,7 @@ void run_waiting_shards_with_refused_workers() noexcept {
     }
 
     BgCtx ctx{eff::testing::bg()};
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
     const fixy::thread::ThreadOptions refused_options{
         .affinity = ::foundation::algebra::lattices::AffinityMask::single(
             ::foundation::algebra::lattices::AffinityMask::kMaxCore),

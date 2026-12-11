@@ -11,7 +11,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoBlockCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
+using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
 
 [[maybe_unused]] bool makes(IoBlockCtx const& ctx) { return fixy::fs::mint_temporary_directory(ctx).is_ok(); }
 

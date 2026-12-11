@@ -17,8 +17,9 @@ namespace net = fixy::net;
 
 namespace {
 using TcpSocket = net::SocketHandle<net::socket_kind::TcpStream>;
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

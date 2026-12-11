@@ -486,7 +486,7 @@ static_assert(std::is_same_v<
               fe::Row<fe::Effect::IO, fe::Effect::Block>>);
 
 static_assert(::fixy::CtxAdmitsBinding<::fixy::BgLoadCtx, FutexBinding>, "the load context holds Block and Nondet");
-static_assert(!::fixy::CtxAdmitsBinding<fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>, FutexBinding>,
+static_assert(!::fixy::CtxAdmitsBinding<fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>, FutexBinding>,
               "the return of a futex wait depends on the schedule, so a context without Nondet refuses it");
 static_assert(::fixy::CtxAdmitsBinding<::fixy::TestRunnerCtx, ParkBinding>);
 static_assert(::fixy::CtxAdmitsBinding<::fixy::BgLoadCtx, ProcessStateBinding>, "the load context holds IO and Nondet");

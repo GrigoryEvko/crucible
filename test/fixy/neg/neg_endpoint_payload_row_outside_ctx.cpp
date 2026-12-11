@@ -38,7 +38,7 @@ using Producer = Channel::producer_handle<FrameScope>;
 // one use, so the refused mint is the only error.
 int main() {
     using namespace endpoint_row_fixture;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     static_cast<void>(
         sizeof(channels::mint_endpoint<Channel, channels::Direction::Producer>(ctx, std::declval<Producer>())));
     return 0;

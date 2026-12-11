@@ -8,7 +8,7 @@
 namespace eff = ::foundation::effects;
 
 namespace {
-using NondetCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Nondet>>;
+using NondetCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

@@ -15,7 +15,7 @@ namespace {
 struct FileRegion final {
     using permission_row = eff::Row<>;
 };
-using BlockOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Block>>;
+using BlockOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Block>>;
 using ReadOnly = fixy::atom::mmap::with_prot<fixy::mmap::prot::ReadOnly>;
 using Shared = fixy::atom::mmap::with_share<fixy::mmap::share::Shared>;
 using Faults = fixy::atom::mmap::faults_on_truncate;

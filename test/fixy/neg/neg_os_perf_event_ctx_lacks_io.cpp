@@ -10,7 +10,7 @@ namespace eff = foundation::effects;
 namespace perf = fixy::perf;
 
 namespace {
-using BlockOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Block>>;
+using BlockOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Block>>;
 }  // namespace
 
 int main() {

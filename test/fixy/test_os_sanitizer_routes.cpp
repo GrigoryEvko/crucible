@@ -107,7 +107,7 @@ namespace fs = ::fixy::fs;
 namespace os = ::foundation::os;
 using ::fixy::thread::ThreadOptions;
 
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 // The second thread of a case spins until the first one publishes.
 void wait_for(RelaxedWord const& word) noexcept {

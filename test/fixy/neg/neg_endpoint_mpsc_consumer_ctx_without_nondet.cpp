@@ -25,7 +25,7 @@ auto channel_root() noexcept {
 }
 
 using Channel = c::channel_t<int, 8, decltype(channel_root())>;
-using FgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using FgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 }  // namespace
 

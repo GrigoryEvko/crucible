@@ -24,8 +24,7 @@ using os::SpinArm;
 using os::SpinArmSet;
 using os::SpinEnd;
 
-using BlockCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+using BlockCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 // The deadline of a wait that a change must end.  At a counter of 1 GHz to
 // 5 GHz it is 3 s to 17 s.

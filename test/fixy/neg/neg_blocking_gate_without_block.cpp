@@ -11,7 +11,7 @@ namespace {
 struct GateTag {
     using permission_row = ::foundation::effects::Row<>;
 };
-using BgDrainCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgDrainCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 }  // namespace
 
 int main() {

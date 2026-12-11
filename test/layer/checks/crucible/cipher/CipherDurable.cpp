@@ -22,8 +22,8 @@ struct NoneCommit final {
 static_assert(!DurableStance<NoCommit>);
 static_assert(!DurableStance<NoneCommit>);
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
-using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::IO>>;
 
 // The gate is the gate of the durable file: a context with IO and Block, and
 // a directory with the rights of each step of the durable file.

@@ -12,7 +12,7 @@
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     ::fixy::SegmentList<int> list;
     ::fixy::SegmentList<int> const& read_list = list;
     auto body = [&read_list]() noexcept { return read_list.size(); };

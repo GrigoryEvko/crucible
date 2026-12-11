@@ -36,7 +36,7 @@ namespace {
 // context self-test uses.  It is handed the capabilities it claims: a
 // context is not evidence of a capability, it carries one.
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 // Each mapping is minted with the exclusive permission of its region, and
 // takes its tag and its brand from it.  So each region tag declares the

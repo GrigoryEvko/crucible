@@ -11,7 +11,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoOnlyCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using IoOnlyCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 [[maybe_unused]] bool mints(IoOnlyCtx const& ctx) {
     return fixy::fs::mint_sealed_memory(ctx, fixy::fs::FileOffset{4096}).is_ok();

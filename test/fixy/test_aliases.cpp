@@ -93,7 +93,7 @@ static_assert(!can_extract<fixy::band_value_t<TotIoInt>>);
 // and the test atom, and no context holds the two, so such a value has no
 // exit.
 using TestRow = Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block>;
-using TestCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test, TestRow>;
+using TestCtx = ::foundation::effects::Ctx<::foundation::effects::Test, TestRow>;
 template <typename C, typename CtxT>
 concept runs_in = requires(C const& c, CtxT const& ctx) { c.run(ctx); };
 static_assert(runs_in<fixy::band_value_t<TotIoInt>, TestCtx>);
@@ -104,7 +104,7 @@ constexpr PureInt pinned =
 
 // An engaged row is built only by the witnessed mint, under a context
 // that owns the atom.
-using IoCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test, Row<Effect::Test, Effect::IO>>;
+using IoCtx = ::foundation::effects::Ctx<::foundation::effects::Test, Row<Effect::Test, Effect::IO>>;
 static_assert(pinned.peek().extract() == 42);
 static_assert(fixy::tier_of(pinned) == fixy::DetSafeTier_v::Pure);
 

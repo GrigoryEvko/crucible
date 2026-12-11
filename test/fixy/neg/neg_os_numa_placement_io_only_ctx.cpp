@@ -12,7 +12,7 @@ namespace eff = foundation::effects;
 namespace {
 struct Region final {};
 using AnonRegion = fixy::NumaBindableRegion<Region, fixy::mmap::prot::WriteCopy>;
-using IoOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
+using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
 
 [[maybe_unused]] void attempt(IoOnlyCtx const& ctx, fixy::Linear<AnonRegion>&& region) {
     [[maybe_unused]] auto refused = fixy::numa::mint_numa_placement(ctx, std::move(region), fixy::NumaNodeId{0});

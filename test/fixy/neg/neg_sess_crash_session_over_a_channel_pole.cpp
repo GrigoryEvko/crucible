@@ -35,7 +35,7 @@ int main() {
     namespace eff = ::foundation::effects;
     namespace perm = ::foundation::permissions;
     using Proto = s::Offer<s::Recv<long, s::End>, s::Recv<s::Crash<Bob>, s::End>>;
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
     Channel channel{};
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(channel_root());
     c::with_consumer(channel, std::move(tokens.at(::foundation::core::index<1>())), [&ctx](auto consumer) noexcept {

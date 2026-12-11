@@ -84,11 +84,11 @@ static_assert(mmap::share_flags_of(^^mmap::share::Anonymous) == (word::kMapPriva
               "an anonymous region is private: the kernel keeps a NUMA binding only for a private range");
 
 // The gate, one clause at a time.
-using IoBlockCtx = ::foundation::effects::ExecCtx<
+using IoBlockCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::IO,
                                ::foundation::effects::Effect::Block>>;
-using IoOnlyCtx = ::foundation::effects::ExecCtx<
+using IoOnlyCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::IO>>;
 using Jit = ::fixy::atom::mmap::trusted_jit;
@@ -98,7 +98,7 @@ static_assert(mmap::CtxFitsRegionMint<IoBlockCtx, mmap::prot::WriteCopy, mmap::s
                                       mmap::share::Populate>);
 static_assert(!mmap::CtxFitsRegionMint<IoOnlyCtx, mmap::prot::ReadOnly, mmap::share::Private>,
               "a context without Block must not map: the call can park on page-cache pressure.");
-static_assert(!mmap::CtxFitsRegionMint<::foundation::effects::ExecCtx<>, mmap::prot::ReadOnly, mmap::share::Private>);
+static_assert(!mmap::CtxFitsRegionMint<::foundation::effects::Ctx<>, mmap::prot::ReadOnly, mmap::share::Private>);
 static_assert(!mmap::CtxFitsRegionMint<IoBlockCtx, mmap::prot::Exec, mmap::share::Private>,
               "an executable page needs the trusted_jit atom.");
 static_assert(mmap::CtxFitsRegionMint<IoBlockCtx, mmap::prot::Exec, mmap::share::Private, Jit>);

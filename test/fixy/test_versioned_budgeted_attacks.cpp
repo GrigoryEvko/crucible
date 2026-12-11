@@ -77,8 +77,8 @@ void expect(bool holds, char const* what) {
     }
 }
 
-using InitCtx = fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
-using IoCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using InitCtx = fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::Alloc, fe::Effect::IO>>;
+using IoCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 // A count at a number, read through the checked image door.
 template <typename L>
@@ -654,7 +654,7 @@ void attack_one_grant_on_two_values() {
 }
 template <typename CtxT>
 concept mints_a_source = requires(CtxT const& ctx) { fixy::mint_version_source(ctx); };
-static_assert(!mints_a_source<IoCtx> && !mints_a_source<fe::ExecCtx<>> && mints_a_source<InitCtx>,
+static_assert(!mints_a_source<IoCtx> && !mints_a_source<fe::Ctx<>> && mints_a_source<InitCtx>,
               "only a context that owns Init mints a version source");
 
 void attack_the_closed_doors() {

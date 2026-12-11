@@ -151,8 +151,8 @@ static_assert(!std::is_default_constructible_v<HandleDoor> && !std::is_copy_cons
               "no object of the door of a descriptor exists");
 
 namespace eff = ::foundation::effects;
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
-using IoOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
 using AnySocket = kind::Socket<NotAKind>;
 
 inline constexpr RightSet kEachCall = RightSet::read | RightSet::write | RightSet::seek | RightSet::map

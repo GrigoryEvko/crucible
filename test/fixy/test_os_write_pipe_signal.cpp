@@ -33,9 +33,9 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // A context of the test source, whose write goes through the write fault of a
 // test, and a context of a product thread, whose write does not.
-using TestCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using TestCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 using ProductCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // The exit code of a child whose host refuses the filter.
 constexpr std::uint8_t kNoFilter = 4;

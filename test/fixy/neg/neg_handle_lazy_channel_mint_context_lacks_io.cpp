@@ -28,7 +28,7 @@ int main() {
     Wire wire{};
     channel.establish(wire);
 
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> ctx{eff::testing::bg()};
     auto head = channel.mint_established_session(ctx);
     return head.has_value() ? 0 : 1;
 }

@@ -35,7 +35,7 @@ int main() {
     using namespace template_pole_fixture;
     namespace s = ::fixy::session;
     namespace eff = ::foundation::effects;
-    const eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
+    const eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> ctx = eff::testing::foreground();
     WirePole<int> pole{};
     auto held = ::fixy::to(pole);
     auto head = s::mint_session<s::Send<int, s::End>>(ctx, NamesAPole<decltype(held)>{.pole = held});

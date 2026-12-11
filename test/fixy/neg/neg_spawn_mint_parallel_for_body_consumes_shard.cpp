@@ -18,7 +18,7 @@ namespace {
 struct RegionWhole {
     using permission_row = ::foundation::effects::Row<>;
 };
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // A body that takes the region of the shard by rvalue and consumes it.  The
 // shard's brand is the region's, so the body is written generic over it.

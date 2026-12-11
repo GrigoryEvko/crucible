@@ -13,7 +13,7 @@
 
 int main() {
     namespace eff = ::foundation::effects;
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     int limit = 4;
     int const& read_limit = limit;
     auto body = [&read_limit]() noexcept { return read_limit; };

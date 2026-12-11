@@ -17,27 +17,27 @@ namespace foundation::effects {
 
 namespace detail::ctx_witnesses {
 
-static_assert(std::is_same_v<HotFgCtx, ExecCtx<ctx_cap::Fg, Row<>>>);
+static_assert(std::is_same_v<HotFgCtx, Ctx<ctx_cap::Fg, Row<>>>);
 
-static_assert(std::is_same_v<BgDrainCtx, ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc>>>);
+static_assert(std::is_same_v<BgDrainCtx, Ctx<Bg, Row<Effect::Bg, Effect::Alloc>>>);
 
-static_assert(std::is_same_v<BgCompileCtx, ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>>);
+static_assert(std::is_same_v<BgCompileCtx, Ctx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>>);
 
-static_assert(std::is_same_v<
-              BgLoadCtx,
-              ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
+static_assert(
+    std::is_same_v<BgLoadCtx,
+                   Ctx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
 
-static_assert(std::is_same_v<BgObserveCtx, ExecCtx<Bg, Row<Effect::Bg, Effect::Nondet>>>);
+static_assert(std::is_same_v<BgObserveCtx, Ctx<Bg, Row<Effect::Bg, Effect::Nondet>>>);
 
-static_assert(std::is_same_v<ColdInitCtx, ExecCtx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO>>>);
+static_assert(std::is_same_v<ColdInitCtx, Ctx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO>>>);
 
 static_assert(std::is_same_v<
               InitLoadCtx,
-              ExecCtx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
+              Ctx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
 
 static_assert(std::is_same_v<
               TestRunnerCtx,
-              ExecCtx<Test, Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
+              Ctx<Test, Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>>);
 
 // The drain and compile rows hold no Nondet, so a stage under them reads
 // no clock, pops no merge and receives from no peer.
@@ -46,7 +46,7 @@ static_assert(!row_contains(^^BgCompileCtx::row_type, Effect::Nondet));
 static_assert(!row_contains(^^ColdInitCtx::row_type, Effect::Nondet));
 static_assert(!row_contains(^^HotFgCtx::row_type, Effect::Nondet));
 
-static_assert(sizeof(ExecCtx<>) == 1, "Both axes of ExecCtx are empty types, so the whole context must be 1 byte.");
+static_assert(sizeof(Ctx<>) == 1, "Both axes of Ctx are empty types, so the whole context must be 1 byte.");
 static_assert(sizeof(FgWitness) == 1);
 static_assert(sizeof(BgWitness) == 1);
 static_assert(sizeof(BgIoWitness) == 1);
@@ -91,8 +91,8 @@ static_assert(!std::is_default_constructible_v<FgWitness> && !std::is_default_co
 // that asks for no brand, and no gate of another brand.
 struct BrandWitness {};
 struct OtherBrandWitness {};
-using BrandedFgWitness = ExecCtx<ctx_cap::BrandedFg<BrandWitness>, Row<>>;
-using OtherBrandedFgWitness = ExecCtx<ctx_cap::BrandedFg<OtherBrandWitness>, Row<>>;
+using BrandedFgWitness = Ctx<ctx_cap::BrandedFg<BrandWitness>, Row<>>;
+using OtherBrandedFgWitness = Ctx<ctx_cap::BrandedFg<OtherBrandWitness>, Row<>>;
 static_assert(IsCapType<ctx_cap::BrandedFg<BrandWitness>> && IsBrandedForeground<ctx_cap::BrandedFg<BrandWitness>>);
 static_assert(!IsBrandedForeground<ctx_cap::Fg> && !IsBrandedForeground<Bg> && !IsBrandedForeground<int>);
 static_assert(sizeof(BrandedFgWitness) == 1);
@@ -139,11 +139,11 @@ static_assert(!::foundation::transfer::Sendable<HoldsAClaim> && !::foundation::t
               "A state that holds a producer claim moves to no other thread.");
 
 // Every axis defaults to the claim-nothing end of its range.
-static_assert(std::is_same_v<typename ExecCtx<>::cap_type, ctx_cap::Fg>);
-static_assert(std::is_same_v<typename ExecCtx<>::row_type, Row<>>);
+static_assert(std::is_same_v<typename Ctx<>::cap_type, ctx_cap::Fg>);
+static_assert(std::is_same_v<typename Ctx<>::row_type, Row<>>);
 
-using BgVariantA = ExecCtx<Bg, Row<Effect::Bg>>;
-using BgVariantB = ExecCtx<Bg, Row<Effect::Bg, Effect::IO>>;
+using BgVariantA = Ctx<Bg, Row<Effect::Bg>>;
+using BgVariantB = Ctx<Bg, Row<Effect::Bg, Effect::IO>>;
 static_assert(!std::is_same_v<BgVariantA, BgVariantB>, "Two contexts that differ in row must be distinct types");
 
 static_assert(is_cap_type_v<ctx_cap::Fg>);
@@ -181,28 +181,28 @@ static_assert(Subrow<typename InitWitness::row_type, cap_permitted_row_t<typenam
 static_assert(Subrow<typename InitBlockWitness::row_type, cap_permitted_row_t<typename InitBlockWitness::cap_type>>);
 static_assert(Subrow<typename TestWitnessCtx::row_type, cap_permitted_row_t<typename TestWitnessCtx::cap_type>>);
 
-static_assert(!WellFormedExecCtx<ctx_cap::Fg, Row<Effect::Bg>>,
+static_assert(!WellFormedCtx<ctx_cap::Fg, Row<Effect::Bg>>,
               "A foreground source permits the empty row only; a context claiming Bg on it is ill-formed.");
-static_assert(!WellFormedExecCtx<ctx_cap::Fg, Row<Effect::Block>>,
+static_assert(!WellFormedCtx<ctx_cap::Fg, Row<Effect::Block>>,
               "A foreground source never permits Block, so the hot path cannot claim it.");
-static_assert(WellFormedExecCtx<Init, Row<Effect::Init, Effect::Block>>,
+static_assert(WellFormedCtx<Init, Row<Effect::Init, Effect::Block>>,
               "An init source permits Block, because process startup waits in the kernel.");
-static_assert(!WellFormedExecCtx<Init, Row<Effect::Bg>>, "An init source cannot stand in for a background one.");
-static_assert(!WellFormedExecCtx<Test, Row<Effect::Bg>>, "A test source cannot stand in for a background one.");
-static_assert(!WellFormedExecCtx<int, Row<>>);
+static_assert(!WellFormedCtx<Init, Row<Effect::Bg>>, "An init source cannot stand in for a background one.");
+static_assert(!WellFormedCtx<Test, Row<Effect::Bg>>, "A test source cannot stand in for a background one.");
+static_assert(!WellFormedCtx<int, Row<>>);
 
-static_assert(IsExecCtx<FgWitness>);
-static_assert(IsExecCtx<BgWitness>);
-static_assert(!IsExecCtx<int>);
-static_assert(!IsExecCtx<Bg>);
-static_assert(IsExecCtx<FgWitness const>);
-static_assert(IsExecCtx<FgWitness&>);
-static_assert(IsExecCtx<FgWitness const&>);
-static_assert(IsExecCtx<FgWitness&&>);
-static_assert(IsExecCtx<BgWitness const&>);
-static_assert(!IsExecCtx<int const&>);
-static_assert(!IsExecCtx<Bg const&>);
-static_assert(is_exec_ctx(^^FgWitness) && !is_exec_ctx(^^int));
+static_assert(IsCtx<FgWitness>);
+static_assert(IsCtx<BgWitness>);
+static_assert(!IsCtx<int>);
+static_assert(!IsCtx<Bg>);
+static_assert(IsCtx<FgWitness const>);
+static_assert(IsCtx<FgWitness&>);
+static_assert(IsCtx<FgWitness const&>);
+static_assert(IsCtx<FgWitness&&>);
+static_assert(IsCtx<BgWitness const&>);
+static_assert(!IsCtx<int const&>);
+static_assert(!IsCtx<Bg const&>);
+static_assert(is_ctx(^^FgWitness) && !is_ctx(^^int));
 
 static_assert(std::is_same_v<cap_type_of_t<BgWitness>, Bg>);
 static_assert(std::is_same_v<row_type_of_t<BgWitness>, Row<Effect::Bg, Effect::Alloc>>);
@@ -275,11 +275,11 @@ static_assert(!NarrowsTo<InitWitness, Row<Effect::Init, Effect::Alloc, Effect::I
 static_assert(CtxHasPureSource<FgWitness> && CtxHasPureSource<HotFgCtx> && CtxHasPureSource<BrandedFgWitness>);
 static_assert(CtxHasPureSource<FgWitness const&>);
 static_assert(!CtxHasPureSource<TestWitnessCtx> && !CtxHasPureSource<BgLoadCtx> && !CtxHasPureSource<InitLoadCtx>);
-static_assert(!CtxHasPureSource<ExecCtx<Test, Row<>>> && !CtxHasPureSource<ExecCtx<Bg, Row<>>>
-                  && !CtxHasPureSource<ExecCtx<Init, Row<>>>,
+static_assert(!CtxHasPureSource<Ctx<Test, Row<>>> && !CtxHasPureSource<Ctx<Bg, Row<>>>
+                  && !CtxHasPureSource<Ctx<Init, Row<>>>,
               "A narrowed row tells what the body does, not who the caller is.  The source of a test, an init "
               "step or a background stage permits atoms, so its narrowed context is no pure caller.");
-static_assert(std::is_same_v<decltype(std::declval<TestWitnessCtx const&>().in_row<Row<>>()), ExecCtx<Test, Row<>>>,
+static_assert(std::is_same_v<decltype(std::declval<TestWitnessCtx const&>().in_row<Row<>>()), Ctx<Test, Row<>>>,
               "in_row keeps the source.");
 static_assert(!CtxHasPureSource<int>);
 
@@ -385,9 +385,9 @@ inline constexpr ::foundation::GateLevel kLowLevel{1};
 inline constexpr ::foundation::GateLevel kHighLevel{2};
 using HeldLow = held_context_t<BgBlockWitness, kLowLevel>;
 using HeldHigh = held_context_t<HeldLow, kHighLevel>;
-static_assert(std::is_same_v<HeldLow, ExecCtx<ctx_cap::Held<Bg, kLowLevel>, BgBlockWitness::row_type>>);
-static_assert(std::is_same_v<HeldHigh, ExecCtx<ctx_cap::Held<Bg, kHighLevel>, BgBlockWitness::row_type>>);
-static_assert(IsExecCtx<HeldLow> && IsHeldSource<cap_type_of_t<HeldLow>> && IsCapType<ctx_cap::Held<Bg, kLowLevel>>);
+static_assert(std::is_same_v<HeldLow, Ctx<ctx_cap::Held<Bg, kLowLevel>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<HeldHigh, Ctx<ctx_cap::Held<Bg, kHighLevel>, BgBlockWitness::row_type>>);
+static_assert(IsCtx<HeldLow> && IsHeldSource<cap_type_of_t<HeldLow>> && IsCapType<ctx_cap::Held<Bg, kLowLevel>>);
 static_assert(!IsHeldSource<Bg> && !IsHeldSource<cap_type_of_t<BgBlockWitness>>);
 static_assert(std::is_same_v<cap_permitted_row_t<ctx_cap::Held<Bg, kLowLevel>>, cap_permitted_row_t<Bg>>);
 static_assert(sizeof(HeldLow) == 1);
@@ -416,7 +416,7 @@ static_assert(!CtxMayHoldLevel<FgWitness, kLowLevel> && !CtxMayHoldLevel<int, kL
 
 // A narrowed held context keeps its level.
 static_assert(std::is_same_v<decltype(std::declval<HeldLow const&>().in_row<Row<Effect::Bg, Effect::Div>>()),
-                             ExecCtx<ctx_cap::Held<Bg, kLowLevel>, Row<Effect::Bg, Effect::Div>>>);
+                             Ctx<ctx_cap::Held<Bg, kLowLevel>, Row<Effect::Bg, Effect::Div>>>);
 
 // A thread source: the source of a context of one thread.  The context keeps
 // the rostered source and the row of its parent, and names the brand.
@@ -424,11 +424,10 @@ struct ChildBrand {};
 using MainBg = child_context_t<BgBlockWitness, main_thread>;
 using MainChild = child_context_t<MainBg, ChildBrand>;
 using HeldMain = held_context_t<MainBg, kLowLevel>;
-static_assert(std::is_same_v<MainBg, ExecCtx<ctx_cap::OnThread<Bg, main_thread>, BgBlockWitness::row_type>>);
-static_assert(std::is_same_v<MainChild, ExecCtx<ctx_cap::OnThread<Bg, ChildBrand>, BgBlockWitness::row_type>>);
-static_assert(
-    std::is_same_v<HeldMain,
-                   ExecCtx<ctx_cap::Held<ctx_cap::OnThread<Bg, main_thread>, kLowLevel>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<MainBg, Ctx<ctx_cap::OnThread<Bg, main_thread>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<MainChild, Ctx<ctx_cap::OnThread<Bg, ChildBrand>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<
+              HeldMain, Ctx<ctx_cap::Held<ctx_cap::OnThread<Bg, main_thread>, kLowLevel>, BgBlockWitness::row_type>>);
 static_assert(IsThreadSource<ctx_cap::OnThread<Bg, main_thread>> && !IsThreadSource<Bg>
               && !IsThreadSource<ctx_cap::Held<Bg, kLowLevel>> && !IsContext<ctx_cap::OnThread<Bg, ChildBrand>>);
 static_assert(std::is_same_v<cap_permitted_row_t<ctx_cap::OnThread<Bg, ChildBrand>>, cap_permitted_row_t<Bg>>);
@@ -442,7 +441,7 @@ static_assert(std::is_same_v<brand_of_t<FgWitness>, calling_thread>);
 static_assert(std::is_same_v<brand_of_t<MainBg>, main_thread>);
 static_assert(std::is_same_v<brand_of_t<MainChild>, ChildBrand>);
 static_assert(std::is_same_v<brand_of_t<HeldMain>, main_thread>);
-static_assert(std::is_same_v<brand_of_t<ExecCtx<ctx_cap::BrandedFg<ChildBrand>, Row<>>>, ChildBrand>);
+static_assert(std::is_same_v<brand_of_t<Ctx<ctx_cap::BrandedFg<ChildBrand>, Row<>>>, ChildBrand>);
 static_assert(CtxOfThread<MainBg, main_thread> && !CtxOfThread<MainBg, ChildBrand>);
 static_assert(CtxOfThread<decltype(std::declval<MainBg const&>().in_row<Row<Effect::Bg>>()), main_thread>);
 

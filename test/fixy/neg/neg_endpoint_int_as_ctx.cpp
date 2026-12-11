@@ -5,7 +5,7 @@
 // is the frame handle of the producer, so the mint stands in the body of the
 // frame door.
 //
-// Expected diagnostic: IsExecCtx is not satisfied.
+// Expected diagnostic: IsCtx is not satisfied.
 
 #include <fixy/channels/Endpoint.h>
 

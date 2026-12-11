@@ -12,7 +12,7 @@ static_assert(!CtxFitsWorkloadProfilerMint<::fixy::BgDrainCtx>);
 static_assert(!CtxFitsWorkloadProfilerMint<::fixy::BgLoadCtx>);
 static_assert(!CtxFitsWorkloadProfilerMint<::fixy::HotFgCtx>);
 static_assert(!CtxFitsWorkloadProfilerMint<::fixy::TestRunnerCtx>);
-static_assert(!CtxFitsWorkloadProfilerMint<::foundation::effects::ExecCtx<>>);
+static_assert(!CtxFitsWorkloadProfilerMint<::foundation::effects::Ctx<>>);
 static_assert(!CtxFitsWorkloadProfilerMint<int>);
 
 static_assert(CtxFitsWorkloadDecisionDispatch<::fixy::BgDrainCtx>);

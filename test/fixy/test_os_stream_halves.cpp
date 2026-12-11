@@ -39,9 +39,10 @@ using foundation::os::Errno;
 // The context of the test, which each check of the Check family takes.
 constexpr fixy::TestRunnerCtx kTest{eff::testing::test()};
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
-using StartCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+using StartCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 using UnixSocket = net::SocketHandle<net::socket_kind::UnixStream>;
 using UnixPair = net::SocketPair<net::socket_kind::UnixStream>;

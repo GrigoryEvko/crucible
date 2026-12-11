@@ -46,8 +46,9 @@ using fixy::os::RightSet;
 // The context of the test, which each check of the Check family takes.
 constexpr fixy::TestRunnerCtx kTest{eff::testing::test()};
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 using TcpSocket = fixy::net::SocketHandle<fixy::net::socket_kind::TcpStream>;
 // A duplicate of a stream socket holds no direction, so it holds the options

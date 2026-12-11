@@ -10,8 +10,8 @@ namespace eff = foundation::effects;
 
 namespace {
 
-using TestCtx = eff::ExecCtx<eff::ctx_cap::Test,
-                             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+using TestCtx =
+    eff::Ctx<eff::ctx_cap::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 [[maybe_unused]] void attempt(TestCtx const& ctx,
                               fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity> key) {

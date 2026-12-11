@@ -16,7 +16,7 @@ namespace eff = foundation::effects;
 
 namespace {
 
-using BgDrainCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgDrainCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 [[maybe_unused]] void reset_in_background(BgDrainCtx const& background, fixy::process::ForkedChild const& child) {
     fixy::signal::reset_to_default(background, child, fixy::signal::FatalSignal::segmentation_fault);

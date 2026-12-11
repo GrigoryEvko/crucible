@@ -39,7 +39,7 @@ using SampleLeak = ::fixy::atom::leak::resource<::fixy::atom::detail::leak_sampl
 
 // A context of a test that maps: it owns IO and Block, the row of a
 // mapping.
-using MapCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using MapCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 // A mapping takes the brand of the permission it is minted with, so each
 // case mints a permission and maps under its brand.

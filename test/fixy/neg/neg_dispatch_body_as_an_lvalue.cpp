@@ -5,7 +5,7 @@
 namespace {
 struct Owner final {};
 using DispatchCtx =
-    ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::BrandedFg<Owner>, ::foundation::effects::Row<>>;
+    ::foundation::effects::Ctx<::foundation::effects::ctx_cap::BrandedFg<Owner>, ::foundation::effects::Row<>>;
 }  // namespace
 int main() {
     DispatchCtx const ctx = ::foundation::effects::testing::foreground<Owner>();

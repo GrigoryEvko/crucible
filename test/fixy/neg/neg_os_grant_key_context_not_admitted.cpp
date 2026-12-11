@@ -10,7 +10,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
+    eff::Ctx<eff::ctx_cap::Fg, eff::Row<>> const ctx = eff::testing::foreground();
     [[maybe_unused]] auto refused = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::geteuid>(ctx);
     return 0;
 }

@@ -1038,7 +1038,7 @@ void refuse_a_forked_channel_that_starts_no_side(::fixy::TestRunnerCtx const& te
                 ::foundation::core::fatal("the kernel refused the limit of the threads of the user");
             }
             namespace eff = ::foundation::effects;
-            using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+            using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
             Pipe pipe{};
             ::fixy::Atomic<int> runs{0};
             const BgCtx ctx{eff::testing::bg()};

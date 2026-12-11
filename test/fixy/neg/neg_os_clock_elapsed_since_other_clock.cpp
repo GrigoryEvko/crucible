@@ -11,7 +11,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>> const ctx{eff::testing::bg()};
     auto const monotonic = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     auto const boot = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Boot>(ctx);
     auto const earlier = boot.read(eff::testing::bg().nondet).expect("the boot clock gives a reading");

@@ -11,7 +11,7 @@ namespace fe = ::foundation::effects;
 
 namespace {
 
-using IoCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using IoCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 [[maybe_unused]] bool loads(IoCtx const& ctx, fixy::os::LoaderDiagnostic& diagnostic) {
     return fixy::os::with_library(ctx, "libc.so.6", ::foundation::core::to(diagnostic), [](auto const&) noexcept {})

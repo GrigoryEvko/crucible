@@ -13,7 +13,7 @@ struct HolderBrand final {};
 using Holder = ::foundation::core::Keyed<::foundation::core::FixedArray<int, 4>, HolderBrand>;
 struct Owner final {};
 using DispatchCtx =
-    ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::BrandedFg<Owner>, ::foundation::effects::Row<>>;
+    ::foundation::effects::Ctx<::foundation::effects::ctx_cap::BrandedFg<Owner>, ::foundation::effects::Row<>>;
 Holder& kept_holder() noexcept {
     static Holder kept{};
     return kept;

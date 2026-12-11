@@ -53,8 +53,9 @@ using foundation::os::Errno;
 // The context of the test, which each check of the Check family takes.
 constexpr fixy::TestRunnerCtx kTest{eff::testing::test()};
 
-using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
-                                                    eff::Effect::Block, eff::Effect::Nondet>>;
+using IoBlockCtx =
+    eff::Ctx<eff::Test,
+             eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 using WriteCopy = fixy::atom::mmap::with_prot<mm::prot::WriteCopy>;
 using Anonymous = fixy::atom::mmap::with_share<mm::share::Anonymous>;
 using Private = fixy::atom::mmap::with_share<mm::share::Private>;

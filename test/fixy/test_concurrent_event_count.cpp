@@ -34,7 +34,7 @@ using ::fixy::futex::Deadline;
 
 // A background context that owns Block and no Nondet.
 using BlockOnlyCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 constexpr std::uint64_t kMillisecond = 1000000U;
 constexpr std::uint64_t kLongDeadlineNanos = 10000U * kMillisecond;

@@ -12,7 +12,7 @@
 namespace {
 
 namespace eff = ::foundation::effects;
-using TestOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>;
+using TestOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
 
 [[maybe_unused]] void attempt(TestOnlyCtx const& test) {
     auto started = ::fixy::process::spawn_traced_child(test, ::fixy::process::TracedMemory{}, []() noexcept {});

@@ -31,7 +31,7 @@ using ::fixy::mint_secret;
 using ::fixy::Secret;
 using ::foundation::core::SipKeyBytes;
 
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 using Admission = fp::FederationAdmission<FederationTestOrg>;
 using TestPolicy = fed::policy::admit_orgs<FederationTestOrg>;
 
@@ -123,8 +123,7 @@ static_assert(!std::is_default_constructible_v<Admission>);
 // A foreground context cannot open the door; a context whose row holds
 // IO can.
 static_assert(fed::CtxFitsFederationAdmission<IoCtx, FederationTestOrg, TestPolicy>);
-static_assert(
-    !fed::CtxFitsFederationAdmission<eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>, FederationTestOrg, TestPolicy>);
+static_assert(!fed::CtxFitsFederationAdmission<eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>, FederationTestOrg, TestPolicy>);
 static_assert(!fed::CtxFitsFederationAdmission<IoCtx, FederationOtherOrg, TestPolicy>);
 
 // ── The replay window ───────────────────────────────────────────────

@@ -14,7 +14,7 @@
 #include <utility>
 
 namespace eff = ::foundation::effects;
-using WorkerCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 int main() {
     ::fixy::Box<std::uint64_t> box = ::fixy::mint_box<std::uint64_t>(eff::testing::test().alloc, std::uint64_t{0});
