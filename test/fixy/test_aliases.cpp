@@ -94,8 +94,8 @@ static_assert(!can_extract<fixy::band_value_t<TotIoInt>>);
 // exit.
 using TestRow = Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block>;
 using TestCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test, TestRow>;
-template <typename C, typename Ctx>
-concept runs_in = requires(C const& c, Ctx const& ctx) { c.run(ctx); };
+template <typename C, typename CtxT>
+concept runs_in = requires(C const& c, CtxT const& ctx) { c.run(ctx); };
 static_assert(runs_in<fixy::band_value_t<TotIoInt>, TestCtx>);
 static_assert(!runs_in<fixy::band_value_t<fixy::Tot<fixy::AllRow, int>>, TestCtx>);
 

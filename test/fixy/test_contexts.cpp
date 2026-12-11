@@ -84,30 +84,30 @@ static_assert(!std::is_same_v<ColdInitCtx, TestRunnerCtx>);
 // ---------------------------------------------------------------------
 // A body gated on a row resolves for the contexts that own it.
 
-template <class Ctx>
-    requires fe::CtxOwnsAllOf<Ctx, Effect::Bg, Effect::Alloc>
-[[nodiscard]] int needs_drain(Ctx const&) noexcept {
+template <class CtxT>
+    requires fe::CtxOwnsAllOf<CtxT, Effect::Bg, Effect::Alloc>
+[[nodiscard]] int needs_drain(CtxT const&) noexcept {
     return 99;
 }
 
-template <class Ctx>
-    requires fe::CtxOwnsCapability<Ctx, Effect::IO>
-[[nodiscard]] int needs_io(Ctx const&) noexcept {
+template <class CtxT>
+    requires fe::CtxOwnsCapability<CtxT, Effect::IO>
+[[nodiscard]] int needs_io(CtxT const&) noexcept {
     return 7;
 }
 
-template <class Ctx>
-    requires fe::CtxAdmits<Ctx, Row<>>
-[[nodiscard]] int needs_nothing(Ctx const&) noexcept {
+template <class CtxT>
+    requires fe::CtxAdmits<CtxT, Row<>>
+[[nodiscard]] int needs_nothing(CtxT const&) noexcept {
     return 1;
 }
 
-template <class Ctx>
-concept CanDrain = requires(Ctx const& ctx) { needs_drain(ctx); };
-template <class Ctx>
-concept CanDoIo = requires(Ctx const& ctx) { needs_io(ctx); };
-template <class Ctx>
-concept CanDoNothing = requires(Ctx const& ctx) { needs_nothing(ctx); };
+template <class CtxT>
+concept CanDrain = requires(CtxT const& ctx) { needs_drain(ctx); };
+template <class CtxT>
+concept CanDoIo = requires(CtxT const& ctx) { needs_io(ctx); };
+template <class CtxT>
+concept CanDoNothing = requires(CtxT const& ctx) { needs_nothing(ctx); };
 
 static_assert(CanDrain<BgDrainCtx>);
 static_assert(CanDrain<BgCompileCtx>);
@@ -135,13 +135,13 @@ static_assert(
 // although its source permits Block: the atom needs the source as
 // evidence, and the drain context does not lend its source.  The
 // foreground context cannot claim Bg at all.
-template <class Ctx>
+template <class CtxT>
 concept CanWidenByBlock =
-    requires(Ctx const& ctx) { ctx.template in_row<Row<Effect::Bg, Effect::Alloc, Effect::Block>>(); };
-template <class Ctx>
-concept CanClaimBg = requires(Ctx const& ctx) { ctx.template in_row<Row<Effect::Bg>>(); };
-template <class Ctx>
-concept LendsItsSource = requires(Ctx const& ctx) { ctx.cap(); };
+    requires(CtxT const& ctx) { ctx.template in_row<Row<Effect::Bg, Effect::Alloc, Effect::Block>>(); };
+template <class CtxT>
+concept CanClaimBg = requires(CtxT const& ctx) { ctx.template in_row<Row<Effect::Bg>>(); };
+template <class CtxT>
+concept LendsItsSource = requires(CtxT const& ctx) { ctx.cap(); };
 static_assert(!CanWidenByBlock<BgDrainCtx>);
 static_assert(CanWidenByBlock<BgLoadCtx>, "the load row covers the narrower row");
 static_assert(!CanClaimBg<HotFgCtx>);

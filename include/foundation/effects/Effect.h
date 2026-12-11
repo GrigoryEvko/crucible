@@ -436,8 +436,8 @@ concept IsContext = is_rostered_context(^^T);
 // key_type, a member each context declares below, so handing the wrong
 // key to the factory is a constraint failure at the call, and no
 // translation unit can rebind a key by specializing anything.
-template <class Ctx, class Key>
-concept CanMintContext = IsContext<Ctx> && std::same_as<Key, typename Ctx::key_type>;
+template <class CtxT, class Key>
+concept CanMintContext = IsContext<CtxT> && std::same_as<Key, typename CtxT::key_type>;
 
 // The brand of "the thread that calls", with no name: the brand of a context
 // of a bare source (Bg, Init, Test and the foreground source).  Such a context
@@ -498,9 +498,9 @@ concept OtherThanMainThread = !std::is_same_v<Brand, main_thread>;
 // The one door of every context.  It is declared before them so that
 // the friend declaration in each names this template and not a fresh
 // one in the enclosing namespace.
-template <class Ctx, class Key>
-    requires CanMintContext<Ctx, Key>
-[[nodiscard]] constexpr Ctx mint_context(Key) noexcept;
+template <class CtxT, class Key>
+    requires CanMintContext<CtxT, Key>
+[[nodiscard]] constexpr CtxT mint_context(Key) noexcept;
 
 namespace detail {
 
@@ -633,9 +633,9 @@ class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not
                                  Effect::Nondet, Effect::Div> {
     constexpr Bg() noexcept : ContextBase(host::AtomOwner{}) {}
 
-    template <class Ctx, class Key>
-        requires CanMintContext<Ctx, Key>
-    friend constexpr Ctx mint_context(Key) noexcept;
+    template <class CtxT, class Key>
+        requires CanMintContext<CtxT, Key>
+    friend constexpr CtxT mint_context(Key) noexcept;
 };
 
 class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Init final
@@ -643,9 +643,9 @@ class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not
                                  Effect::Block, Effect::Nondet, Effect::Div> {
     constexpr Init() noexcept : ContextBase(host::AtomOwner{}) {}
 
-    template <class Ctx, class Key>
-        requires CanMintContext<Ctx, Key>
-    friend constexpr Ctx mint_context(Key) noexcept;
+    template <class CtxT, class Key>
+        requires CanMintContext<CtxT, Key>
+    friend constexpr CtxT mint_context(Key) noexcept;
 };
 
 class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Test final
@@ -653,20 +653,20 @@ class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not
                                  Effect::Block, Effect::Nondet, Effect::Div> {
     constexpr Test() noexcept : ContextBase(host::AtomOwner{}) {}
 
-    template <class Ctx, class Key>
-        requires CanMintContext<Ctx, Key>
-    friend constexpr Ctx mint_context(Key) noexcept;
+    template <class CtxT, class Key>
+        requires CanMintContext<CtxT, Key>
+    friend constexpr CtxT mint_context(Key) noexcept;
 };
 
 // The factory body is one of the few scopes where a private default
 // constructor is a valid expression, so it is where the noexcept
 // property can be pinned at all.
-template <class Ctx, class Key>
-    requires CanMintContext<Ctx, Key>
-[[nodiscard]] constexpr Ctx mint_context(Key) noexcept {
-    static_assert(noexcept(Ctx{}), "A context's default constructor must be noexcept.  A capability tag's "
-                                   "default member initializer must never throw.");
-    return Ctx{};
+template <class CtxT, class Key>
+    requires CanMintContext<CtxT, Key>
+[[nodiscard]] constexpr CtxT mint_context(Key) noexcept {
+    static_assert(noexcept(CtxT{}), "A context's default constructor must be noexcept.  A capability tag's "
+                                    "default member initializer must never throw.");
+    return CtxT{};
 }
 
 namespace detail::ctx_mint {

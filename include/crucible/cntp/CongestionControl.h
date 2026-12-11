@@ -284,9 +284,9 @@ inline constexpr std::size_t available_cc_capacity = 512;
 
 // The file door of the base reads the list with the tags IO and Block of the
 // context, and the gate of this function holds the row of the read.
-template <::foundation::effects::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
-[[nodiscard]] ::fixy::Result<CcAvailability, CcError> read_available_congestion_control(Ctx const& ctx) noexcept {
+template <::foundation::effects::IsExecCtx CtxT>
+    requires ::fixy::fs::CtxFitsFileMint<CtxT, ProcFileReadMode>
+[[nodiscard]] ::fixy::Result<CcAvailability, CcError> read_available_congestion_control(CtxT const& ctx) noexcept {
     ::fixy::FixedText<detail::available_cc_capacity> listed{};
     if (::foundation::os::read_file(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
@@ -299,9 +299,9 @@ template <::foundation::effects::IsExecCtx Ctx>
     return parse_available_congestion_control(listed.view());
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
-[[nodiscard]] bool kernel_supports(Ctx const& ctx, CcAlgorithm algorithm) noexcept {
+template <::foundation::effects::IsExecCtx CtxT>
+    requires ::fixy::fs::CtxFitsFileMint<CtxT, ProcFileReadMode>
+[[nodiscard]] bool kernel_supports(CtxT const& ctx, CcAlgorithm algorithm) noexcept {
     return read_available_congestion_control(ctx).is_ok_and(
         [algorithm](CcAvailability const& availability) noexcept { return availability.contains(algorithm); });
 }
@@ -343,9 +343,9 @@ template <LinkClass Link>
 using socket_option_row_t =
     ::foundation::effects::lift_row_t<::fixy::atom::syscall::family<::fixy::atom::syscall::SyscallFamily::NetworkIo>>;
 
-template <class Ctx>
+template <class CtxT>
 concept CtxFitsSocketOption =
-    ::foundation::effects::IsExecCtx<Ctx> && ::foundation::effects::CtxAdmits<Ctx, socket_option_row_t>;
+    ::foundation::effects::IsExecCtx<CtxT> && ::foundation::effects::CtxAdmits<CtxT, socket_option_row_t>;
 
 namespace detail {
 
@@ -357,18 +357,19 @@ namespace detail {
 
 // The socket door sets TCP_CONGESTION.  The name of the choice holds at most
 // 15 characters, so the door does not refuse its length.
-template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsSocketOption<Ctx>
-[[nodiscard]] ::fixy::Result<::fixy::Unit, CcError> set_cc_for_socket(Ctx const& ctx, SocketFd fd,
+template <::foundation::effects::IsExecCtx CtxT>
+    requires CtxFitsSocketOption<CtxT>
+[[nodiscard]] ::fixy::Result<::fixy::Unit, CcError> set_cc_for_socket(CtxT const& ctx, SocketFd fd,
                                                                       DeclaredCcChoice choice) noexcept {
     return ::fixy::net::set_tcp_congestion(ctx, fd, choice.value().kernel_name.view())
         .map_err([](::foundation::os::Errno) noexcept { return CcError::SetSockOptFailed; });
 }
 
 // The socket door reads TCP_CONGESTION.
-template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsSocketOption<Ctx>
-[[nodiscard]] ::fixy::Result<CcSelection, CcError> query_cc_selection_for_socket(Ctx const& ctx, SocketFd fd) noexcept {
+template <::foundation::effects::IsExecCtx CtxT>
+    requires CtxFitsSocketOption<CtxT>
+[[nodiscard]] ::fixy::Result<CcSelection, CcError> query_cc_selection_for_socket(CtxT const& ctx,
+                                                                                 SocketFd fd) noexcept {
     return ::fixy::net::read_tcp_congestion(ctx, fd)
         .map_err([](::foundation::os::Errno) noexcept { return CcError::GetSockOptFailed; })
         .and_then([](::fixy::FixedText<::fixy::net::congestion_name_bytes> name) noexcept {
@@ -376,9 +377,9 @@ template <::foundation::effects::IsExecCtx Ctx>
         });
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsSocketOption<Ctx>
-[[nodiscard]] ::fixy::Result<CcAlgorithm, CcError> query_cc_for_socket(Ctx const& ctx, SocketFd fd) noexcept {
+template <::foundation::effects::IsExecCtx CtxT>
+    requires CtxFitsSocketOption<CtxT>
+[[nodiscard]] ::fixy::Result<CcAlgorithm, CcError> query_cc_for_socket(CtxT const& ctx, SocketFd fd) noexcept {
     CRUCIBLE_TRY(selection, query_cc_selection_for_socket(ctx, fd));
     return selection.algorithm;
 }

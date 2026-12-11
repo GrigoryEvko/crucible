@@ -1383,15 +1383,15 @@ crucible_neg_compile_test(neg_quarantine_zero_events
 # proving the CtxFits* concept gates fire on missing Init.
 crucible_neg_compile_test(neg_hardening_mint_bg_ctx
     "no matching function for call to .mint_hardening\\(const fixy::BgDrainCtx&, const crucible::warden::TopologyRef&, crucible::warden::Policy&\\)."
-    "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >.")
+    "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >.")
 crucible_neg_compile_test(neg_hardening_mint_hot_fg_ctx
     "no matching function for call to .mint_hardening\\(const fixy::HotFgCtx&, const crucible::warden::TopologyRef&, crucible::warden::Policy&\\)."
-    "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+    "required for the satisfaction of .CtxOwnsCapability<CtxT, foundation::effects::Effect::Init>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 # The cold init context owns Init but no Block, and the choice of the hot
 # CPU reads sysfs.
 crucible_neg_compile_test(neg_hardening_mint_cold_init_ctx
-    "required for the satisfaction of .CtxAdmitsFs<Ctx>."
-    "required for the satisfaction of .CtxFitsHardeningMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Init,")
+    "required for the satisfaction of .CtxAdmitsFs<CtxT>."
+    "required for the satisfaction of .CtxFitsHardeningMint<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Init,")
 crucible_neg_compile_test(neg_hot_region_registry_mint_bg_ctx
     "constraint|constraints.*not satisfied"
     "CtxFitsHotRegionRegistryMint")
@@ -3076,11 +3076,11 @@ crucible_neg_compile_test(neg_observe_mint_canopy_metrics_reader_int_channel
 crucible_neg_compile_test(neg_observe_mint_keeper_metrics_reader_ctx_without_nondet
   "no matching function for call to .with_keeper_metrics_reader\\(const fixy::HotFgCtx&"
   "satisfaction of .CtxFitsMetricsReaderDoor<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
-  "CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>")
+  "CtxOwnsCapability<CtxT, foundation::effects::Effect::Nondet>")
 crucible_neg_compile_test(neg_observe_mint_canopy_metrics_reader_ctx_without_nondet
   "no matching function for call to .with_canopy_metrics_reader\\(const fixy::HotFgCtx&"
   "satisfaction of .CtxFitsMetricsReaderDoor<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
-  "CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>")
+  "CtxOwnsCapability<CtxT, foundation::effects::Effect::Nondet>")
 
 # cntp/CongestionControl.h per-socket TCP CC selection.
 #   * neg_congestion_control_raw_algorithm_apply: raw enum values cannot
@@ -3124,7 +3124,7 @@ crucible_neg_compile_test(neg_congestion_control_custom_invalid_name
 #   * neg_socket_option_bg_drain_ctx: a context with neither.
 crucible_neg_compile_test(neg_socket_option_cold_init_ctx
   "no matching function for call to .set_cc_for_socket\\(fixy::ColdInitCtx&, "
-  "required for the satisfaction of .CtxFitsSocketOption<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
+  "required for the satisfaction of .CtxFitsSocketOption<CtxT>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_socket_option_bg_drain_ctx
   "no matching function for call to .set_socket_pacing_rate\\(fixy::BgDrainCtx&, "
   "required for the satisfaction of .CtxFitsSocketOption<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]")
@@ -4271,19 +4271,19 @@ crucible_neg_compile_test(neg_recipe_registry_pinned_assigned_to_spec_expected
 # and the second names the Subrow gate that refused the row.
 crucible_neg_compile_test(neg_recipe_registry_by_name_io_row
   "no matching function for call to .crucible::RecipeRegistry::by_name\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >"
-  "Subrow<foundation::effects::row_type_of_t<Ctx>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
+  "Subrow<foundation::effects::row_type_of_t<CtxT>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_recipe_registry_by_hash_init_row
   "no matching function for call to .crucible::RecipeRegistry::by_hash\\(foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >"
-  "Subrow<foundation::effects::row_type_of_t<Ctx>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
+  "Subrow<foundation::effects::row_type_of_t<CtxT>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
 crucible_neg_compile_test(neg_recipe_registry_entries_bg_row
   "no matching function for call to .crucible::RecipeRegistry::entries\\(foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >"
-  "Subrow<foundation::effects::row_type_of_t<Ctx>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
+  "Subrow<foundation::effects::row_type_of_t<CtxT>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 crucible_neg_compile_test(neg_recipe_registry_pinned_alloc_row
   "no matching function for call to .crucible::RecipeRegistry::by_name_pinned<foundation::algebra::lattices::Tolerance::BITEXACT>\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >"
-  "Subrow<foundation::effects::row_type_of_t<Ctx>, foundation::effects::Row<> >. \\[with .*Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
+  "Subrow<foundation::effects::row_type_of_t<CtxT>, foundation::effects::Row<> >. \\[with .*Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
 crucible_neg_compile_test(neg_recipe_registry_spec_block_row
   "no matching function for call to .crucible::RecipeRegistry::by_name_spec\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >"
-  "Subrow<foundation::effects::row_type_of_t<Ctx>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
+  "Subrow<foundation::effects::row_type_of_t<CtxT>, foundation::effects::Row<> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
 # A read with no context, which a gate with a default row admitted.
 crucible_neg_compile_test(neg_recipe_registry_by_name_no_context
   "no matching function for call to .crucible::RecipeRegistry::by_name\\("
@@ -4627,19 +4627,19 @@ crucible_neg_compile_test(neg_computation_cache_insert_of_a_local_body
 # implies neither IO nor Block.
 crucible_neg_compile_test(neg_cipher_record_event_pure_row
   "no matching function for call to .crucible::Cipher::record_event."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
 crucible_neg_compile_test(neg_cipher_record_event_io_only
   "no matching function for call to .crucible::Cipher::record_event."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >")
 crucible_neg_compile_test(neg_cipher_record_event_block_only
   "no matching function for call to .crucible::Cipher::record_event."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >")
 crucible_neg_compile_test(neg_cipher_record_event_alloc_only
   "no matching function for call to .crucible::Cipher::record_event."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >")
 crucible_neg_compile_test(neg_cipher_record_event_bg_only
   "no matching function for call to .crucible::Cipher::record_event."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >")
 # record_event and hash_at_step take the step as a step id, so a raw
 # integer of another kind cannot stand for it.
 crucible_neg_compile_test(neg_cipher_record_event_raw_step
@@ -4650,22 +4650,22 @@ crucible_neg_compile_test(neg_cipher_hash_at_step_raw_step
   "aka .foundation::core::Id<fixy::session::StepKind, long unsigned int>.")
 crucible_neg_compile_test(neg_cipher_open_view_hot_fg_ctx
   "no matching function for call to .crucible::Cipher::mint_open_view.foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. const."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
 crucible_neg_compile_test(neg_cipher_open_view_init_ctx
   "no matching function for call to .crucible::Cipher::mint_open_view.fixy::ColdInitCtx. const."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
 crucible_neg_compile_test(neg_cipher_open_ctx_without_block
   "no matching function for call to .crucible::Cipher::open.const fixy::ColdInitCtx&, "
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
 crucible_neg_compile_test(neg_cipher_open_non_context
   "no matching function for call to .crucible::Cipher::open.foundation::effects::Test, "
   "the expression .is_exec_ctx\\(.* .with T = foundation::effects::Test.. evaluated to .false.")
 crucible_neg_compile_test(neg_cipher_persist_session_events_fg_ctx
   "no matching function for call to .crucible::Cipher::persist_session_events."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
 crucible_neg_compile_test(neg_cipher_persist_session_events_compile_ctx
   "no matching function for call to .crucible::Cipher::persist_session_events."
-  "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
+  "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")
 
 # ─── Federation-bridge concept-fence parity ───────────────────────
 # The federation primitives carry the SAME `IsCacheableFunction<FnPtr>
@@ -4703,84 +4703,84 @@ crucible_neg_compile_test(neg_federation_entry_copies_a_named_view_mut
 # names the context that the gate refused.
 crucible_neg_compile_test(neg_metalog_try_append_pure_io
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_bg
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_alloc
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_block
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_init
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_test
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_io_block
   "no matching function for call to .crucible::MetaLog::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_full_row
   "no matching function for call to .crucible::MetaLog::try_append_pure\\("
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
 crucible_neg_compile_test(neg_metalog_try_append_pure_no_context
   "no matching function for call to .crucible::MetaLog::try_append_pure\\("
   "IsExecCtx")
 
 crucible_neg_compile_test(neg_tracering_try_append_pure_io
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_bg
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_alloc
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_block
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_init
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_test
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_io_block
   "no matching function for call to .crucible::TraceRing::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_full_row
   "no matching function for call to .crucible::TraceRing::try_append_pure\\("
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
 crucible_neg_compile_test(neg_tracering_try_append_pure_no_context
   "no matching function for call to .crucible::TraceRing::try_append_pure\\("
   "IsExecCtx")
 
 crucible_neg_compile_test(neg_tracering_drain_pure_io
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_bg
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_alloc
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Alloc> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_block
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_init
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_test
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_io_block
   "no matching function for call to .crucible::TraceRing::drain_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >"
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_full_row
   "no matching function for call to .crucible::TraceRing::drain_pure\\("
-  "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
+  "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div> >\\]")
 crucible_neg_compile_test(neg_tracering_drain_pure_no_context
   "no matching function for call to .crucible::TraceRing::drain_pure\\("
   "IsExecCtx")
@@ -5445,7 +5445,7 @@ crucible_neg_compile_test(neg_metalog_producer_drain
     ".class crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >. has no member")
 crucible_neg_compile_test(neg_metalog_producer_try_append_pure_test_row
     "no matching function for call to .crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >::try_append_pure\\(const fixy::TestRunnerCtx&"
-    "satisfaction of .IsPure<foundation::effects::row_type_of_t<Ctx> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, ")
+    "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, ")
 crucible_neg_compile_test(neg_metalog_producer_try_append_pure_narrowed_test
     "no matching function for call to .crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >::try_append_pure\\(foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<> >"
     "satisfaction of .CtxHasPureSource<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<> >\\]")
@@ -5545,31 +5545,31 @@ crucible_neg_compile_test(neg_meta_log_advance_tail_by_a_step
 crucible_neg_compile_test(neg_metalog_session_producer_not_a_context
     "no matching function for call to .mint_metalog_producer_session<"
     "satisfaction of .IsExecCtx<Ctx>. .with Ctx = int."
-    "satisfaction of .CtxFitsMetaLogProducerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogProducerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_producer_lvalue_handle
     "no matching function for call to .mint_metalog_producer_session<"
     "satisfaction of .FrameProducerHandleOf<Handle, Log>. .with Handle = crucible::MetaLogProducerHandle<producer_lvalue_fixture::Tag, foundation::permissions::\\._anon_[0-9]+, .*>&. Log = crucible::PermissionedMetaLog<producer_lvalue_fixture::Tag"
-    "satisfaction of .CtxFitsMetaLogProducerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogProducerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_consumer_not_a_log
     "no matching function for call to .mint_metalog_consumer_session<int>"
     "satisfaction of .MetaLogSessionSurface<Log>. .with Log = int."
-    "satisfaction of .CtxFitsMetaLogConsumerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogConsumerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_consumer_wrong_role
     "no matching function for call to .mint_metalog_consumer_session<"
     "satisfaction of .FrameConsumerHandleOf<Handle, Log>. .with Handle = crucible::MetaLogProducerHandle<consumer_wrong_role_fixture::Tag, foundation::permissions::\\._anon_[0-9]+, .*>. Log = crucible::PermissionedMetaLog<consumer_wrong_role_fixture::Tag"
-    "satisfaction of .CtxFitsMetaLogConsumerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogConsumerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_producer_not_a_log
     "no matching function for call to .mint_metalog_producer_session<int>"
     "satisfaction of .MetaLogSessionSurface<Log>. .with Log = int."
-    "satisfaction of .CtxFitsMetaLogProducerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogProducerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_consumer_not_a_context
     "no matching function for call to .mint_metalog_consumer_session<"
     "satisfaction of .IsExecCtx<Ctx>. .with Ctx = int."
-    "satisfaction of .CtxFitsMetaLogConsumerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogConsumerSession<CtxT, Log, Handle>.")
 crucible_neg_compile_test(neg_metalog_session_consumer_lvalue_handle
     "no matching function for call to .mint_metalog_consumer_session<"
     "satisfaction of .FrameConsumerHandleOf<Handle, Log>. .with Handle = crucible::MetaLogConsumerHandle<consumer_lvalue_fixture::Tag, foundation::permissions::\\._anon_[0-9]+, .*>&. Log = crucible::PermissionedMetaLog<consumer_lvalue_fixture::Tag"
-    "satisfaction of .CtxFitsMetaLogConsumerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogConsumerSession<CtxT, Log, Handle>.")
 # A handle of the log binds the log, so it is a pole of a channel, and no
 # mint that names its own protocol admits it.
 crucible_neg_compile_test(neg_metalog_plain_session_over_a_handle
@@ -5578,7 +5578,7 @@ crucible_neg_compile_test(neg_metalog_plain_session_over_a_handle
 crucible_neg_compile_test(neg_metalog_session_producer_wrong_role
     "no matching function for call to .mint_metalog_producer_session<"
     "satisfaction of .FrameProducerHandleOf<Handle, Log>. .with Handle = crucible::MetaLogConsumerHandle<producer_wrong_role_fixture::Tag, foundation::permissions::\\._anon_[0-9]+, .*>. Log = crucible::PermissionedMetaLog<producer_wrong_role_fixture::Tag"
-    "satisfaction of .CtxFitsMetaLogProducerSession<Ctx, Log, Handle>.")
+    "satisfaction of .CtxFitsMetaLogProducerSession<CtxT, Log, Handle>.")
 
 # The frame door of each role takes the Permission of its own role, and that
 # parameter type is its whole admission.  Each fixture passes the Permission

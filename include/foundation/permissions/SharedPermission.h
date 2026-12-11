@@ -405,9 +405,9 @@ template <class Lease>
 // exclusive at a time that the schedule decides, so two runs with the same
 // inputs can get two outcomes.  So each lend and each upgrade takes a
 // context, and no call with no context compiles.
-template <typename Tag, typename Ctx>
-concept PoolCtx = CtxAdmitsPermission<Tag, Ctx>
-               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
+template <typename Tag, typename CtxT>
+concept PoolCtx = CtxAdmitsPermission<Tag, CtxT>
+               && ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Nondet>;
 
 // The pool carries the brand of the exclusive it was built from, so its
 // shares are shares of that region and its upgrade hands that region
@@ -438,9 +438,9 @@ public:
     }
 
     // A share of the region, or no value while the exclusive is out.
-    template <typename Ctx>
-        requires PoolCtx<Tag, Ctx>
-    [[nodiscard]] ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>> lend(Ctx const&) noexcept {
+    template <typename CtxT>
+        requires PoolCtx<Tag, CtxT>
+    [[nodiscard]] ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>> lend(CtxT const&) noexcept {
         return lend_raw_();
     }
 
@@ -452,9 +452,9 @@ public:
     // succeed retries and then fails on the flag, and a lend that
     // already incremented makes this compare-exchange fail.  The exclusive
     // comes out as the lease of this pool (the lease).
-    template <typename Ctx>
-        requires PoolCtx<Tag, Ctx>
-    [[nodiscard]] ::foundation::core::Option<ExclusiveLease<Tag, Brand>> try_upgrade(Ctx const&) noexcept {
+    template <typename CtxT>
+        requires PoolCtx<Tag, CtxT>
+    [[nodiscard]] ::foundation::core::Option<ExclusiveLease<Tag, Brand>> try_upgrade(CtxT const&) noexcept {
         return try_upgrade_raw_();
     }
 

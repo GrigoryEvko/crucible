@@ -919,9 +919,9 @@ using BgWork = ::foundation::effects::Computation<::foundation::effects::Row<::f
 using SendsIo = s::Send<IoWork, s::End>;
 using SendsBg = s::Send<BgWork, s::End>;
 
-template <typename Ctx, typename Proto>
+template <typename CtxT, typename Proto>
 inline constexpr bool forked_gate_admits_v =
-    s::CtxFitsForkedChannel<Ctx, Proto, s::dual_of_t<Proto>, channel_tags::Whole, channel_tags::Self,
+    s::CtxFitsForkedChannel<CtxT, Proto, s::dual_of_t<Proto>, channel_tags::Whole, channel_tags::Self,
                             channel_tags::Peer>;
 
 static_assert(!s::CtxAdmitsChannelRow<ChannelBgCtx, Once, s::Recv<IoWork, s::End>>,

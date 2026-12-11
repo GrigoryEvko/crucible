@@ -75,16 +75,16 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 namespace {
 
 // An unnamed regular file of /tmp.
-template <class Ctx>
-[[nodiscard]] fs::TemporaryFile make_file(Ctx const& ctx) noexcept {
+template <class CtxT>
+[[nodiscard]] fs::TemporaryFile make_file(CtxT const& ctx) noexcept {
     fs::DirectoryHandle const tmp = fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, tmp.ref()).expect("a file of /tmp").consume();
 }
 
 // The report of a child that writes one byte with write_full on the handle
 // that make_handle gives, under the filter of refuse_each_mask_change.
-template <class Ctx, class MakeHandle>
-[[nodiscard]] ::fixy::process::ChildReport write_under_the_filter(Ctx const ctx, MakeHandle make_handle) {
+template <class CtxT, class MakeHandle>
+[[nodiscard]] ::fixy::process::ChildReport write_under_the_filter(CtxT const ctx, MakeHandle make_handle) {
     auto const write_one_byte = [ctx, make_handle]() noexcept {
         auto const handle = make_handle(ctx);
         fixy::FixedArray<std::byte, 1> const byte{};
@@ -103,18 +103,18 @@ template <class Ctx, class MakeHandle>
     return true;
 }
 
-template <class Ctx>
-void a_write_of_a_file_takes_no_block(Ctx const ctx) {
+template <class CtxT>
+void a_write_of_a_file_takes_no_block(CtxT const ctx) {
     ::fixy::process::ChildReport const report =
-        write_under_the_filter(ctx, [](Ctx const& own) noexcept { return make_file(own); });
+        write_under_the_filter(ctx, [](CtxT const& own) noexcept { return make_file(own); });
     if (is_skipped(report)) return;
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
 }
 
-template <class Ctx>
-void a_write_of_a_socket_keeps_its_block(Ctx const ctx) {
+template <class CtxT>
+void a_write_of_a_socket_keeps_its_block(CtxT const ctx) {
     using Tcp = ::fixy::net::socket_kind::TcpStream;
-    ::fixy::process::ChildReport const report = write_under_the_filter(ctx, [](Ctx const& own) noexcept {
+    ::fixy::process::ChildReport const report = write_under_the_filter(ctx, [](CtxT const& own) noexcept {
         return ::fixy::net::mint_socket<Tcp>(own).expect("the test makes a socket").consume();
     });
     if (is_skipped(report)) return;

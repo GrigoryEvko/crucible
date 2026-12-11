@@ -102,8 +102,8 @@ static_assert(!HasBareAccessor<Witnessed<ProbeView, witness::UnderRow<pure_tag>>
 
 // And deref is refused for a context that does not admit the row, at
 // the same carrier that admits the one that does.
-template <typename Wit, typename Ctx>
-concept CanDeref = requires(Wit const& w, Ctx const& ctx) { deref(w, ctx); };
+template <typename Wit, typename CtxT>
+concept CanDeref = requires(Wit const& w, CtxT const& ctx) { deref(w, ctx); };
 static_assert(CanDeref<Witnessed<ProbeView, witness::UnderRow<pure_tag>>, FgCtx>);
 static_assert(!CanDeref<Witnessed<ProbeView, witness::UnderRow<spilled_tag>>, FgCtx>);
 static_assert(CanDeref<Witnessed<ProbeView, witness::UnderRow<spilled_tag>>, IoCtx>);

@@ -652,8 +652,8 @@ void attack_one_grant_on_two_values() {
     expect(first.satisfies(BitsBudgetBound{8}, PeakBytesBound{64}), "the first value carries the grant");
     expect(second.is_unbounded(), "a stamp spent twice claims nothing the second time");
 }
-template <typename Ctx>
-concept mints_a_source = requires(Ctx const& ctx) { fixy::mint_version_source(ctx); };
+template <typename CtxT>
+concept mints_a_source = requires(CtxT const& ctx) { fixy::mint_version_source(ctx); };
 static_assert(!mints_a_source<IoCtx> && !mints_a_source<fe::ExecCtx<>> && mints_a_source<InitCtx>,
               "only a context that owns Init mints a version source");
 

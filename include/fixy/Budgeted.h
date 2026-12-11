@@ -121,13 +121,13 @@ private:
 // The context that mints an authority owns Init, the capability of process
 // startup, and IO, because turning an allowance into a count is a read of
 // a count image.  The authority keeps that context narrowed to the two.
-template <typename Ctx>
-concept CtxFitsBudgetAuthority = ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>
-                              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>;
+template <typename CtxT>
+concept CtxFitsBudgetAuthority = ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Init>
+                              && ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::IO>;
 
-template <typename Ctx>
-    requires CtxFitsBudgetAuthority<Ctx>
-[[nodiscard]] constexpr BudgetAuthority mint_budget_authority(Ctx const& ctx) noexcept;
+template <typename CtxT>
+    requires CtxFitsBudgetAuthority<CtxT>
+[[nodiscard]] constexpr BudgetAuthority mint_budget_authority(CtxT const& ctx) noexcept;
 
 // The owner of the budgets.  Its address is its identity, so it neither
 // copies nor moves.  It holds the context it was minted with, narrowed to
@@ -153,16 +153,16 @@ private:
         ::foundation::effects::Init,
         ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::IO>>;
 
-    template <typename Ctx>
-        requires CtxFitsBudgetAuthority<Ctx>
-    friend constexpr BudgetAuthority mint_budget_authority(Ctx const& ctx) noexcept;
+    template <typename CtxT>
+        requires CtxFitsBudgetAuthority<CtxT>
+    friend constexpr BudgetAuthority mint_budget_authority(CtxT const& ctx) noexcept;
 
     constexpr explicit BudgetAuthority(AuthorityCtx const& ctx) noexcept : ctx_{ctx} {}
 
     // The count through the one door that states a count from a number.
     // The image names the axis it is read as, so the read cannot fail.
-    template <typename L, typename Ctx>
-    [[nodiscard]] static constexpr typename L::element_type count_of_(Ctx const& ctx, std::uint64_t count) noexcept {
+    template <typename L, typename CtxT>
+    [[nodiscard]] static constexpr typename L::element_type count_of_(CtxT const& ctx, std::uint64_t count) noexcept {
         typename L::image_type image{};
         ::foundation::algebra::lattices::detail::count_image::write_word(image, 0, L::image_axis());
         ::foundation::algebra::lattices::detail::count_image::write_word(image, 8, count);
@@ -174,10 +174,10 @@ private:
 
 // An authority for the budgets of a program.  The context must own Init,
 // which only process startup and the test witness hold, and IO.
-template <typename Ctx>
-    requires CtxFitsBudgetAuthority<Ctx>
-[[nodiscard]] constexpr BudgetAuthority mint_budget_authority(Ctx const& ctx) noexcept {
-    static_assert(std::is_same_v<::foundation::effects::cap_type_of_t<Ctx>, ::foundation::effects::Init>,
+template <typename CtxT>
+    requires CtxFitsBudgetAuthority<CtxT>
+[[nodiscard]] constexpr BudgetAuthority mint_budget_authority(CtxT const& ctx) noexcept {
+    static_assert(std::is_same_v<::foundation::effects::cap_type_of_t<CtxT>, ::foundation::effects::Init>,
                   "only the Init capability permits the Init atom, so a context that owns Init holds it");
     return BudgetAuthority{ctx.template in_row<
         ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::IO>>()};

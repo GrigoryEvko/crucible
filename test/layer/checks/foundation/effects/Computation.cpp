@@ -417,9 +417,9 @@ static_assert(std::is_same_v<decltype(Computation<Row<>, int>::template mint_com
               "The witnessed mint must admit when the context's row contains the requested effect, and "
               "must return a Computation at the one-atom row.");
 
-template <Effect Cap, class Ctx>
+template <Effect Cap, class CtxT>
 concept MintsInCtx =
-    requires(Ctx const& ctx) { Computation<Row<>, int>::template mint_computation_in_ctx<Cap>(ctx, 0); };
+    requires(CtxT const& ctx) { Computation<Row<>, int>::template mint_computation_in_ctx<Cap>(ctx, 0); };
 static_assert(MintsInCtx<Effect::Bg, detail::ctx_witnesses::BgWitness>);
 static_assert(!MintsInCtx<Effect::IO, detail::ctx_witnesses::BgWitness>);
 static_assert(!MintsInCtx<Effect::Bg, detail::ctx_witnesses::FgWitness>);
@@ -486,10 +486,10 @@ static_assert(!HasGradedView<Computation<Row<Effect::Bg>, int>> && !HasGradedMov
 
 // The payload of an engaged row leaves through run, in a context whose row
 // covers the row of the value, and in no other.
-template <typename C, typename Ctx>
-concept RunsIn = requires(C const& c, Ctx const& ctx) { c.run(ctx); };
-template <typename C, typename Ctx>
-concept MovesOutIn = requires(C&& c, Ctx const& ctx) { std::move(c).run(ctx); };
+template <typename C, typename CtxT>
+concept RunsIn = requires(C const& c, CtxT const& ctx) { c.run(ctx); };
+template <typename C, typename CtxT>
+concept MovesOutIn = requires(C&& c, CtxT const& ctx) { std::move(c).run(ctx); };
 static_assert(RunsIn<Computation<Row<Effect::Bg>, int>, detail::ctx_witnesses::BgWitness>
               && MovesOutIn<Computation<Row<Effect::Bg>, int>, detail::ctx_witnesses::BgWitness>);
 static_assert(!RunsIn<Computation<Row<Effect::Bg>, int>, detail::ctx_witnesses::FgWitness>

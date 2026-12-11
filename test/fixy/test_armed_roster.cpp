@@ -71,8 +71,8 @@ struct Loader {
 };
 // A load that waits with no exit takes a context that owns Div.
 struct ContextLoader {
-    template <class Ctx>
-    int load(Ctx const&) const noexcept {
+    template <class CtxT>
+    int load(CtxT const&) const noexcept {
         return 0;
     }
 };

@@ -24,15 +24,15 @@ using fe::detail::ctx_witnesses::TestWitnessCtx;
 
 // The returned values carry no meaning.  What the calls prove is that
 // the overloads resolve at all.
-template <class Ctx>
-    requires fe::CtxOwnsAnyOf<Ctx, Effect::Init, Effect::Bg>
-[[nodiscard]] int needs_init_or_bg(Ctx const&) noexcept {
+template <class CtxT>
+    requires fe::CtxOwnsAnyOf<CtxT, Effect::Init, Effect::Bg>
+[[nodiscard]] int needs_init_or_bg(CtxT const&) noexcept {
     return 42;
 }
 
-template <class Ctx>
-    requires fe::CtxOwnsAllOf<Ctx, Effect::Bg, Effect::Alloc>
-[[nodiscard]] int needs_bg_and_alloc(Ctx const&) noexcept {
+template <class CtxT>
+    requires fe::CtxOwnsAllOf<CtxT, Effect::Bg, Effect::Alloc>
+[[nodiscard]] int needs_bg_and_alloc(CtxT const&) noexcept {
     return 99;
 }
 

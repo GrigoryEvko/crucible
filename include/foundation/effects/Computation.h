@@ -306,9 +306,9 @@ public:
     // Cap, and that is the claim the row makes.
     //
     // The context argument is read for its type alone.
-    template <Effect Cap, class Ctx>
-        requires IsEffect<Cap> && CtxOwnsCapability<Ctx, Cap>
-    [[nodiscard]] static constexpr auto mint_computation_in_ctx(Ctx const&,
+    template <Effect Cap, class CtxT>
+        requires IsEffect<Cap> && CtxOwnsCapability<CtxT, Cap>
+    [[nodiscard]] static constexpr auto mint_computation_in_ctx(CtxT const&,
                                                                 T x) noexcept(std::is_nothrow_move_constructible_v<T>)
         -> Computation<Row<Cap>, T> {
         return Computation<Row<Cap>, T>{std::move(x)};
@@ -480,15 +480,15 @@ public:
     // type alone, as for the witnessed mint.  The payload constraint is
     // the one extract carries: a payload that conveys an authority would
     // leave with a power that R does not name.
-    template <class Ctx>
-        requires CtxAdmits<Ctx, R> && detail::extract_admits_payload_v<T>
-    [[nodiscard]] constexpr const T& run(Ctx const&) const& noexcept {
+    template <class CtxT>
+        requires CtxAdmits<CtxT, R> && detail::extract_admits_payload_v<T>
+    [[nodiscard]] constexpr const T& run(CtxT const&) const& noexcept {
         return base::peek();
     }
 
-    template <class Ctx>
-        requires CtxAdmits<Ctx, R> && detail::extract_admits_payload_v<T>
-    [[nodiscard]] constexpr T run(Ctx const&) && noexcept(std::is_nothrow_move_constructible_v<T>) {
+    template <class CtxT>
+        requires CtxAdmits<CtxT, R> && detail::extract_admits_payload_v<T>
+    [[nodiscard]] constexpr T run(CtxT const&) && noexcept(std::is_nothrow_move_constructible_v<T>) {
         return std::move(*this).base::consume();
     }
 };

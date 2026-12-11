@@ -302,9 +302,9 @@ public:
     // The return type is CipherOpenResult, below the class.  A Result checks
     // its payload type when a declaration names it, and the class is not
     // complete here, so the body gives the type.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[gnu::cold]] static auto open(Ctx const& ctx, ::foundation::effects::Alloc allocation, RootText root_text) {
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[gnu::cold]] static auto open(CtxT const& ctx, ::foundation::effects::Alloc allocation, RootText root_text) {
         using Opened = ::fixy::Result<Cipher, OpenError>;
         const ::fixy::Result<::fixy::AbsolutePath, ::fixy::PathTraversalError> root =
             ::fixy::sanitize_absolute_path(root_text);
@@ -340,9 +340,9 @@ public:
     // receivers of the view have their bodies in src/Cipher.cpp, so they take
     // the one view type.  A brand for each Cipher waits for the brand of an
     // arena or a store.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] OpenView mint_open_view(Ctx const&) const noexcept {
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] OpenView mint_open_view(CtxT const&) const noexcept {
         return ::fixy::erase_brand(::fixy::mint_view<cipher_state::Open>(*this));
     }
 
@@ -354,22 +354,22 @@ public:
 
     // Writes the region to its object file, flushes it, and returns its
     // content hash.  A failure gives the none hash.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] ContentHash store(Ctx const& ctx, OpenView const& view, ContentAddressedRegionPayload payload) {
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] ContentHash store(CtxT const& ctx, OpenView const& view, ContentAddressedRegionPayload payload) {
         return store_(file_ctx_(ctx), view, payload);
     }
 
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] ::fixy::wait::Block<ContentHash> store_pinned(Ctx const& ctx, OpenView const& view,
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] ::fixy::wait::Block<ContentHash> store_pinned(CtxT const& ctx, OpenView const& view,
                                                                 ContentAddressedRegionPayload payload) {
         return ::fixy::mint_band<::fixy::wait::Block<ContentHash>>(store(ctx, view, payload));
     }
 
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> publish_warm(Ctx const& ctx, OpenView const& view,
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> publish_warm(CtxT const& ctx, OpenView const& view,
                                                                       ContentAddressedRegionPayload payload) {
         return ::fixy::mint_band<::fixy::cipher_tier::Warm<ContentHash>>(store(ctx, view, payload));
     }
@@ -399,10 +399,10 @@ public:
         return publish_hot(view, content_addressed(std::move(lifetime_pinned_region).consume()));
     }
 
-    template <typename Ctx, typename W>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
+    template <typename CtxT, typename W>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
               && cipher::LifetimePinnedRegion<W, ::fixy::Lifetime_v::PER_PROGRAM>
-    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> commit_per_program(Ctx const& ctx, OpenView const& view,
+    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> commit_per_program(CtxT const& ctx, OpenView const& view,
                                                                             W lifetime_pinned_region) {
         return publish_warm(ctx, view, content_addressed(std::move(lifetime_pinned_region).consume()));
     }
@@ -432,9 +432,9 @@ public:
     // reason: the none hash, an object file that does not open or has a
     // size that the load refuses, the first fault of the image, or a region
     // whose content hash is not the hash of its object.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] LoadResult load_content_addressed(Ctx const& ctx, OpenView const& view,
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] LoadResult load_content_addressed(CtxT const& ctx, OpenView const& view,
                                                     ::foundation::effects::Alloc a, ContentHash content_hash,
                                                     ::fixy::BumpArena<DagArena>& arena) const {
         return load_content_addressed_(file_ctx_(ctx), view, a, content_hash, arena);
@@ -524,9 +524,9 @@ public:
     // content_hash must be non-zero.  Zero is the sentinel for "no content",
     // so a step recorded with hash zero is indistinguishable from "before
     // the first commit" and corrupts the binary search in hash_at_step.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] CommitResult record_event(Ctx const& ctx, OpenView const& view, ContentHash content_hash,
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] CommitResult record_event(CtxT const& ctx, OpenView const& view, ContentHash content_hash,
                                             ::fixy::session::StepId step_id) {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         return advance_head(file_ctx_(ctx), view, content_hash, step_id);
@@ -538,9 +538,9 @@ public:
     // reason.  A batch file of the hash that the store holds already and
     // that does not read gives the LoadError of its read.  The encode of the
     // batch takes the allocation capability.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] PersistResult persist_session_events(Ctx const& ctx, OpenView const& view,
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] PersistResult persist_session_events(CtxT const& ctx, OpenView const& view,
                                                        ::foundation::effects::Alloc allocation,
                                                        ::fixy::View<SessionEvent const> events) {
         return persist_session_events_(file_ctx_(ctx), view, allocation, events);
@@ -568,10 +568,10 @@ public:
 
     // The events of one session from the step from_step on, in step order.
     // The read of the index takes the allocation capability.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[nodiscard]] SessionEventLoad
-    load_session_events(Ctx const& ctx, OpenView const& view, ::foundation::effects::Alloc a,
+    load_session_events(CtxT const& ctx, OpenView const& view, ::foundation::effects::Alloc a,
                         ::fixy::session::SessionTagId session,
                         ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) const {
         return load_session_events_(file_ctx_(ctx), view, a, session, from_step);
@@ -687,9 +687,9 @@ private:
 
     // The context of a caller as a FileCtx.  The gate of the caller admits
     // IO and Block, so the narrow keeps the capability of the context.
-    template <typename Ctx>
-        requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard]] static FileCtx file_ctx_(Ctx const& ctx) noexcept {
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[nodiscard]] static FileCtx file_ctx_(CtxT const& ctx) noexcept {
         return ctx.template in_row<persist_session_events_required_row>();
     }
 

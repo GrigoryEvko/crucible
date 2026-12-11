@@ -44,9 +44,9 @@ constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
 using NarrowedTestCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test, ::foundation::effects::Row<>>;
 using NarrowedBgCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
 
-template <typename Ctx>
+template <typename CtxT>
 concept AppendsPure =
-    requires(crucible::TraceRing::Producer& end, Ctx const& ctx, crucible::TraceRing::ValidatedEntry entry) {
+    requires(crucible::TraceRing::Producer& end, CtxT const& ctx, crucible::TraceRing::ValidatedEntry entry) {
         crucible::TraceRing::try_append_pure(ctx, end, entry);
     };
 // The brand of the runs of the checks below.  A check names only the type of
@@ -58,8 +58,8 @@ using ScopeRun = ::fixy::ViewMut<ScopeHash, GateRunBrand>;
 using CallsiteRun = ::fixy::ViewMut<CallsiteHash, GateRunBrand>;
 using DepthRun = ::fixy::ViewMut<crucible::OpDepth, GateRunBrand>;
 
-template <typename Ctx>
-concept DrainsPure = requires(crucible::TraceRing::Consumer& end, Ctx const& ctx, EntryRun out) {
+template <typename CtxT>
+concept DrainsPure = requires(crucible::TraceRing::Consumer& end, CtxT const& ctx, EntryRun out) {
     crucible::TraceRing::drain_pure(ctx, end, std::move(out));
 };
 

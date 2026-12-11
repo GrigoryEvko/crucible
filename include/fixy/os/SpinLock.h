@@ -83,7 +83,7 @@
 //     foundation/effects/Ctx.h).  A door admits a context only when each
 //     gate that the context holds has a level below the level of the gate
 //     (CtxMayTake), and it gives its body the held context
-//     (LockedCtx<Ctx, Level>): the context of the caller, which holds the
+//     (LockedCtx<CtxT, Level>): the context of the caller, which holds the
 //     level of this gate.  So a body takes gates only in the order of their
 //     levels, a second lock of one gate does not compile, and no two threads
 //     wait on each other in a cycle.  A body that takes two arguments gets
@@ -350,8 +350,8 @@ class OwnerDoorFutexKey final : ::foundation::NoObject<OwnerDoorFutexKey> {
 
 // The key that a gate door takes its bare lock with: the key of futex from
 // the context for a blocking lock, and Unit for a spin lock.
-template <class Lock, typename Ctx>
-[[nodiscard]] constexpr typename Lock::key_type lock_key_(Ctx const& ctx) noexcept {
+template <class Lock, typename CtxT>
+[[nodiscard]] constexpr typename Lock::key_type lock_key_(CtxT const& ctx) noexcept {
     if constexpr (waits_in_kernel(Lock::wait_strategy)) {
         return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
     } else {
@@ -389,37 +389,37 @@ struct gate_substrate<WaitStrategy::AcquireWait> {
 // section, and the waiters spin for all of it.  A context that owns IO
 // takes the blocking gate, or narrows its row before it takes the spin
 // gate.
-template <typename Ctx>
-concept CtxMayAcquireSpin = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Div>
-                         && !eff::CtxOwnsAnyOf<Ctx, eff::Effect::IO, eff::Effect::Block>;
+template <typename CtxT>
+concept CtxMayAcquireSpin = eff::IsExecCtx<CtxT> && eff::CtxOwnsCapability<CtxT, eff::Effect::Div>
+                         && !eff::CtxOwnsAnyOf<CtxT, eff::Effect::IO, eff::Effect::Block>;
 
 // A context that may wait on a blocking gate: one that may use the futex door
 // (CtxMayUseFutex of fixy/os/Futex.h), so the door mints the key of the futex
 // call from it.
-template <typename Ctx>
-concept CtxMayBlock = ::fixy::futex::CtxMayUseFutex<Ctx>;
+template <typename CtxT>
+concept CtxMayBlock = ::fixy::futex::CtxMayUseFutex<CtxT>;
 
 // The rule of design note 2, one clause for both strategies.
 // A strategy on either side of the kernel split picks its rule, so the
 // clause has no case to forget.
-template <typename Ctx, WaitStrategy Strategy>
+template <typename CtxT, WaitStrategy Strategy>
 concept CtxMayAcquire =
-    (waits_in_kernel(Strategy) && CtxMayBlock<Ctx>) || (!waits_in_kernel(Strategy) && CtxMayAcquireSpin<Ctx>);
+    (waits_in_kernel(Strategy) && CtxMayBlock<CtxT>) || (!waits_in_kernel(Strategy) && CtxMayAcquireSpin<CtxT>);
 
 // The context that a gate door gives its body (design note 8): the context of
 // the caller, which holds the level of the gate.
-template <class Ctx, auto Level>
-using LockedCtx = eff::held_context_t<Ctx, Level>;
+template <class CtxT, auto Level>
+using LockedCtx = eff::held_context_t<CtxT, Level>;
 
 // The rule of design note 8: the context may wait on the gate, and each gate
 // that it holds has a level below Level.
-template <typename Ctx, WaitStrategy Strategy, auto Level>
-concept CtxMayTake = CtxMayAcquire<Ctx, Strategy> && eff::CtxMayHoldLevel<Ctx, Level>;
+template <typename CtxT, WaitStrategy Strategy, auto Level>
+concept CtxMayTake = CtxMayAcquire<CtxT, Strategy> && eff::CtxMayHoldLevel<CtxT, Level>;
 
 // A context that may wait on the gate and holds a gate of the level Level or
 // of a deeper one: the order twin of a door binds to it.
-template <typename Ctx, WaitStrategy Strategy, auto Level>
-concept CtxTakesOutOfOrder = CtxMayAcquire<Ctx, Strategy> && !eff::CtxHoldsBelow<Ctx, Level>;
+template <typename CtxT, WaitStrategy Strategy, auto Level>
+concept CtxTakesOutOfOrder = CtxMayAcquire<CtxT, Strategy> && !eff::CtxHoldsBelow<CtxT, Level>;
 
 // The reason of the order twin of a gate door.
 #define CRUCIBLE_GATE_ORDER_REFUSAL                                                                                  \
@@ -702,11 +702,11 @@ public:
     // the gate back, and gives the result of body.  The proof is a
     // compile-time witness that the door does not read.  Complexity: the wait
     // for the gate, O(1), and the cost of body.
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-              && GateBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    constexpr auto with(Ctx const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+              && GateBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    constexpr auto with(CtxT const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
         substrate_.lock(key);
         LockHold<substrate_t> const hold{substrate_, key};
@@ -716,15 +716,15 @@ public:
     // with, when the gate is free: the value of body, or Unit for a body that
     // gives void.  No value when another holder has the gate, and then body
     // does not run.  Complexity: O(1), and the cost of body.
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-              && GateBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+              && GateBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
     [[nodiscard]] constexpr ::foundation::core::Option<
-        gate_body_value_t<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>>
-    try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
-        using Given = gate_body_result_t<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>;
+        gate_body_value_t<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>>
+    try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
+        using Given = gate_body_result_t<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>;
         using Value = ::foundation::core::body_value_t<Given>;
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         if (!substrate_.try_lock()) {
             return ::foundation::core::Option<Value>{::foundation::core::none};
         }
@@ -739,59 +739,60 @@ public:
 
     // A context that holds a gate of this level or of a deeper one binds to
     // these overloads, so the refusal gives its reason (design note 8).
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxTakesOutOfOrder<Ctx, Strategy, Level>
-    void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof, Body&& body) = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxTakesOutOfOrder<Ctx, Strategy, Level>
-    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxTakesOutOfOrder<CtxT, Strategy, Level>
+    void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof, Body&& body) = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxTakesOutOfOrder<CtxT, Strategy, Level>
+    void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
 
     // A body whose result holds a borrow, that holds a linear value by value,
     // that stores a borrow outside the frame, or that reaches a context that
     // can take a gate binds to these overloads, so the refusal gives its
     // reason.
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
               Body&& body) = delete("the result of a body of a gate leaves the gate, so it holds no reference and no "
                                     "address: give a plain value");
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateStoringBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateContextBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateStoringBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
+              Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateContextBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
               Body&& body) = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
     // The same four refusals for the try.
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete("the result of a body of a gate leaves the gate, so it holds no reference "
                                         "and no address: give a plain value");
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateStoringBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateStoringBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, typename Brand, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level>
-                  && GateContextBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
-    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+    template <typename CtxT, typename Brand, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level>
+                  && GateContextBody<Body, detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>>>
+    void try_with(CtxT const& ctx, perm::Permission<Tag, Brand>& proof,
                   Body&& body) = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
 private:
@@ -857,8 +858,8 @@ class alignas(64) Locked {
 
     using substrate_t = typename detail::gate_substrate<Strategy>::type;
 
-    template <class Ctx, class Data, class Body>
-    using args_t = detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>, Data>;
+    template <class CtxT, class Data, class Body>
+    using args_t = detail::gate_body_args_t<Body, LockedCtx<CtxT, Level>, Data>;
 
 public:
     using value_type = T;
@@ -886,19 +887,19 @@ public:
     // body takes two arguments), gives the lock back, and gives the result of
     // body.  A const Locked lends T const&.  Complexity: the wait for the
     // lock, O(1), and the cost of body.
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T, Body>>
-    constexpr auto with(Ctx const& ctx, Body&& body) & noexcept {
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBody<Body, args_t<CtxT, T, Body>>
+    constexpr auto with(CtxT const& ctx, Body&& body) & noexcept {
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
         substrate_.lock(key);
         LockHold<substrate_t> const hold{substrate_, key};
         return detail::call_gate_body_(held, static_cast<Body&&>(body), data_);
     }
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T const, Body>>
-    constexpr auto with(Ctx const& ctx, Body&& body) const& noexcept {
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBody<Body, args_t<CtxT, T const, Body>>
+    constexpr auto with(CtxT const& ctx, Body&& body) const& noexcept {
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
         substrate_.lock(key);
         LockHold<substrate_t> const hold{substrate_, key};
@@ -909,97 +910,97 @@ public:
     // with, when the lock is free: the value of body, or Unit for a body that
     // gives void.  No value when another holder has the lock, and then body
     // does not run.  Complexity: O(1), and the cost of body.
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T, Body>>
-    [[nodiscard]] constexpr ::foundation::core::Option<gate_body_value_t<Body, args_t<Ctx, T, Body>>>
-    try_with(Ctx const& ctx, Body&& body) & noexcept {
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBody<Body, args_t<CtxT, T, Body>>
+    [[nodiscard]] constexpr ::foundation::core::Option<gate_body_value_t<Body, args_t<CtxT, T, Body>>>
+    try_with(CtxT const& ctx, Body&& body) & noexcept {
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         return try_lend_(substrate_, detail::lock_key_<substrate_t>(ctx), held, data_, static_cast<Body&&>(body));
     }
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T const, Body>>
-    [[nodiscard]] constexpr ::foundation::core::Option<gate_body_value_t<Body, args_t<Ctx, T const, Body>>>
-    try_with(Ctx const& ctx, Body&& body) const& noexcept {
-        LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBody<Body, args_t<CtxT, T const, Body>>
+    [[nodiscard]] constexpr ::foundation::core::Option<gate_body_value_t<Body, args_t<CtxT, T const, Body>>>
+    try_with(CtxT const& ctx, Body&& body) const& noexcept {
+        LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         T const& data = data_;
         return try_lend_(substrate_, detail::lock_key_<substrate_t>(ctx), held, data, static_cast<Body&&>(body));
     }
 
     // A context that holds a gate of this level or of a deeper one binds to
     // these overloads, so the refusal gives its reason (design note 8).
-    template <typename Ctx, class Body>
-        requires CtxTakesOutOfOrder<Ctx, Strategy, Level>
-    void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxTakesOutOfOrder<Ctx, Strategy, Level>
-    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxTakesOutOfOrder<CtxT, Strategy, Level>
+    void with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxTakesOutOfOrder<CtxT, Strategy, Level>
+    void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_ORDER_REFUSAL);
 
     // A body whose result holds a borrow, that holds a linear value by value,
     // that stores a borrow outside the frame, or that reaches a context that
     // can take a gate binds to these overloads, so the refusal gives its
     // reason.
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T, Body>>
-    void with(Ctx const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it holds no "
-                                                      "reference and no address: give a plain value");
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T, Body>>
-    void with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T, Body>>
-    void with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T, Body>>
-    void with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T const, Body>>
-    void with(Ctx const& ctx,
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T, Body>>
+    void with(CtxT const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it holds no "
+                                                       "reference and no address: give a plain value");
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T, Body>>
+    void with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateStoringBody<Body, args_t<CtxT, T, Body>>
+    void with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateContextBody<Body, args_t<CtxT, T, Body>>
+    void with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T const, Body>>
+    void with(CtxT const& ctx,
               Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds "
                                            "no reference and no address: give a plain value");
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T const, Body>>
-    void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T const, Body>>
-    void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T const, Body>>
-    void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T const, Body>>
+    void with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateStoringBody<Body, args_t<CtxT, T const, Body>>
+    void with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateContextBody<Body, args_t<CtxT, T const, Body>>
+    void with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
     // The same eight refusals for the try.
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T, Body>>
-    void try_with(Ctx const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it "
-                                                          "holds no reference and no address: give a plain value");
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T, Body>>
-    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T, Body>>
-    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T, Body>>
-    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T const, Body>>
-    void try_with(Ctx const& ctx,
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T, Body>>
+    void try_with(CtxT const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it "
+                                                           "holds no reference and no address: give a plain value");
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T, Body>>
+    void try_with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateStoringBody<Body, args_t<CtxT, T, Body>>
+    void try_with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateContextBody<Body, args_t<CtxT, T, Body>>
+    void try_with(CtxT const& ctx, Body&& body) & = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateBorrowGivingBody<Body, args_t<CtxT, T const, Body>>
+    void try_with(CtxT const& ctx,
                   Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds no "
                                                "reference and no address: give a plain value");
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T const, Body>>
-    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T const, Body>>
-    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <typename Ctx, class Body>
-        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T const, Body>>
-    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateLinearBody<Body, args_t<CtxT, T const, Body>>
+    void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateStoringBody<Body, args_t<CtxT, T const, Body>>
+    void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename CtxT, class Body>
+        requires CtxMayTake<CtxT, Strategy, Level> && GateContextBody<Body, args_t<CtxT, T const, Body>>
+    void try_with(CtxT const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
     // The guard form is gone (design note 1).
-    template <typename Ctx>
-    void lock(Ctx const& ctx) const = delete("a guard of a lock leaves the outer context in scope beside it, so the "
-                                             "next gate in that scope would read no level: take the lock with with "
-                                             "or try_with, whose body gets the held context");
+    template <typename CtxT>
+    void lock(CtxT const& ctx) const = delete("a guard of a lock leaves the outer context in scope beside it, so the "
+                                              "next gate in that scope would read no level: take the lock with with "
+                                              "or try_with, whose body gets the held context");
 
 private:
     friend typename detail::start_or_end_owner<Tag>::type;

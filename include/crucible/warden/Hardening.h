@@ -212,10 +212,10 @@ private:
 // sysfs and procfs, which can wait on the file system.  So the context
 // must own Init, IO and Block, and a hot foreground or a drain context
 // does not reach this surface.
-template <class Ctx>
-concept CtxFitsHardeningMint = ::foundation::effects::IsExecCtx<Ctx>
-                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>
-                            && ::fixy::fs::CtxAdmitsFs<Ctx>;
+template <class CtxT>
+concept CtxFitsHardeningMint = ::foundation::effects::IsExecCtx<CtxT>
+                            && ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Init>
+                            && ::fixy::fs::CtxAdmitsFs<CtxT>;
 
 class Hardening {
 public:
@@ -224,9 +224,9 @@ public:
     // start of the process (fixy/os/Environment.h) suppresses the
     // warnings that a skipped knob emits.  The choice of the hot CPU reads
     // the NUMA node of each CPU from topology, which the caller loaded.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    [[nodiscard]] static AppliedPolicy apply(Ctx const& ctx, TopologyRef topology, const Policy& p) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    [[nodiscard]] static AppliedPolicy apply(CtxT const& ctx, TopologyRef topology, const Policy& p) noexcept {
         AppliedPolicy g;
         if (!p.hot_enabled) return g;
         g.undo_ctx_ = ::fixy::Option<UndoCtx>::some(ctx.template in_row<UndoRow>());
@@ -316,9 +316,9 @@ public:
     // MLOCK_ONFAULT locks each page as it faults in rather than faulting
     // the whole region at once.  A kernel without mlock2 takes the eager
     // lock instead.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    [[nodiscard]] static bool lock_region(Ctx const& ctx, AppliedPolicy& g, ::fixy::pages::PageRange range) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    [[nodiscard]] static bool lock_region(CtxT const& ctx, AppliedPolicy& g, ::fixy::pages::PageRange range) noexcept {
         if (range.size() == 0) return false;
         // The entry of the region comes first, so a full list refuses the
         // region before a lock.  A lock that fails gives the entry back.
@@ -339,9 +339,9 @@ public:
     // the advice call rejects an address that is not aligned to a huge
     // page, so the door rounds the range inward first.  A region with no
     // whole huge page gives false with no warning.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    [[nodiscard]] static bool hint_hugepage(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    [[nodiscard]] static bool hint_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const advised =
             ::fixy::pages::advise_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : advised.err()) {
@@ -358,9 +358,9 @@ public:
     // the memory of a region that its owner withdrew causes no fault in this
     // process.  There is nothing to revert.  A kernel older than 5.14 refuses
     // the advice, and the knob is then skipped with a warning.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    [[nodiscard]] static bool prefault(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    [[nodiscard]] static bool prefault(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
         ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const populated = ::fixy::pages::populate_pages(
             ctx, hardening_key_v<HardeningCall::madvise>, hardening_key_v<HardeningCall::mincore>, range);
         for (::foundation::os::Errno const error : populated.err()) {
@@ -372,9 +372,9 @@ public:
 
     // Linux 6.1 and later. The collapse happens before the call
     // returns, and the kernel emits a tracepoint an observer can count.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    [[nodiscard]] static bool collapse_hugepage(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    [[nodiscard]] static bool collapse_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const collapsed =
             ::fixy::pages::collapse_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : collapsed.err()) {
@@ -432,9 +432,9 @@ private:
     // Reads the scheduling attributes of the thread, then sets the class of
     // the policy.  A thread whose attributes the door cannot read keeps
     // them, because revert could not put them back.
-    template <class Ctx>
-        requires CtxFitsHardeningMint<Ctx>
-    static void apply_sched_class_(Ctx const& ctx, const Policy& p, AppliedPolicy& g) noexcept {
+    template <class CtxT>
+        requires CtxFitsHardeningMint<CtxT>
+    static void apply_sched_class_(CtxT const& ctx, const Policy& p, AppliedPolicy& g) noexcept {
         ::fixy::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno> prior =
             ::fixy::sched::read_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_getattr>);
         for (::foundation::os::Errno const error : prior.err()) {
@@ -468,9 +468,10 @@ private:
     }
 };
 
-template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsHardeningMint<Ctx>
-[[nodiscard]] inline AppliedPolicy mint_hardening(Ctx const& ctx, TopologyRef topology, const Policy& policy) noexcept {
+template <::foundation::effects::IsExecCtx CtxT>
+    requires CtxFitsHardeningMint<CtxT>
+[[nodiscard]] inline AppliedPolicy mint_hardening(CtxT const& ctx, TopologyRef topology,
+                                                  const Policy& policy) noexcept {
     return Hardening::apply(ctx, topology, policy);
 }
 

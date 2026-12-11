@@ -455,9 +455,9 @@ using permission_row_t = [:detail::permission_row_of(^^Tag):];
     return ::foundation::effects::row_size(detail::checked_row_(tag, row)) == 0;
 }
 
-template <typename Tag, typename Ctx>
-concept CtxAdmitsPermission = ::foundation::effects::IsExecCtx<Ctx> && has_permission_row(^^Tag)
-                           && ::foundation::effects::is_subrow(^^permission_row_t<Tag>, ^^typename Ctx::row_type);
+template <typename Tag, typename CtxT>
+concept CtxAdmitsPermission = ::foundation::effects::IsExecCtx<CtxT> && has_permission_row(^^Tag)
+                           && ::foundation::effects::is_subrow(^^permission_row_t<Tag>, ^^typename CtxT::row_type);
 
 // The concepts below carry an Is prefix because a concept and a class
 // share one namespace lookup table, so a `concept Permission` would
@@ -751,8 +751,8 @@ using first_perm_brand_t = perm_brand_t<Args...[leading_ctx_count({^^Args...})]>
 }
 
 // True when the context admits the row of each tag.
-template <typename Ctx, typename... Tags>
-concept CtxAdmitsEach = (CtxAdmitsPermission<Tags, std::remove_cvref_t<Ctx>> && ...);
+template <typename CtxT, typename... Tags>
+concept CtxAdmitsEach = (CtxAdmitsPermission<Tags, std::remove_cvref_t<CtxT>> && ...);
 
 // True when the tag tuple is a std::tuple and the context admits the row
 // of each of its tags.
@@ -913,10 +913,10 @@ template <typename Tag, typename Body>
     requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && ::foundation::linear::HoldsNoLinearValue<Body>
 auto with_singleton_root(Body&& body) noexcept;
 
-template <typename Tag, typename Ctx, typename Body>
-    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+template <typename Tag, typename CtxT, typename Body>
+    requires SingletonRootArgs<Tag, CtxT> && SingletonRootBody<Body, Tag>
           && ::foundation::linear::HoldsNoLinearValue<Body>
-auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept;
+auto with_singleton_root(CtxT const& ctx, Body&& body) noexcept;
 
 // The four mints of a split and of a combine end each token that they take,
 // by an unnamed parameter, and mint the tokens of the result.  The mark
@@ -1003,10 +1003,10 @@ private:
               && ::foundation::linear::HoldsNoLinearValue<Body>
     friend auto with_singleton_root(Body&& body) noexcept;
 
-    template <typename Tag, typename Ctx, typename Body>
-        requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+    template <typename Tag, typename CtxT, typename Body>
+        requires SingletonRootArgs<Tag, CtxT> && SingletonRootBody<Body, Tag>
               && ::foundation::linear::HoldsNoLinearValue<Body>
-    friend auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept;
+    friend auto with_singleton_root(CtxT const& ctx, Body&& body) noexcept;
 
     template <typename L, typename R, typename... Args>
         requires PermissionSplitArgs<L, R, Args...>
@@ -1163,7 +1163,7 @@ mint_permission_root(Args const&...) noexcept {
         static_assert(!has_permission_row(^^Tag) || sizeof...(Args) == 1 || permission_row_empty(^^Tag),
                       "mint_permission_root<Tag>() without an ExecCtx is only valid for "
                       "permission_row<Tag> == Row<>.  Effectful permission tags must be "
-                      "minted with mint_permission_root<Tag>(ctx) so Ctx admits the tag's row.");
+                      "minted with mint_permission_root<Tag>(ctx) so CtxT admits the tag's row.");
     }
     return Permission<Tag, Brand>{perm_mint_key{}};
 }
@@ -1353,7 +1353,7 @@ consteval void check_singleton_rows_() noexcept {
     } else if constexpr (!facts.empty) {
         static_assert(!has_permission_row(^^Tag) || CtxCount == 1 || permission_row_empty(^^Tag),
                       "with_singleton_root<Tag>(body) without an ExecCtx is only valid for permission_row<Tag> == "
-                      "Row<>.  Claim an effectful tag with with_singleton_root<Tag>(ctx, body) so Ctx admits the "
+                      "Row<>.  Claim an effectful tag with with_singleton_root<Tag>(ctx, body) so CtxT admits the "
                       "row.");
     }
 }
@@ -1404,10 +1404,10 @@ auto with_singleton_root(Body&& body) noexcept {
 
 // The claim of an effectful tag, under a context that admits the row of the
 // tag.
-template <typename Tag, typename Ctx, typename Body>
-    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+template <typename Tag, typename CtxT, typename Body>
+    requires SingletonRootArgs<Tag, CtxT> && SingletonRootBody<Body, Tag>
           && ::foundation::linear::HoldsNoLinearValue<Body>
-auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept {
+auto with_singleton_root(CtxT const& ctx, Body&& body) noexcept {
     static_cast<void>(ctx);
     detail::check_singleton_rows_<Tag, 1>();
     detail::take_singleton_root_<Tag>();
@@ -1419,10 +1419,10 @@ auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept {
 template <typename Tag, typename Body>
     requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && (!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_singleton_root(Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-template <typename Tag, typename Ctx, typename Body>
-    requires SingletonRootArgs<Tag, Ctx> && SingletonRootBody<Body, Tag>
+template <typename Tag, typename CtxT, typename Body>
+    requires SingletonRootArgs<Tag, CtxT> && SingletonRootBody<Body, Tag>
               && (!::foundation::linear::HoldsNoLinearValue<Body>)
-void with_singleton_root(Ctx const& ctx, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_singleton_root(CtxT const& ctx, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that does not give the root back binds to these overloads, so the
 // refusal gives its reason.  A body that keeps the root, or drops it, would
@@ -1433,16 +1433,16 @@ template <typename Tag, typename Body>
 void with_singleton_root(Body&& body) =
     delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
            "and the root, so the door ends the claim");
-template <typename Tag, typename Ctx, typename Body>
-    requires SingletonRootArgs<Tag, Ctx> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+template <typename Tag, typename CtxT, typename Body>
+    requires SingletonRootArgs<Tag, CtxT> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
               && (!SingletonRootBody<Body, Tag>)
-void with_singleton_root(Ctx const& ctx, Body&& body) =
+void with_singleton_root(CtxT const& ctx, Body&& body) =
     delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
            "and the root, so the door ends the claim");
 
-template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx Ctx>
-    requires CtxAdmitsPermission<Tag, Ctx>
-[[nodiscard]] constexpr Permission<Tag, Brand> admit_permission(Ctx const&, Permission<Tag, Brand>&& perm) noexcept {
+template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx CtxT>
+    requires CtxAdmitsPermission<Tag, CtxT>
+[[nodiscard]] constexpr Permission<Tag, Brand> admit_permission(CtxT const&, Permission<Tag, Brand>&& perm) noexcept {
     return std::move(perm);
 }
 

@@ -54,8 +54,8 @@ TraceRing::Entry make_entry(std::uint64_t schema_seed) noexcept {
     return entry;
 }
 
-template <class Ctx>
-concept AppendsToRing = requires(TraceRing::Producer& ring, Ctx const& ctx, TraceRing::ValidatedEntry entry) {
+template <class CtxT>
+concept AppendsToRing = requires(TraceRing::Producer& ring, CtxT const& ctx, TraceRing::ValidatedEntry entry) {
     TraceRing::try_append_pure(ctx, ring, entry);
 };
 
@@ -63,14 +63,14 @@ concept AppendsToRing = requires(TraceRing::Producer& ring, Ctx const& ctx, Trac
 // of a run, so no run of this brand exists.
 struct DrainRunBrand final {};
 
-template <class Ctx>
+template <class CtxT>
 concept DrainsRing =
-    requires(TraceRing::Consumer& ring, Ctx const& ctx, ::fixy::ViewMut<TraceRing::Entry, DrainRunBrand> out) {
+    requires(TraceRing::Consumer& ring, CtxT const& ctx, ::fixy::ViewMut<TraceRing::Entry, DrainRunBrand> out) {
         TraceRing::drain_pure(ctx, ring, std::move(out));
     };
 
-template <class Ctx>
-concept AppendsToLog = requires(MetaLog::Producer& log, Ctx const& ctx, crucible::MetaRun run) {
+template <class CtxT>
+concept AppendsToLog = requires(MetaLog::Producer& log, CtxT const& ctx, crucible::MetaRun run) {
     MetaLog::try_append_pure(ctx, log, run);
 };
 

@@ -35,8 +35,8 @@ using TestBlockOnly = fe::ExecCtx<fe::Test, fe::Row<Effect::Block>>;
 using BgNondetOnly = fe::ExecCtx<fe::Bg, fe::Row<Effect::Bg, Effect::Nondet>>;
 }  // namespace w
 
-template <Effect E, class Ctx>
-concept MintsFromCtx = requires(Ctx const& ctx) { fe::mint_from_ctx<E>(ctx); };
+template <Effect E, class CtxT>
+concept MintsFromCtx = requires(CtxT const& ctx) { fe::mint_from_ctx<E>(ctx); };
 
 inline constexpr ::foundation::reflect::ReflectionList atoms =
     ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^fe::Effect));
@@ -44,15 +44,15 @@ inline constexpr ::foundation::reflect::ReflectionList atoms =
 // True when the context mints the atoms of its row and no other atom, and
 // CapMatchesCtx admits a capability for exactly the same atoms, whatever
 // its source.  Complexity: one probe for each atom of the catalog.
-template <class Ctx>
+template <class CtxT>
 [[nodiscard]] consteval bool mints_exactly_its_row() noexcept {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto atom : atoms) {
         constexpr Effect effect = [:atom:];
-        constexpr bool claims = fe::row_contains(^^typename Ctx::row_type, effect);
-        if constexpr (MintsFromCtx<effect, Ctx> != claims) return false;
-        if constexpr (fe::CapMatchesCtx<fe::Capability<effect, fe::Init>, Ctx> != claims) return false;
+        constexpr bool claims = fe::row_contains(^^typename CtxT::row_type, effect);
+        if constexpr (MintsFromCtx<effect, CtxT> != claims) return false;
+        if constexpr (fe::CapMatchesCtx<fe::Capability<effect, fe::Init>, CtxT> != claims) return false;
     }
 #pragma GCC diagnostic pop
     return true;
@@ -71,20 +71,20 @@ static_assert(mints_exactly_its_row<w::TestWitnessCtx>());
 static_assert(fe::CanMintCap<Effect::IO, fe::Bg> && !MintsFromCtx<Effect::IO, w::BgWitness>);
 static_assert(fe::CanMintCap<Effect::Block, fe::Bg> && !MintsFromCtx<Effect::Block, w::BgWitness>);
 
-template <Effect E, class Ctx>
-concept TagsFromCtx = requires(Ctx const& ctx) { fe::extract_bare_from_ctx<E>(ctx); };
+template <Effect E, class CtxT>
+concept TagsFromCtx = requires(CtxT const& ctx) { fe::extract_bare_from_ctx<E>(ctx); };
 
 // True when the tag door gives the tag of each value atom of the row, and no
 // tag of an atom that the row does not claim, whatever the source holds.
 // Complexity: one probe for each atom of the catalog.
-template <class Ctx>
+template <class CtxT>
 [[nodiscard]] consteval bool tags_exactly_its_row() noexcept {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto atom : atoms) {
         constexpr Effect effect = [:atom:];
-        constexpr bool gives = fe::row_contains(^^typename Ctx::row_type, effect) && fe::HasBareTag<effect>;
-        if constexpr (TagsFromCtx<effect, Ctx> != gives) return false;
+        constexpr bool gives = fe::row_contains(^^typename CtxT::row_type, effect) && fe::HasBareTag<effect>;
+        if constexpr (TagsFromCtx<effect, CtxT> != gives) return false;
     }
 #pragma GCC diagnostic pop
     return true;
@@ -102,8 +102,8 @@ static_assert(tags_exactly_its_row<w::BgNondetOnly>());
 
 // The door gives the tag of the type of the atom.  A constant evaluation
 // takes the same body as a run-time call.
-template <Effect E, class Ctx>
-[[nodiscard]] constexpr bool gives_its_tag(Ctx const& ctx) noexcept {
+template <Effect E, class CtxT>
+[[nodiscard]] constexpr bool gives_its_tag(CtxT const& ctx) noexcept {
     [[maybe_unused]] fe::bare_tag_t<E> const tag = fe::extract_bare_from_ctx<E>(ctx);
     return std::is_same_v<decltype(fe::extract_bare_from_ctx<E>(ctx)), fe::bare_tag_t<E>>;
 }
@@ -150,16 +150,16 @@ template <class R>
 }
 
 // Mints every atom the context claims, and spends each token.
-template <class Ctx>
-[[nodiscard]] int spend_every_claimed_atom(Ctx const& ctx) noexcept {
+template <class CtxT>
+[[nodiscard]] int spend_every_claimed_atom(CtxT const& ctx) noexcept {
     int sum = 0;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto atom : atoms) {
         constexpr Effect effect = [:atom:];
-        if constexpr (fe::row_contains(^^typename Ctx::row_type, effect)) {
+        if constexpr (fe::row_contains(^^typename CtxT::row_type, effect)) {
             auto token = fe::mint_from_ctx<effect>(ctx);
-            static_assert(std::is_same_v<decltype(token), fe::Capability<effect, typename Ctx::cap_type>>);
+            static_assert(std::is_same_v<decltype(token), fe::Capability<effect, typename CtxT::cap_type>>);
             sum += spend(std::move(token));
         }
     }
@@ -167,9 +167,9 @@ template <class Ctx>
     return sum;
 }
 
-template <class Ctx>
-[[nodiscard]] bool spends_its_row(Ctx const& ctx) noexcept {
-    return spend_every_claimed_atom(ctx) == expected_spend_of_row<typename Ctx::row_type>();
+template <class CtxT>
+[[nodiscard]] bool spends_its_row(CtxT const& ctx) noexcept {
+    return spend_every_claimed_atom(ctx) == expected_spend_of_row<typename CtxT::row_type>();
 }
 
 // A source mints what it permits, and a value atom hands back its bare

@@ -38,25 +38,25 @@ namespace fixy::channels {
 // The class template, the endpoint door and the mint all spell this one
 // gate, so they cannot drift apart.  An endpoint keeps a copy of its
 // context, so the context must be copyable.  A branded context is not.
-template <class Substr, Direction Dir, class Ctx>
-concept CtxFitsEndpointMint = CtxFitsSubstrateSessionMint<Substr, Dir, Ctx> && std::copy_constructible<Ctx>;
+template <class Substr, Direction Dir, class CtxT>
+concept CtxFitsEndpointMint = CtxFitsSubstrateSessionMint<Substr, Dir, CtxT> && std::copy_constructible<CtxT>;
 
 // The gate of an endpoint over one handle: the gate of the direction, and a
 // frame handle of the end of the direction (the frame doors of
 // fixy/concurrent/PermissionedChannel.h).  The handle carries the scope brand
 // of its frame, so the endpoint ends inside that frame.
-template <class Substr, Direction Dir, class Ctx, class Handle>
-concept CtxFitsEndpointHandle = CtxFitsEndpointMint<Substr, Dir, Ctx> && FrameHandleOfDirection<Handle, Substr, Dir>;
+template <class Substr, Direction Dir, class CtxT, class Handle>
+concept CtxFitsEndpointHandle = CtxFitsEndpointMint<Substr, Dir, CtxT> && FrameHandleOfDirection<Handle, Substr, Dir>;
 
 class EndpointDoor;
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
-    requires CtxFitsEndpointHandle<Substr, Dir, Ctx, Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+    requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
 class [[nodiscard]] Endpoint {
 public:
     using substrate_type = Substr;
     static constexpr Direction direction = Dir;
-    using ctx_type = Ctx;
+    using ctx_type = CtxT;
     using handle_type = Handle;
     using value_type = typename Substr::value_type;
     using user_tag = typename Substr::user_tag;
@@ -67,11 +67,11 @@ public:
 private:
     handle_type handle_;
 
-    [[no_unique_address]] Ctx ctx_;
+    [[no_unique_address]] CtxT ctx_;
 
     friend class EndpointDoor;
 
-    constexpr Endpoint(Ctx const& ctx, handle_type&& handle) noexcept : handle_{std::move(handle)}, ctx_{ctx} {}
+    constexpr Endpoint(CtxT const& ctx, handle_type&& handle) noexcept : handle_{std::move(handle)}, ctx_{ctx} {}
 
 public:
     Endpoint(Endpoint const&) = delete("Endpoint owns the typed view of a linear handle — copy would "
@@ -113,14 +113,14 @@ public:
     // snapshot takes the bare tag of Nondet from the context of the
     // endpoint, and only a context whose row holds Nondet reads one.
     [[nodiscard]] bool empty_approx() const noexcept
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
+        requires ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Nondet>
               && requires(handle_type const& h, ::foundation::effects::cap::Nondet nondet) { h.empty_approx(nondet); }
     {
         return handle_.empty_approx(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx_));
     }
     [[nodiscard]] std::size_t size_approx() const noexcept
-        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
+        requires ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Nondet>
               && requires(handle_type const& h, ::foundation::effects::cap::Nondet nondet) { h.size_approx(nondet); }
     {
         return handle_.size_approx(
@@ -145,12 +145,12 @@ public:
 
     [[nodiscard]] constexpr handle_type into_handle() && noexcept { return std::move(handle_); }
 
-    [[nodiscard]] constexpr Ctx ctx() const noexcept { return ctx_; }
+    [[nodiscard]] constexpr CtxT ctx() const noexcept { return ctx_; }
 };
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
-    requires CtxFitsEndpointHandle<Substr, Dir, Ctx, Handle>
-[[nodiscard]] constexpr auto mint_endpoint(Ctx const& ctx, Handle&& handle) noexcept {
+template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+    requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
+[[nodiscard]] constexpr auto mint_endpoint(CtxT const& ctx, Handle&& handle) noexcept {
     return ::fixy::session::detail::late_door_t<EndpointDoor, Substr>::template make_<Substr, Dir>(ctx,
                                                                                                    std::move(handle));
 }
@@ -163,17 +163,17 @@ template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, cla
 // member.  The member does that check again and builds the endpoint.  The
 // class is final, and no object of it exists.
 class EndpointDoor final : ::foundation::NoObject<EndpointDoor> {
-    template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
-        requires CtxFitsEndpointHandle<Substr, Dir, Ctx, Handle>
-    friend constexpr auto mint_endpoint(Ctx const& ctx, Handle&& handle) noexcept;
+    template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+        requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
+    friend constexpr auto mint_endpoint(CtxT const& ctx, Handle&& handle) noexcept;
 
-    template <class Substr, Direction Dir, class Ctx, class Handle>
-    [[nodiscard]] static constexpr auto make_(Ctx const& ctx, Handle&& handle) noexcept
-        -> Endpoint<Substr, Dir, Ctx, Handle> {
-        static_assert(CtxFitsEndpointHandle<Substr, Dir, Ctx, Handle>,
+    template <class Substr, Direction Dir, class CtxT, class Handle>
+    [[nodiscard]] static constexpr auto make_(CtxT const& ctx, Handle&& handle) noexcept
+        -> Endpoint<Substr, Dir, CtxT, Handle> {
+        static_assert(CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>,
                       "fixy::channels::diagnostic [Endpoint_Door_Refused]: the endpoint door accepts only a "
                       "context and a handle that mint_endpoint accepts.");
-        return Endpoint<Substr, Dir, Ctx, Handle>{ctx, std::move(handle)};
+        return Endpoint<Substr, Dir, CtxT, Handle>{ctx, std::move(handle)};
     }
 };
 

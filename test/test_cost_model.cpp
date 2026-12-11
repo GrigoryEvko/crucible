@@ -245,31 +245,31 @@ static void test_fusion_benefit() {
 }
 
 // One concept for each evaluator, so each gate is read on its own.
-template <class Ctx>
+template <class CtxT>
 concept TakesWaveEfficiency =
-    requires(Ctx const& ctx, HardwareProfile const& hw) { wave_efficiency(ctx, uint64_t{0}, hw); };
-template <class Ctx>
-concept TakesSmOccupancy = requires(Ctx const& ctx, HardwareProfile const& hw, ValidRegsPerThread r) {
+    requires(CtxT const& ctx, HardwareProfile const& hw) { wave_efficiency(ctx, uint64_t{0}, hw); };
+template <class CtxT>
+concept TakesSmOccupancy = requires(CtxT const& ctx, HardwareProfile const& hw, ValidRegsPerThread r) {
     sm_occupancy(ctx, r, uint32_t{0}, uint16_t{8}, hw);
 };
-template <class Ctx>
-concept TakesEvaluateCost = requires(Ctx const& ctx, KernelConfig const& cfg, HardwareProfile const& hw) {
+template <class CtxT>
+concept TakesEvaluateCost = requires(CtxT const& ctx, KernelConfig const& cfg, HardwareProfile const& hw) {
     evaluate_cost(ctx, FlopCount{1}, ::fixy::ByteCount{1}, ::fixy::ElementCount{1}, ScalarType::Float, cfg, hw);
 };
-template <class Ctx>
-concept TakesEvaluateCostDefault = requires(Ctx const& ctx, HardwareProfile const& hw) {
+template <class CtxT>
+concept TakesEvaluateCostDefault = requires(CtxT const& ctx, HardwareProfile const& hw) {
     evaluate_cost(ctx, FlopCount{1}, ::fixy::ByteCount{1}, ::fixy::ElementCount{1}, ScalarType::Float, hw);
 };
-template <class Ctx>
-concept TakesFusionBenefit = requires(Ctx const& ctx) { compute_fusion_benefit(ctx, 10.0, 5.0, uint64_t{64}, 1u); };
+template <class CtxT>
+concept TakesFusionBenefit = requires(CtxT const& ctx) { compute_fusion_benefit(ctx, 10.0, 5.0, uint64_t{64}, 1u); };
 
-template <class Ctx>
-concept TakesEveryEvaluator = TakesWaveEfficiency<Ctx> && TakesSmOccupancy<Ctx> && TakesEvaluateCost<Ctx>
-                           && TakesEvaluateCostDefault<Ctx> && TakesFusionBenefit<Ctx>;
+template <class CtxT>
+concept TakesEveryEvaluator = TakesWaveEfficiency<CtxT> && TakesSmOccupancy<CtxT> && TakesEvaluateCost<CtxT>
+                           && TakesEvaluateCostDefault<CtxT> && TakesFusionBenefit<CtxT>;
 
-template <class Ctx>
-concept TakesAnyEvaluator = TakesWaveEfficiency<Ctx> || TakesSmOccupancy<Ctx> || TakesEvaluateCost<Ctx>
-                         || TakesEvaluateCostDefault<Ctx> || TakesFusionBenefit<Ctx>;
+template <class CtxT>
+concept TakesAnyEvaluator = TakesWaveEfficiency<CtxT> || TakesSmOccupancy<CtxT> || TakesEvaluateCost<CtxT>
+                         || TakesEvaluateCostDefault<CtxT> || TakesFusionBenefit<CtxT>;
 
 using BgIoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
 using AllocOnlyCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Alloc>>;

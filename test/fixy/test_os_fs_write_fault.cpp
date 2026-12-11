@@ -66,9 +66,9 @@ constexpr ::fixy::TextView kText{"twelve bytes"};
 
 // Writes kText into a durable file under dir, syncs it and commits it at name
 // with the commit Commit, each step with the context ctx.
-template <class Commit, class Ctx>
+template <class Commit, class CtxT>
 [[nodiscard]] ::fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
-commit_text(Ctx const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText name) {
+commit_text(CtxT const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText name) {
     return fs::mint_durable_file_at<Commit>(ctx, dir.ref())
         .and_then([&ctx](fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), kText);

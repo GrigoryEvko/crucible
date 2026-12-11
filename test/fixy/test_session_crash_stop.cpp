@@ -312,9 +312,9 @@ struct Region {
 struct RegionBrand {};
 using Waits = s::Offer<s::Recv<int, s::End>, s::Recv<s::Crash<P>, s::End>>;
 using ReceivesIoOnCrash = s::Offer<s::Recv<int, s::End>, s::Recv<s::Crash<P>, s::Recv<IoPayload, s::End>>>;
-template <std::size_t I, typename PS, typename Ctx = BgCtx, typename Choice = Waits>
+template <std::size_t I, typename PS, typename CtxT = BgCtx, typename Choice = Waits>
 constexpr bool recovers =
-    requires(Ctx const& ctx, s::SessionHandle<Choice, Port, void, s::DefaultAbandonmentPolicy, PS>&& handle) {
+    requires(CtxT const& ctx, s::SessionHandle<Choice, Port, void, s::DefaultAbandonmentPolicy, PS>&& handle) {
         s::HandleFactory::recover<I>(ctx, std::move(handle));
     };
 static_assert(recovers<1, ::foundation::permissions::EmptyPermSet>);

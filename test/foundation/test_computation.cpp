@@ -131,10 +131,10 @@ template <typename C>
 concept HasGradedView = requires(C const& c) { c.graded(); };
 template <typename C>
 concept HasGradedMove = requires(C&& c) { std::move(c).graded(); };
-template <typename C, typename Ctx>
-concept RunsIn = requires(C const& c, Ctx const& ctx) { c.run(ctx); };
-template <typename C, typename Ctx>
-concept MovesOutIn = requires(C&& c, Ctx const& ctx) { std::move(c).run(ctx); };
+template <typename C, typename CtxT>
+concept RunsIn = requires(C const& c, CtxT const& ctx) { c.run(ctx); };
+template <typename C, typename CtxT>
+concept MovesOutIn = requires(C&& c, CtxT const& ctx) { std::move(c).run(ctx); };
 
 using EngagedBg = fe::Computation<Row<Effect::Bg>, int>;
 using EngagedBgIo = fe::Computation<Row<Effect::Bg, Effect::IO>, int>;

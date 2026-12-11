@@ -29,9 +29,9 @@ using StderrBinding = ::fixy::fn<int, StderrWrite, ::fixy::atom::as_public>;
 using BlockOnlyCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>;
 
 // The row is not written here.  It is read off the binding.
-template <class Ctx, class Bound>
-    requires ::fixy::CtxAdmitsBinding<Ctx, Bound>
-[[nodiscard]] int report(Ctx const&, Bound const& bound) noexcept {
+template <class CtxT, class Bound>
+    requires ::fixy::CtxAdmitsBinding<CtxT, Bound>
+[[nodiscard]] int report(CtxT const&, Bound const& bound) noexcept {
     return bound.value();
 }
 

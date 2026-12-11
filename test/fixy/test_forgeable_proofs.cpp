@@ -828,8 +828,8 @@ static_assert(checked_start_refuses_every_route<fe::Bg>
 // A key reaches the door only through a friend.  The empty braces name
 // the private constructor from here, and the wrong key fails the
 // constraint of the door.
-template <class Ctx, class Key>
-concept door_opens_from_here = requires { ::foundation::effects::mint_context<Ctx, Key>({}); };
+template <class CtxT, class Key>
+concept door_opens_from_here = requires { ::foundation::effects::mint_context<CtxT, Key>({}); };
 static_assert(!door_opens_from_here<fe::Bg, fe::detail::ctx_mint::bg_key>);
 static_assert(!door_opens_from_here<fe::Bg, fe::detail::ctx_mint::init_key>);
 

@@ -67,8 +67,9 @@ static_assert(!ms::CtxFitsMetaLogProducerSession<FgCtx, PermissionedLog, Permiss
 // The write of the log table appends in the context of the step, so that
 // context has a pure source.  A context whose source permits atoms does not
 // step the producer.  The read takes each context.
-template <typename Ctx>
-concept AppendsIn = ::fixy::session::PoleWritesIn<PermissionedLog::producer_handle<CheckScope>, Ctx, ms::MetaLogRecord>;
+template <typename CtxT>
+concept AppendsIn =
+    ::fixy::session::PoleWritesIn<PermissionedLog::producer_handle<CheckScope>, CtxT, ms::MetaLogRecord>;
 static_assert(AppendsIn<FgCtx>);
 static_assert(!AppendsIn<::fixy::TestRunnerCtx>);
 static_assert(!AppendsIn<::foundation::effects::ExecCtx<::foundation::effects::Test, ::foundation::effects::Row<>>>);

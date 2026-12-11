@@ -85,8 +85,8 @@ static_assert(kViewDoors<ReadOnlyRegion const, int> == 0 && kViewDoors<ReadOnlyR
 // The end of a lock gives the mapping and the exclusive, so its result is
 // linear.  It asks for the row of the pool alone, because it makes no system
 // call, and a const object has no end.
-template <typename Held, typename Ctx>
-concept Ends = requires(Held& held, Ctx const& ctx) { held.end_lock(ctx); };
+template <typename Held, typename CtxT>
+concept Ends = requires(Held& held, CtxT const& ctx) { held.end_lock(ctx); };
 static_assert(Ends<Locked, AllRowsCtx> && Ends<Locked, NoBlockCtx>);
 static_assert(!Ends<Locked, NoPoolCtx> && !Ends<Locked const, AllRowsCtx>);
 static_assert(::foundation::linear::is_linear_type(^^Locked::ended_type));

@@ -162,8 +162,8 @@ inline constexpr RightSet kEachCall = RightSet::read | RightSet::write | RightSe
 
 // The rights that a duplicate of a kind can hold, when its borrow holds each
 // right.
-template <class Kind, RightSet Fewer, typename Ctx = IoBlockCtx>
-inline constexpr bool duplicates = CtxFitsDuplicate<Ctx, Kind, kEachCall, Fewer>;
+template <class Kind, RightSet Fewer, typename CtxT = IoBlockCtx>
+inline constexpr bool duplicates = CtxFitsDuplicate<CtxT, Kind, kEachCall, Fewer>;
 
 // The row of each kind states what its duplicate shares.
 consteval SharedState shared_state_of(std::meta::info kind) { return kind_table[kind_row_of_(kind)].shared; }

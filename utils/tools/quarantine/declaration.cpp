@@ -89,7 +89,8 @@
 //       noexcept      a noexcept specification that is not noexcept(false)
 //       constraint    a mint that is a template has a constraint: a concept
 //                     on a template parameter, or a requires-clause
-//       context fit   a mint that takes a context first, `Ctx const&`, has a
+//       context fit   a mint that takes a context first, `Ctx const&` or
+//                     `CtxT const&`, has a
 //                     constraint that names that context.  The concept
 //                     IsExecCtx on the parameter is its shape, and no gate
 //     The facts constexpr and projection are no axis.  constexpr is 1 for
@@ -1262,7 +1263,8 @@ tree context_type(tree function, tree parameters) {
     tree context = TYPE_MAIN_VARIANT(TREE_TYPE(type));
     tree entry = parameter_entry(parameters, context);
     bool is_shaped = entry != NULL_TREE && concept_name(TEMPLATE_PARM_CONSTRAINTS(entry)) == kExecCtxConcept;
-    return is_shaped || is_named(TREE_TYPE(type), "Ctx") ? context : NULL_TREE;
+    bool is_context_name = is_named(TREE_TYPE(type), "Ctx") || is_named(TREE_TYPE(type), "CtxT");
+    return is_shaped || is_context_name ? context : NULL_TREE;
 }
 
 tree find_type(tree* node_pointer, int*, void* data) {

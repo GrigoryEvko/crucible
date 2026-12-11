@@ -131,13 +131,13 @@ using DivNoNondetCtx = ::foundation::effects::ExecCtx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Div>>;
 using NondetCtx = ::fixy::BgLoadCtx;
-template <typename Session, typename Ctx>
+template <typename Session, typename CtxT>
 concept LendsReaderIn =
-    requires(Session& session, Ctx const& ctx) { with_reader(ctx, session, [](auto /*reader*/) noexcept {}); };
-template <typename Session, typename Ctx>
-concept WithdrawsReaderRootIn = requires(Session& session, Ctx const& ctx) { session.try_withdraw_reader_root(ctx); };
-template <typename Handle, typename Ctx>
-concept LoadsIn = requires(Handle const& handle, Ctx const& ctx) { handle.load(ctx); };
+    requires(Session& session, CtxT const& ctx) { with_reader(ctx, session, [](auto /*reader*/) noexcept {}); };
+template <typename Session, typename CtxT>
+concept WithdrawsReaderRootIn = requires(Session& session, CtxT const& ctx) { session.try_withdraw_reader_root(ctx); };
+template <typename Handle, typename CtxT>
+concept LoadsIn = requires(Handle const& handle, CtxT const& ctx) { handle.load(ctx); };
 template <typename Handle>
 concept TryLoadsWithNoTag = requires(Handle const& handle) { handle.try_load(); };
 template <typename Handle>

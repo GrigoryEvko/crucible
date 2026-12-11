@@ -61,8 +61,8 @@ static_assert(sizeof(TestWitnessCtx) == 1);
 // trivial either, and the one constructor that is not a copy takes a
 // source.  std::bit_cast and std::start_lifetime_as then refuse the
 // context.
-template <class Ctx>
-inline constexpr bool is_context_forgeable_v = std::is_trivially_copyable_v<Ctx> || std::is_implicit_lifetime_v<Ctx>;
+template <class CtxT>
+inline constexpr bool is_context_forgeable_v = std::is_trivially_copyable_v<CtxT> || std::is_implicit_lifetime_v<CtxT>;
 
 static_assert(!is_context_forgeable_v<BgWitness> && !is_context_forgeable_v<BgBlockWitness>
                   && !is_context_forgeable_v<InitWitness> && !is_context_forgeable_v<InitBlockWitness>
@@ -256,10 +256,10 @@ static_assert(CtxOwnsAllOf<BgWitness, Effect::Bg> == CtxOwnsCapability<BgWitness
 // The row is the bound: the witness keeps its source, and it narrows its
 // row but does not widen it.  A context whose row covers its source lends
 // the source.
-template <class Ctx>
-concept LendsItsSource = requires(Ctx const& ctx) { ctx.cap(); };
-template <class Ctx, class Row>
-concept NarrowsTo = requires(Ctx const& ctx) { ctx.template in_row<Row>(); };
+template <class CtxT>
+concept LendsItsSource = requires(CtxT const& ctx) { ctx.cap(); };
+template <class CtxT, class Row>
+concept NarrowsTo = requires(CtxT const& ctx) { ctx.template in_row<Row>(); };
 
 static_assert(!LendsItsSource<BgWitness> && !LendsItsSource<BgCompileCtx> && !LendsItsSource<InitWitness>);
 static_assert(LendsItsSource<BgLoadCtx> && LendsItsSource<InitLoadCtx> && LendsItsSource<TestWitnessCtx>
@@ -305,14 +305,14 @@ public:
     CountsInContext(CountsInContext const&) = delete("a count of two threads does not copy");
     CountsInContext& operator=(CountsInContext const&) = delete("a count of two threads does not copy");
 
-    template <class Ctx>
-        requires CtxOwnsCapability<Ctx, Effect::Div>
-    void add(Ctx const& /*ctx*/, Key& /*key*/) noexcept {
+    template <class CtxT>
+        requires CtxOwnsCapability<CtxT, Effect::Div>
+    void add(CtxT const& /*ctx*/, Key& /*key*/) noexcept {
         ++count_;
     }
-    template <class Ctx>
-        requires CtxOwnsCapability<Ctx, Effect::Test>
-    [[nodiscard]] int read(Ctx const& /*ctx*/) const noexcept {
+    template <class CtxT>
+        requires CtxOwnsCapability<CtxT, Effect::Test>
+    [[nodiscard]] int read(CtxT const& /*ctx*/) const noexcept {
         return count_;
     }
 

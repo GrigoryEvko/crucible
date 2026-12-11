@@ -407,9 +407,9 @@ static void test_spsc_concurrent_integrity() {
 
 constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
 
-template <typename Ctx>
+template <typename CtxT>
 concept AppendsPure =
-    requires(MetaLog::Producer& log, Ctx const& ctx, MetaRun metas) { MetaLog::try_append_pure(ctx, log, metas); };
+    requires(MetaLog::Producer& log, CtxT const& ctx, MetaRun metas) { MetaLog::try_append_pure(ctx, log, metas); };
 static_assert(AppendsPure<::fixy::HotFgCtx>);
 static_assert(!AppendsPure<::fixy::TestRunnerCtx>);
 static_assert(!AppendsPure<::fixy::BgDrainCtx>);

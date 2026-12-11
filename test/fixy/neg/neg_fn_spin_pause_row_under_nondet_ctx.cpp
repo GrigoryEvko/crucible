@@ -14,9 +14,9 @@ namespace fe = ::foundation::effects;
 
 using NondetCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::Nondet>>;
 
-template <class Ctx, class Bound>
-    requires ::fixy::CtxAdmitsBinding<Ctx, Bound>
-[[nodiscard]] int spin_on(Ctx const&, Bound const& bound) noexcept {
+template <class CtxT, class Bound>
+    requires ::fixy::CtxAdmitsBinding<CtxT, Bound>
+[[nodiscard]] int spin_on(CtxT const&, Bound const& bound) noexcept {
     return bound.value();
 }
 

@@ -84,37 +84,37 @@ concept MetaLogSessionSurface =
 // parameter so that each refusal is a clause of this one concept: a type
 // that is not a permissioned log, a handle of the other role, and a handle
 // passed as an lvalue all fail here.
-template <typename Ctx, typename Log, typename Handle>
+template <typename CtxT, typename Log, typename Handle>
 concept CtxFitsMetaLogProducerSession =
     MetaLogSessionSurface<Log> && ::fixy::concurrent::FrameProducerHandleOf<Handle, Log>
-    && ::fixy::session::CtxFitsPoleSession<Ctx, Handle>;
+    && ::fixy::session::CtxFitsPoleSession<CtxT, Handle>;
 
-template <typename Ctx, typename Log, typename Handle>
+template <typename CtxT, typename Log, typename Handle>
 concept CtxFitsMetaLogConsumerSession =
     MetaLogSessionSurface<Log> && ::fixy::concurrent::FrameConsumerHandleOf<Handle, Log>
-    && ::fixy::session::CtxFitsPoleSession<Ctx, Handle>;
+    && ::fixy::session::CtxFitsPoleSession<CtxT, Handle>;
 
-template <typename Log, typename Ctx, typename Handle>
-    requires CtxFitsMetaLogProducerSession<Ctx, Log, Handle>
-[[nodiscard]] constexpr auto mint_metalog_producer_session(Ctx const& ctx, Handle&& handle) noexcept {
+template <typename Log, typename CtxT, typename Handle>
+    requires CtxFitsMetaLogProducerSession<CtxT, Log, Handle>
+[[nodiscard]] constexpr auto mint_metalog_producer_session(CtxT const& ctx, Handle&& handle) noexcept {
     return ::fixy::session::SessionMintDoor::open_pole<::fixy::session::DefaultAbandonmentPolicy>(
         ctx, std::forward<Handle>(handle));
 }
 
-template <typename Log, typename Ctx, typename Handle>
-    requires CtxFitsMetaLogConsumerSession<Ctx, Log, Handle>
-[[nodiscard]] constexpr auto mint_metalog_consumer_session(Ctx const& ctx, Handle&& handle) noexcept {
+template <typename Log, typename CtxT, typename Handle>
+    requires CtxFitsMetaLogConsumerSession<CtxT, Log, Handle>
+[[nodiscard]] constexpr auto mint_metalog_consumer_session(CtxT const& ctx, Handle&& handle) noexcept {
     return ::fixy::session::SessionMintDoor::open_pole<::fixy::session::DefaultAbandonmentPolicy>(
         ctx, std::forward<Handle>(handle));
 }
 
 // The first session handle over the frame handle of the scope brand Scope.
-template <MetaLogSessionSurface Log, typename Ctx, typename Scope>
+template <MetaLogSessionSurface Log, typename CtxT, typename Scope>
 using ProducerSessionHandle = decltype(mint_metalog_producer_session<Log>(
-    std::declval<Ctx const&>(), std::declval<typename Log::template producer_handle<Scope>>()));
+    std::declval<CtxT const&>(), std::declval<typename Log::template producer_handle<Scope>>()));
 
-template <MetaLogSessionSurface Log, typename Ctx, typename Scope>
+template <MetaLogSessionSurface Log, typename CtxT, typename Scope>
 using ConsumerSessionHandle = decltype(mint_metalog_consumer_session<Log>(
-    std::declval<Ctx const&>(), std::declval<typename Log::template consumer_handle<Scope>>()));
+    std::declval<CtxT const&>(), std::declval<typename Log::template consumer_handle<Scope>>()));
 
 }  // namespace crucible::metalog_session

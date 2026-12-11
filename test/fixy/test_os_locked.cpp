@@ -45,8 +45,8 @@ struct Counts {
 };
 
 // The doors of one lock with the context that its strategy admits.
-template <class Lock, class Ctx>
-void check_doors(Ctx const& ctx) {
+template <class Lock, class CtxT>
+void check_doors(CtxT const& ctx) {
     Lock locked{};
 
     // with lends the data, and gives the value of the body.
@@ -58,7 +58,7 @@ void check_doors(Ctx const& ctx) {
     // context of the caller with the level of the lock.
     locked.with(ctx, [](auto const& held, Counts& counts) noexcept {
         static_assert(std::remove_cvref_t<decltype(held)>::cap_type::level == kCountLevel);
-        static_assert(std::is_same_v<typename std::remove_cvref_t<decltype(held)>::row_type, typename Ctx::row_type>);
+        static_assert(std::is_same_v<typename std::remove_cvref_t<decltype(held)>::row_type, typename CtxT::row_type>);
         ++counts.bodies;
     });
 
@@ -79,8 +79,8 @@ void check_doors(Ctx const& ctx) {
 
 // Three locks of three levels, one inside the other.  Each body takes the
 // next lock with its held context, so the order of the levels holds.
-template <spin::WaitStrategy Strategy, class Ctx>
-void check_chain_of_three_levels(Ctx const& ctx) {
+template <spin::WaitStrategy Strategy, class CtxT>
+void check_chain_of_three_levels(CtxT const& ctx) {
     spin::Locked<Counts, CountTag, Strategy, kCountLevel> outer{};
     spin::Locked<Counts, MiddleTag, Strategy, kMiddleLevel> middle{};
     spin::Locked<Counts, DeepTag, Strategy, kDeepLevel> deep{};
