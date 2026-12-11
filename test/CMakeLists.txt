@@ -5669,6 +5669,26 @@ crucible_neg_compile_test(neg_vessel_storage_generation_with_no_gil
     "invalid initialization of reference of type .const crucible::vessel::GilHeld&. from expression of type .std::nullptr_t."
     "in passing argument 1 of .crucible::StorageGeneration crucible::vessel::storage_generation_at\\(const GilHeld&, void\\*\\).")
 
+# Only mint_supported_tensor makes the proof that the record path can read a
+# tensor of PyTorch (vessel/torch/tensor_kind.h), and the reader of the meta
+# takes the proof, not a raw tensor.  The fixtures include the headers of
+# PyTorch, so only a build with the PyTorch header target compiles them, under
+# the label vessel.  Each other build keeps them as disabled tests.
+crucible_neg_compile_test(neg_vessel_supported_tensor_direct_construction
+    ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind, bool\\). is private within this context"
+    "vessel/torch/tensor_kind.h:[0-9]+:[0-9]+: note: declared private here")
+crucible_neg_compile_test(neg_vessel_supported_tensor_from_raw_tensor
+    "invalid initialization of reference of type .const crucible::vessel::SupportedTensor&. from expression of type .const at::Tensor."
+    "in passing argument 1 of .uint8_t \\{anonymous\\}::rank_of\\(const crucible::vessel::SupportedTensor&\\).")
+foreach(_torch_fixture neg_vessel_supported_tensor_direct_construction neg_vessel_supported_tensor_from_raw_tensor)
+  if(TARGET crucible_torch_headers)
+    target_link_libraries(${_torch_fixture} PRIVATE crucible_torch_headers)
+    set_tests_properties(${_torch_fixture} PROPERTIES LABELS "vessel_neg;vessel")
+  else()
+    set_tests_properties(${_torch_fixture} PROPERTIES DISABLED TRUE)
+  endif()
+endforeach()
+
 # The data slots of an op and the data arguments of a schema key their bit
 # sets by the Side of their own role.  An Index<5> converts to an Index<32>, and
 # the two roles keep a scalar slot out of the set of the arguments and a
@@ -6005,6 +6025,29 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()
+endif()
+
+# The C++ tests of the vessel that build tensors of PyTorch.  Each one links
+# libtorch_cpu and libc10 of TORCH_DIR.  libtorch_cpu needs the CUDA runtime
+# and the CUDA profiler library of the nvidia package beside PyTorch, which the
+# Python package of PyTorch loads before it.  libtorch_cpu has a run path of
+# its own, so the loader reads no run path of the test for those needs, and
+# the test step gives no LD_LIBRARY_PATH.  So the test needs the two libraries
+# itself, by their full paths: the loader loads them first, and the needs of
+# libtorch_cpu then find them by their names.  Each test joins
+# crucible_vessel_tests, which the vessel step of the gate builds.
+if(TARGET crucible_torch_headers)
+  set(_torch_cuda_dir "${TORCH_DIR}/nvidia/cu13/lib")
+  crucible_test(test_vessel_tensor_kind)
+  target_link_libraries(test_vessel_tensor_kind PRIVATE crucible_torch_headers
+    "-Wl,--push-state,--no-as-needed" "${_torch_cuda_dir}/libcudart.so.13" "${_torch_cuda_dir}/libcupti.so.13"
+    "-Wl,--pop-state" ${C10_LIB} ${TORCH_CPU_LIB})
+  set_target_properties(test_vessel_tensor_kind PROPERTIES BUILD_RPATH "${TORCH_DIR}/torch/lib;${_torch_cuda_dir}")
+  set_tests_properties(test_vessel_tensor_kind PROPERTIES LABELS vessel)
+  if(_vessel_blocker)
+    set_tests_properties(test_vessel_tensor_kind PROPERTIES DISABLED TRUE)
+  endif()
+  add_dependencies(crucible_vessel_tests test_vessel_tensor_kind)
 endif()
 
 # The self-test of the parse reader.  Exit 3 (the pinned kit is absent) is a

@@ -1,0 +1,362 @@
+#pragma once
+
+// The kind of a tensor of PyTorch at the entry of the record path, and the
+// proof that the record path can read the tensor.
+//
+// Why a classifier
+//
+//   The record path reads each tensor of an op in a noexcept path.  Many
+//   accessors of c10::TensorImpl throw for some kinds of tensor, and an error
+//   of c10 or of Python then ends the process.  Others give a false value, or
+//   change the tensor.  DispatchKey::Crucible is the highest functionality key,
+//   so the record kernel sees each tensor as the caller made it: a functorch
+//   wrapper, a functional wrapper, a Python subclass, a fake tensor, a nested
+//   tensor and each other kind.  The accessors that the record path reads, and
+//   the kinds that break each one, in the fork 8be2400:
+//
+//     sizes, dim, storage_offset   a custom sizes policy calls a virtual: a
+//                                  nested tensor and a batched nested tensor
+//                                  throw, a Python subclass calls Python, and a
+//                                  symbolic tensor adds guards to its shape
+//                                  environment or throws
+//     strides, is_contiguous       a custom strides policy: sparse, undefined
+//                                  and Python subclasses throw or call Python
+//     layout, device               a custom policy calls Python, or gives the
+//                                  fake device of a fake tensor
+//     data_ptr (mutable_data)      throws with no storage (functorch batched
+//                                  and grad wrappers, a released storage) or
+//                                  with a throw flag of the storage, and
+//                                  materializes a copy-on-write storage
+//     storage, storage().nbytes    throws when the storage refuses access, and
+//                                  for a symbolic size of the storage
+//     current_version              throws for an inference tensor
+//
+//   classify_tensor reads only flags, and no accessor that can throw or call
+//   Python.  A tensor of a supported kind holds no custom policy, so each read
+//   of SupportedTensor takes the plain path of c10::TensorImpl.
+//
+// The supported kinds
+//
+//   Undefined, Dense, DenseInference and WrappedNumber.  Each other kind is a
+//   refusal reason: the record path records nothing for the op, and the op
+//   runs eagerly.  A dense tensor carries only the functionality keys of
+//   kDenseFunctionalityKeys, and a backend other than Meta and Lazy.  The set
+//   is an allowlist, so a new kind of PyTorch is refused by default.
+//
+// The door
+//
+//   mint_supported_tensor is the only door to SupportedTensor.  It gives the
+//   kind of a refused tensor as its error.  The readers of the record path
+//   take a SupportedTensor, and SupportedTensor gives no at::Tensor back, so a
+//   reader cannot reach a throwing accessor.
+
+#include <fixy/Core.h>
+#include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
+
+#include <crucible/TensorMeta.h>
+
+#include <ATen/core/Tensor.h>
+#include <c10/core/DispatchKeySet.h>
+#include <c10/core/StorageImpl.h>
+#include <c10/core/TensorImpl.h>
+#include <torch/csrc/autograd/variable.h>
+
+#include <cstdint>
+
+namespace crucible::vessel {
+
+// The kind of a tensor at the entry of the record path.  The first four kinds
+// are supported.  Each other kind names the reason of a refusal.
+enum class TensorKind : uint8_t {
+    // No tensor: an absent optional tensor.  A record holds no meta for it.
+    Undefined,
+    // A strided tensor with a storage of its own and concrete sizes.
+    Dense,
+    // A dense tensor of torch.inference_mode, which tracks no version.
+    DenseInference,
+    // A Python number that PyTorch wraps into a CPU tensor of rank zero.
+    WrappedNumber,
+    // A nested tensor, or a batched nested tensor.
+    Nested,
+    // A tensor with symbolic sizes or strides.
+    SymbolicShape,
+    // A tensor with concrete sizes over a storage of a symbolic size.
+    SymbolicStorage,
+    // A tensor of a Python subclass: a wrapper subclass, a fake tensor or a
+    // jagged nested tensor.
+    PythonSubclass,
+    // A fake tensor of C++ with no Python key.
+    Fake,
+    // A tensor of the functionalization pass.
+    Functional,
+    // A tensor of vmap of torch.func.
+    FunctorchBatched,
+    // A tensor of grad, jvp or vjp of torch.func.
+    FunctorchGradWrapper,
+    // A tensor of the legacy vmap.
+    LegacyBatched,
+    // A sparse tensor of the COO layout.
+    Sparse,
+    // A sparse tensor of a compressed layout: CSR, CSC, BSR or BSC.
+    SparseCompressed,
+    // An opaque tensor of the MKLDNN layout.
+    Mkldnn,
+    // A quantized tensor.
+    Quantized,
+    // An efficient zero tensor, which has no data.
+    ZeroTensor,
+    // A tensor of the meta device, which has no data.
+    Meta,
+    // A tensor of the lazy backend.
+    Lazy,
+    // A dense tensor with no storage, such as a released storage.
+    NoStorage,
+    // A dense tensor whose storage throws on a read of its data address.
+    GuardedStorage,
+    // A dense tensor whose storage materializes on a mutable read, such as a
+    // copy-on-write storage.
+    CopyOnWrite,
+    // A dense tensor of a rank past kMaxTensorNDim.
+    RankPastLimit,
+    // A tensor with a functionality key that no other kind names.
+    OtherKeys,
+};
+
+// The count of the kinds.  The last enumerator is OtherKeys.
+inline constexpr uint32_t kTensorKindCount = static_cast<uint32_t>(TensorKind::OtherKeys) + 1;
+
+// True for a kind that the record path reads.
+[[nodiscard]] constexpr bool is_supported_kind(TensorKind kind) noexcept {
+    return kind == TensorKind::Undefined || kind == TensorKind::Dense || kind == TensorKind::DenseInference
+        || kind == TensorKind::WrappedNumber;
+}
+
+// Counts one refusal of a tensor of the kind, for the C entry
+// crucible_dispatch_tensor_refusal_entry.  crucible_fallback.cpp holds the
+// counts of the process.  Cold: a refused tensor is rare, and its op runs
+// eagerly.
+CRUCIBLE_COLD void count_tensor_refusal(TensorKind kind) noexcept;
+
+// The functionality keys and the backends of PyTorch name the kinds, so the
+// classifier is in an ABI region.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the classifier reads the dispatch keys and the flags of a TensorImpl of PyTorch")
+
+// The functionality keys of a dense tensor of this build: the dense backend,
+// the conjugate and the negative views, autograd, and the autocast key of each
+// backend.  test_vessel_tensor_kind builds plain tensors and makes sure that
+// each one classifies as Dense, so a key of a plain tensor that this set
+// misses fails a test.
+inline constexpr c10::DispatchKeySet kDenseFunctionalityKeys =
+    c10::DispatchKeySet({c10::DispatchKey::Dense, c10::DispatchKey::Conjugate, c10::DispatchKey::Negative,
+                         c10::DispatchKey::ADInplaceOrView, c10::DispatchKey::AutogradFunctionality})
+    | c10::autocast_dispatch_keyset;
+
+// The keys whose absence makes a tensor an inference tensor (is_inference of
+// c10::TensorImpl): no autograd key and no ADInplaceOrView key.
+inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispatch_keyset_with_ADInplaceOrView;
+
+// True when the key set holds each functionality key of the kind.
+[[nodiscard]] constexpr bool has_key(c10::DispatchKeySet keys, c10::DispatchKey key) noexcept {
+    return keys.has_all(c10::DispatchKeySet(key));
+}
+
+// The kind of a tensor with a functionality key that kDenseFunctionalityKeys
+// does not hold.  The first key of the list that the set holds names the kind.
+// Cold: such a tensor is refused.
+[[nodiscard]] CRUCIBLE_COLD inline TensorKind kind_of_other_keys(c10::DispatchKeySet keys) noexcept {
+    using c10::DispatchKey;
+    if (has_key(keys, DispatchKey::Python) || has_key(keys, DispatchKey::PythonTLSSnapshot))
+        return TensorKind::PythonSubclass;
+    if (has_key(keys, DispatchKey::Fake)) return TensorKind::Fake;
+    if (has_key(keys, DispatchKey::Functionalize)) return TensorKind::Functional;
+    if (has_key(keys, DispatchKey::FuncTorchGradWrapper)) return TensorKind::FunctorchGradWrapper;
+    if (has_key(keys, DispatchKey::BatchedNestedTensor)) return TensorKind::Nested;
+    if (has_key(keys, DispatchKey::FuncTorchBatched)) return TensorKind::FunctorchBatched;
+    if (has_key(keys, DispatchKey::Batched)) return TensorKind::LegacyBatched;
+    if (has_key(keys, DispatchKey::NestedTensor) || has_key(keys, DispatchKey::AutogradNestedTensor))
+        return TensorKind::Nested;
+    if (has_key(keys, DispatchKey::Sparse)) return TensorKind::Sparse;
+    if (has_key(keys, DispatchKey::SparseCsr)) return TensorKind::SparseCompressed;
+    if (has_key(keys, DispatchKey::MkldnnCPU)) return TensorKind::Mkldnn;
+    if (has_key(keys, DispatchKey::Quantized)) return TensorKind::Quantized;
+    if (has_key(keys, DispatchKey::ZeroTensor)) return TensorKind::ZeroTensor;
+    return TensorKind::OtherKeys;
+}
+
+// The kind of the storage of a dense tensor: Dense when the record path can
+// read its data address and its size with no throw and no change, and else the
+// reason.  The reads are flags of the c10::StorageImpl.
+[[nodiscard]] inline TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
+    if (!impl.has_storage()) [[unlikely]]
+        return TensorKind::NoStorage;
+    c10::StorageImpl const& storage = *impl.unsafe_storage().unsafeGetStorageImpl();
+    if (storage.throw_on_immutable_data_ptr() || storage.throw_on_mutable_data_ptr()) [[unlikely]]
+        return TensorKind::GuardedStorage;
+    if (storage.has_materializer()) [[unlikely]]
+        return TensorKind::CopyOnWrite;
+    if (storage.sym_nbytes().is_heap_allocated()) [[unlikely]]
+        return TensorKind::SymbolicStorage;
+    return TensorKind::Dense;
+}
+
+// The kind of a tensor, from flags only: one load of the key set, two bits of
+// the TensorImpl and four flags of its storage.  No read calls a virtual
+// function of a subclass or Python.  A null impl is no tensor.
+[[nodiscard]] inline TensorKind classify_tensor(c10::TensorImpl const& impl) noexcept {
+    const c10::DispatchKeySet keys = impl.key_set();
+    if ((keys - kDenseFunctionalityKeys).highestFunctionalityKey() != c10::DispatchKey::Undefined) [[unlikely]]
+        return kind_of_other_keys(keys);
+    if (keys.has_backend(c10::BackendComponent::MetaBit)) [[unlikely]]
+        return TensorKind::Meta;
+    if (keys.has_backend(c10::BackendComponent::LazyBit)) [[unlikely]]
+        return TensorKind::Lazy;
+    if (!impl.dtype_initialized()) [[unlikely]]
+        return TensorKind::OtherKeys;
+    if (impl.has_symbolic_sizes_strides()) [[unlikely]]
+        return TensorKind::SymbolicShape;
+    if (impl.dim() > int64_t{::crucible::kMaxTensorNDim}) [[unlikely]]
+        return TensorKind::RankPastLimit;
+    const TensorKind storage = kind_of_storage(impl);
+    if (storage != TensorKind::Dense) [[unlikely]]
+        return storage;
+    if (impl.is_wrapped_number()) [[unlikely]]
+        return TensorKind::WrappedNumber;
+    if (!keys.has_any(kInferenceAbsentKeys)) [[unlikely]]
+        return TensorKind::DenseInference;
+    return TensorKind::Dense;
+}
+
+// The proof that the record path can read a tensor: a tensor of a supported
+// kind.  It reaches the tensor of its caller, and it lives in the frame of the
+// read, so the tensor outlives it.  Each read takes the plain path of
+// c10::TensorImpl, which a supported kind takes, and no read throws.
+class SupportedTensor {
+public:
+    SupportedTensor(SupportedTensor&&) noexcept = default;
+    SupportedTensor(const SupportedTensor&) = delete("a proof of a tensor names one read of one tensor");
+    SupportedTensor& operator=(const SupportedTensor&) = delete("a proof of a tensor names one read of one tensor");
+    SupportedTensor& operator=(SupportedTensor&&) = delete("a proof of a tensor names one read of one tensor");
+    ~SupportedTensor() = default;
+
+    [[nodiscard]] TensorKind kind() const noexcept { return kind_; }
+    [[nodiscard]] bool is_defined() const noexcept { return kind_ != TensorKind::Undefined; }
+    [[nodiscard]] bool is_wrapped_number() const noexcept { return kind_ == TensorKind::WrappedNumber; }
+
+    // The rank, at most kMaxTensorNDim: the mint refuses a larger rank.
+    [[nodiscard]] uint8_t rank() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return static_cast<uint8_t>(impl_().dim());
+    }
+
+    // The sizes and the strides, each of length rank().  The views live as
+    // long as the tensor keeps its shape.
+    [[nodiscard]] ::fixy::View<int64_t const> sizes() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        const c10::IntArrayRef sizes = impl_().sizes();
+        return ::fixy::mint_foreign_view(sizes.data(), ::fixy::ElementCount{sizes.size()});
+    }
+    [[nodiscard]] ::fixy::View<int64_t const> strides() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        const c10::IntArrayRef strides = impl_().strides();
+        return ::fixy::mint_foreign_view(strides.data(), ::fixy::ElementCount{strides.size()});
+    }
+
+    [[nodiscard]] int64_t storage_offset() const noexcept { return impl_().storage_offset(); }
+    [[nodiscard]] c10::ScalarType scalar_type() const noexcept { return tensor_->scalar_type(); }
+    [[nodiscard]] c10::Device device() const noexcept { return impl_().device(); }
+    [[nodiscard]] bool requires_grad() const noexcept { return tensor_->requires_grad(); }
+    [[nodiscard]] bool is_leaf() const noexcept { return tensor_->is_leaf(); }
+    [[nodiscard]] bool is_neg() const noexcept { return tensor_->is_neg(); }
+    [[nodiscard]] bool is_conj() const noexcept { return tensor_->is_conj(); }
+    [[nodiscard]] bool is_contiguous() const noexcept { return impl_().is_contiguous(); }
+
+    // The address of the first element: the address of the storage plus the
+    // offset, as data_impl of c10::TensorImpl computes it, with no mutable
+    // read, so the read never materializes the storage.  Null for a tensor of
+    // no element, whose storage can be null.
+    [[nodiscard]] void* data_address() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        if (impl_().is_empty()) return nullptr;
+        const std::size_t offset_bytes =
+            impl_().itemsize()
+            * ::fixy::narrow<std::size_t>(impl_().storage_offset()).expect("a storage offset is not negative");
+        return static_cast<char*>(storage_base()) + offset_bytes;
+    }
+
+    // The storage, the address of its first byte and its size in bytes.  A
+    // supported kind other than Undefined has a storage, its data pointer
+    // reads with no throw, and its size is concrete.
+    [[nodiscard]] c10::StorageImpl const& storage_impl() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return storage_();
+    }
+    [[nodiscard]] void* storage_base() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return storage_().data_ptr().get();
+    }
+    [[nodiscard]] size_t storage_nbytes() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return storage_().nbytes();
+    }
+
+    // The version of the tensor.  An inference tensor tracks no version, so it
+    // gives 0, as PyTorch keeps no version for it.
+    [[nodiscard]] uint32_t version() const noexcept {
+        if (is_inference_) return 0;
+        return impl_().version_counter().current_version();
+    }
+
+    // The autograd metadata and the node of the gradient, or null.
+    [[nodiscard]] torch::autograd::AutogradMeta const* autograd_meta() const noexcept {
+        if (impl_().autograd_meta() == nullptr) return nullptr;
+        return torch::autograd::impl::get_autograd_meta(*tensor_);
+    }
+    [[nodiscard]] torch::autograd::Node* grad_fn() const noexcept {
+        if (impl_().autograd_meta() == nullptr) return nullptr;
+        return torch::autograd::impl::grad_fn_unsafe(*tensor_);
+    }
+
+    // The one element of a wrapped number, of the element type T of its
+    // scalar type.  The data of a wrapped number is on the host.
+    template <class T>
+    [[nodiscard]] T wrapped_value() const noexcept {
+        CRUCIBLE_PRE(is_wrapped_number());
+        return *static_cast<T const*>(impl_().data());
+    }
+
+private:
+    SupportedTensor(at::Tensor const& tensor, TensorKind kind, bool is_inference) noexcept
+        : tensor_{::fixy::erase_brand(::fixy::to(tensor))}, kind_{kind}, is_inference_{is_inference} {}
+
+    [[nodiscard]] c10::TensorImpl const& impl_() const noexcept { return *tensor_->unsafeGetTensorImpl(); }
+    [[nodiscard]] c10::StorageImpl const& storage_() const noexcept {
+        return *impl_().unsafe_storage().unsafeGetStorageImpl();
+    }
+
+    // A Result of SupportedTensor needs the full class, so the friend
+    // declaration of the mint deduces its return type, and the definition
+    // below gives it.
+    friend auto mint_supported_tensor(at::Tensor const& tensor) noexcept;
+
+    ::fixy::Ref<at::Tensor const> tensor_;
+    TensorKind kind_ = TensorKind::Undefined;
+    bool is_inference_ = false;
+};
+
+// The proof that the record path can read tensor, or the kind of a refused
+// tensor.  An undefined tensor gives the kind Undefined, which reads nothing.
+// One classify_tensor.
+[[nodiscard]] inline auto mint_supported_tensor(at::Tensor const& tensor) noexcept {
+    using Minted = ::fixy::Result<SupportedTensor, TensorKind>;
+    if (!tensor.defined()) return Minted{SupportedTensor{tensor, TensorKind::Undefined, false}};
+    c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
+    const TensorKind kind = classify_tensor(impl);
+    if (!is_supported_kind(kind)) [[unlikely]]
+        return Minted{::fixy::err(kind)};
+    return Minted{SupportedTensor{tensor, kind, !impl.key_set().has_any(kInferenceAbsentKeys)}};
+}
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace crucible::vessel

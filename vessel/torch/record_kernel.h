@@ -63,6 +63,7 @@
 #include "eager_numerics.h"
 #include "entry_slots.h"
 #include "storage_generation.h"
+#include "tensor_kind.h"
 #include "vessel_api_typed.h"
 #include "vigil_handles.h"
 
@@ -113,10 +114,13 @@ namespace crucible::vessel {
 //
 // The result is false when the meta cannot describe the tensor:
 //
-//   - the rank is more than kMaxTensorNDim, or a size or a stride below the
-//     rank is more than kMaxTensorDimExtent.  The meta is then the zero meta
-//   - the element type, the device or the layout names no crucible
-//     enumerator.  Each such field then holds its default.
+//   - the tensor is of a kind that the record path does not read
+//     (tensor_kind.h), such as a nested, a symbolic or a functorch tensor.
+//     The refusal counts under the kind.  The meta is then the zero meta
+//   - a size or a stride is more than kMaxTensorDimExtent.  The meta is then
+//     the zero meta
+//   - the element type or the device names no crucible enumerator.  Each such
+//     field then holds its default.
 //
 // The caller then records nothing for the operation, and the operation runs
 // eagerly.  The rank and the extents come from PyTorch, so this function is
@@ -124,8 +128,8 @@ namespace crucible::vessel {
 // decode_tensor_meta of crucible/TensorMeta.h for the rank and the extents.
 // Each test is one compare, once for each tensor or each dimension.
 //
-// The function reads the tensor through the API of PyTorch, so it is in an
-// ABI region.
+// The function reads the tensor through SupportedTensor, the proof that each
+// read takes the plain path of c10::TensorImpl, so it is in an ABI region.
 // =====================================================================
 
 // Whether each meta of a record describes its tensor, or fill_meta refused
@@ -144,20 +148,11 @@ enum class TensorDescription : unsigned char {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of PyTorch")
 // The body of fill_meta, for a meta that holds zero in each byte: it writes
-// the fields of the tensor, and gives false for a tensor that a meta cannot
-// describe.
-[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, const at::Tensor& tensor) {
-    if (!tensor.defined()) return true;
-
-    // A nested tensor raises an error of c10 on sizes(), and so does a tensor
-    // with symbolic sizes, such as a fake tensor of a shape environment or a
-    // jagged nested tensor, whose ragged size is a nested int.  The record
-    // reads the tensor in a noexcept path, where such an error ends the
-    // process.  A meta describes neither kind, so the record refuses the op,
-    // and the op runs eagerly.  Two bit tests.
-    if (tensor.unsafeGetTensorImpl()->is_nested() || tensor.unsafeGetTensorImpl()->has_symbolic_sizes_strides())
-        [[unlikely]]
-        return refuse_tensor_meta(meta);
+// the fields of a tensor of a supported kind, and gives false for a tensor
+// that a meta cannot describe.  Each read goes through SupportedTensor, so no
+// read throws, calls Python or changes the tensor.
+[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept {
+    if (!tensor.is_defined()) return true;
 
     // -- Core fields --------------------------------------------------
 
@@ -180,42 +175,38 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
             return crucible::vessel::metas_are_well_formed(ceiling_records.view());
         }(),
         "the trust ladder takes each rank that fill_meta keeps, and the unboxed path relies on it");
-    // The test has two sides, so the rank is a lane count from 0 to 8, and
-    // each lane index below it is below 8.
-    const int64_t rank = tensor.dim();
-    if (rank < 0 || rank > int64_t{kNDimCeiling}) [[unlikely]]
-        return refuse_tensor_meta(meta);
-    const auto ndim = static_cast<uint8_t>(rank);
+    // The mint refuses a rank past kMaxTensorNDim (TensorKind::RankPastLimit),
+    // so the rank is a lane count from 0 to 8, and each lane index below it is
+    // below 8.
+    const uint8_t ndim = tensor.rank();
 
     // The lanes of the shape, each zero until the loops below write it.  A
-    // tensor that is not strided has no strides, and its stride lanes stay
-    // zero.
+    // supported tensor is strided, so each lane below the rank has a size and
+    // a stride.
     ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> size_lanes = ::crucible::zero_tensor_dims();
     ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> stride_lanes = ::crucible::zero_tensor_dims();
-    const auto sizes = tensor.sizes();
-    for (const ::crucible::TensorDimArray::LaneIndex lane : size_lanes.indices()) {
-        if (lane.raw() >= ndim) break;
-        const int64_t size = sizes[lane.raw()];
+    uint8_t lane = 0;
+    for (const int64_t size : tensor.sizes()) {
         if (size > ::crucible::kMaxTensorDimExtent) [[unlikely]]
             return refuse_tensor_meta(meta);
-        size_lanes.set(lane, ::crucible::tensor_dim(size));
+        size_lanes.set(::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
+                       ::crucible::tensor_dim(size));
+        ++lane;
     }
-
-    const bool strided = (tensor.layout() == c10::Layout::Strided);
-    if (strided) {
-        const auto strides = tensor.strides();
-        for (const ::crucible::TensorDimArray::LaneIndex lane : stride_lanes.indices()) {
-            if (lane.raw() >= ndim) break;
-            const int64_t stride = strides[lane.raw()];
-            if (stride > ::crucible::kMaxTensorDimExtent) [[unlikely]]
-                return refuse_tensor_meta(meta);
-            stride_lanes.set(lane, ::crucible::tensor_dim(stride));
-        }
-        // The storage address crosses the ATen boundary here, so it enters as
-        // source::External: hashed and compared as an opaque cookie, never
-        // dereferenced, until some later validator retags it.
-        meta.data_ptr = ::crucible::external_data_ptr(tensor.data_ptr());
+    lane = 0;
+    for (const int64_t stride : tensor.strides()) {
+        if (stride > ::crucible::kMaxTensorDimExtent) [[unlikely]]
+            return refuse_tensor_meta(meta);
+        stride_lanes.set(
+            ::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
+            ::crucible::tensor_dim(stride));
+        ++lane;
     }
+    // The storage address crosses the ATen boundary here, so it enters as
+    // source::External: hashed and compared as an opaque cookie, never
+    // dereferenced, until some later validator retags it.  The read never
+    // materializes the storage.
+    meta.data_ptr = ::crucible::external_data_ptr(tensor.data_address());
     meta.set_shape(
         ::crucible::mint_tensor_shape(
             ::crucible::TensorSizes{size_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")},
@@ -302,27 +293,26 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
     CRUCIBLE_MIRROR_LAYOUT(Jagged);
 #undef CRUCIBLE_MIRROR_LAYOUT
 
-    // A dtype c10 names and Crucible does not — a quantized type, a narrow
-    // integer width, a newer FP8 variant — gives no value, and so do a device
-    // and a layout that crucible does not name. Widening a mirror is a
-    // Types.h change.
+    // A dtype c10 names and Crucible does not, such as a narrow integer width
+    // or a newer FP8 variant, gives no value, and so does a device that
+    // crucible does not name.  Widening a mirror is a Types.h change.  A
+    // supported tensor is strided, so its layout is Strided.
     const auto scalar_type = tensor.scalar_type();
     ::fixy::Option<crucible::ScalarType> dtype =
         scalar_type == c10::ScalarType::Undefined
             ? ::fixy::Option<crucible::ScalarType>::some(crucible::ScalarType::Undefined)
             : decode_c10_scalar_type(std::to_underlying(scalar_type));
-    ::fixy::Option<crucible::DeviceType> device_type =
-        decode_c10_device_type(std::to_underlying(tensor.device().type()));
-    ::fixy::Option<crucible::Layout> layout = decode_c10_layout(std::to_underlying(tensor.layout()));
-    const bool is_each_enumeration_named = dtype.is_some() && device_type.is_some() && layout.is_some();
+    const c10::Device device = tensor.device();
+    ::fixy::Option<crucible::DeviceType> device_type = decode_c10_device_type(std::to_underlying(device.type()));
+    const bool is_each_enumeration_named = dtype.is_some() && device_type.is_some();
     meta.dtype = std::move(dtype).value_or(crucible::ScalarType::Undefined);
     meta.device_type = std::move(device_type).value_or(crucible::DeviceType::CPU);
     // c10::DeviceIndex is already int8_t (c10/core/Device.h).  The record
     // keeps one index for the host, so each stored device is the device that
     // device_of gives.
-    meta.device_idx = crucible::normalize_device_index(
-        meta.device_type, tensor.device().has_index() ? tensor.device().index() : int8_t{-1});
-    meta.layout = std::move(layout).value_or(crucible::Layout::Strided);
+    meta.device_idx =
+        crucible::normalize_device_index(meta.device_type, device.has_index() ? device.index() : int8_t{-1});
+    meta.layout = crucible::Layout::Strided;
 
     // -- Extended fields (autograd + storage) --------------------------
 
@@ -330,15 +320,12 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 
     uint8_t flags = 0;
     if (tensor.is_leaf()) flags |= crucible::meta_flags::IS_LEAF;
-    if (strided && tensor.is_contiguous()) flags |= crucible::meta_flags::IS_CONTIGUOUS;
+    if (tensor.is_contiguous()) flags |= crucible::meta_flags::IS_CONTIGUOUS;
     if (tensor.is_neg()) flags |= crucible::meta_flags::IS_NEG;
     if (tensor.is_conj()) flags |= crucible::meta_flags::IS_CONJ;
 
-    auto* impl = tensor.unsafeGetTensorImpl();
-    auto* autograd_meta = impl->autograd_meta();
-    if (autograd_meta) {
-        auto* node = torch::autograd::impl::grad_fn_unsafe(tensor);
-        if (node) {
+    if (torch::autograd::AutogradMeta const* const autograd = tensor.autograd_meta()) {
+        if (torch::autograd::Node* const node = tensor.grad_fn()) {
             flags |= crucible::meta_flags::HAS_GRAD_FN;
             const auto& grad_fn_name = node->name();
             // Derived from an autograd node name, which is local to one
@@ -348,29 +335,22 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
                 fnv1a_text(::fixy::mint_foreign_text(grad_fn_name.data(), ::fixy::ElementCount{grad_fn_name.size()})
                                .characters()));
         }
-        // One call of PyTorch gives the metadata as its derived class.
-        const torch::autograd::AutogradMeta& autograd = *torch::autograd::impl::get_autograd_meta(tensor);
-        meta.output_nr = static_cast<uint8_t>(autograd.output_nr_ & 0xFF);
+        meta.output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF);
         // The autograd is_view_ flag catches expand, as_strided and narrow,
         // which share a storage base at offset zero.
-        if (autograd.is_view_) flags |= crucible::meta_flags::IS_VIEW;
+        if (autograd->is_view_) flags |= crucible::meta_flags::IS_VIEW;
     }
 
-    // The two checks that follow catch a view with no autograd metadata.
-
-    if (strided && impl->has_storage()) {
-        const c10::DataPtr& storage_data = impl->storage().data_ptr();
-        auto* storage_base = storage_data.get();
-        if (storage_base != nullptr && tensor.data_ptr() != static_cast<char*>(storage_base)) {
-            flags |= crucible::meta_flags::IS_VIEW;
-        }
-        meta.storage_nbytes = impl->storage().nbytes();
-        // A storage that the generation allocator did not make has an
-        // unknown generation in the period of the read, and the build keys
-        // it on its address in that period.
-        meta.storage_generation = generation_of(*impl->storage().unsafeGetStorageImpl());
-    }
-    if (strided && tensor.storage_offset() != 0) {
+    // The two checks that follow catch a view with no autograd metadata.  A
+    // supported tensor has a storage.
+    void* const storage_base = tensor.storage_base();
+    if (storage_base != nullptr && tensor.data_address() != storage_base) flags |= crucible::meta_flags::IS_VIEW;
+    meta.storage_nbytes = tensor.storage_nbytes();
+    // A storage that the generation allocator did not make has an unknown
+    // generation in the period of the read, and the build keys it on its
+    // address in that period.
+    meta.storage_generation = generation_of(tensor.storage_impl());
+    if (tensor.storage_offset() != 0) {
         flags |= crucible::meta_flags::IS_VIEW;
         meta.storage_offset = tensor.storage_offset();
     }
@@ -381,15 +361,12 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
     // mask-and-narrow would be a useless cast. Assert the width instead: a
     // future c10 that widens it fails the build rather than truncating a
     // version into a false match.
-    static_assert(std::is_same_v<decltype(impl->version_counter().current_version()), uint32_t>,
+    static_assert(std::is_same_v<decltype(std::declval<c10::VariableVersion const&>().current_version()), uint32_t>,
                   "c10 version counter width drifted — re-check the TensorMeta.version narrowing");
-    // An inference tensor (torch.inference_mode) tracks no version, and a
-    // read of its counter raises an error of c10, which ends the process in
-    // this noexcept path.  PyTorch keeps no version for such a tensor, so its
-    // meta keeps the version zero.  No guard, hash or replay reads the
-    // version (TensorMeta::version).
-    if (!impl->is_inference()) [[likely]]
-        meta.version = impl->version_counter().current_version();
+    // An inference tensor (torch.inference_mode) tracks no version, so its
+    // meta keeps the version zero.  No guard, hash or replay reads the version
+    // (TensorMeta::version).
+    meta.version = tensor.version();
     return is_each_enumeration_named;
 }
 
@@ -397,7 +374,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 // that PyTorch wraps into a CPU tensor of rank zero, of the element type
 // double, long or bool.  PyTorch gives a complex number the element type
 // complex double, which no tag of a scalar slot holds.
-[[nodiscard]] inline bool is_slot_wrapped_number(const at::Tensor& tensor) noexcept {
+[[nodiscard]] inline bool is_slot_wrapped_number(SupportedTensor const& tensor) noexcept {
     const c10::ScalarType type = tensor.scalar_type();
     return type == c10::ScalarType::Double || type == c10::ScalarType::Long || type == c10::ScalarType::Bool;
 }
@@ -407,15 +384,24 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 // tag of a scalar slot, whose meta it clears.  Out of line, so fill_meta of
 // each other tensor keeps one test of a bit.
 [[nodiscard]] CRUCIBLE_COLD inline bool describe_wrapped_number(crucible::TensorMeta& meta,
-                                                                const at::Tensor& tensor) noexcept {
+                                                                SupportedTensor const& tensor) noexcept {
     if (!is_slot_wrapped_number(tensor)) return refuse_tensor_meta(meta);
     meta.data_ptr = {};
     meta.storage_generation = {};
     return true;
 }
 
+// The answer of fill_meta for a tensor of a kind that the record path does
+// not read: one count under the kind, then the zero meta and false.
+[[nodiscard]] CRUCIBLE_COLD inline bool refuse_tensor_kind(crucible::TensorMeta& meta, TensorKind kind) noexcept {
+    count_tensor_refusal(kind);
+    return refuse_tensor_meta(meta);
+}
+
 // Writes the meta of the tensor into meta, each byte of it, and gives false
-// for a tensor that a meta cannot describe.
+// for a tensor that a meta cannot describe.  The proof of the tensor comes
+// first: a tensor of a kind that the record path does not read gives false,
+// and its refusal counts under its kind (tensor_kind.h).
 //
 // A wrapped number is a value and no memory (ScalarRole of crucible/Types.h).
 // Its meta keeps the rank zero and the element type, with no data address and
@@ -424,13 +410,17 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 // CrucibleMode writes the same meta (_fill_number_meta of crucible_mode.py).
 // A wrapped number of another element type has no tag of a scalar slot, so
 // fill_meta refuses it: a replay of its op would have no value to bind.  Each
-// call site keeps the zero fill and the test of the bit in line.
-[[nodiscard]] CRUCIBLE_INLINE bool fill_meta(crucible::TensorMeta& meta, const at::Tensor& tensor) {
+// call site keeps the zero fill and the test of the kind in line.
+[[nodiscard]] CRUCIBLE_INLINE bool fill_meta(crucible::TensorMeta& meta, const at::Tensor& tensor) noexcept {
     meta = {};  // zero-init (InitSafe -- NSDMI defaults)
-    const bool is_described = fill_zeroed_meta(meta, tensor);
-    if (tensor.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]]
-        return describe_wrapped_number(meta, tensor) && is_described;
-    return is_described;
+    return mint_supported_tensor(tensor).match(
+        [&meta](SupportedTensor supported) noexcept {
+            const bool is_described = fill_zeroed_meta(meta, supported);
+            if (supported.is_wrapped_number()) [[unlikely]]
+                return describe_wrapped_number(meta, supported) && is_described;
+            return is_described;
+        },
+        [&meta](TensorKind kind) noexcept { return refuse_tensor_kind(meta, kind); });
 }
 
 // Pushes the value of a wrapped number as a data scalar, at the position of
@@ -440,43 +430,54 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 // that can overflow puts a value past the inline slots into its tail, or
 // folds it into its digest past the tail (ScalarArgs<true> of entry_slots.h).
 // fill_meta refused each wrapped number of another element type, so the push
-// gives it no slot.  The tensor is on the host, so the read of its one
-// element is a load.
+// gives it no slot.  A tensor that the mint refuses gives no slot either, and
+// fill_meta counted its refusal.  The tensor is on the host, so the read of
+// its one element is a load.
 template <bool MayOverflow>
 CRUCIBLE_COLD void push_wrapped_number(ScalarArgs<MayOverflow>& scalars, TensorDescription& description,
                                        const at::Tensor& tensor) noexcept {
-    if (!is_slot_wrapped_number(tensor)) [[unlikely]] {
-        description = TensorDescription::refused;
-        return;
-    }
-    if constexpr (!MayOverflow) {
-        if (scalars.inline_scalars.stored == ScalarArgs<false>::kCapacity) [[unlikely]] {
-            description = TensorDescription::refused;
-            return;
-        }
-    }
-    const c10::ScalarType type = tensor.scalar_type();
-    if (type == c10::ScalarType::Double) {
-        scalars.push(::fixy::bit_cast<int64_t>(*tensor.const_data_ptr<double>()), crucible::ScalarType2::FLOAT,
-                     crucible::ScalarRole::DATA);
-    } else if (type == c10::ScalarType::Long) {
-        scalars.push(*tensor.const_data_ptr<int64_t>(), crucible::ScalarType2::INT, crucible::ScalarRole::DATA);
-    } else {
-        scalars.push(*tensor.const_data_ptr<bool>() ? 1 : 0, crucible::ScalarType2::BOOL, crucible::ScalarRole::DATA);
-    }
+    mint_supported_tensor(tensor).match(
+        [&scalars, &description](SupportedTensor supported) noexcept {
+            if (!supported.is_wrapped_number() || !is_slot_wrapped_number(supported)) [[unlikely]] {
+                description = TensorDescription::refused;
+                return;
+            }
+            if constexpr (!MayOverflow) {
+                if (scalars.inline_scalars.stored == ScalarArgs<false>::kCapacity) [[unlikely]] {
+                    description = TensorDescription::refused;
+                    return;
+                }
+            }
+            const c10::ScalarType type = supported.scalar_type();
+            if (type == c10::ScalarType::Double) {
+                scalars.push(::fixy::bit_cast<int64_t>(supported.wrapped_value<double>()), crucible::ScalarType2::FLOAT,
+                             crucible::ScalarRole::DATA);
+            } else if (type == c10::ScalarType::Long) {
+                scalars.push(supported.wrapped_value<int64_t>(), crucible::ScalarType2::INT,
+                             crucible::ScalarRole::DATA);
+            } else {
+                scalars.push(supported.wrapped_value<bool>() ? 1 : 0, crucible::ScalarType2::BOOL,
+                             crucible::ScalarRole::DATA);
+            }
+        },
+        [&description](TensorKind) noexcept { description = TensorDescription::refused; });
 }
 
 // The meta of the tensor as a value.  For a tensor that a meta cannot
 // describe, the function sets description to refused, and it leaves
-// description as it is for each other tensor.  The value door of a slot
-// (build_at of FixedArray) builds the slot from this result in its place, so
-// the call writes the meta straight into the slot.  The function stays out
-// of line, so the zero fill of the meta stays in it and out of each kernel
-// that records an operation.
+// description as it is for each other tensor.  A tensor of a kind that the
+// record path does not read counts its refusal under its kind.  The value
+// door of a slot (build_at of FixedArray) builds the slot from this result in
+// its place, so the call writes the meta straight into the slot.  The
+// function stays out of line, so the zero fill of the meta stays in it and
+// out of each kernel that records an operation.
 [[nodiscard, gnu::noinline]] inline crucible::TensorMeta make_described_meta(const at::Tensor& tensor,
                                                                              TensorDescription& description) noexcept {
     crucible::TensorMeta meta{};
-    if (!fill_zeroed_meta(meta, tensor)) description = TensorDescription::refused;
+    const bool is_described = mint_supported_tensor(tensor).match(
+        [&meta](SupportedTensor supported) noexcept { return fill_zeroed_meta(meta, supported); },
+        [&meta](TensorKind kind) noexcept { return refuse_tensor_kind(meta, kind); });
+    if (!is_described) description = TensorDescription::refused;
     return meta;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

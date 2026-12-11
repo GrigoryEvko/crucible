@@ -151,6 +151,46 @@ constexpr ::fixy::FixedArray<ModeEnumerator, kModeCount> kModeEnumerators = read
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // =====================================================================
+// The refusals of the tensor kinds
+//
+// fill_meta counts each tensor of a kind that the record path does not read
+// (tensor_kind.h), and the op of the tensor runs eagerly.  ctypes reads the
+// name and the count of each kind through
+// crucible_dispatch_tensor_refusal_entry.  The table reads the names of the
+// enumerators by reflection, so a new kind reaches Python with no edit here.
+// =====================================================================
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes reads the name of each tensor kind as a C text")
+static_assert(std::meta::enumerators_of(^^crucible::vessel::TensorKind).size() == crucible::vessel::kTensorKindCount,
+              "kTensorKindCount counts each enumerator of TensorKind, and OtherKeys is the last one");
+
+// The names of the kinds in the order of their declarations, each a C text
+// with a terminating zero.
+consteval ::fixy::FixedArray<const char*, crucible::vessel::kTensorKindCount> read_tensor_kind_names() {
+    ::fixy::FixedArray<const char*, crucible::vessel::kTensorKindCount> names{};
+    std::size_t position = 0;
+    for (const std::meta::info enumerator : std::meta::enumerators_of(^^crucible::vessel::TensorKind)) {
+        names.set(::fixy::Index<crucible::vessel::kTensorKindCount>::check(position).expect(
+                      "the walk stays below the count of the kinds"),
+                  std::define_static_string(std::meta::identifier_of(enumerator)));
+        ++position;
+    }
+    return names;
+}
+
+constexpr ::fixy::FixedArray<const char*, crucible::vessel::kTensorKindCount> kTensorKindNames =
+    read_tensor_kind_names();
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The count of the refused tensors of each kind in the process.  Each
+// recording thread adds to it, and the C entry reads it with acquire order.
+// constinit: the table has no dynamic initializer.  Only
+// libcrucible_dispatch.so compiles this unit, and the object has internal
+// linkage, so each count is one counter of the process.
+static constinit ::fixy::FixedArray<::fixy::Atomic<uint64_t>, crucible::vessel::kTensorKindCount>
+    tensor_refusal_counts{};
+
+// =====================================================================
 // The bridge this path shares with the unboxed kernels
 //
 // FNV-1a, the metadata fill, the shape hash, the slot limits and the phase
@@ -1235,6 +1275,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // set the Vigil handle and mode without additional fork modifications.
 // =====================================================================
 
+void crucible::vessel::count_tensor_refusal(TensorKind kind) noexcept {
+    tensor_refusal_counts.with_element(
+        ::fixy::Index<kTensorKindCount>::check(std::to_underlying(kind)).expect("each kind is below the count"),
+        [](::fixy::Atomic<uint64_t>& count) noexcept { static_cast<void>(count.fetch_add_acq_rel(1)); });
+}
+
 // The read of storage_generation_at (gil_held.h).  The address is
 // UntypedStorage._cdata, which Python gives under the GIL.  The caller holds
 // the GIL during the read, so no Python thread drops the storage or gives the
@@ -1266,8 +1312,15 @@ CrucibleMeta crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* te
         static_cast<c10::TensorImpl*>(tensor))};
     crucible::TensorMeta meta{};
     const bool is_described = fill_meta(meta, held);
+    // The meta holds a data address only for a tensor of a supported kind, so
+    // the address comes from its proof, which never materializes the storage.
+    void* const data = meta.data_ptr.is_none()
+                         ? nullptr
+                         : crucible::vessel::mint_supported_tensor(held)
+                               .expect("fill_meta gives a data address only for a tensor of a supported kind")
+                               .data_address();
     CrucibleMeta record{};
-    encode_ffi_meta(meta, meta.data_ptr.is_some() ? held.data_ptr() : nullptr, record);
+    encode_ffi_meta(meta, data, record);
     if (!is_described) record.ndim = kRefusedRecordRank;
     return record;
 }
@@ -1572,6 +1625,10 @@ struct TensorPlace {
     int8_t layout = 0;
     uint8_t pad0 = 0;
     uint16_t pad1 = 0;
+
+    // Each place starts as the zero place, and a fill writes the lanes below
+    // the rank, so two places of one tensor compare equal field by field.
+    [[nodiscard]] bool operator==(TensorPlace const&) const noexcept = default;
 };
 
 // The source of the tensor of an external slot at each call: the tensor at
@@ -1630,52 +1687,75 @@ struct CallTensors {
 }
 
 // The key of the address of the first byte of the storage of a tensor, or
-// none for a tensor with no storage.  The key reads no byte of the storage.
-[[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_of(c10::TensorImpl const& impl) {
-    if (!impl.has_storage()) return ::fixy::none;
-    return ::fixy::some(::fixy::mint_address_key(impl.storage().data()));
+// none for an undefined tensor and for a tensor of a kind that the record path
+// does not read (tensor_kind.h).  The key reads no byte of the storage, and
+// the read of the address never materializes the storage.
+[[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_of(at::Tensor const& tensor) noexcept {
+    return mint_supported_tensor(tensor).match(
+        [](SupportedTensor supported) noexcept -> ::fixy::Option<::fixy::AddressKey> {
+            if (!supported.is_defined()) return ::fixy::none;
+            return ::fixy::some(::fixy::mint_address_key(supported.storage_base()));
+        },
+        [](TensorKind) noexcept -> ::fixy::Option<::fixy::AddressKey> { return ::fixy::none; });
 }
 
 // The key of the address of the first byte of the storage of the tensor at
 // position of a call, which the replay binds an external slot to
-// (CrucibleContext::bind_external_read_), or none for a tensor with no
-// storage.  The key reads no byte of the storage.
+// (CrucibleContext::bind_external_read_), as storage_key_of gives it.
 [[nodiscard]] static ::fixy::Option<::fixy::AddressKey> storage_key_at(CallTensors const& call, uint32_t position) {
-    return storage_key_of(*tensor_of_call(call, position).unsafeGetTensorImpl());
+    return storage_key_of(tensor_of_call(call, position));
 }
 
-// The place of the tensor at position of a call, into place.  False for a
-// rank past kMaxTensorNDim.  Linear in the rank.
-[[nodiscard]] static bool fill_place_at(TensorPlace& place, CallTensors const& call, uint32_t position) {
-    c10::TensorImpl const& impl = *tensor_of_call(call, position).unsafeGetTensorImpl();
-    CRUCIBLE_LET_ELSE(ndim, ::fixy::narrow<uint8_t>(impl.dim()), false);
-    if (ndim > crucible::kMaxTensorNDim) return false;
-    place.ndim = ndim;
-    for (uint8_t axis = 0; axis < ndim; ++axis) {
-        const auto lane = ::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap");
-        place.sizes.set(lane, impl.size(axis));
-        place.strides.set(lane, impl.stride(axis));
+// The place of a tensor of a supported kind (tensor_kind.h), into place.  The
+// mint bounds the rank by kMaxTensorNDim, and a supported tensor is strided.
+// Linear in the rank.
+static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
+    place.ndim = tensor.rank();
+    uint8_t axis = 0;
+    for (const int64_t size : tensor.sizes()) {
+        place.sizes.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
+                        size);
+        ++axis;
     }
-    place.storage_offset = impl.storage_offset();
-    place.dtype = static_cast<int8_t>(impl.dtype().toScalarType());
-    place.device_type = static_cast<int8_t>(impl.device_type());
-    place.device_index = impl.device().index();
-    place.layout = static_cast<int8_t>(impl.layout());
-    return true;
+    axis = 0;
+    for (const int64_t stride : tensor.strides()) {
+        place.strides.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
+                          stride);
+        ++axis;
+    }
+    place.storage_offset = tensor.storage_offset();
+    place.dtype = static_cast<int8_t>(tensor.scalar_type());
+    place.device_type = static_cast<int8_t>(tensor.device().type());
+    place.device_index = tensor.device().index();
+    place.layout = static_cast<int8_t>(c10::Layout::Strided);
 }
 
-// True when a tensor has the place.  Linear in the rank.
-[[nodiscard]] static bool has_place(c10::TensorImpl const& impl, TensorPlace const& place) {
-    if (impl.dim() != place.ndim || impl.storage_offset() != place.storage_offset
-        || static_cast<int8_t>(impl.dtype().toScalarType()) != place.dtype
-        || static_cast<int8_t>(impl.device_type()) != place.device_type || impl.device().index() != place.device_index
-        || static_cast<int8_t>(impl.layout()) != place.layout)
-        return false;
-    for (uint8_t axis = 0; axis < place.ndim; ++axis) {
-        const auto lane = ::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap");
-        if (impl.size(axis) != place.sizes.at(lane) || impl.stride(axis) != place.strides.at(lane)) return false;
-    }
-    return true;
+// The place of the tensor at position of a call, into place.  False for an
+// undefined tensor and for a tensor of a kind that the record path does not
+// read, such as one of a rank past kMaxTensorNDim.  Linear in the rank.
+[[nodiscard]] static bool fill_place_at(TensorPlace& place, CallTensors const& call, uint32_t position) noexcept {
+    return mint_supported_tensor(tensor_of_call(call, position))
+        .match(
+            [&place](SupportedTensor supported) noexcept {
+                if (!supported.is_defined()) return false;
+                fill_place_of(place, supported);
+                return true;
+            },
+            [](TensorKind) noexcept { return false; });
+}
+
+// True when a tensor of a supported kind has the place.  A tensor of another
+// kind has no place.  One mint on each call, then the compare of the fields
+// and of the lanes.  Linear in the rank.
+[[nodiscard]] static bool has_place(at::Tensor const& tensor, TensorPlace const& place) noexcept {
+    return mint_supported_tensor(tensor).match(
+        [&place](SupportedTensor supported) noexcept {
+            if (!supported.is_defined()) return false;
+            TensorPlace held{};
+            fill_place_of(held, supported);
+            return held == place;
+        },
+        [](TensorKind) noexcept { return false; });
 }
 
 // The key of an address that the Vigil gives for an external slot
@@ -1941,11 +2021,10 @@ struct ReplayKernels {
                                             CallTensors const& call) {
     for (SlotSource const& source : sources) {
         at::Tensor const& tensor = tensor_of_call(call, source.position);
-        c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
-        bool is_bindable = has_place(impl, source.place);
+        bool is_bindable = has_place(tensor, source.place);
         for (::fixy::AddressKey const& held : source.storage) {
             is_bindable =
-                is_bindable && storage_key_of(impl).is_some_and([&held](::fixy::AddressKey const& key) noexcept {
+                is_bindable && storage_key_of(tensor).is_some_and([&held](::fixy::AddressKey const& key) noexcept {
                     return key == held;
                 });
         }
@@ -2537,6 +2616,18 @@ CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle
                 return CRUCIBLE_HANDLE_LIVE;
             },
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+}
+
+// The tensor kind i, in the order of the declarations of TensorKind of
+// tensor_kind.h: the count of its refused tensors in the process, and its
+// name, a C text with a terminating zero.  A supported kind counts 0.  Gives 1
+// for a kind, and 0 with no write when i is past the last one.
+CRUCIBLE_API uint32_t crucible_dispatch_tensor_refusal_entry(uint32_t i, uint64_t* out_count,
+                                                             const char** out_name) noexcept {
+    CRUCIBLE_LET_ELSE(index, ::fixy::Index<crucible::vessel::kTensorKindCount>::check(i), 0);
+    if (out_count != nullptr) *out_count = tensor_refusal_counts.at(index).load_acquire();
+    if (out_name != nullptr) *out_name = kTensorKindNames.at(index);
+    return 1;
 }
 
 // The enumerator i of c10::CrucibleMode, in the order of the declarations:

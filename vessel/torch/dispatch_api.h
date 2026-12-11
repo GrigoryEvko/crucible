@@ -29,6 +29,11 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes binds these entries by name, so they 
 
 CRUCIBLE_API uint64_t crucible_dispatch_layout_digest() noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_mode_entry(uint32_t i, uint8_t* out_value, const char** out_name) noexcept;
+// The tensor kind i of TensorKind (tensor_kind.h): the count of the tensors of
+// the kind that the record path refused in the process, and the name of the
+// kind.  Gives 1 for a kind, and 0 with no write past the last one.
+CRUCIBLE_API uint32_t crucible_dispatch_tensor_refusal_entry(uint32_t i, uint64_t* out_count,
+                                                             const char** out_name) noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_set_tls_mode(uint8_t mode) noexcept;
 // The handle of the TLS context is a CrucibleHandle of vessel_api.h, a word,
 // and the set gives a CRUCIBLE_HANDLE_* status.

@@ -2094,6 +2094,23 @@ class _DispatchLib:
         self._check(self._lib.crucible_dispatch_eager_numerics(ctypes.byref(bits)), "crucible_dispatch_eager_numerics")
         return bits.value
 
+    def tensor_refusals(self) -> dict[str, int]:
+        """The count of the tensors of each kind that the record path refused in the process, by the name of the kind.
+
+        The names are the enumerators of TensorKind of tensor_kind.h, which the library gives with each count
+        (crucible_dispatch_tensor_refusal_entry).  A supported kind counts 0.  Complexity: one call for each kind.
+        """
+        counts: dict[str, int] = {}
+        index = 0
+        while True:
+            count = ctypes.c_uint64(0)
+            name = ctypes.c_char_p(None)
+            if self._lib.crucible_dispatch_tensor_refusal_entry(ctypes.c_uint32(index), ctypes.byref(count),
+                                                                 ctypes.byref(name)) != 1:
+                return counts
+            counts[(name.value or b"").decode("ascii")] = count.value
+            index += 1
+
     def last_error_text(self) -> str:
         """The text of the last error of PyTorch on this thread, which an entry of the library gave as FOREIGN_ERROR.
 
@@ -3087,6 +3104,18 @@ class CrucibleNative:
     def is_compiled(self) -> bool:
         """True once the Vigil replays a region instead of recording one."""
         return self._live_vessel().is_compiled(self._handle)
+
+    def tensor_refusals(self) -> dict[str, int]:
+        """The count of the refused tensors of each kind in the process (_DispatchLib.tensor_refusals).
+
+        The counts belong to the process, so a read after the end of the session gives them too.
+
+        Raises:
+            CrucibleStaleHandleError: If the controller never opened a session, so it loaded no dispatch library
+        """
+        if self._dispatch is None:
+            raise CrucibleStaleHandleError("the controller opened no session, so it loaded no dispatch library")
+        return self._dispatch.tensor_refusals()
 
     def compiled_iterations(self) -> int:
         """The number of iterations the Vigil has replayed."""
