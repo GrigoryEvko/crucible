@@ -142,7 +142,7 @@ constexpr void walk_enumerator_names(F&& f) {
     template for (constexpr auto e : enumerators) {
         constexpr E value = [:e:];
         constexpr NameChars name = read_identifier_chars(e);
-        f(value, name);
+        ::foundation::linear::call_lent(f, value, name);
     }
 #pragma GCC diagnostic pop
 }
@@ -167,7 +167,7 @@ constexpr void walk_single_bit_enumerator_names(F&& f) {
         constexpr U raw = static_cast<U>(flag);
         if constexpr (std::popcount(static_cast<std::make_unsigned_t<U>>(raw)) == 1) {
             constexpr NameChars name = read_identifier_chars(e);
-            f(flag, name);
+            ::foundation::linear::call_lent(f, flag, name);
         }
     }
 #pragma GCC diagnostic pop

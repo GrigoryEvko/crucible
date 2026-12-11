@@ -20,15 +20,15 @@
 //     of the header of the argument sentinel, in the sentinel unit of that
 //     header (the sentinel of plugin.h), so each header costs one walk in each
 //     build.  A base source file and a header with no sentinel give no line.
-//     A door that a caller outside the base cannot name gets no line: a
-//     private or protected member, a member of a private or protected nested
-//     class, a declaration of a namespace detail or of an anonymous
-//     namespace, and a function with a parameter of a class of a namespace
-//     detail, a key that only the base can make.  A consteval function gets no
-//     line, because it runs only in constant evaluation and ends no resource
-//     at run time.  A function with the annotation once_door gets no line,
-//     because it owns its closure and the kind capture-unconsumed reads the
-//     call operator of that closure.
+//     A private or protected member, a member of a private nested class, a
+//     declaration of a namespace detail and a function with a key of the base
+//     are doors too: the base calls each body only through the two invokers
+//     below, also where no caller outside the base can name the function.  A
+//     consteval function gets no line, because it runs only in constant
+//     evaluation and ends no resource at run time.  A function with the
+//     annotation once_door or lent_door is an invoker and gets no line.  A
+//     member of a class local to a function gets no line, because the
+//     function that holds the class is the door.
 //
 // Bodies
 //     A body is a parameter whose type is a template type parameter of the
@@ -722,27 +722,25 @@ bool is_invocation_tested(tree function, int level, int index) {
     return type != NULL_TREE && FUNC_OR_METHOD_TYPE_P(type) && tests_invocation(TREE_TYPE(type), level, index, 0);
 }
 
-bool is_detail_namespace(tree scope) {
-    return scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL
-        && (DECL_NAME(scope) == NULL_TREE || is_named(DECL_NAME(scope), "detail"));
-}
-
-// True when a caller outside the base can name FUNCTION (the doors).
-bool is_public_door(tree function) {
-    if (TREE_PRIVATE(function) || TREE_PROTECTED(function) || DECL_IMMEDIATE_FUNCTION_P(function)
+// True when the family reads FUNCTION (the doors): each function template of a
+// base header, also a private or protected member and a function of a
+// namespace detail, apart from a consteval function, the two invokers that
+// carry the annotation once_door or lent_door, and a member of a class local
+// to a function.  Each function of the base calls a body only through the two
+// invokers, so a private or detail function that calls its body directly is a
+// line as a public door is.
+bool is_gated_door(tree function) {
+    if (DECL_IMMEDIATE_FUNCTION_P(function)
         || function_carries_base_annotation(function, get_identifier("once_door"), get_identifier("linear"))
         || function_carries_base_annotation(function, get_identifier("lent_door"), get_identifier("linear"))) {
         return false;
     }
     for (tree context = DECL_CONTEXT(function); context != NULL_TREE && context != global_namespace;) {
         if (TREE_CODE(context) == NAMESPACE_DECL) {
-            if (is_detail_namespace(context)) {
-                return false;
-            }
             context = DECL_CONTEXT(context);
         } else if (TYPE_P(context)) {
             tree type_decl = TYPE_NAME(context);
-            if (type_decl == NULL_TREE || !DECL_P(type_decl) || TREE_PRIVATE(type_decl) || TREE_PROTECTED(type_decl)) {
+            if (type_decl == NULL_TREE || !DECL_P(type_decl)) {
                 return false;
             }
             context = CP_DECL_CONTEXT(type_decl);
@@ -750,20 +748,6 @@ bool is_public_door(tree function) {
             return false;
         } else {
             break;
-        }
-    }
-    for (tree parameter = FUNCTION_FIRST_USER_PARM(function); parameter != NULL_TREE;
-         parameter = DECL_CHAIN(parameter)) {
-        tree type = bare_type(TREE_TYPE(parameter));
-        if (type == NULL_TREE || !CLASS_TYPE_P(type) || TYPE_NAME(type) == NULL_TREE) {
-            continue;
-        }
-        for (tree scope = CP_DECL_CONTEXT(TYPE_NAME(type));
-             scope != NULL_TREE && scope != global_namespace && TREE_CODE(scope) == NAMESPACE_DECL;
-             scope = DECL_CONTEXT(scope)) {
-            if (is_detail_namespace(scope)) {
-                return false;
-            }
         }
     }
     return true;
@@ -787,7 +771,7 @@ void check_door(tree template_decl) {
     }
     Place place = place_of(DECL_SOURCE_LOCATION(template_decl), Scope::quarantine);
     if (place.file == nullptr || place.file_class != FileClass::base || !place.file->is_sentinel
-        || !is_public_door(function)) {
+        || !is_gated_door(function)) {
         return;
     }
     int level = static_cast<int>(TMPL_PARMS_DEPTH(DECL_TEMPLATE_PARMS(template_decl)));

@@ -1,7 +1,7 @@
 // The doors of a base header that give no line of the kind ungated-body (the
 // family door gate of gate.cpp): each one calls its body through the lent
-// door, no caller outside the base can name it, or it uses no body of its
-// caller.
+// door, also a door of a namespace detail, a private door and a keyed door, or
+// it uses no body of its caller.
 #pragma once
 
 #include <foundation/Linear.h>
@@ -36,10 +36,10 @@ struct DoorTicket {
     int tag = 0;
 };
 
-// A door of a namespace detail.
+// A door of a namespace detail that calls its body through the lent door.
 template <class Body>
 void run_detail(Body&& body) noexcept {
-    body();
+    ::foundation::linear::call_lent(body);
 }
 
 // A function of a namespace detail that lends its body to the lent door.
@@ -48,10 +48,11 @@ void run_lent_detail(Body& body) noexcept {
     ::foundation::linear::call_lent(body);
 }
 
-// Two overloads of one name, and only the first calls its third parameter.
+// Two overloads of one name, and only the first calls its third parameter,
+// through the lent door.
 template <class Value, class Write>
 void put(int slot, Value value, Write write) noexcept {
-    write(slot, value);
+    ::foundation::linear::call_lent(write, slot, value);
 }
 
 template <class Context, class Value>
@@ -63,7 +64,8 @@ void put(int slot, Context const& context, Value value) noexcept {
 
 }  // namespace detail
 
-// A private door, and a door of a private nested class.
+// A private door, and a door of a private nested class, that call their body
+// through the lent door.
 class Holder {
 public:
     template <class Body>
@@ -76,21 +78,22 @@ public:
 private:
     template <class Body>
     static void run_private(Body&& body) noexcept {
-        body();
+        ::foundation::linear::call_lent(body);
     }
 
     struct Inner {
         template <class Body>
         static void run_inner(Body&& body) noexcept {
-            body();
+            ::foundation::linear::call_lent(body);
         }
     };
 };
 
-// A door with a key that only the base makes.
+// A door with a key that only the base makes, which calls its body through
+// the lent door.
 template <class Body>
 void run_keyed(detail::DoorTicket /*ticket*/, Body&& body) noexcept {
-    body();
+    ::foundation::linear::call_lent(body);
 }
 
 // A body by an lvalue reference that is not const: the caller names it, and

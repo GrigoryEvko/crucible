@@ -2642,7 +2642,7 @@ public:
     template <class Lend>
     friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, HeapArray& array,
                                                     Lend&& lend) noexcept {
-        return static_cast<Lend&&>(lend)(frame_run_(key, array));
+        return ::foundation::linear::call_lent(static_cast<Lend&&>(lend), frame_run_(key, array));
     }
 
     // Ends the elements while the array still names its storage, for an owner that
@@ -3159,7 +3159,7 @@ public:
     template <class Lend>
     friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, MaskedArray& array,
                                                     Lend&& lend) noexcept {
-        return static_cast<Lend&&>(lend)(frame_run_(key, array));
+        return ::foundation::linear::call_lent(static_cast<Lend&&>(lend), frame_run_(key, array));
     }
 
     // The const element at key & (count - 1), with no check of the key.  The

@@ -234,7 +234,7 @@ template <class Project, class T>
     if constexpr (std::is_member_object_pointer_v<Project>) {
         return (element.*project);
     } else {
-        return project(element);
+        return ::foundation::linear::call_lent(project, element);
     }
 }
 template <class Project, class T>
@@ -1373,12 +1373,12 @@ constexpr void radix_sort_(View<T> run, Side<side::SortScratch, View<T>> const& 
     FixedArray<Tally, buckets * passes> counts{};
     Tally* const tally = first_of_(BaseLayerRead{}, frame_run_(SortFrameKeyDoor::key_(), counts));
     for (std::size_t index = 0; index < count; ++index) {
-        auto const key = key_of(elements[index]);
+        auto const key = ::foundation::linear::call_lent(key_of, elements[index]);
         for (std::size_t pass = 0; pass < passes; ++pass) {
             ++tally[pass * buckets + ((key >> (DigitBits * pass)) & digit_mask)];
         }
     }
-    auto const first_key = key_of(elements[0]);
+    auto const first_key = ::foundation::linear::call_lent(key_of, elements[0]);
     T* source = elements;
     T* target = first_of_(BaseLayerRead{}, scratch.value());
     for (std::size_t pass = 0; pass < passes; ++pass) {
@@ -1393,7 +1393,8 @@ constexpr void radix_sort_(View<T> run, Side<side::SortScratch, View<T>> const& 
         }
         for (std::size_t index = 0; index < count; ++index) {
             T const element = source[index];
-            target[bucket[(key_of(element) >> (DigitBits * pass)) & digit_mask]++] = element;
+            target[bucket[(::foundation::linear::call_lent(key_of, element) >> (DigitBits * pass)) & digit_mask]++] =
+                element;
         }
         T* const sorted = target;
         target = source;

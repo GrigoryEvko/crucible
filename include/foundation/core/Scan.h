@@ -517,7 +517,8 @@ constexpr void for_each_scan_grain_(View<T const> in, std::size_t first_grain, V
         std::size_t const grain = first_grain + index;
         std::size_t const start = grain * Grain;
         std::size_t const size = count - start < Grain ? count - start : Grain;
-        scan_one(first + start, target + (start - begin), size, grain == 0 ? nullptr : carry + index);
+        ::foundation::linear::call_lent(scan_one, first + start, target + (start - begin), size,
+                                        grain == 0 ? nullptr : carry + index);
     }
 }
 

@@ -1,4 +1,4 @@
-// The public doors of a base header that use a body of the caller and state
+// The doors of a base header that use a body of the caller and state
 // no gate HoldsNoLinearValue (the family door gate of gate.cpp).  A linear
 // capture of such a body ends with the body, after the call, where no path of
 // the rule must-consume reads it.
@@ -70,6 +70,39 @@ template <class Body>
     requires ::foundation::linear::HoldsNoLinearValue<Body>
 void run_gated(Body&& body) noexcept {
     static_cast<Body&&>(body)();
+}
+
+// A door of a namespace detail, a private door and a door with a key that
+// only the base makes.  Each one is a door of the family, so a call of its
+// body with no lent door is a line.
+namespace detail {
+struct DoorTicket {
+    int tag = 0;
+};
+
+template <class Body>
+void run_detail(Body&& body) noexcept {
+    body();
+}
+}  // namespace detail
+
+class Holder {
+public:
+    template <class Body>
+    static void run_public(Body& body) noexcept {
+        run_private(body);
+    }
+
+private:
+    template <class Body>
+    static void run_private(Body&& body) noexcept {
+        body();
+    }
+};
+
+template <class Body>
+void run_keyed(detail::DoorTicket /*ticket*/, Body&& body) noexcept {
+    body();
 }
 
 }  // namespace plant

@@ -599,9 +599,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>&& fresh, std::size_t count,
                                                                     Init const& init) noexcept {
         T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(std::move(fresh));
-        T* const first = ::new(static_cast<void*>(storage)) T(init(std::size_t{0}));
+        T* const first = ::new(static_cast<void*>(storage)) T(::foundation::linear::call_lent(init, std::size_t{0}));
         for (std::size_t position = 1; position != count; ++position) {
-            static_cast<void>(::new(static_cast<void*>(storage + position)) T(init(position)));
+            static_cast<void>(::new(static_cast<void*>(storage + position))
+                                  T(::foundation::linear::call_lent(init, position)));
         }
         return ColumnsFrameKeyDoor::take_storage_<T>(first, count);
     }

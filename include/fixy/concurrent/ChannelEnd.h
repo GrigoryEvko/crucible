@@ -39,6 +39,7 @@
 //     word has a cache line of its own, because the producers write it and
 //     the consumer reads it.
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -111,7 +112,7 @@ private:
         for (;;) {
             bool is_stored = true;
             for (::foundation::core::CasRefusal<std::uint64_t> const& refusal :
-                 state_->cas_acq_rel(observed, next(observed)).err()) {
+                 state_->cas_acq_rel(observed, ::foundation::linear::call_lent(next, observed)).err()) {
                 observed = refusal.observed;
                 is_stored = false;
             }

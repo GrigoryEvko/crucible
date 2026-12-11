@@ -16,6 +16,7 @@
 
 #include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
@@ -401,8 +402,9 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
         requires(Type == OpenedType::of_call)
     [[nodiscard]] static auto admit(::foundation::core::Result<int, ::foundation::os::Errno> opened,
                                     Make make) noexcept {
-        return admit_opened_number_(opened).map(
-            [&make](int descriptor) noexcept { return make(OpenedDescriptor<Type>{descriptor}); });
+        return admit_opened_number_(opened).map([&make](int descriptor) noexcept {
+            return ::foundation::linear::call_lent(make, OpenedDescriptor<Type>{descriptor});
+        });
     }
 
     // The admit above for a regular file or a character device: the door reads
@@ -412,7 +414,7 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
     [[nodiscard]] static auto admit(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened,
                                     Make make) noexcept {
         return checked_<Type>(key, opened).map([&make](int descriptor) noexcept {
-            return make(OpenedDescriptor<Type>{descriptor});
+            return ::foundation::linear::call_lent(make, OpenedDescriptor<Type>{descriptor});
         });
     }
 
@@ -422,8 +424,9 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
         requires MakesItsFile<Flags>
     [[nodiscard]] static auto admit_new_file(::foundation::core::Result<int, ::foundation::os::Errno> opened,
                                              Make make) noexcept {
-        return admit_opened_number_(opened).map(
-            [&make](int descriptor) noexcept { return make(OpenedDescriptor<OpenedType::regular_file>{descriptor}); });
+        return admit_opened_number_(opened).map([&make](int descriptor) noexcept {
+            return ::foundation::linear::call_lent(make, OpenedDescriptor<OpenedType::regular_file>{descriptor});
+        });
     }
 
     // Gives make(opened descriptor) for an open whose type the open checked
@@ -432,7 +435,7 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
     [[nodiscard]] static auto admit_checked_regular(CheckedRegularOpen&& opened, Make make) noexcept {
         CheckedRegularOpen held{std::move(opened)};
         return std::move(held.opened_).map([&make](int descriptor) noexcept {
-            return make(OpenedDescriptor<OpenedType::regular_file>{descriptor});
+            return ::foundation::linear::call_lent(make, OpenedDescriptor<OpenedType::regular_file>{descriptor});
         });
     }
 
@@ -442,7 +445,7 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
     [[nodiscard]] static auto admit_duplicate(::foundation::core::Result<int, ::foundation::os::Errno> duplicated,
                                               Make make) noexcept {
         return admit_opened_number_(duplicated).map([&make](int descriptor) noexcept {
-            return make(OpenedDescriptor<Type>{descriptor});
+            return ::foundation::linear::call_lent(make, OpenedDescriptor<Type>{descriptor});
         });
     }
 

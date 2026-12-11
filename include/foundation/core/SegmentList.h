@@ -413,7 +413,8 @@ public:
         while (left != 0) {
             std::size_t const room = segment_slots_<T>(place.segment) - place.offset;
             std::size_t const run = left < room ? left : room;
-            if (body(segment_first_(state, place.segment) + place.offset, run) == Flow::stop) {
+            if (::foundation::linear::call_lent(body, segment_first_(state, place.segment) + place.offset, run)
+                == Flow::stop) {
                 return Flow::stop;
             }
             left -= run;

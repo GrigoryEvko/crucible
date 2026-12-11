@@ -227,7 +227,7 @@ concept TreeLeafValue = std::is_trivially_copyable_v<T> && std::is_nothrow_defau
 template <std::size_t Width, class T, class Combine>
 CRUCIBLE_INLINE constexpr void combine_level_(T const* source, T* target, Combine& combine) noexcept {
     for (std::size_t position = 0; position < Width; ++position) {
-        target[position] = combine(source[2 * position], source[2 * position + 1]);
+        target[position] = ::foundation::linear::call_lent(combine, source[2 * position], source[2 * position + 1]);
     }
 }
 
@@ -338,7 +338,7 @@ template <TreeLeaves Kind, class Value, class Leaves, class Combine>
 [[nodiscard]] constexpr Value tree_of_leaves_(Leaves leaves, std::size_t count, Combine combine) noexcept {
     if constexpr (Kind == TreeLeaves::Blocked && TreeLeafValue<Value> && is_run_leaves_<Leaves>) {
         // The count is at least 1, so the run has a leaf 0.
-        Value const* const first = __builtin_addressof(leaves(0));
+        Value const* const first = __builtin_addressof(::foundation::linear::call_lent(leaves, std::size_t{0}));
         switch (count) {
             case 8:
                 return tree_of_leaf_<8>(first, combine);
@@ -356,19 +356,20 @@ template <TreeLeaves Kind, class Value, class Leaves, class Combine>
                 break;
         }
     }
+    using ::foundation::linear::call_lent;
     switch (count) {
         case 1:
-            return leaves(0);
+            return call_lent(leaves, std::size_t{0});
         case 2:
-            return combine(leaves(0), leaves(1));
+            return call_lent(combine, call_lent(leaves, std::size_t{0}), call_lent(leaves, std::size_t{1}));
         case 3: {
-            Value const pair = combine(leaves(0), leaves(1));
-            return combine(pair, leaves(2));
+            Value const pair = call_lent(combine, call_lent(leaves, std::size_t{0}), call_lent(leaves, std::size_t{1}));
+            return call_lent(combine, pair, call_lent(leaves, std::size_t{2}));
         }
         case 4: {
-            Value const low = combine(leaves(0), leaves(1));
-            Value const high = combine(leaves(2), leaves(3));
-            return combine(low, high);
+            Value const low = call_lent(combine, call_lent(leaves, std::size_t{0}), call_lent(leaves, std::size_t{1}));
+            Value const high = call_lent(combine, call_lent(leaves, std::size_t{2}), call_lent(leaves, std::size_t{3}));
+            return call_lent(combine, low, high);
         }
         default:
             break;
@@ -376,7 +377,7 @@ template <TreeLeaves Kind, class Value, class Leaves, class Combine>
     std::size_t const split = bit_floor(count - 1);
     Value const left = tree_of_leaves_<Kind, Value>(leaves, split, combine);
     Value const right = tree_of_leaves_<Kind, Value>(leaves.after(split), count - split, combine);
-    return combine(left, right);
+    return call_lent(combine, left, right);
 }
 
 inline namespace CRUCIBLE_SIMD_TARGET {

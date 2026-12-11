@@ -309,7 +309,9 @@ private:
         requires std::is_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
     constexpr Secret(::foundation::algebra::graded_from_call_t,
                      Make&& make) noexcept(std::is_nothrow_invocable_v<Make&&>)
-        : impl_{key_{}, ::foundation::algebra::graded_from_call, static_cast<Make&&>(make),
+        // The lent check reads no byte of make, and it comes before the move.
+        : impl_{key_{}, ::foundation::algebra::graded_from_call,
+                (::foundation::linear::lend_kept(make), static_cast<Make&&>(make)),
                 typename lattice_type::element_type{}} {}
 
     template <typename... Args>

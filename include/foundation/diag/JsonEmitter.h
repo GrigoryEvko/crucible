@@ -16,6 +16,7 @@
 //   record or a line into a FixedText of the caller, and write no byte to a
 //   sink.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
@@ -261,7 +262,7 @@ template <JsonSink S>
 template <class Text, class Step>
 [[nodiscard]] CRUCIBLE_INLINE bool each_byte(Text text, Step step) noexcept {
     for (const char byte : text) {
-        if (!step(byte)) return false;
+        if (!::foundation::linear::call_lent(step, byte)) return false;
     }
     return true;
 }

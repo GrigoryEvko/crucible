@@ -115,7 +115,7 @@ template <class IsBelow>
     std::size_t high = count;
     while (low < high) {
         std::size_t const middle = low + (high - low) / 2;
-        if (is_below(middle)) {
+        if (::foundation::linear::call_lent(is_below, middle)) {
             low = middle + 1;
         } else {
             high = middle;

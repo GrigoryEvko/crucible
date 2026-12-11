@@ -326,7 +326,7 @@ struct RowReads final {};
 template <std::size_t Done, std::size_t Views, RowRead... Chosen, class Next>
 constexpr void choose_row_reads_(RowRead const (&reads)[Views], Next const& next) noexcept {
     if constexpr (Done == Views) {
-        next(RowReads<Chosen...>{});
+        ::foundation::linear::call_lent(next, RowReads<Chosen...>{});
     } else if (reads[Done] == RowRead::Unit) {
         choose_row_reads_<Done + 1, Views, Chosen..., RowRead::Unit>(reads, next);
     } else {

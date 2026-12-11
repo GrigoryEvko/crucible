@@ -397,14 +397,14 @@ template <typename T, typename Resource, typename Read, typename Seen>
                 seen](Resource& resource) mutable noexcept(read_is_nothrow<Read, Resource, T>()) -> ::fixy::Option<T> {
             ::fixy::Option<T> got = ::foundation::linear::call_lent(read, resource);
             for (T const& value : got)
-                seen(value);
+                ::foundation::linear::call_lent(seen, value);
             return got;
         };
     } else {
         return [read = std::move(read), seen](Resource& resource, watch::wait_scope& wait) mutable noexcept(
                    read_is_nothrow<Read, Resource, T>()) -> T {
             T got = ::foundation::linear::call_lent(read, resource, wait);
-            seen(got);
+            ::foundation::linear::call_lent(seen, got);
             return got;
         };
     }
@@ -419,14 +419,14 @@ template <typename T, typename Resource, typename Write, typename Taken>
         return [write = std::move(write), taken](Resource& resource, T&& value) mutable noexcept(
                    write_is_nothrow<Write, Resource, T>()) -> ::fixy::Option<T> {
             ::fixy::Option<T> back = ::foundation::linear::call_lent(write, resource, std::move(value));
-            if (back.is_none()) taken();
+            if (back.is_none()) ::foundation::linear::call_lent(taken);
             return back;
         };
     } else if constexpr (TryWrite<Write, Resource, T>) {
         return [write = std::move(write),
                 taken](Resource& resource, T& value) mutable noexcept(write_is_nothrow<Write, Resource, T>()) -> bool {
             const bool is_taken = ::foundation::linear::call_lent(write, resource, value);
-            if (is_taken) taken();
+            if (is_taken) ::foundation::linear::call_lent(taken);
             return is_taken;
         };
     } else {
@@ -434,7 +434,7 @@ template <typename T, typename Resource, typename Write, typename Taken>
             [write = std::move(write), taken](Resource& resource, T&& value, watch::wait_scope& wait) mutable noexcept(
                 write_is_nothrow<Write, Resource, T>()) {
                 ::foundation::linear::call_lent(write, resource, std::move(value), wait);
-                taken();
+                ::foundation::linear::call_lent(taken);
             };
     }
 }

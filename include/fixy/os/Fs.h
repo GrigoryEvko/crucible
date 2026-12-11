@@ -366,7 +366,7 @@ open_beneath_steps_(Step step) noexcept {
     int descriptor = -1;
     ::foundation::os::Errno failure = ::foundation::os::Errno::eagain;
     while (!is_open && !has_failed) {
-        step().match(
+        ::foundation::linear::call_lent(step).match(
             [&](std::uint64_t opened) {
                 descriptor = static_cast<int>(opened);
                 is_open = true;
@@ -591,7 +591,7 @@ read_full_steps_(std::size_t count, Step step) noexcept {
     bool has_failed = false;
     ::foundation::os::Errno failure = ::foundation::os::Errno::eio;
     while (!is_at_end && !has_failed && total < count) {
-        step(total, count - total)
+        ::foundation::linear::call_lent(step, total, count - total)
             .match(
                 [&](std::uint64_t taken) {
                     is_at_end = taken == 0;
@@ -622,7 +622,7 @@ write_full_steps_(std::size_t count, Step step) noexcept {
     bool has_failed = false;
     ::foundation::os::Errno failure = ::foundation::os::Errno::eio;
     while (!has_failed && total < count) {
-        step(total, count - total)
+        ::foundation::linear::call_lent(step, total, count - total)
             .match(
                 [&](std::uint64_t taken) {
                     has_failed = taken == 0;
@@ -3774,7 +3774,7 @@ private:
         using Read = ::foundation::core::Result<std::invoke_result_t<Body&, ::foundation::core::View<std::byte const>>,
                                                 ::foundation::os::Errno>;
         if (count != wanted) return Read{::foundation::core::err(::foundation::os::Errno::eio)};
-        return Read{body(bytes.view().window(0, wanted).expect("the read fits"))};
+        return Read{::foundation::linear::call_lent(body, bytes.view().window(0, wanted).expect("the read fits"))};
     }
 
     // The frame of the file of reader at at, in a file of size bytes.  A

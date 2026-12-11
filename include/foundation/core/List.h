@@ -996,7 +996,7 @@ public:
     template <class Lend>
     friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& key, FixedList& list,
                                                     Lend&& lend) noexcept {
-        return static_cast<Lend&&>(lend)(frame_run_(key, list));
+        return ::foundation::linear::call_lent(static_cast<Lend&&>(lend), frame_run_(key, list));
     }
 
     // Two lists are equal when they hold the same count of elements, and each

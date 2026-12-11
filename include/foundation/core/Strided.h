@@ -1699,7 +1699,7 @@ constexpr void walk_read_row_(WalkReads<Reads...> /*reads*/, Body& body, std::in
 template <std::size_t Done, std::size_t Views, WalkRead... Chosen, class Next>
 constexpr void choose_walk_reads_(std::size_t const (&steps)[Views], Next const& next) noexcept {
     if constexpr (Done == Views) {
-        next(WalkReads<Chosen...>{});
+        ::foundation::linear::call_lent(next, WalkReads<Chosen...>{});
     } else if (steps[Done] == 1) {
         choose_walk_reads_<Done + 1, Views, Chosen..., WalkRead::Unit>(steps, next);
     } else {

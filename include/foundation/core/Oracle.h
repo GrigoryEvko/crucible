@@ -214,7 +214,7 @@ public:
     // constant of static storage of the caller.
     template <class Holds>
     constexpr void require(Holds holds, OracleKind kind, Site const& site) const noexcept {
-        if (!holds(state_)) [[unlikely]] {
+        if (!::foundation::linear::call_lent(holds, state_)) [[unlikely]] {
             report_oracle(kind, site);
         }
     }
@@ -226,7 +226,7 @@ public:
     // True when holds gives true for the state.
     template <class Holds>
     [[nodiscard]] constexpr bool admits(Holds holds) const noexcept {
-        return holds(state_);
+        return ::foundation::linear::call_lent(holds, state_);
     }
 };
 

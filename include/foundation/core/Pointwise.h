@@ -448,7 +448,7 @@ CRUCIBLE_INLINE constexpr void for_each_row_(WalkPlan<Views, Capacity> const& pl
             steps[view] = plan.rank == 2 ? plan.strides[view][0] : 0;
         }
         for (std::size_t index = 0; index < rows; ++index) {
-            row(index, offsets);
+            ::foundation::linear::call_lent(row, index, offsets);
             for (std::size_t view = 0; view < Views; ++view) {
                 offsets[view] += steps[view];
             }
@@ -459,7 +459,7 @@ CRUCIBLE_INLINE constexpr void for_each_row_(WalkPlan<Views, Capacity> const& pl
     if constexpr (Capacity > 2) {
         std::size_t counters[Capacity]{};
         for (std::size_t index = 0; index < rows; ++index) {
-            row(index, offsets);
+            ::foundation::linear::call_lent(row, index, offsets);
             step_rows_(plan, counters, offsets);
         }
     }
@@ -1308,9 +1308,9 @@ template <std::size_t Done, std::size_t Inputs, TileClass... Chosen, class Next>
 CRUCIBLE_INLINE void choose_tile_classes_(TileClass const (&classes)[Inputs], Next const& next) noexcept {
     if constexpr (Done == Inputs) {
         if constexpr (((Chosen == TileClass::Transposed) || ...)) {
-            next(TileClasses<Chosen...>{});
+            ::foundation::linear::call_lent(next, TileClasses<Chosen...>{});
         } else {
-            next(TileClasses<>{});
+            ::foundation::linear::call_lent(next, TileClasses<>{});
         }
     } else {
         match_enum(classes[Done], arm<TileClass::Transposed>([&] noexcept {
@@ -1322,7 +1322,7 @@ CRUCIBLE_INLINE void choose_tile_classes_(TileClass const (&classes)[Inputs], Ne
                    arm<TileClass::Splat>([&] noexcept {
                        choose_tile_classes_<Done + 1, Inputs, Chosen..., TileClass::Splat>(classes, next);
                    }),
-                   arm<TileClass::General>([&] noexcept { next(TileClasses<>{}); }));
+                   arm<TileClass::General>([&] noexcept { ::foundation::linear::call_lent(next, TileClasses<>{}); }));
     }
 }
 
@@ -1344,7 +1344,7 @@ inline constexpr std::size_t max_lane_class_inputs = 2;
 template <std::size_t Done, std::size_t Inputs, LaneClass... Chosen, class Next>
 CRUCIBLE_INLINE void choose_lane_classes_(InputClass const (&classes)[Inputs], Next const& next) noexcept {
     if constexpr (Done == Inputs) {
-        next(LaneClasses<Chosen...>{});
+        ::foundation::linear::call_lent(next, LaneClasses<Chosen...>{});
     } else if constexpr (Done >= max_lane_class_inputs) {
         match_enum(classes[Done], arm<InputClass::Dense>([&] noexcept {
                        choose_lane_classes_<Done + 1, Inputs, Chosen..., LaneClass::Dense>(classes, next);

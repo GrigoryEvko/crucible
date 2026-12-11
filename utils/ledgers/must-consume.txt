@@ -13,8 +13,6 @@ include/fixy/concurrent/ | unconsumed | 9 | - | the entity of a line names its l
 include/fixy/session/ | double-consume | 2 | - | -
 include/fixy/session/ | unconsumed | 32 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
 include/fixy/session/ | use-after-consume | 1 | - | tokens_from_ of Flow.h moves each part of the slots out through at(), a reference helper, and the rule reads that as a move of the whole, so each later part reads as a use after a consume: the limit of the rule that also gives the double-consume rows of this directory
-include/fixy/session/Entry.h | ungated-body | 1 | - | each line is a public door of the header that owns its body and calls it one time through call_once of foundation/Linear.h, also through the door that it moves the body into, so a body can hold a linear value by move, and the rule reads each consume of it
-include/fixy/session/MachineBridge.h | ungated-body | 1 | - | each line is a public door of the header that owns its body and calls it one time through call_once of foundation/Linear.h, also through the door that it moves the body into, so a body can hold a linear value by move, and the rule reads each consume of it
 test/ | unconsumed | 2 | - | -
 test/ | use-after-consume | 2 | - | test_metalog_session reads a moved-from end of a MetaLog on purpose, to show that a use of it aborts
 test/fixy/ | assign-over-live | 6 | - | the cells of the niche form of test_qtt_tracked plant a second consume and an assignment over a live Linear, which the consume tracker of a test build must catch.  The tests of the backstops of a session handle assign over a live handle or a live endpoint in a child process

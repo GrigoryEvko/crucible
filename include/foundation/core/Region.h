@@ -1329,9 +1329,9 @@ template <class T, std::size_t Extent, class Found, class Missing>
 scan_for_equal_(View<T, Extent> view, std::remove_const_t<T> const& value, Found found, Missing missing) noexcept {
     std::remove_const_t<T> const* const first = first_of_(BaseLayerRead{}, view);
     for (std::size_t index = 0; index < view.size(); ++index) {
-        if (::foundation::core::equal(first[index], value)) return found(index);
+        if (::foundation::core::equal(first[index], value)) return ::foundation::linear::call_lent(found, index);
     }
-    return missing();
+    return ::foundation::linear::call_lent(missing);
 }
 
 // The runs of Width elements of two runs of one count, in lockstep, from the

@@ -170,8 +170,9 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
             std::move(out),
             [&loop, budget, positions, shard_body,
              ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](Unique lent_out) noexcept {
-                return loop(budget, core::GrainPlan<1>{core::ElementCount{positions}}, spawn::cuts(std::move(lent_out)),
-                            spawn::windows(reads...), shard_body);
+                return ::foundation::linear::call_lent(loop, budget, core::GrainPlan<1>{core::ElementCount{positions}},
+                                                       spawn::cuts(std::move(lent_out)), spawn::windows(reads...),
+                                                       shard_body);
             });
         out = std::move(back);
         // The plan gives the loop the count of the first axis of out, each
