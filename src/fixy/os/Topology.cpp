@@ -213,12 +213,12 @@ struct ListRefusal {
 
 // The set of a list of sysfs, or the empty set for a malformed list.  A CPU
 // past the capacity of a mask gives the empty set and marks the refusal.
-[[nodiscard]] AffinityMask cpus_or_refusal(std::string_view text, ListRefusal& refusal) noexcept {
-    return cpus_of_list(text).match([](AffinityMask cpus) noexcept { return cpus; },
-                                    [&refusal](CpuPastCapacity) noexcept {
-                                        refusal.is_cpu_past_capacity = true;
-                                        return AffinityMask{};
-                                    });
+[[nodiscard]] AffinityMask cpus_or_refusal(base_core::TextView text, ListRefusal& refusal) noexcept {
+    return parse_cpu_list(text).match([](AffinityMask cpus) noexcept { return cpus; },
+                                      [&refusal](CpuPastCapacity) noexcept {
+                                          refusal.is_cpu_past_capacity = true;
+                                          return AffinityMask{};
+                                      });
 }
 
 // The distance row of a text, or no value for a malformed text, a number
@@ -891,7 +891,7 @@ struct L3Groups {
         static_cast<void>(
             os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
         if (!is_l3_found) continue;
-        AffinityMask const group = cpus_or_refusal(shared_text.text(), refusal);
+        AffinityMask const group = cpus_or_refusal(text_of(shared_text.text()), refusal);
         if (group == AffinityMask{}) continue;
         bool const is_new = !holds_group(groups, group);
         place_l3_group_(cpu, *group.begin(), is_new, table);
@@ -933,7 +933,7 @@ struct NumaTables {
         PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(node);
         tables.node_ids.set(position, NumaNodeId{node});
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
-        AffinityMask const cpus_on_node = cpus_or_refusal(cpulist_text.text(), refusal);
+        AffinityMask const cpus_on_node = cpus_or_refusal(text_of(cpulist_text.text()), refusal);
         tables.cores_on_node.set(position, cpus_on_node);
         // The node counts one time for each package that one of its CPUs
         // names (the packages).  A CPU of no package of the table refuses the
@@ -976,7 +976,7 @@ struct NumaTables {
 // refusal.
 [[nodiscard]] AffinityMask cpus_of_file(PathBuilder const& file, ListRefusal& refusal) noexcept {
     Value const text = read_value(file);
-    return cpus_or_refusal(text.text(), refusal);
+    return cpus_or_refusal(text_of(text.text()), refusal);
 }
 
 // The slot of each CPU in a table that each CPU id indexes, kNoSlot for no
