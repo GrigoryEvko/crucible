@@ -16,10 +16,14 @@ The zoo, one child process for each kind, so an abort ends only the child:
                their tensors, and the dense and the inference session replay
     refused    nested, jagged, fake with and without a shape environment, a
                view of a symbolic fake tensor, meta, sparse COO and CSR,
-               quantized, MKLDNN, functional, a wrapper subclass, a wrapper
-               subclass whose Python sizes raise, vmap and grad of torch.func,
-               and a copy-on-write tensor.  The record counts each refusal
-               under the kind, and the ops give the eager result
+               quantized, MKLDNN, functional, a subclass with
+               __torch_dispatch__ over a real storage, a wrapper subclass, a
+               wrapper subclass whose Python sizes raise, vmap and grad of
+               torch.func, and a copy-on-write tensor.  The record counts each
+               refusal under the kind, and the ops give the eager result.  A
+               tensor with the Python key routes its ops through Python below
+               the recorder, so a replay that calls the kernels of ATen would
+               skip that code, and the record refuses each such tensor
 
 A session ends before the child frees its tensors, so the free of a tensor of
 each kind runs after the end of the session.  vmap, grad and the wrapper
@@ -180,6 +184,15 @@ CASES: dict[str, Case] = {
                  "FunctorchBatched"),
     "grad": Case("values = torch.randn(4)", "    return torch.func.grad(lambda x: (x * x).sum())(values)",
                  "FunctorchGradWrapper"),
+    "dispatch_subclass": Case(
+        "class Dispatched(torch.Tensor):\n"
+        "    @classmethod\n"
+        "    def __torch_dispatch__(cls, func, types, args=(), kwargs=None):\n"
+        "        with torch._C._DisableTorchDispatch():\n"
+        "            return func(*args, **(kwargs or {}))\n"
+        "values = torch.Tensor._make_subclass(Dispatched, torch.ones(2, 3))\n"
+        "other = torch.ones(2, 3)",
+        "    return torch.ops.aten.add.Tensor(values, other)", "PythonSubclass"),
     "wrapper_subclass": Case(WRAPPER.format(policy="", sizes="        pass") + "\nvalues = torch.randn(4)",
                              "    return (Wrapped(values) * 2.0).inner", "PythonSubclass"),
     "raising_sizes": Case(

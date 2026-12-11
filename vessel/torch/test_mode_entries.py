@@ -101,16 +101,6 @@ class PassThrough(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
-class Subclass(torch.Tensor):
-    """A tensor subclass with __torch_dispatch__, so PyTorch gives its tensors the Python dispatch key."""
-
-    @classmethod
-    def __torch_dispatch__(cls, func, types, args=(), kwargs=None):
-        """Run the op with the Python dispatch key off, and give plain tensors."""
-        with torch._C._DisableTorchDispatch():
-            return func(*args, **(kwargs or {}))
-
-
 def fused_adam(width: int, lr=0.001, maximize: bool = False) -> Callable[[], None]:
     """Return one step of aten::_fused_adam_ over width parameters of distinct extents."""
     params = [torch.ones(4 + i) for i in range(width)]
@@ -136,7 +126,6 @@ def rule_steps() -> list[Rule]:
     second = torch.ones(4)
     single = torch.tensor(2.5)
     complex_source = torch.ones(2, 3, dtype=torch.complex64)
-    subclass = torch.Tensor._make_subclass(Subclass, torch.ones(2, 3))
     weight = torch.ones(3, requires_grad=True)
     factor = torch.full((3,), 2.0)
     # Distinct extents, so the detector of the iterations finds no shorter
@@ -181,7 +170,9 @@ def rule_steps() -> list[Rule]:
         Rule("more records than the record stack (cat of 130 tensors)", lambda: torch.ops.aten.cat.default(many)),
         Rule("an in-place op of a fused optimizer step with grad off (the phase OPTIMIZER)", optimizer_step),
         Rule("the ops of a backward pass (the phase BACKWARD)", backward_step),
-        Rule("a tensor subclass argument (TORCH_FUNCTION)", lambda: torch.ops.aten.add.Tensor(subclass, other)),
+        # A tensor of a subclass with __torch_dispatch__ has the Python key, so
+        # the native record refuses it (PythonSubclass of tensor_kind.h), and
+        # test_record_tensor_kinds holds that case.
         Rule("another dispatch mode on the stack (TORCH_FUNCTION)", lambda: torch.ops.aten.mul.Tensor(source, other),
              PassThrough),
     ]

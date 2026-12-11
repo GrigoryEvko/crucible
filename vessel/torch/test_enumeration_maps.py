@@ -8,13 +8,15 @@ fill_meta of record_kernel.h, the fill of the native vessel, before the
 dispatch of the op.  The test gives the entry the tensors as the inputs of
 one op and reads the records after the call.  The checks:
 
-    named       a tensor of an element type and a layout that crucible names
-                gets its crucible ordinals and its rank
+    named       a strided tensor of an element type that crucible names gets
+                its crucible ordinals and its rank
     refused     a tensor that a meta cannot describe gets the rank 255, past
                 each rank of a meta, so the trust ladder of the C ABI refuses
-                its op, as the native vessel refuses it.  A fallback to CPU, to
-                the strided layout or to the undefined element type would
-                record the tensor as something it is not
+                its op, as the native vessel refuses it.  So does a tensor of a
+                kind that the record path does not read, such as a sparse
+                tensor (tensor_kind.h).  A fallback to CPU, to the strided
+                layout or to the undefined element type would record the
+                tensor as something it is not
     fields      a view, a negative view and a tensor of an autograd graph get
                 the sizes, the strides, the offset and the flags of PyTorch
     numbers     a position with no address keeps the record that the caller
@@ -80,7 +82,6 @@ BFLOAT16 = 15
 FLOAT8_E8M0FNU = 44
 CPU = 0
 STRIDED = 0
-SPARSE_CSC = 3
 
 
 def records_of(lib: Session, tensors: list[torch.Tensor | None]) -> list[CrucibleMeta]:
@@ -110,7 +111,6 @@ def check_named(lib: Session) -> list[str]:
         (torch.ones(2, 3), FLOAT32, STRIDED, 2),
         (torch.ones(4, dtype=torch.bfloat16), BFLOAT16, STRIDED, 1),
         (torch.ones(4).to(torch.float8_e8m0fnu), FLOAT8_E8M0FNU, STRIDED, 1),
-        (torch.eye(3).to_sparse_csc(), FLOAT32, SPARSE_CSC, 2),
     ]
     problems: list[str] = []
     records = records_of(lib, [tensor for tensor, _, _, _ in cases])
@@ -129,6 +129,7 @@ def check_refused(lib: Session) -> list[str]:
         "a qint8 tensor": quantized,
         "a uint16 tensor": torch.ones(4, dtype=torch.uint16),
         "a tensor of rank 9": torch.ones([1] * 9),
+        "a sparse CSC tensor": torch.eye(3).to_sparse_csc(),
     }
     problems: list[str] = []
     records = records_of(lib, list(cases.values()))

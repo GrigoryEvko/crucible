@@ -13,8 +13,8 @@ region, exports the region as a .crtrace file, and reads the file back:
                     entry whose scalar slots differ when only the last step
                     size differs, or when only the shape of the last tensor
                     differs.  The content hash of a region folds these slots
-    large storage   a tensor of the meta device with a storage of 98 GiB
-                    keeps its storage size, which 32 bits cannot hold
+    large storage   a view of one element of a host storage one page past
+                    4 GiB keeps the storage size, which 32 bits cannot hold
     data pointers   each meta of the file holds zero in place of the address
                     of its tensor, so two runs export the same bytes
     path parts      the export refuses a path with a ".." part, and it takes
@@ -73,9 +73,11 @@ META_DTYPE_OFFSET = CrucibleMeta.dtype.offset
 META_STORAGE_NBYTES_OFFSET = CrucibleMeta.storage_nbytes.offset
 META_DATA_PTR_OFFSET = CrucibleMeta.data_ptr.offset
 
-# A storage of 98 GiB.  A tensor of the meta device has a storage size and
-# no memory, so the test allocates nothing.
-LARGE_STORAGE_BYTES = 98 * 2**30
+# A storage one page past 4 GiB, a size that 32 bits cannot hold.  The record
+# refuses a tensor of the meta device (tensor_kind.h), so the storage is on
+# the host.  torch.empty writes no byte of it, and the op reads one element,
+# so the test touches one page of it.
+LARGE_STORAGE_BYTES = 2**32 + 4096
 
 # The crucible ordinals of the element types that the checks read.
 DOUBLE = 7
@@ -211,8 +213,8 @@ def update_step(last_step_size: float, last_extent: int):
 
 
 def large_storage_step():
-    """Return one iteration of an operation on a meta tensor of LARGE_STORAGE_BYTES bytes."""
-    large = torch.empty(LARGE_STORAGE_BYTES, dtype=torch.uint8, device="meta")
+    """Return one iteration of an operation on one element of a host tensor of LARGE_STORAGE_BYTES bytes."""
+    large = torch.empty(LARGE_STORAGE_BYTES, dtype=torch.uint8)[:1]
 
     def step() -> None:
         large.add(1)
