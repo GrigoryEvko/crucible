@@ -139,7 +139,7 @@ void test_the_epoch_of_the_innermost_scope() {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a write of the FP control register from outside the base, as foreign code makes")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[foreign-fp-write]: a write of the FP control register from outside the base, as foreign code makes")
 
 namespace {
 
