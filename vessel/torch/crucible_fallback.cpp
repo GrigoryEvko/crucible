@@ -1522,13 +1522,13 @@ struct RecordedOpPod {
     uint8_t pad1 = 0;
 };
 
-// The ops of depth zero of the active region, in order, the schema hash of
-// each nested op, in order, and the count of the slots of its plan.  has_plan
-// is false for a region with no plan.  The prepare reads the nested ops only
-// for the scan of the ops that a replay refuses (scan_refused_ops).
+// The ops of depth zero of the active region, in order, each nested op, in
+// order, and the count of the slots of its plan.  has_plan is false for a
+// region with no plan.  The prepare reads the nested ops only for the scan of
+// the ops that a replay refuses (scan_refused_ops).
 struct CopiedRegion {
     ::fixy::HeapArray<RecordedOpPod> ops{};
-    ::fixy::HeapArray<crucible::SchemaHash> nested{};
+    ::fixy::HeapArray<RecordedOpPod> nested{};
     uint32_t slot_count = 0;
     bool has_plan = false;
 };
@@ -1604,13 +1604,14 @@ struct CopiedRegion {
             return pod_of(op, is_external);
         });
     std::size_t nested_next = 0;
-    copied.nested = ::fixy::mint_heap_array_with<crucible::SchemaHash>(
-        alloc, ::fixy::ElementCount{ops.size() - top_count}, [&ops, &nested_next](std::size_t /*position*/) noexcept {
+    copied.nested = ::fixy::mint_heap_array_with<RecordedOpPod>(
+        alloc, ::fixy::ElementCount{ops.size() - top_count},
+        [&ops, &nested_next, &is_external](std::size_t /*position*/) noexcept {
             while ((*ops.get(nested_next).expect("a nested op follows the cursor")).depth.is_top())
                 ++nested_next;
             crucible::TraceEntry const& op = *ops.get(nested_next).expect("the cursor names a nested op");
             ++nested_next;
-            return op.schema_hash;
+            return pod_of(op, is_external);
         });
     return copied;
 }
@@ -2054,6 +2055,38 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
     return false;
 }
 
+// The ops that write the running statistics of a batch norm in training mode
+// with no write in their schema, by their names with the overload.  On the
+// CPU, batch_norm runs native_batch_norm through _batch_norm_impl_index, and
+// its schema states running_mean and running_var as Tensor?, not Tensor(a!).
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
+    ::fixy::TextView{"aten::native_batch_norm"}, ::fixy::TextView{"aten::cudnn_batch_norm"},
+    ::fixy::TextView{"aten::miopen_batch_norm"}};
+
+// True when the op writes the running statistics of a batch norm with no
+// write in its schema: an op of kStatisticsWriterNames whose one bool
+// argument, training, is true, and with an external input past the first.
+// The record does not tell the running statistics from the weight and the
+// bias, so an external weight with no statistics gives true too, and the
+// forward runs eagerly.  Linear in kStatisticsWriterNames, the scalars and
+// the inputs of the op.
+[[nodiscard]] static bool writes_statistics(RecordedOpPod const& pod) noexcept {
+    bool is_listed = false;
+    for (::fixy::TextView const name : kStatisticsWriterNames) {
+        if (schema_hash_of_name(name).value() == pod.schema_hash) is_listed = true;
+    }
+    if (!is_listed) return false;
+    bool is_training = false;
+    for (uint32_t position = 0; position < pod.num_scalars; ++position) {
+        if (scalar_tag_at(pod, position) == kTagBool && pod.scalars.at(scalar_index(position)) != 0) is_training = true;
+    }
+    bool has_external_operand = false;
+    for (uint32_t position = 1; position < pod.num_inputs; ++position) {
+        if (pod.external.at(input_index(position)) != 0) has_external_operand = true;
+    }
+    return is_training && has_external_operand;
+}
+
 // True when the operator draws random numbers: it carries the tag
 // nondeterministic_seeded, or an argument of the type Generator.  An operator
 // with a kernel of CompositeImplicitAutograd decomposes into other ops, which
@@ -2074,61 +2107,130 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
     return false;
 }
 
-// True when the op writes an input of an external slot: an argument, a
-// parameter or a buffer.  The tensor arguments of the schema take the inputs
-// of the op in order, as walk_arguments binds them, so the written argument
-// names its input, and the plan marks each external input.  An op that
-// writes an internal slot, such as relu_ on an activation, writes no external
-// input.  Linear in the arguments of the schema.
-[[nodiscard]] static bool writes_external_input(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
-    uint32_t required_tensors = 0;
+// True when an argument is a list of tensors, such as Tensor[] or Tensor?[],
+// or an optional one: the record holds one input for each tensor of it.
+[[nodiscard]] static bool is_tensor_list(c10::Argument const& argument) {
+    c10::Type const& type = *argument.real_type();
+    c10::Type const& list =
+        type.kind() == c10::TypeKind::OptionalType ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
+    if (list.kind() != c10::TypeKind::ListType) return false;
+    c10::Type const& element = *list.castRaw<c10::ListType>()->getElementType();
+    c10::Type const& payload = element.kind() == c10::TypeKind::OptionalType
+                                 ? *element.castRaw<c10::OptionalType>()->getElementType()
+                                 : element;
+    return payload.kind() == c10::TypeKind::TensorType;
+}
+
+// True when the schema writes an argument.  Linear in the arguments.
+[[nodiscard]] static bool writes_any_argument(c10::FunctionSchema const& schema) {
     for (c10::Argument const& argument : schema.arguments()) {
-        if (plan_of(argument).source == ArgumentSource::Tensor) ++required_tensors;
-    }
-    const bool are_optionals_present = pod.num_inputs > required_tensors;
-    uint32_t next_input = 0;
-    for (c10::Argument const& argument : schema.arguments()) {
-        const ArgumentSource source = plan_of(argument).source;
-        const bool binds_input =
-            source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
-        if (!binds_input) continue;
-        if (next_input >= pod.num_inputs) return false;
-        const bool is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite();
-        if (is_written && pod.external.at(input_index(next_input)) != 0) return true;
-        ++next_input;
+        if (argument.alias_info() != nullptr && argument.alias_info()->isWrite()) return true;
     }
     return false;
 }
 
+// Whether an op writes an input of an external slot: an argument, a
+// parameter or a buffer.
+enum class InputWrite : uint8_t {
+    // The op writes no external input.
+    none,
+    // The op writes an external input.
+    external,
+    // The inputs of the record do not align with the arguments of the schema:
+    // an op past the caps of a copy, two lists of tensors, a list of tensors
+    // beside an optional tensor, or a count that does not match.
+    unknown,
+};
+
+// The external write of an op.  The tensor arguments of the schema take the
+// inputs of the op in order, as walk_arguments binds them, and a list of
+// tensors takes one input for each of its tensors.  With one list, the list
+// takes the inputs that the other tensor arguments leave.  So the written
+// argument names its inputs, and the plan marks each external input.  An op
+// that writes an internal slot, such as relu_ on an activation, writes no
+// external input.  Linear in the arguments of the schema and the inputs.
+[[nodiscard]] static InputWrite external_write_of(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
+    uint32_t required_tensors = 0;
+    uint32_t optional_tensors = 0;
+    uint32_t lists = 0;
+    for (c10::Argument const& argument : schema.arguments()) {
+        if (is_tensor_list(argument)) {
+            ++lists;
+            continue;
+        }
+        const ArgumentSource source = plan_of(argument).source;
+        if (source == ArgumentSource::Tensor) ++required_tensors;
+        if (source == ArgumentSource::OptionalTensor) ++optional_tensors;
+    }
+    const uint32_t input_count = pod.num_inputs;
+    if (pod.is_refused != 0 || lists > 1 || (lists == 1 && optional_tensors != 0) || input_count < required_tensors)
+        return InputWrite::unknown;
+    const uint32_t spare = input_count - required_tensors;
+    if (lists == 0 && spare != 0 && spare != optional_tensors) return InputWrite::unknown;
+    const bool are_optionals_present = lists == 0 && spare != 0;
+    uint32_t next_input = 0;
+    for (c10::Argument const& argument : schema.arguments()) {
+        uint32_t taken = 0;
+        if (is_tensor_list(argument)) {
+            taken = spare;
+        } else {
+            const ArgumentSource source = plan_of(argument).source;
+            const bool binds_input =
+                source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
+            taken = binds_input ? 1U : 0U;
+        }
+        const bool is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite();
+        for (uint32_t element = 0; element < taken; ++element) {
+            if (next_input >= input_count) return InputWrite::unknown;
+            if (is_written && pod.external.at(input_index(next_input)) != 0) return InputWrite::external;
+            ++next_input;
+        }
+    }
+    return next_input == input_count ? InputWrite::none : InputWrite::unknown;
+}
+
 // The outcome of an op of depth zero for the scan of scan_refused_ops:
-// HOST_READ, RANDOM, MUTATES_INPUT or DONE.  Linear in the arguments of its
-// schema.
+// HOST_READ, RANDOM, MUTATES_INPUT (an external write, or writes_statistics)
+// or DONE.  An op whose inputs do not align
+// with its schema passes, and check_calls refuses it, because the walk of
+// its arguments refuses the same shapes.  Linear in the arguments of its
+// schema and its inputs.
 [[nodiscard]] static uint32_t refusal_of_top_op(RecordedOpPod const& pod) {
     if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
     if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
     if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
-    if (writes_external_input(pod, handle->schema())) return CRUCIBLE_REPLAY_MUTATES_INPUT;
+    if (external_write_of(pod, handle->schema()) == InputWrite::external || writes_statistics(pod))
+        return CRUCIBLE_REPLAY_MUTATES_INPUT;
     return CRUCIBLE_REPLAY_DONE;
 }
 
 // The outcome of a nested op for the scan of scan_refused_ops: HOST_READ,
-// RANDOM or DONE.  Linear in the arguments of its schema.
-[[nodiscard]] static uint32_t refusal_of_nested_op(crucible::SchemaHash schema_hash) {
-    if (is_host_read(schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
-    const std::optional<c10::OperatorHandle> handle = operator_of_hash(schema_hash);
-    return handle.has_value() && draws_random(*handle) ? CRUCIBLE_REPLAY_RANDOM : CRUCIBLE_REPLAY_DONE;
+// RANDOM, MUTATES_INPUT or DONE.  A nested op can write an input that its op
+// of depth zero states no write of, as native_batch_norm writes the running
+// statistics of batch_norm in training mode (writes_statistics).  No check
+// refuses a nested op later, so a nested op whose inputs do not align with
+// its schema and whose schema writes an argument gives MUTATES_INPUT.  Linear
+// in the arguments of its schema and its inputs.
+[[nodiscard]] static uint32_t refusal_of_nested_op(RecordedOpPod const& pod) {
+    if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
+    const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
+    if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
+    if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
+    const InputWrite write = external_write_of(pod, handle->schema());
+    if (write == InputWrite::external || (write == InputWrite::unknown && writes_any_argument(handle->schema()))
+        || writes_statistics(pod))
+        return CRUCIBLE_REPLAY_MUTATES_INPUT;
+    return CRUCIBLE_REPLAY_DONE;
 }
 
 // DONE when a replay can run each op of the region, else the outcome of the
 // first op that it refuses, with the schema hash of that op in refused_op:
-// HOST_READ for a read of a tensor value on the host, at any depth, RANDOM
-// for an op that draws random numbers, at any depth, and MUTATES_INPUT for an
-// op of depth zero that writes an external slot.  A nested op writes only
-// what its op of depth zero gives it, so the scan of the writes reads the ops
-// of depth zero.  An op with no operator of the dispatcher passes the scan,
-// and check_calls refuses it after.  Linear in the ops of the region and their
-// arguments.
+// HOST_READ for a read of a tensor value on the host, RANDOM for an op that
+// draws random numbers, and MUTATES_INPUT for an op that writes an external
+// slot, each at any depth.  An op with no operator of the dispatcher passes
+// the scan, and check_calls refuses it after.  Linear in the ops of the
+// region and their arguments.
 [[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, crucible::SchemaHash& refused_op) {
     for (RecordedOpPod const& pod : region.ops) {
         const uint32_t outcome = refusal_of_top_op(pod);
@@ -2137,10 +2239,10 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
             return outcome;
         }
     }
-    for (crucible::SchemaHash const schema_hash : region.nested) {
-        const uint32_t outcome = refusal_of_nested_op(schema_hash);
+    for (RecordedOpPod const& pod : region.nested) {
+        const uint32_t outcome = refusal_of_nested_op(pod);
         if (outcome != CRUCIBLE_REPLAY_DONE) {
-            refused_op = schema_hash;
+            refused_op = pod.schema_hash;
             return outcome;
         }
     }
