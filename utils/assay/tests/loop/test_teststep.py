@@ -25,8 +25,15 @@ from assay.core import report as check_report
 from assay.loop import readset
 from assay.loop import teststep as test_launcher
 
-# The variable that names the build directory of the test: its level probe and its file of needs.
+# The variable that names the build directory of the test: its level probe and its file of needs.  Only the ctest of
+# the build sets it (test_launcher_self_test of test/CMakeLists.txt).  A run with no variable, such as a run of `guard
+# selftest` by hand, has no build of the test, so the cases that read the build skip with NO_BUILD_REASON.  A variable
+# that names a build with no level probe fails, because each configured build makes the probe.
 BUILD_VARIABLE = "ASSAY_TEST_BUILD_DIR"
+NO_BUILD_REASON = (
+    f"{BUILD_VARIABLE} is not set, so this run is outside the ctest of a build and has no build of the test.  The "
+    f"test test_launcher_self_test of each build sets it"
+)
 # The planted count of the cases of the verdicts of step-cost, in G user instructions, above their limit of 1 G.
 GIVEN_COUNT_G = 10
 
@@ -199,12 +206,12 @@ class Planted:
             "the test with the reason, and the test does not start",
             status == 1 and not marker.exists() and x86level.PROBE_LIBRARY in said,
         )
-        probe = Path(os.environ.get(BUILD_VARIABLE, "")) / x86level.PROBE_DIRECTORY / x86level.PROBE_LIBRARY
-        if not os.environ.get(BUILD_VARIABLE) or not probe.is_file():
-            expect(
-                f"{BUILD_VARIABLE} names a build with the level probe {x86level.PROBE_LIBRARY}",
-                False,
-            )
+        if not os.environ.get(BUILD_VARIABLE):
+            expect(f"skip the cases of the level probe of the build: {NO_BUILD_REASON}", True)
+            return
+        probe = Path(os.environ[BUILD_VARIABLE]) / x86level.PROBE_DIRECTORY / x86level.PROBE_LIBRARY
+        if not probe.is_file():
+            expect(f"{BUILD_VARIABLE} names a build with the level probe {x86level.PROBE_LIBRARY}", False)
             return
         (self.build / x86level.PROBE_DIRECTORY).mkdir(exist_ok=True)
         (self.build / x86level.PROBE_DIRECTORY / x86level.PROBE_LIBRARY).write_bytes(probe.read_bytes())
@@ -1213,11 +1220,15 @@ def needs_cases(expect: testing.Expect) -> None:
         expect("a host other than x86_64 writes no need", True)
         return
     if not build_text:
-        expect(f"{BUILD_VARIABLE} names the build of the test", False)
+        expect(f"skip the needs of the build of the test: {NO_BUILD_REASON}", True)
         return
     build = Path(build_text)
+    kind_file = build / cost_meter.KIND_FILE
+    if not kind_file.is_file():
+        expect(f"{BUILD_VARIABLE} names a configured build, with the file {cost_meter.KIND_FILE}", False)
+        return
     needs = x86level.needs_of(build)
-    kind = (build / cost_meter.KIND_FILE).read_text(encoding="ascii").strip()
+    kind = kind_file.read_text(encoding="ascii").strip()
     level_word = kind.rsplit("-", 1)[-1]
     level = x86level.LEVEL_WORDS.get(level_word, 1)
     expect(
