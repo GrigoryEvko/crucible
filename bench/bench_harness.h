@@ -964,6 +964,12 @@ namespace detail {
     return Cores::of(allowed, isolated, order).of_slot(kMeasuringSlot).value_or(CpuId::none());
 }
 
+// The index of the CPU for the pin door of fixy/os/Sched.h.  The caller tests
+// is_valid() first, so a negative id ends the process.
+[[nodiscard]] inline ::fixy::sched::CpuIndex cpu_index_of(int cpu) noexcept {
+    return ::fixy::sched::CpuIndex{::fixy::narrow<std::uint32_t>(cpu).expect("the pin takes a CPU of no negative id")};
+}
+
 }  // namespace detail
 
 // Pins the calling thread to one core for the rest of its life, through the
@@ -975,7 +981,7 @@ namespace detail {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     // A drop of the prior mask keeps the pin.
     return ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                core.raw())
+                                                detail::cpu_index_of(core.raw()))
         .match(
             [](::fixy::sched::PriorAffinity) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
                 return ::fixy::Unit{};
@@ -1015,7 +1021,8 @@ public:
         if (!core.is_valid()) return;
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
         prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key,
-                                                                   detail::affinity_set_key, core.raw())
+                                                                   detail::affinity_set_key,
+                                                                   detail::cpu_index_of(core.raw()))
                                   .expect("the pin of a thread to a core of the claim of its run"));
     }
 
@@ -3718,7 +3725,8 @@ private:
         if (target < 0) return PinResult{};
 
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, target);
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
+                                                 detail::cpu_index_of(target));
         if (prior.is_err()) {
             return PinResult{};  // fail loudly, not silently
         }
@@ -3781,7 +3789,7 @@ private:
         }
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
             ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 start_cpu);
+                                                 detail::cpu_index_of(start_cpu));
         if (prior.is_err()) return PinResult{};
         if (std::move(prior).expect("the test above found the pin").restore().is_err()) {
             // The thread keeps the pin to the start CPU, and the body runs
@@ -3813,7 +3821,7 @@ private:
         if (!measuring.is_valid()) return PinResult{};
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
             ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 measuring.raw());
+                                                 detail::cpu_index_of(measuring.raw()));
         if (prior.is_err()) return PinResult{};
         PinResult pinned{.cpu = measuring, .cpu_count = cores.count()};
         pinned.prior = std::move(prior).ok();

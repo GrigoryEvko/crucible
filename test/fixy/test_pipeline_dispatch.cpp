@@ -277,7 +277,8 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
     const fixy::BgDrainCtx bg{::foundation::effects::testing::bg()};
     auto pinned = fixy::sched::apply_affinity_to_cpu(
         bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, target);
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>,
+        fixy::sched::CpuIndex{fixy::narrow<std::uint32_t>(target).expect("the target is a CPU of the mask")});
     require(pinned.is_ok(), "cannot narrow the affinity mask of the caller");
     fixy::sched::PriorAffinity prior = std::move(pinned).expect("the require above found the pin");
     require(prior.is_held(), "the pin of the caller holds no prior mask");

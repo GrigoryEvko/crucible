@@ -690,18 +690,20 @@ template <eff::IsCtx Ctx>
     return PriorAffinityDoor::held_(set_key, prior);
 }
 
-// A pin to one CPU, through apply_affinity_to_mask.  A negative index asks
-// for no pin, and an index past the kernel set is einval.
+// A pin to one CPU, through apply_affinity_to_mask.  An index past the last
+// core of a mask is einval, and the call then changes nothing.
 template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] auto apply_affinity_to_cpu(Ctx const& ctx, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> read_key,
-                                         ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key, int cpu) noexcept
+                                         ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
+                                         CpuIndex cpu) noexcept
     -> ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno> {
-    if (cpu < 0) return apply_affinity_to_mask(ctx, read_key, set_key, AffinityMask{});
-    if (static_cast<unsigned>(cpu) > AffinityMask::kMaxCore) [[unlikely]] {
-        return ::foundation::core::err(::foundation::os::Errno::einval);
+    for (std::uint16_t const core : ::foundation::core::narrow<std::uint16_t>(cpu.raw())) {
+        if (core <= AffinityMask::kMaxCore) {
+            return apply_affinity_to_mask(ctx, read_key, set_key, AffinityMask::single(core));
+        }
     }
-    return apply_affinity_to_mask(ctx, read_key, set_key, AffinityMask::single(static_cast<std::uint16_t>(cpu)));
+    return ::foundation::core::err(::foundation::os::Errno::einval);
 }
 
 }  // namespace fixy::sched

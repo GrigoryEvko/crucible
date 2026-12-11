@@ -210,7 +210,9 @@ void test_allowed_cpus_reads_the_calling_thread() {
     std::jthread worker{[&is_narrowed, &worker_allowed, chosen_cpu] {
         const auto prior = ::fixy::sched::apply_affinity_to_cpu(
             kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu);
+            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>,
+            ::fixy::sched::CpuIndex{
+                ::fixy::narrow<std::uint32_t>(chosen_cpu).expect("a CPU of a set is no negative id")});
         is_narrowed = prior.is_ok();
         worker_allowed = allowed_cpus(kStartup);
     }};

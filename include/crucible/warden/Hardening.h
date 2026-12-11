@@ -237,10 +237,11 @@ public:
             // this thread stops being in force.  The door reads the prior
             // mask first, and revert puts it back through the same door.
             const int cpu = select_hot_cpu(ctx, topology, p.hot_core);
-            if (cpu >= 0) {
+            for (std::uint32_t const index : ::fixy::narrow<std::uint32_t>(cpu)) {
                 ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
                     ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
-                                                         hardening_key_v<HardeningCall::sched_setaffinity>, cpu);
+                                                         hardening_key_v<HardeningCall::sched_setaffinity>,
+                                                         ::fixy::sched::CpuIndex{index});
                 for (::foundation::os::Errno const error : prior.err()) {
                     detail::warn("sched_getaffinity or sched_setaffinity", error);
                 }

@@ -100,11 +100,11 @@ static_assert(std::is_same_v<decltype(apply_affinity_to_mask(
                                  std::declval<::fixy::GrantKey<sc::SyscallId::sched_getaffinity>>(),
                                  std::declval<::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>(), AffinityMask{})),
                              ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
-static_assert(std::is_same_v<
-              decltype(apply_affinity_to_cpu(std::declval<BgWitness const&>(),
-                                             std::declval<::fixy::GrantKey<sc::SyscallId::sched_getaffinity>>(),
-                                             std::declval<::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>(), 0)),
-              ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
+static_assert(std::is_same_v<decltype(apply_affinity_to_cpu(
+                                 std::declval<BgWitness const&>(),
+                                 std::declval<::fixy::GrantKey<sc::SyscallId::sched_getaffinity>>(),
+                                 std::declval<::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>(), CpuIndex{0})),
+                             ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
 static_assert(std::is_same_v<decltype(std::declval<PriorAffinity>().restore()),
                              ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>>);
 

@@ -93,7 +93,7 @@ int main() {
     // A restore on another thread changes nothing and says so.
     auto prior = fixy::sched::apply_affinity_to_cpu(
         background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, 0);
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, fixy::sched::CpuIndex{0});
     require(prior.is_ok(), "the runtime pin to CPU 0 succeeds");
     if (prior.is_ok()) {
         fixy::sched::PriorAffinity source = std::move(prior).expect("the test above found the pin");

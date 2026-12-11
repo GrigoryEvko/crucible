@@ -755,9 +755,13 @@ template <class Ctx>
 template <class Ctx>
 void pin_current_pipeline_thread_(Ctx const& ctx, int cpu) noexcept {
     if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<Ctx>) {
-        (void)::fixy::sched::apply_affinity_to_cpu(
-            ctx, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>(),
-            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, pipeline_syscall_atoms>(), cpu);
+        for (std::uint32_t const index : ::foundation::core::narrow<std::uint32_t>(cpu)) {
+            static_cast<void>(::fixy::sched::apply_affinity_to_cpu(
+                ctx,
+                ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>(),
+                ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, pipeline_syscall_atoms>(),
+                ::fixy::sched::CpuIndex{index}));
+        }
     } else {
         (void)ctx;
         (void)cpu;

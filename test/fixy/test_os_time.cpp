@@ -534,7 +534,8 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
         return 1;
     }
     if (fixy::sched::apply_affinity_to_cpu(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-                                           crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, 0)
+                                           crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>,
+                                           fixy::sched::CpuIndex{0})
             .is_err()) {
         std::fprintf(stderr, "a runtime pin to CPU 0 failed where a mint to CPU 0 succeeded\n");
         return 1;

@@ -89,8 +89,9 @@ using BgWitness = fixy::BgDrainCtx;
 // the function asks the concept: the foreground context and a value that
 // is not a context cannot call it.
 template <class Ctx>
-concept can_apply_affinity =
-    requires(Ctx const& ctx) { fixy::sched::apply_affinity_to_cpu(ctx, kReadAffinity, kSetAffinity, 0); };
+concept can_apply_affinity = requires(Ctx const& ctx) {
+    fixy::sched::apply_affinity_to_cpu(ctx, kReadAffinity, kSetAffinity, fixy::sched::CpuIndex{0});
+};
 static_assert(can_apply_affinity<BgWitness>);
 static_assert(can_apply_affinity<fixy::ColdInitCtx>);
 static_assert(!can_apply_affinity<fixy::HotFgCtx>);
@@ -153,7 +154,8 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     }
 
     // An index past the kernel set is refused before the system call.
-    auto past_the_set = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, CPU_SETSIZE);
+    auto past_the_set =
+        fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::sched::CpuIndex{CPU_SETSIZE});
     if (past_the_set.err().value_or(foundation::os::Errno::eio) != foundation::os::Errno::einval) {
         std::fprintf(stderr, "a pin to a CPU past the kernel set was not refused with EINVAL\n");
         return 1;
@@ -197,7 +199,9 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     }
 
     // The one-CPU door gets to the same CPU through the mask door.
-    auto pinned_cpu = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, highest);
+    fixy::sched::CpuIndex const highest_index{
+        fixy::narrow<std::uint32_t>(highest).expect("the highest CPU of a set is no negative id")};
+    auto pinned_cpu = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, highest_index);
     if (!holds_prior_mask(pinned_cpu) || ::sched_getcpu() != highest) {
         std::fprintf(stderr, "the one-CPU door did not pin the thread to CPU %d\n", highest);
         return 1;
@@ -243,7 +247,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         const bool is_chosen = position % 8 == 0 || is_last;
         ++position;
         if (!is_chosen) continue;
-        auto pinned = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, cpu);
+        auto pinned = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::sched::CpuIndex{cpu});
         if (!holds_prior_mask(pinned)) {
             fixy::report(Sink::Err, "the one-CPU door did not pin the thread to CPU {}\n", cpu);
             return 1;
@@ -434,13 +438,6 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         return 1;
     }
 
-    // A negative index asks for no pin: the call changes nothing, and it
-    // succeeds.
-    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, -1).is_err()) {
-        std::fprintf(stderr, "a runtime affinity call that asks for no pin failed\n");
-        return 1;
-    }
-
     // A self-pin to CPU 0 needs no privilege but depends on the cpuset.
     // A restricted one returns EINVAL, so success is not asserted —
     // only that a pin handed back really is the singleton it claims.
@@ -456,7 +453,8 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // A pin through the runtime door records a new pin event, so the proof
     // above stops being in force.
-    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, 0).is_ok() && earned.is_in_force()) {
+    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::sched::CpuIndex{0}).is_ok()
+        && earned.is_in_force()) {
         std::fprintf(stderr, "a pin proof stayed in force after its thread pinned again\n");
         return 1;
     }
