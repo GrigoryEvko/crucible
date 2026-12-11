@@ -32,6 +32,14 @@ inline constexpr int kSchedDeadline = 6;
 // calling thread by the id zero (PRIO_PROCESS).
 inline constexpr int kPriorityOfThread = 0;
 
+// The flag of sched_setattr that resets the policy of each child of the
+// thread: a child of a real-time or a deadline thread starts with
+// SCHED_NORMAL, and a negative nice value of the child goes to zero
+// (SCHED_FLAG_RESET_ON_FORK).  The kernel refuses a clone from a deadline
+// thread without it.  An unprivileged thread can set the flag and cannot clear
+// it.
+inline constexpr std::uint64_t kSchedFlagResetOnFork = 1;
+
 // The size of the first published struct sched_attr (SCHED_ATTR_SIZE_VER0).
 // The kernel reads that many bytes when the field size holds this value.
 inline constexpr std::uint32_t kSchedAttrSize = 48;

@@ -85,6 +85,51 @@ namespace detail {
     warn(mechanism, ::foundation::os::error_number(error));
 }
 
+// The scheduling attributes of the class of the policy.  Each class takes the
+// flag reset-on-fork, so a thread that the hot thread starts runs with
+// SCHED_NORMAL, and a start from a deadline thread is not refused.
+[[nodiscard]] inline ::foundation::os::KernelSchedAttr sched_attributes_of(const Policy& p) noexcept {
+    ::foundation::os::KernelSchedAttr attributes{};
+    attributes.flags = ::foundation::os::kSchedFlagResetOnFork;
+    switch (p.hot_sched) {
+        case SchedClass::Fifo:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedFifo);
+            attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
+            break;
+        case SchedClass::RoundRobin:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedRoundRobin);
+            attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
+            break;
+        case SchedClass::Batch:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedBatch);
+            break;
+        case SchedClass::Idle:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedIdle);
+            break;
+        case SchedClass::Deadline:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedDeadline);
+            attributes.runtime_ns = p.hot_runtime_ns;
+            attributes.deadline_ns = p.hot_deadline_ns;
+            attributes.period_ns = p.hot_period_ns;
+            break;
+        case SchedClass::Other:
+        default:
+            attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedNormal);
+            break;
+    }
+    return attributes;
+}
+
+// The first-in-first-out class at the real-time priority of the policy, with
+// the flag reset-on-fork.
+[[nodiscard]] inline ::foundation::os::KernelSchedAttr fifo_attributes_of(const Policy& p) noexcept {
+    ::foundation::os::KernelSchedAttr attributes{};
+    attributes.flags = ::foundation::os::kSchedFlagResetOnFork;
+    attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedFifo);
+    attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
+    return attributes;
+}
+
 }  // namespace detail
 
 // The row of the doors that undo a policy: the scheduling doors take Init,
@@ -148,10 +193,14 @@ private:
     // Puts back each change in the order of apply: the scheduling
     // attributes, the affinity, the locks of the regions and the THP
     // setting of the process.
+    // The kernel refuses an unprivileged thread a clear of reset-on-fork, so
+    // the prior attributes go back with that flag kept.
     void undo_(UndoCtx const& ctx) noexcept {
         for (::foundation::os::KernelSchedAttr const& prior : prior_sched_) {
+            ::foundation::os::KernelSchedAttr kept = prior;
+            kept.flags |= ::foundation::os::kSchedFlagResetOnFork;
             static_cast<void>(
-                ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>, prior));
+                ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>, kept));
         }
         prior_sched_ = ::fixy::none;
         // The restore goes through the affinity door, so a pin proof of the
@@ -391,46 +440,6 @@ public:
     }
 
 private:
-    // The scheduling attributes of the real-time class of the policy.
-    [[nodiscard]] static ::foundation::os::KernelSchedAttr sched_attributes_of_(const Policy& p) noexcept {
-        ::foundation::os::KernelSchedAttr attributes{};
-        switch (p.hot_sched) {
-            case SchedClass::Fifo:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedFifo);
-                attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
-                break;
-            case SchedClass::RoundRobin:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedRoundRobin);
-                attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
-                break;
-            case SchedClass::Batch:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedBatch);
-                break;
-            case SchedClass::Idle:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedIdle);
-                break;
-            case SchedClass::Deadline:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedDeadline);
-                attributes.runtime_ns = p.hot_runtime_ns;
-                attributes.deadline_ns = p.hot_deadline_ns;
-                attributes.period_ns = p.hot_period_ns;
-                break;
-            case SchedClass::Other:
-            default:
-                attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedNormal);
-                break;
-        }
-        return attributes;
-    }
-
-    // The first-in-first-out class at the real-time priority of the policy.
-    [[nodiscard]] static ::foundation::os::KernelSchedAttr fifo_attributes_of_(const Policy& p) noexcept {
-        ::foundation::os::KernelSchedAttr attributes{};
-        attributes.policy = static_cast<std::uint32_t>(::foundation::os::kSchedFifo);
-        attributes.priority = static_cast<std::uint32_t>(p.hot_rt_priority);
-        return attributes;
-    }
-
     // Reads the scheduling attributes of the thread, then sets the class of
     // the policy.  A thread whose attributes the door cannot read keeps
     // them, because revert could not put them back.
@@ -444,7 +453,7 @@ private:
             return;
         }
         ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const applied = ::fixy::sched::apply_sched_attributes(
-            ctx, hardening_key_v<HardeningCall::sched_setattr>, sched_attributes_of_(p));
+            ctx, hardening_key_v<HardeningCall::sched_setattr>, detail::sched_attributes_of(p));
         for (::foundation::os::Errno const error : applied.err()) {
             // From Linux 5.8 the deadline class refuses a thread whose
             // affinity is a strict subset of the deadline root domain,
@@ -456,7 +465,7 @@ private:
             }
             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const fallback =
                 ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>,
-                                                      fifo_attributes_of_(p));
+                                                      detail::fifo_attributes_of(p));
             for (::foundation::os::Errno const fallback_error : fallback.err()) {
                 detail::warn("sched_setattr (FIFO fallback)", fallback_error);
                 return;

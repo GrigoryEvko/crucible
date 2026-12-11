@@ -619,6 +619,24 @@ void test_policy_production_degrades_gracefully(crucible::warden::TopologyRef to
     CHECK(g.pinned_cpu().is_none() || g.affinity_applied(), "pinned_cpu is plausible after production()");
 }
 
+// Each class of a policy, and the FIFO fallback of the deadline class, takes
+// the flag reset-on-fork.  A thread that the hot thread starts then runs with
+// SCHED_NORMAL, so its spin at the start gate of the thread door holds no
+// CPU, and the kernel takes a start from a deadline thread.
+void test_each_class_resets_the_policy_of_a_child() {
+    using namespace crucible::warden;
+    Policy p = Policy::production();
+    ::fixy::FixedArray<SchedClass, 6> const classes{SchedClass::Other, SchedClass::Batch,      SchedClass::Idle,
+                                                    SchedClass::Fifo,  SchedClass::RoundRobin, SchedClass::Deadline};
+    for (SchedClass const sched_class : classes.view()) {
+        p.hot_sched = sched_class;
+        CHECK((detail::sched_attributes_of(p).flags & ::foundation::os::kSchedFlagResetOnFork) != 0,
+              "the attributes of each class reset the policy of a child");
+    }
+    CHECK((detail::fifo_attributes_of(p).flags & ::foundation::os::kSchedFlagResetOnFork) != 0,
+          "the FIFO fallback resets the policy of a child");
+}
+
 // The region of a snapshot that starts at the first byte of range, or no
 // region.
 [[nodiscard]] ::fixy::Option<crucible::warden::HotRegion> region_at(::fixy::pages::PageRange range) noexcept {
@@ -939,6 +957,7 @@ int main() {
     test_policy_dev_quiet_pins_and_reverts(topology);
     test_revert_clears_observers(topology);
     test_policy_production_degrades_gracefully(topology);
+    test_each_class_resets_the_policy_of_a_child();
     test_registry_basic();
     test_registry_applies_on_mint_hardening(topology);
     test_region_has_no_padding_byte();

@@ -212,6 +212,8 @@ static_assert(kSchedRoundRobin == SCHED_RR, "kSchedRoundRobin is not SCHED_RR of
 static_assert(kSchedBatch == SCHED_BATCH, "kSchedBatch is not SCHED_BATCH of <linux/sched.h>");
 static_assert(kSchedIdle == SCHED_IDLE, "kSchedIdle is not SCHED_IDLE of <linux/sched.h>");
 static_assert(kSchedDeadline == SCHED_DEADLINE, "kSchedDeadline is not SCHED_DEADLINE of <linux/sched.h>");
+static_assert(kSchedFlagResetOnFork == SCHED_FLAG_RESET_ON_FORK,
+              "kSchedFlagResetOnFork is not SCHED_FLAG_RESET_ON_FORK of <linux/sched.h>");
 static_assert(kPriorityOfThread == PRIO_PROCESS, "kPriorityOfThread is not PRIO_PROCESS of <linux/resource.h>");
 static_assert(kLimitOfAddressSpace == RLIMIT_AS, "kLimitOfAddressSpace is not RLIMIT_AS of <linux/resource.h>");
 static_assert(kLimitOfOpenFiles == RLIMIT_NOFILE, "kLimitOfOpenFiles is not RLIMIT_NOFILE of <linux/resource.h>");
