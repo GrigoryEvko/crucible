@@ -221,9 +221,26 @@ private:
     // Copy-constructs each record of run into the slots from the slot of
     // position on, and wraps at the end of the slots.  The run holds at most
     // capacity() records.  Complexity: O(run.size()).
+    //
+    //
+    // The copy is a function of its own (copy_run_).  Its loop holds more
+    // registers than the code around a call of it, and a function that
+    // inlines the loop saves those registers and aligns the stack at its
+    // entry, on each path.  A caller with a path that does not copy, such as
+    // the replay of an op in Vigil::dispatch_op, then pays the frame of the
+    // copy on that path too (test/shape/check_frames.py).  The test of the
+    // precondition stays here: its failure path calls the handler, and in the
+    // copy that call makes the copy align the stack.  So the copy is a leaf
+    // with no frame, and its call costs the record path about as much as the
+    // call of memcpy that it replaces.
     CRUCIBLE_INLINE void put_run(std::uint64_t position, core::View<T const> run) noexcept {
+        CRUCIBLE_PRE(run.size() <= capacity_);
+        copy_run_(position, run);
+    }
+
+    // The copy of put_run, with no test of the precondition.
+    [[gnu::noinline, gnu::hot]] void copy_run_(std::uint64_t position, core::View<T const> run) noexcept {
         std::uint64_t const count = run.size();
-        CRUCIBLE_PRE(count <= capacity_);
         std::uint64_t const slot = position & mask_;
         std::uint64_t const room = capacity_ - slot;
         std::uint64_t const head = count <= room ? count : room;

@@ -48,3 +48,15 @@ set_tests_properties(session_send_steady_loop PROPERTIES SKIP_RETURN_CODE 77)
 crucible_script_test(NAME alloc_block_loops
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_alloc_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 set_tests_properties(alloc_block_loops PROPERTIES SKIP_RETURN_CODE 77)
+
+# The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
+# path, and the check compiles it with its own command and reads the entry
+# block of each listed function: a call of Vigil::dispatch_op saves no
+# callee-saved register and does not realign the stack, and the copy of a run
+# of the metadata log, the control, does (test/shape/check_frames.py).  A
+# build below -O2 gives a skip.
+add_library(hot_frame_probes OBJECT hot_frames.cpp)
+target_link_libraries(hot_frame_probes PRIVATE crucible)
+crucible_script_test(NAME hot_path_frames
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+set_tests_properties(hot_path_frames PROPERTIES SKIP_RETURN_CODE 77)
