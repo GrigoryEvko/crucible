@@ -169,6 +169,23 @@ void run_two_builds_agree_on_version_2() {
                                     && sender_accept.digest == s::own_digest_at<OldReceiver>(receiver_agreed));
 }
 
+// A protocol of one version gives the handle of that version itself, since
+// a OneOf holds two alternatives or more.
+void run_one_version_gives_its_handle() {
+    s::HelloBytes const new_offer = s::hello_offer<NewBuild>();
+    std::uint32_t const agreed = s::agree_version<StrictBuild>(new_offer.view()).expect("the builds share 3");
+    CRUCIBLE_TEST_ASSERT(kTest, agreed == 3);
+    s::HelloBytes const new_accept = s::hello_accept<NewBuild>(3);
+
+    using AtThree = decltype(s::mint_session<s::one_version_t<StrictBuild, 3>>(kTest, Socket{}));
+    static_assert(std::is_same_v<s::versioned_handles_t<StrictBuild, ::fixy::TestRunnerCtx, Socket>, AtThree>);
+    Socket const strict_end = s::mint_versioned_session<StrictBuild>(kTest, Socket{}, agreed, new_accept.view())
+                                  .expect("the accept fits")
+                                  .template select<1>(write_word)
+                                  .close();
+    CRUCIBLE_TEST_ASSERT(kTest, strict_end.written == (std::uint64_t{11} | tr::label_word_bit));
+}
+
 // A peer of an older version cannot take this end below its oldest version.
 void run_downgrade_below_the_oldest_version() {
     s::HelloBytes const old_offer = s::hello_offer<OldBuild>();
@@ -208,6 +225,7 @@ void run_refusals_of_an_accept() {
 
 int main() {
     test_session_versioned_open_types::run_two_builds_agree_on_version_2();
+    test_session_versioned_open_types::run_one_version_gives_its_handle();
     test_session_versioned_open_types::run_downgrade_below_the_oldest_version();
     test_session_versioned_open_types::run_refusals_of_an_accept();
     ::fixy::check::pass(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},

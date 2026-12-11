@@ -201,9 +201,18 @@ struct handles_of<P, Ctx, Resource, std::integer_sequence<std::uint32_t, Offsets
         std::declval<Ctx const&>(), std::declval<Resource>()))...>;
 };
 
+// A OneOf holds two alternatives or more, so a protocol of one version
+// gives the handle of that version itself.
+template <typename P, typename Ctx, typename Resource>
+struct handles_of<P, Ctx, Resource, std::integer_sequence<std::uint32_t, 0>> {
+    using type = decltype(mint_session<one_version_t<P, versions_of_v<P>.oldest>>(std::declval<Ctx const&>(),
+                                                                                  std::declval<Resource>()));
+};
+
 }  // namespace detail::versioned
 
-// The handle of each version of P, one of them.
+// The handle of each version of P, one of them.  A protocol of one version
+// gives the handle of that version and no OneOf.
 template <typename P, typename Ctx, typename Resource>
     requires is_versioned_v<P>
 using versioned_handles_t = typename detail::versioned::handles_of<
