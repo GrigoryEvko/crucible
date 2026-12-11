@@ -10,7 +10,7 @@
 
 #include "../harness.h"
 
-#include <crucible/warden/CpuTopology.h>
+#include <fixy/os/CpuList.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
@@ -61,11 +61,11 @@ inline void run_cpu_list(::fixy::View<std::byte const> bytes) noexcept {
         }
         CRUCIBLE_FUZZ_CLAIM("cpu_list", count == cpus.popcount());
     };
-    const auto claim_refusal = [](const warden::CpuPastCapacity& refusal) noexcept {
+    const auto claim_refusal = [](const ::fixy::topology::CpuPastCapacity& refusal) noexcept {
         CRUCIBLE_FUZZ_CLAIM("cpu_list", refusal.cpu.raw() >= capacity);
     };
-    const auto claim_read = [&claim_set, &claim_refusal](warden::CpuListRead read) noexcept {
-        for (const warden::CpuPastCapacity& refusal : read.err()) {
+    const auto claim_read = [&claim_set, &claim_refusal](::fixy::topology::CpuListRead read) noexcept {
+        for (const ::fixy::topology::CpuPastCapacity& refusal : read.err()) {
             claim_refusal(refusal);
         }
         for (const ::fixy::AffinityMask& cpus : std::move(read).ok()) {
@@ -78,20 +78,21 @@ inline void run_cpu_list(::fixy::View<std::byte const> bytes) noexcept {
     const ::fixy::TextView list = text.c_text().view();
     ::fixy::Option<::fixy::CpuIndex> first_past{};
     static_cast<void>(
-        warden::detail::walk_cpulist(list, [&first_past](std::uint32_t first, std::uint32_t last) noexcept {
+        ::fixy::topology::walk_cpu_list(list, [&first_past](std::uint32_t first, std::uint32_t last) noexcept {
             if (last < capacity) return true;
             first_past = ::fixy::some(::fixy::CpuIndex{first > capacity ? first : capacity});
             return false;
         }));
-    warden::CpuListRead parsed = warden::detail::parse_cpulist(list);
+    ::fixy::topology::CpuListRead parsed = ::fixy::topology::parse_cpu_list(list);
     CRUCIBLE_FUZZ_CLAIM("cpu_list", parsed.is_err() == first_past.is_some());
     for (const ::fixy::CpuIndex past : first_past) {
-        CRUCIBLE_FUZZ_CLAIM("cpu_list", parsed.is_err_and([past](const warden::CpuPastCapacity& refusal) noexcept {
-            return refusal.cpu == past;
-        }));
+        CRUCIBLE_FUZZ_CLAIM("cpu_list",
+                            parsed.is_err_and([past](const ::fixy::topology::CpuPastCapacity& refusal) noexcept {
+                                return refusal.cpu == past;
+                            }));
     }
     claim_read(std::move(parsed));
-    claim_read(warden::detail::parse_cpus_allowed_list(list));
+    claim_read(::fixy::topology::parse_cpus_allowed_list(list));
 }
 
 }  // namespace crucible::fuzz::boundary

@@ -24,6 +24,7 @@
 // door of foundation/os, with the tags of the context.
 
 #include <fixy/Core.h>
+#include <fixy/os/CpuList.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -58,11 +59,6 @@ namespace topology_detail {
 // Sysfs writes cache sizes with a K, M or G suffix, or none at all.  Zero on
 // a parse failure.
 [[nodiscard]] std::size_t parse_size_suffix_(TextView text) noexcept;
-
-// Sysfs writes CPU sets as comma-separated singletons and inclusive ranges,
-// as in "0-3,8-11,16".  The empty text is the empty set.  No value for a
-// malformed text and for a CPU past the last CPU of a mask.
-[[nodiscard]] Option<AffinityMask> parse_cpu_list_(TextView text) noexcept;
 
 // One row of the NUMA distance matrix: numbers of one byte separated by
 // spaces.  No value for a malformed text, for a number past one byte and for

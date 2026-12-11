@@ -230,39 +230,40 @@ constexpr ::fixy::AffinityMask cpus_of(std::initializer_list<std::uint16_t> ids)
 }
 
 // True when the read gives the set want.
-[[nodiscard]] constexpr bool reads_as(crucible::warden::CpuListRead read, ::fixy::AffinityMask const& want) {
+[[nodiscard]] constexpr bool reads_as(::fixy::topology::CpuListRead read, ::fixy::AffinityMask const& want) {
     return read.is_ok_and([&want](::fixy::AffinityMask const& got) noexcept { return got == want; });
 }
 
 // True when the read gives a set of want CPUs.
-[[nodiscard]] bool has_count(crucible::warden::CpuListRead read, std::uint16_t want) {
+[[nodiscard]] bool has_count(::fixy::topology::CpuListRead read, std::uint16_t want) {
     return read.is_ok_and([want](::fixy::AffinityMask const& cpus) noexcept { return cpus.popcount() == want; });
 }
 
 // True when the read refuses the list at the CPU want.
-[[nodiscard]] constexpr bool refuses_at(crucible::warden::CpuListRead read, std::uint32_t want) {
+[[nodiscard]] constexpr bool refuses_at(::fixy::topology::CpuListRead read, std::uint32_t want) {
     return read.is_err_and(
-        [want](crucible::warden::CpuPastCapacity const& refusal) noexcept { return refusal.cpu.raw() == want; });
+        [want](::fixy::topology::CpuPastCapacity const& refusal) noexcept { return refusal.cpu.raw() == want; });
 }
 
 // The input strings are the shapes the kernel writes into the sysfs and
 // procfs cpulist files: a range, an explicit list, several ranges, and
 // an empty file.
 void test_cpulist_parser() {
-    using namespace crucible::warden::detail;
+    using ::fixy::topology::parse_cpu_list;
+    using ::fixy::topology::parse_cpus_allowed_list;
 
     // The same parse in a constant evaluation.
-    static_assert(reads_as(parse_cpulist("0,1,2,3"), cpus_of({0, 1, 2, 3})));
+    static_assert(reads_as(parse_cpu_list("0,1,2,3"), cpus_of({0, 1, 2, 3})));
     static_assert(
         reads_as(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0,1,2,3\nMems:\t0\n"), cpus_of({0, 1, 2, 3})));
 
-    CHECK(has_count(parse_cpulist("0-3"), 4), "range 0-3 → 4 elements");
-    CHECK(has_count(parse_cpulist("0,1,2,3"), 4), "explicit list 0-3");
-    CHECK(has_count(parse_cpulist("0-3,8-11"), 8), "two ranges");
-    CHECK(reads_as(parse_cpulist(""), ::fixy::AffinityMask{}), "empty input → empty");
-    CHECK(reads_as(parse_cpulist("   "), ::fixy::AffinityMask{}), "whitespace → empty");
-    CHECK(reads_as(parse_cpulist("3,1,2,0,3,1"), cpus_of({0, 1, 2, 3})), "dedupe + sort");
-    CHECK(reads_as(parse_cpulist("\t0-1 , 3 "), cpus_of({0, 1, 3})), "spaces and tabs around an entry");
+    CHECK(has_count(parse_cpu_list("0-3"), 4), "range 0-3 → 4 elements");
+    CHECK(has_count(parse_cpu_list("0,1,2,3"), 4), "explicit list 0-3");
+    CHECK(has_count(parse_cpu_list("0-3,8-11"), 8), "two ranges");
+    CHECK(reads_as(parse_cpu_list(""), ::fixy::AffinityMask{}), "empty input → empty");
+    CHECK(reads_as(parse_cpu_list("   "), ::fixy::AffinityMask{}), "whitespace → empty");
+    CHECK(reads_as(parse_cpu_list("3,1,2,0,3,1"), cpus_of({0, 1, 2, 3})), "dedupe + sort");
+    CHECK(reads_as(parse_cpu_list("\t0-1 , 3 "), cpus_of({0, 1, 3})), "spaces and tabs around an entry");
     CHECK(reads_as(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0-2\nMems:\t0\n"), cpus_of({0, 1, 2})),
           "the list is read from its line of /proc/thread-self/status");
 }
@@ -272,35 +273,37 @@ void test_cpulist_parser() {
 // ids, a range that wrapped the loop counter, a number past the range of
 // int, and a list that ends in a digit, which the parser read past its end.
 void test_cpulist_parser_refuses_malformed_text() {
-    using namespace crucible::warden::detail;
+    using ::fixy::topology::parse_cpu_list;
+    using ::fixy::topology::parse_cpus_allowed_list;
 
-    CHECK(refuses_at(parse_cpulist("0-8191911"), 1024), "a range past the capacity");
-    CHECK(refuses_at(parse_cpulist("0-2147483647"), 1024), "a range that wraps an int");
-    CHECK(reads_as(parse_cpulist("99999999999999999999"), ::fixy::AffinityMask{}), "a number past a CpuIndex");
+    CHECK(refuses_at(parse_cpu_list("0-8191911"), 1024), "a range past the capacity");
+    CHECK(refuses_at(parse_cpu_list("0-2147483647"), 1024), "a range that wraps an int");
+    CHECK(reads_as(parse_cpu_list("99999999999999999999"), ::fixy::AffinityMask{}), "a number past a CpuIndex");
     ::fixy::FixedText<2> no_terminator{};
     CHECK(::fixy::format(no_terminator, "12").is_ok(), "the two digits fit the text");
-    CHECK(reads_as(parse_cpulist(no_terminator.view()), cpus_of({12})),
+    CHECK(reads_as(parse_cpu_list(no_terminator.view()), cpus_of({12})),
           "a list that ends in a digit, with no terminator after it");
-    CHECK(reads_as(parse_cpulist("5-2"), ::fixy::AffinityMask{}), "a range whose end is below its start");
-    CHECK(reads_as(parse_cpulist("0-3,x"), ::fixy::AffinityMask{}), "an entry that is not a number");
-    CHECK(reads_as(parse_cpulist("-1"), ::fixy::AffinityMask{}), "a negative id");
-    CHECK(reads_as(parse_cpulist("3-"), ::fixy::AffinityMask{}), "a range with no end");
+    CHECK(reads_as(parse_cpu_list("5-2"), ::fixy::AffinityMask{}), "a range whose end is below its start");
+    CHECK(reads_as(parse_cpu_list("0-3,x"), ::fixy::AffinityMask{}), "an entry that is not a number");
+    CHECK(reads_as(parse_cpu_list("-1"), ::fixy::AffinityMask{}), "a negative id");
+    CHECK(reads_as(parse_cpu_list("3-"), ::fixy::AffinityMask{}), "a range with no end");
     // The parse of the Report family reads a 0x prefix, and the parser of a
     // CPU list refuses it, as a kernel list never holds one.
-    CHECK(reads_as(parse_cpulist("0x5"), ::fixy::AffinityMask{}), "a hexadecimal id");
-    CHECK(reads_as(parse_cpulist("0-0x8"), ::fixy::AffinityMask{}), "a range with a hexadecimal end");
+    CHECK(reads_as(parse_cpu_list("0x5"), ::fixy::AffinityMask{}), "a hexadecimal id");
+    CHECK(reads_as(parse_cpu_list("0-0x8"), ::fixy::AffinityMask{}), "a range with a hexadecimal end");
 }
 
 // A list or a status text that names a CPU at or past cpu_capacity gives the
 // refusal with the first such CPU, and never the CPUs below the capacity.
 void test_cpulist_refuses_a_cpu_past_the_capacity() {
-    using namespace crucible::warden::detail;
+    using ::fixy::topology::parse_cpu_list;
+    using ::fixy::topology::parse_cpus_allowed_list;
 
-    CHECK(has_count(parse_cpulist("1023"), 1), "the last CPU of the capacity");
-    CHECK(has_count(parse_cpulist("0-1023,0-1023"), 1024), "a repeated full range stays at the capacity");
-    CHECK(refuses_at(parse_cpulist("1024"), 1024), "a CPU at the capacity");
-    CHECK(refuses_at(parse_cpulist("0-8191"), 1024), "a range across the capacity");
-    CHECK(refuses_at(parse_cpulist("0-3,4096-4100"), 4096), "a range past the capacity after a good entry");
+    CHECK(has_count(parse_cpu_list("1023"), 1), "the last CPU of the capacity");
+    CHECK(has_count(parse_cpu_list("0-1023,0-1023"), 1024), "a repeated full range stays at the capacity");
+    CHECK(refuses_at(parse_cpu_list("1024"), 1024), "a CPU at the capacity");
+    CHECK(refuses_at(parse_cpu_list("0-8191"), 1024), "a range across the capacity");
+    CHECK(refuses_at(parse_cpu_list("0-3,4096-4100"), 4096), "a range past the capacity after a good entry");
     CHECK(refuses_at(parse_cpus_allowed_list("Name:\tx\nCpus_allowed_list:\t0-3,2000\nMems:\t0\n"), 2000),
           "the status of a thread on a host past the capacity");
 }

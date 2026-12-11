@@ -190,35 +190,11 @@ struct Digits {
     return bytes;
 }
 
-// The set of a CPU list, or no value for a malformed list, a range whose last
-// CPU comes before its first, and a CPU past the last core of a mask.
-// Complexity: linear in the characters and in the cores of each range.
-[[nodiscard]] base_core::Option<AffinityMask> cpus_of_list(std::string_view text) noexcept {
-    AffinityMask cpus{};
-    std::size_t position = 0;
-    while (position < text.size()) {
-        while (position < text.size() && (text[position] == ' ' || text[position] == ',')) {
-            ++position;
-        }
-        if (position >= text.size()) break;
-        ParsedInt const first = parse_leading_int(tail_of(text, position));
-        if (!first.is_number) return base_core::none;
-        position += first.used;
-        ParsedInt last = first;
-        if (position < text.size() && text[position] == '-') {
-            ++position;
-            last = parse_leading_int(tail_of(text, position));
-            if (!last.is_number) return base_core::none;
-            position += last.used;
-        }
-        base_core::Option<std::uint16_t> first_core = core_of(first.value);
-        base_core::Option<std::uint16_t> last_core = core_of(last.value);
-        if (first_core.is_none() || last_core.is_none() || last.value < first.value) return base_core::none;
-        cpus = AffinityLattice::join(
-            cpus, AffinityMask::range(std::move(first_core).value_or(0), std::move(last_core).value_or(0)));
-    }
-    return base_core::Option<AffinityMask>::some(cpus);
-}
+// The set of a CPU list of sysfs, through the one parser of
+// fixy/os/CpuList.h: the empty set for a malformed list, and the refusal
+// CpuPastCapacity for a CPU past the last core of a mask.  Complexity: linear
+// in the characters and in the cores of each range.
+[[nodiscard]] CpuListRead cpus_of_list(std::string_view text) noexcept { return parse_cpu_list(text_of(text)); }
 
 // The distance row of a text, or no value for a malformed text, a number
 // past one byte, and more numbers than a row holds.
@@ -243,8 +219,6 @@ struct Digits {
 }  // namespace
 
 std::size_t parse_size_suffix_(TextView text) noexcept { return size_of_suffixed(view_of(text)); }
-
-Option<AffinityMask> parse_cpu_list_(TextView text) noexcept { return cpus_of_list(view_of(text)); }
 
 Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept { return distance_row_of(view_of(text)); }
 

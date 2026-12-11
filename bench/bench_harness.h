@@ -101,7 +101,7 @@ namespace bench {
 // The set of CPUs of a read of the warden, on a bench host, which names no CPU
 // past the capacity of a mask.  The process ends on such a host, because no
 // mask holds its CPUs.
-[[nodiscard]] inline ::fixy::AffinityMask cpus_of_bench_host(crucible::warden::CpuListRead read) noexcept {
+[[nodiscard]] inline ::fixy::AffinityMask cpus_of_bench_host(::fixy::topology::CpuListRead read) noexcept {
     return std::move(read).expect("the bench host names no CPU past the capacity of an affinity mask");
 }
 
@@ -800,7 +800,7 @@ private:
         ::fixy::FixedText<4096> listed{};
         if (!read("/shared_cpu_list", listed)) return ::fixy::AffinityMask{};
         const std::size_t line_end = ::fixy::find(listed.view(), '\n').value_or(listed.size());
-        return cpus_of_bench_host(topology::parse_cpulist(topology::text_prefix(listed.view(), line_end)));
+        return cpus_of_bench_host(::fixy::topology::parse_cpu_list(topology::text_prefix(listed.view(), line_end)));
     }
     return ::fixy::AffinityMask{};
 }

@@ -66,8 +66,14 @@ void test_parse_size_suffix(::fixy::TestRunnerCtx const& test) {
 
 // True when the parse gave the mask.
 [[nodiscard]] bool is_cpu_list(::fixy::TextView text, AffinityMask const& want) noexcept {
-    return fixy::topology::topology_detail::parse_cpu_list_(text).is_some_and(
+    return fixy::topology::parse_cpu_list(text).is_ok_and(
         [&want](AffinityMask const& got) noexcept { return got == want; });
+}
+
+// True when the parse refused the list at the CPU want.
+[[nodiscard]] bool is_refused_at(::fixy::TextView text, std::uint32_t want) noexcept {
+    return fixy::topology::parse_cpu_list(text).is_err_and(
+        [want](fixy::topology::CpuPastCapacity const& refusal) noexcept { return refusal.cpu.raw() == want; });
 }
 
 [[nodiscard]] AffinityMask join_of(AffinityMask const& left, AffinityMask const& right) noexcept {
@@ -85,8 +91,6 @@ void test_parse_size_suffix(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_parse_cpu_list(::fixy::TestRunnerCtx const& test) {
-    using fixy::topology::topology_detail::parse_cpu_list_;
-
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0", AffinityMask::single(0)));
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0-3", AffinityMask::range(0, 3)));
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0,2,4", join_of(join_of(AffinityMask::single(0), AffinityMask::single(2)),
@@ -102,15 +106,16 @@ void test_parse_cpu_list(::fixy::TestRunnerCtx const& test) {
     // a machine with symmetric multithreading.
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("0,16", join_of(AffinityMask::single(0), AffinityMask::single(16))));
 
-    // The empty file is the empty set.  A malformed list, a range that runs
-    // backward and a CPU past the last core of a mask give no set, so a
-    // list such as "0-2147483647" does not read as each CPU of a mask.
+    // The empty file is the empty set, and so is a malformed list, a range
+    // that runs backward and a negative id.  A CPU past the last core of a
+    // mask refuses the list, so a list such as "0-2147483647" never reads as
+    // each CPU of a mask.
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("", AffinityMask{}));
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("garbage").is_none());
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("3-1").is_none());
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("-1").is_none());
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("1024").is_none());
-    CRUCIBLE_TEST_ASSERT(test, parse_cpu_list_("0-2147483647").is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("garbage", AffinityMask{}));
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("3-1", AffinityMask{}));
+    CRUCIBLE_TEST_ASSERT(test, is_cpu_list("-1", AffinityMask{}));
+    CRUCIBLE_TEST_ASSERT(test, is_refused_at("1024", 1024));
+    CRUCIBLE_TEST_ASSERT(test, is_refused_at("0-2147483647", 1024));
     CRUCIBLE_TEST_ASSERT(test, is_cpu_list("1023", AffinityMask::single(AffinityMask::kMaxCore)));
 }
 

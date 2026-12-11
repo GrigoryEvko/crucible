@@ -1,23 +1,23 @@
-// The compile-time checks of crucible/warden/CpuTopology.h.
+// The compile-time checks of fixy/os/CpuList.h.
 
-#include <crucible/warden/CpuTopology.h>
+#include <fixy/os/CpuList.h>
 
-namespace crucible::warden {
+namespace fixy::topology {
 
 namespace {
 
-using ::fixy::AffinityMask;
-using ::fixy::CpuIndex;
+using ::foundation::algebra::lattices::AffinityMask;
 using ::foundation::algebra::lattices::cpu_capacity;
+using ::foundation::algebra::lattices::CpuIndex;
 
 // The set of a list that the parse reads, for a check of its value.
-[[nodiscard]] consteval bool reads_as(::fixy::TextView text, AffinityMask const& want) {
-    return detail::parse_cpulist(text).is_ok_and([&want](AffinityMask const& got) noexcept { return got == want; });
+[[nodiscard]] consteval bool reads_as(TextView text, AffinityMask const& want) {
+    return parse_cpu_list(text).is_ok_and([&want](AffinityMask const& got) noexcept { return got == want; });
 }
 
 // The CPU of the refusal of a list, for a check of its value.
-[[nodiscard]] consteval bool refuses_at(::fixy::TextView text, CpuIndex want) {
-    return detail::parse_cpulist(text).is_err_and(
+[[nodiscard]] consteval bool refuses_at(TextView text, CpuIndex want) {
+    return parse_cpu_list(text).is_err_and(
         [want](CpuPastCapacity const& refusal) noexcept { return refusal.cpu == want; });
 }
 
@@ -36,4 +36,10 @@ static_assert(reads_as("5-2", AffinityMask{}));
 static_assert(reads_as("0-3,x", AffinityMask{}));
 static_assert(reads_as("99999999999999999999", AffinityMask{}));
 
-}  // namespace crucible::warden
+// Blanks around an entry are skipped, and a list of blanks is the empty set.
+static_assert(reads_as(" \t0-1 , 3\t",
+                       ::foundation::algebra::lattices::AffinityLattice::join(AffinityMask::range(0, 1),
+                                                                              AffinityMask::single(3))));
+static_assert(reads_as("  \t ", AffinityMask{}));
+
+}  // namespace fixy::topology

@@ -29,6 +29,8 @@ using ::foundation::os::AbsoluteCText;
 
 using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 using ::fixy::CpuIndex;
+using ::fixy::topology::CpuListRead;
+using ::fixy::topology::CpuPastCapacity;
 
 // The node of a CPU in the topology, or no value for a CPU that the topology
 // holds on no node.
@@ -99,7 +101,7 @@ using ::fixy::CpuIndex;
     if (!read_small_file(io, block, path, text)) {
         return AffinityMask{};
     }
-    return parse_cpulist(trim_line_end(text.view()));
+    return ::fixy::topology::parse_cpu_list(trim_line_end(text.view()));
 }
 
 }  // namespace
@@ -112,8 +114,8 @@ std::size_t read_online_cpu_count(IO io, Block block) noexcept {
         return 1;
     }
     std::size_t count = 0;
-    bool const is_list =
-        walk_cpulist(trim_line_end(text.view()), [&count](std::uint32_t first, std::uint32_t last) noexcept {
+    bool const is_list = ::fixy::topology::walk_cpu_list(
+        trim_line_end(text.view()), [&count](std::uint32_t first, std::uint32_t last) noexcept {
             count = ::fixy::saturating_add(count, std::size_t{last - first} + 1);
             return true;
         });
@@ -125,7 +127,7 @@ CpuListRead read_allowed_cpus_of_thread(IO io, Block block) noexcept {
     if (!read_small_file(io, block, "/proc/thread-self/status", status)) {
         return AffinityMask{};
     }
-    return parse_cpus_allowed_list(status.view());
+    return ::fixy::topology::parse_cpus_allowed_list(status.view());
 }
 
 // A host with more online CPUs than a mask holds gives the refusal, with the
@@ -152,7 +154,7 @@ CpuListRead read_smt_siblings(IO io, Block block, CpuIndex cpu) noexcept {
     if (!read_cpu_file(io, block, cpu, "/topology/thread_siblings_list", text)) {
         return AffinityMask{};
     }
-    return parse_cpulist(trim_line_end(text.view()));
+    return ::fixy::topology::parse_cpu_list(trim_line_end(text.view()));
 }
 
 bool read_is_p_core(IO io, Block block, CpuIndex cpu) noexcept {
