@@ -315,6 +315,17 @@ Search
     interaction of two requests is red, the refusal goes to the second of the
     two.
 
+    Each run of the search after the first red run, also a confirmation,
+    runs only the focus of that red run: its configurations with a problem
+    and its red tests (the run of the base of assay.loop.gate).  A run of a
+    focus writes no ledger and folds no ledger.  So when the search ends with
+    an accepted part that a run of the focus accepted, the gate runs that
+    part one more time in full, and only that full run can land.  A full run
+    that is red makes each request of that part pending again, and the
+    search runs one more round in which each run is a full run.  That round
+    ends as a search with no focus ends, so a part that passes its focus and
+    fails its full run never lands.
+
     At the end, the compare-and-swap moves the branch to the accepted part.
     The branch then holds no commit that the gate did not accept as a unit.
     Each run after the first run of a batch runs `loop test` with the inputs
@@ -3118,7 +3129,9 @@ class BatchLanding:
             check_report.write_line(line.content, is_error=True)
         self.noise[queued.number] = lines
 
-    def confirmed(self, queued: Queued, accepted: Sequence[Link], red_run: int) -> Link | None:
+    def confirmed(
+        self, queued: Queued, accepted: Sequence[Link], red_run: int, focus: Sequence[gate.Focus] = ()
+    ) -> Link | None:
         """Run the red tree of a request again before its refusal, and return its link when its red run was noise.
 
         The confirmation gives the rules.  The function gives the refusal of a request whose tree is red two times,
@@ -3128,6 +3141,7 @@ class BatchLanding:
             queued: The request of the red part of one request
             accepted: The accepted part
             red_run: The index of the run that made the request the red part
+            focus: The focus of the search, which the run again runs alone, or none for a full run (the search)
         """
         if is_ledger_refusal(self.runs[red_run].verdict):
             self.reject(queued, red_run, LEDGER_LEAD)
@@ -3135,7 +3149,7 @@ class BatchLanding:
         links, lost = self.compose_chain(accepted, [queued])
         if lost:
             return None
-        verdict = self.gate_run([*accepted, *links])
+        verdict = self.gate_run([*accepted, *links], focus)
         again_run = len(self.runs) - 1
         if verdict.is_accepted:
             self.note_noise(queued, red_run, again_run)
@@ -3242,47 +3256,67 @@ class BatchLanding:
 
         The index is -1 when the gate accepts no request.  A first run that is red gets the run of the base.  When
         that run is red, and the first run has each of its problems, each request gets the refusal of a red branch.
-        Complexity: one run of the gate when the gate accepts each request.  A batch of n requests with r red
-        requests runs the gate O(r log n) times.  the run of the base adds one run, and the confirmation adds one or
-        two runs for each red request.
+        After the first red run, each run of the search runs only the focus of that run.  A part that the focus
+        accepts then gets one full run before the index names a run, and a full run that is red starts one more round
+        with full runs (the search).  Complexity: one run of the gate when the gate accepts each request.  A batch of
+        n requests with r red requests runs the gate O(r log n) times.  The run of the base adds one run, the
+        confirmation adds one or two runs for each red request, and the full run of the accepted part adds one run.
         """
         accepted: list[Link] = []
         accepted_run = -1
         pending = list(items)
         red_size: int | None = None
         red_run = -1
-        while pending:
-            if red_size == 1:
-                red_size = None
-                joined = self.confirmed(pending.pop(0), accepted, red_run)
-                if joined is not None:
-                    accepted.append(joined)
+        focus: tuple[gate.Focus, ...] = ()
+        is_focusing = True
+        while True:
+            while pending:
+                if red_size == 1:
+                    red_size = None
+                    joined = self.confirmed(pending.pop(0), accepted, red_run, focus)
+                    if joined is not None:
+                        accepted.append(joined)
+                        accepted_run = len(self.runs) - 1
+                    continue
+                take = len(pending) if red_size is None else red_size // 2
+                links, lost = self.compose_chain(accepted, pending[:take])
+                if lost:
+                    pending = [item for item in pending if item not in lost]
+                    red_size = None
+                    continue
+                pending, links = self.cut(pending, links)
+                take = min(take, len(links))
+                verdict = self.gate_run([*accepted, *links], focus)
+                if verdict.is_accepted:
+                    accepted += links
                     accepted_run = len(self.runs) - 1
-                continue
-            take = len(pending) if red_size is None else red_size // 2
-            links, lost = self.compose_chain(accepted, pending[:take])
-            if lost:
-                pending = [item for item in pending if item not in lost]
-                red_size = None
-                continue
-            pending, links = self.cut(pending, links)
-            take = min(take, len(links))
-            verdict = self.gate_run([*accepted, *links])
-            if verdict.is_accepted:
-                accepted += links
-                accepted_run = len(self.runs) - 1
-                del pending[:take]
-                red_size = None if red_size is None else red_size - take
-                continue
-            batch_run = len(self.runs) - 1
-            if not accepted and red_size is None and self.base_run < 0:
-                base_verdict = self.base_gate_run(chain_changed(links), verdict.focus)
-                is_unrepaired = shown_items(base_verdict) <= shown_items(verdict)
-                if not base_verdict.is_accepted and is_unrepaired:
-                    self.reject_on_red_base(pending, batch_run)
-                    return [], -1
-            red_size, red_run = take, batch_run
-        return accepted, accepted_run
+                    del pending[:take]
+                    red_size = None if red_size is None else red_size - take
+                    continue
+                batch_run = len(self.runs) - 1
+                if not accepted and red_size is None and self.base_run < 0:
+                    base_verdict = self.base_gate_run(chain_changed(links), verdict.focus)
+                    is_unrepaired = shown_items(base_verdict) <= shown_items(verdict)
+                    if not base_verdict.is_accepted and is_unrepaired:
+                        self.reject_on_red_base(pending, batch_run)
+                        return [], -1
+                if is_focusing and not focus:
+                    focus = verdict.focus
+                red_size, red_run = take, batch_run
+            if not accepted or not self.runs[accepted_run].candidate.focus:
+                return accepted, accepted_run
+            if self.gate_run(accepted).is_accepted:
+                return accepted, len(self.runs) - 1
+            check_report.write_line(
+                f"loop land: the accepted part of {len(accepted)} request(s) passes the focus of the search, and its "
+                f"full run is red, so the search runs one more round of full runs"
+            )
+            is_focusing = False
+            focus = ()
+            pending = [link.queued for link in accepted]
+            accepted = []
+            accepted_run = -1
+            red_size, red_run = len(pending), len(self.runs) - 1
 
     def flaky_lines(self, number: int) -> list[Line]:
         """Return the lines of the noise of a request and of each flaky test of each accepted run that holds it.

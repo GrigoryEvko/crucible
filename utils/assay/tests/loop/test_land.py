@@ -2029,11 +2029,56 @@ def focus_red_branch_cases(expect: testing.Expect, work: Path) -> None:
     decisions, _ = bare_landing(root, requests, configured)
     expect(
         f"on a red branch, a repair and a request that a flake makes red both land, because the red tree runs again "
-        f"with the repair, and no run alone on the red branch judges the request: {len(seen)} runs",
+        f"with the repair, and no run alone on the red branch judges the request.  The runs of the search run the "
+        f"focus, and a full run lands the accepted part: {len(seen)} runs",
         [decisions[number].status for number in (1, 2)] == [0, 0]
         and subjects_since(root, red_base) == ["Repair the branch", "Add r2"]
-        and len(seen) == 4
-        and seen[1][0].focus == (gate.Focus("other", ("test_flaky",)),),
+        and len(seen) == 5
+        and all(seen[index][0].focus == (gate.Focus("other", ("test_flaky",)),) for index in (1, 2, 3))
+        and seen[4][0].focus == (),
+    )
+    focus_search_cases(expect, work)
+
+
+def focus_search_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the search with the focus: the runs after the first red run run its focus, and a full run lands.
+
+    The planted gate judges two configurations.  The configuration debug is red when r2.txt is in the commit.  The
+    configuration other is red in a full run of a commit with r3.txt and with no r2.txt.  So the first red run, which
+    holds r2.txt, has only debug in its focus, and the problem of other shows only in the full run of the accepted
+    part.  A candidate with a focus runs only the configurations of its focus.
+    """
+    root = work / "repo-focus-search"
+    head = planted_repository(root)
+    requests = own_requests(root, ("alpha\n", "beta\n", "gamma\n"))
+    seen: list[tuple[gate.Candidate, bool]] = []
+
+    def judged(candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
+        """Reject a commit with r2.txt in debug, and a full run of a commit with r3.txt and no r2.txt in other."""
+        seen.append((candidate, is_retry))
+        ran = {item.configuration for item in candidate.focus} or {"debug", "other"}
+        problems: list[str] = []
+        focus: list[gate.Focus] = []
+        has_two = git.show(root, candidate.commit, "r2.txt") is not None
+        if "debug" in ran and has_two:
+            problems.append("debug: red alone too: test_two")
+            focus.append(gate.Focus("debug", ("test_two",)))
+        if not candidate.focus and not has_two and git.show(root, candidate.commit, "r3.txt") is not None:
+            problems.append("other: red alone too: test_three")
+            focus.append(gate.Focus("other", ("test_three",)))
+        return gate.Verdict(tuple(sorted(ran)), tuple(problems), 1.0, focus=tuple(focus))
+
+    decisions, _ = landed(root, requests, judged)
+    full_runs = [index for index, (candidate, _) in enumerate(seen) if not candidate.focus]
+    expect(
+        f"a request that the focus rejects gets its refusal, a part that passes the focus and fails its full run does "
+        f"not land, and the round of full runs that follows refuses the request of the full problem: {len(seen)} runs, "
+        f"full runs {full_runs}",
+        [decisions[number].status for number in (1, 2, 3)] == [0, ExitCode.FINDINGS, ExitCode.FINDINGS]
+        and subjects_since(root, head) == ["Add r1"]
+        and any("test_two" in line.content for line in decisions[2].lines)
+        and any("test_three" in line.content for line in decisions[3].lines)
+        and seen[2][0].focus == (gate.Focus("debug", ("test_two",)),),
     )
 
 
