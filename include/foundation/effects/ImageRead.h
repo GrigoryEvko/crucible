@@ -22,7 +22,7 @@
 namespace foundation::effects {
 
 // A lattice whose elements have an image: a counter or a clock whose tag
-// has a source path.
+// declares its number (WireTag of foundation/algebra/lattices/StrongCounterLattice.h).
 template <class Lattice>
 concept ImageLattice = requires(::foundation::algebra::lattices::CountImageKey key,
                                 typename Lattice::image_type const& image) { Lattice::read_image(key, image); };

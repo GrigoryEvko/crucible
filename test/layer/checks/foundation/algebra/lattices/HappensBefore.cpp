@@ -239,8 +239,14 @@ static_assert((hb1_zero <=> hb1_one) == std::partial_ordering::less);
 static_assert((hb1_two <=> hb1_one) == std::partial_ordering::greater);
 static_assert((hb1_one <=> hb1_one) == std::partial_ordering::equivalent);
 
-struct ReplayClockTag {};
-struct KernelOrderClockTag {};
+struct[[= ::foundation::reflect::stable_number{1}]] ReplayClockTag {};
+struct[[= ::foundation::reflect::stable_number{2}]] KernelOrderClockTag {};
+
+// The same protocol as ReplayClockTag under another name in another
+// namespace: one number, so one axis word.
+namespace moved {
+struct[[= ::foundation::reflect::stable_number{1}]] RenamedReplayClockTag {};
+}  // namespace moved
 
 using HBReplay = HappensBeforeLattice<4, ReplayClockTag>;
 using HBKernel = HappensBeforeLattice<4, KernelOrderClockTag>;
@@ -280,13 +286,14 @@ static_assert(HBReplay::image_axis() != HBKernel::image_axis() && HBReplay::imag
                   && HB4::image_axis() != HB1::image_axis(),
               "two clock lattices share one image identity");
 
-// The axis words are a wire format.  They depend on declared identifiers
-// and on the width only, and these values hold on each toolchain.  A
-// renamed tag or a changed fold fails here, before the read of a stored
-// clock fails.
-static_assert(HB1::image_axis() == 0x2ec9a8810be113dfULL);
-static_assert(HB4::image_axis() == 0xe01653134ef10969ULL);
-static_assert(HBReplay::image_axis() == 0x22761349051f2ad2ULL);
+// The axis words are a wire format.  They depend on declared numbers and on
+// the width only, and these values hold on each toolchain.  A renumbered tag
+// or a changed fold fails here, before the read of a stored clock fails.  A
+// renamed tag keeps its word.
+static_assert(HB1::image_axis() == 0xd68acf81a8bf4177ULL);
+static_assert(HB4::image_axis() == 0xc0b0abbd098c3078ULL);
+static_assert(HBReplay::image_axis() == 0x3817b21dc74822f6ULL);
+static_assert(HBReplay::image_axis() == HappensBeforeLattice<4, moved::RenamedReplayClockTag>::image_axis());
 
 // A one-slot clock and a count have images of one size.  The kind is part
 // of the axis word, and a clock over the tag of a counter axis does not
@@ -294,10 +301,9 @@ static_assert(HBReplay::image_axis() == 0x22761349051f2ad2ULL);
 static_assert(sizeof(HappensBeforeLattice<1, counter_tags::epoch>::image_type) == sizeof(EpochLattice::image_type));
 static_assert(HappensBeforeLattice<1, counter_tags::epoch>::image_axis() != EpochLattice::image_axis());
 
-// A template specialization has no source path, and a clock over it has
-// no image door.  The test of a tag in an unnamed namespace is the fixture
-// neg_happens_before_image_without_source_path, because a header holds no
-// unnamed namespace.
+// A tag with no number, such as this template, has no image door.  The
+// fixture neg_happens_before_image_without_number shows the refusal of the
+// read.
 template <int Width>
 struct TemplatedClockTag {};
 template <typename HB>

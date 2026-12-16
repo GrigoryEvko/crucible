@@ -22,10 +22,10 @@
 // std::bit_cast and to a lifetime start over bytes for the reasons given in
 // StrongCounterLattice.h, and at the same cost, which is none.
 //
-// The image of a clock names its axis: the lattice kind, the source path
-// of the tag and the width.  Each part is declared text or a number, and
-// each toolchain and each host calculates the same word.  A tag with no
-// source path, such as a class in an unnamed namespace, has no image door.
+// The image of a clock names its axis: the numbered id of the lattice kind,
+// the width and the number of the tag.  Each part is a number, and each
+// toolchain and each host calculates the same word.  A tag with no number
+// has no image door.
 //
 // A larger clock claims a longer history, and up is the stronger claim, as
 // it is for a version counter.  A Graded over the pointwise order can let
@@ -45,7 +45,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
-#include <foundation/reflect/Hash.h>
+#include <foundation/reflect/NumberedId.h>
 
 #include <array>
 #include <compare>
@@ -53,16 +53,34 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
 namespace foundation::algebra::lattices {
 
 // A protocol whose clocks can cross a wire: the default protocol, a void
-// tag, or a tag with a source path (StrongCounterLattice.h).
+// tag, or a tag that declares its number (WireTag of StrongCounterLattice.h).
 template <typename Tag>
 concept ClockWireProtocol = std::is_void_v<Tag> || WireTag<Tag>;
+
+template <std::size_t N, typename Tag>
+struct HappensBeforeLattice;
+
+namespace detail::count_image {
+
+inline constexpr ::foundation::reflect::numbered_entry clock_axis_row{.entity = ^^HappensBeforeLattice,
+                                                                      .number = clock_axis_number};
+
+// The family of the axis of a clock: the template of the clock, the width,
+// and the number of the protocol tag, or the code of void for the default
+// protocol.
+inline constexpr ::foundation::reflect::numbered_family clock_axis_family{.name = "a lattice image axis",
+                                                                          .roster = &clock_axis_row,
+                                                                          .roster_size = 1,
+                                                                          .annotation_bound =
+                                                                              ::foundation::reflect::roster_block_base};
+
+}  // namespace detail::count_image
 
 // Tag has no data members and no effect on layout.  It exists so that clocks
 // belonging to different protocols are different types and cannot be joined
@@ -212,15 +230,16 @@ struct HappensBeforeLattice {
         return successor_at(join(local, received), me);
     }
 
-    // The identity of the lattice in an image: the kind, the protocol and
-    // the width.  A clock of another protocol or width does not read back
-    // as this one.  The default protocol has the empty path, which no tag
-    // can have.
+    // The identity of the lattice in an image: the numbered id of this
+    // specialization, which reads the number of the clock, the width and the
+    // number of the protocol tag, and no name.  A clock of another protocol or
+    // width does not read back as this one.  The default protocol reads the
+    // code of void, which no tag has.
     [[nodiscard]] static constexpr std::uint64_t image_axis() noexcept
         requires ClockWireProtocol<Tag>
     {
-        return ::foundation::reflect::combine_ids(
-            detail::count_image::wire_axis("HappensBeforeLattice", protocol_path_()), std::uint64_t{N});
+        return ::foundation::reflect::numbered_id(^^HappensBeforeLattice<N, Tag>,
+                                                  detail::count_image::clock_axis_family);
     }
 
     [[nodiscard]] static constexpr image_type image_of(element_type clock) noexcept
@@ -235,7 +254,7 @@ struct HappensBeforeLattice {
 
     // The checked read of an image.  The key comes only from
     // mint_from_image of foundation/effects/ImageRead.h, whose context must
-    // own IO.  The tag must have a source path, and the image must name this
+    // own IO.  The tag must declare its number, and the image must name this
     // lattice.
     [[nodiscard]] static constexpr ::foundation::core::Result<element_type, CountImageError>
     read_image(CountImageKey, image_type const& image) noexcept
@@ -250,17 +269,6 @@ struct HappensBeforeLattice {
     }
 
     [[nodiscard]] static consteval ::foundation::core::TextView name() noexcept { return "HappensBeforeLattice"; }
-
-private:
-    [[nodiscard]] static consteval std::string_view protocol_path_() noexcept
-        requires ClockWireProtocol<Tag>
-    {
-        if constexpr (std::is_void_v<Tag>) {
-            return {};
-        } else {
-            return detail::count_image::source_path(^^Tag);
-        }
-    }
 };
 
 }  // namespace foundation::algebra::lattices

@@ -224,11 +224,11 @@ static_assert(!std::is_constructible_v<VersionPair, std::uint64_t, std::uint64_t
 
 }  // namespace
 
-// The clock tags and the forged tag below have a name outside an unnamed
-// namespace, because a stable id refuses a type with internal linkage.
+// The clock tags and the forged tag below declare their numbers, which the
+// axis word of an image reads.
 namespace test_counter_clock_types {
-struct ReplayClock {};
-struct KernelClock {};
+struct[[= ::foundation::reflect::stable_number{1}]] ReplayClock {};
+struct[[= ::foundation::reflect::stable_number{2}]] KernelClock {};
 }  // namespace test_counter_clock_types
 
 namespace {
@@ -448,9 +448,9 @@ void attack_clock_against_the_causal_order() {
 
 // A tag of another axis that reports the epoch's diagnostic name.  The
 // name is a diagnostic and not an identity, so the fold must still keep
-// the two apart.
+// the two apart: the tag declares another number.
 namespace test_counter_clock_types {
-struct forged_epoch_name {
+struct[[= ::foundation::reflect::stable_number{9}]] forged_epoch_name {
     static constexpr ::foundation::core::TextView lattice_name = "EpochLattice";
     static constexpr ::foundation::algebra::ClaimOrientation claim_orientation =
         ::foundation::algebra::ClaimOrientation::stronger_is_higher;
@@ -462,13 +462,13 @@ namespace {
 using ForgedEpochLattice = fl::StrongCounterLattice<forged_epoch_name>;
 static_assert(ForgedEpochLattice::name() == fl::EpochLattice::name(), "the forged tag does report the same name");
 
-// The wire identity is the source path of the tag, not its diagnostic
-// name.  An image of the forged axis is not an image of the epoch.
+// The wire identity is the number of the tag, not its diagnostic name.  An
+// image of the forged axis is not an image of the epoch.
 static_assert(ForgedEpochLattice::image_axis() != fl::EpochLattice::image_axis(),
               "a tag that copies the name of the epoch shares its image identity");
 
-// A tag in an unnamed namespace has no source path: every translation unit
-// has its own such tag under one name.  Its counter has no image door.
+// A tag with no number has no word that survives a rename.  Its counter and
+// its clock have no image door.
 struct hidden_axis {
     static constexpr ::foundation::core::TextView lattice_name = "HiddenAxis";
     static constexpr fa::ClaimOrientation claim_orientation = fa::ClaimOrientation::weaker_is_higher;

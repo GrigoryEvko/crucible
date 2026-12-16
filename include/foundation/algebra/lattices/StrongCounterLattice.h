@@ -38,13 +38,11 @@
 //
 // The image of a count names its axis.  mint_from_image() refuses an
 // image of another axis, and a record written for the epoch does not read
-// back as a generation.  The axis word comes from the source path of the
-// tag: the declared identifiers of the tag and of each scope around it,
-// hashed as bytes.  Each toolchain and each host writes and reads the
-// same word.  A reflected display name changes with the spelling of the
-// toolchain, and a record written by one build then does not read back
-// in the next.  A tag with no source path, such as a class in an unnamed
-// namespace, has no image door.  The read needs a
+// back as a generation.  The axis word is the numbered id of the counter
+// and its tag: the tag declares a stable_number, and the word reads that
+// number and no name.  Each toolchain and each host writes and reads the
+// same word, and a rename of the tag or of its namespace keeps it.  A tag
+// with no number has no image door.  The read needs a
 // context that owns IO, the capability of a scope that reads storage or a
 // socket, so a pure function or the foreground dispatch path cannot build
 // a count from bytes.  A record that a program authors on purpose, under such a
@@ -87,7 +85,8 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
-#include <foundation/reflect/Hash.h>
+#include <foundation/reflect/NumberedId.h>
+#include <foundation/reflect/StableNumber.h>
 
 #include <array>
 #include <compare>
@@ -96,8 +95,6 @@
 #include <cstdint>
 #include <limits>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <type_traits>
 
 // The owner of the key below.  foundation/effects/ImageRead.h defines it,
@@ -171,46 +168,44 @@ template <std::size_t Size>
     return word;
 }
 
-// A tag has a source path when each scope around it has a declared
-// identifier and no template arguments.  A class in an unnamed namespace
-// or in a function has none, and neither has a template specialization,
-// whose arguments the path cannot carry.
-[[nodiscard]] consteval bool has_source_path(std::meta::info entity) noexcept {
-    if (!std::meta::has_identifier(entity) || std::meta::has_template_arguments(entity)) return false;
-    for (std::meta::info scope = std::meta::parent_of(entity); scope != ^^::; scope = std::meta::parent_of(scope)) {
-        if (!std::meta::is_namespace(scope) && !std::meta::is_type(scope)) return false;
-        if (!std::meta::has_identifier(scope) || std::meta::has_template_arguments(scope)) return false;
-    }
-    return true;
+// A tag can name an axis in an image when it declares a stable_number
+// below the block of the roster of the axes.
+[[nodiscard]] consteval bool has_wire_number(std::meta::info tag) {
+    const ::foundation::reflect::declared_stable_number declared =
+        ::foundation::reflect::declared_stable_number_of(tag);
+    return ::foundation::reflect::is_valid_stable_number(declared)
+        && declared.value < ::foundation::reflect::roster_block_base;
 }
 
-// The source path of a tag, "a::b::Tag", from declared identifiers only.
-// Each toolchain spells a declared identifier as the source does, but a
-// reflected display name changes with the toolchain.  Two different tags
-// have two paths.  The identity of a tag is its path, and its diagnostic
-// name is not part of that identity.
-[[nodiscard]] consteval std::string_view source_path(std::meta::info entity) {
-    std::string path{std::meta::identifier_of(entity)};
-    for (std::meta::info scope = std::meta::parent_of(entity); scope != ^^::; scope = std::meta::parent_of(scope)) {
-        path.insert(0, "::");
-        path.insert(0, std::meta::identifier_of(scope));
-    }
-    return std::define_static_string(path);
-}
-
-// The wire identity of one axis of one lattice kind.  FNV-1a with the
-// fmix64 finalizer is unsigned arithmetic over bytes.  Each toolchain and
-// each host calculates the same word from the same text.
-[[nodiscard]] consteval std::uint64_t wire_axis(std::string_view kind, std::string_view axis) noexcept {
-    return ::foundation::reflect::combine_ids(::foundation::reflect::detail::hash_name(kind),
-                                              ::foundation::reflect::detail::hash_name(axis));
-}
+// The numbers of the two kinds of lattice of an image, in the block of the
+// roster.  The family of each kind lists its template with its number, so
+// a clock and a count of one tag never share an axis word.
+inline constexpr std::uint64_t counter_axis_number = ::foundation::reflect::roster_block_base + 1;
+inline constexpr std::uint64_t clock_axis_number = ::foundation::reflect::roster_block_base + 2;
 
 }  // namespace detail::count_image
 
-// A tag whose identity can cross a wire: it has a source path.
+// A tag whose identity can cross a wire: it declares its number.
 template <typename Tag>
-concept WireTag = detail::count_image::has_source_path(^^Tag);
+concept WireTag = detail::count_image::has_wire_number(^^Tag);
+
+template <CounterTag Tag>
+struct StrongCounterLattice;
+
+namespace detail::count_image {
+
+inline constexpr ::foundation::reflect::numbered_entry counter_axis_row{.entity = ^^StrongCounterLattice,
+                                                                        .number = counter_axis_number};
+
+// The family of the axis of a count: the template of the counter, and the
+// number of the tag.
+inline constexpr ::foundation::reflect::numbered_family counter_axis_family{
+    .name = "a lattice image axis",
+    .roster = &counter_axis_row,
+    .roster_size = 1,
+    .annotation_bound = ::foundation::reflect::roster_block_base};
+
+}  // namespace detail::count_image
 
 template <CounterTag Tag>
 struct StrongCounterLattice {
@@ -317,13 +312,15 @@ struct StrongCounterLattice {
         return count.raw() <= bound.raw();
     }
 
-    // The identity of the axis in an image, from the source path of the
-    // tag.  Two tags have two paths, and each toolchain calculates the same
-    // word for one path.
+    // The identity of the axis in an image: the numbered id of this
+    // specialization, which reads the number of the counter and the number of
+    // the tag and no name (foundation/reflect/NumberedId.h).  Two tags have
+    // two numbers, and a rename of a tag keeps its word.
     [[nodiscard]] static constexpr std::uint64_t image_axis() noexcept
         requires WireTag<Tag>
     {
-        return detail::count_image::wire_axis("StrongCounterLattice", detail::count_image::source_path(^^Tag));
+        return ::foundation::reflect::numbered_id(^^StrongCounterLattice<Tag>,
+                                                  detail::count_image::counter_axis_family);
     }
 
     [[nodiscard]] static constexpr image_type image_of(element_type count) noexcept
@@ -338,7 +335,7 @@ struct StrongCounterLattice {
     // The checked read of an image.  The key comes only from
     // mint_from_image of foundation/effects/ImageRead.h, whose context must
     // own IO, because the read occurs where storage or a socket is read.
-    // The tag must have a source path, and the image must name this axis.
+    // The tag must declare its number, and the image must name this axis.
     [[nodiscard]] static constexpr ::foundation::core::Result<element_type, CountImageError>
     read_image(CountImageKey, image_type const& image) noexcept
         requires WireTag<Tag>
@@ -352,6 +349,9 @@ struct StrongCounterLattice {
 };
 
 // ── The four axes ───────────────────────────────────────────────────
+//
+// Each tag declares the number that its image word reads.  A stored count
+// names its axis by that number, so a number never moves to another tag.
 
 namespace counter_tags {
 
@@ -359,7 +359,7 @@ namespace counter_tags {
 // commits through consensus.  It advances when a peer joins, when a
 // peer is evicted, and when the fleet reshards.  A newer view is higher,
 // and the join of two views is the more recent.
-struct epoch {
+struct[[= ::foundation::reflect::stable_number{1}]] epoch {
     static constexpr ::foundation::core::TextView lattice_name = "EpochLattice";
     static constexpr ClaimOrientation claim_orientation = ClaimOrientation::stronger_is_higher;
 };
@@ -368,7 +368,7 @@ struct epoch {
 // advances by itself each time it comes back up.  It is local to one
 // node, unlike the epoch it usually travels beside, and the two say
 // different things about the same value.
-struct generation {
+struct[[= ::foundation::reflect::stable_number{2}]] generation {
     static constexpr ::foundation::core::TextView lattice_name = "GenerationLattice";
     static constexpr ClaimOrientation claim_orientation = ClaimOrientation::stronger_is_higher;
 };
@@ -380,7 +380,7 @@ struct generation {
 // the larger one only because the productions do not overlap in time.
 // The peaks of concurrent producers add, and that calculation belongs to
 // the memory planner, not to this order.
-struct peak_bytes {
+struct[[= ::foundation::reflect::stable_number{3}]] peak_bytes {
     static constexpr ::foundation::core::TextView lattice_name = "PeakBytesLattice";
     static constexpr ClaimOrientation claim_orientation = ClaimOrientation::weaker_is_higher;
 };
@@ -390,7 +390,7 @@ struct peak_bytes {
 // is the stronger claim, is a different lattice with the reverse order.
 // Folding the two readings into one would break each consumer silently,
 // because the numbers stay the same.
-struct bits_budget {
+struct[[= ::foundation::reflect::stable_number{4}]] bits_budget {
     static constexpr ::foundation::core::TextView lattice_name = "BitsBudgetLattice";
     static constexpr ClaimOrientation claim_orientation = ClaimOrientation::weaker_is_higher;
 };

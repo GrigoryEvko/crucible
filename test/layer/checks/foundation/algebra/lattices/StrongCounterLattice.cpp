@@ -147,20 +147,25 @@ static_assert(EpochLattice::image_axis() != GenerationLattice::image_axis()
                   && EpochLattice::image_axis() != PeakBytesLattice::image_axis(),
               "two axes share one image identity, so an image of one reads back as the other");
 
-// The axis words are a wire format.  They depend on declared identifiers
-// only, and these values hold on each toolchain.  A renamed tag or a
-// changed fold fails here, before the read of a stored record fails.
-static_assert(detail::count_image::source_path(^^counter_tags::epoch)
-              == "foundation::algebra::lattices::counter_tags::epoch");
-static_assert(EpochLattice::image_axis() == 0x2c4bdfd19c9f0e35ULL);
-static_assert(GenerationLattice::image_axis() == 0xf680919b94cde330ULL);
-static_assert(PeakBytesLattice::image_axis() == 0x21904f464c944554ULL);
-static_assert(BitsBudgetLattice::image_axis() == 0xcc6bdfaca385eca3ULL);
+// The axis words are a wire format.  They depend on declared numbers only,
+// and these values hold on each toolchain.  A renumbered tag or a changed
+// fold fails here, before the read of a stored record fails.
+static_assert(EpochLattice::image_axis() == 0xc51a9be57818772dULL);
+static_assert(GenerationLattice::image_axis() == 0xd7660f72ccb8fd0fULL);
+static_assert(PeakBytesLattice::image_axis() == 0xf45e33723b8610f4ULL);
+static_assert(BitsBudgetLattice::image_axis() == 0xd34694d92f7c2860ULL);
 
-// A template specialization has no source path, because the path cannot
-// hold its arguments.  A tag of that shape has no image door.  The test
-// of a tag in an unnamed namespace is in a source file, because a header
-// holds no unnamed namespace.
+// A tag under another name in another namespace, with the number of the
+// epoch, keeps the word of the epoch.
+namespace moved_axis {
+struct[[= ::foundation::reflect::stable_number{1}]] renamed_epoch {
+    static constexpr ::foundation::core::TextView lattice_name = "RenamedEpochLattice";
+    static constexpr ClaimOrientation claim_orientation = ClaimOrientation::stronger_is_higher;
+};
+}  // namespace moved_axis
+static_assert(StrongCounterLattice<moved_axis::renamed_epoch>::image_axis() == EpochLattice::image_axis());
+
+// A tag with no number, such as this template, has no image door.
 template <int Width>
 struct templated_axis {
     static constexpr ::foundation::core::TextView lattice_name = "TemplatedAxis";

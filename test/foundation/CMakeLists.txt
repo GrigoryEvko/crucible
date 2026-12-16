@@ -520,10 +520,10 @@ foundation_neg_compile_test(neg_happens_before_clock_from_integers
 foundation_neg_compile_test(neg_happens_before_image_without_io
   "no matching function for call to .mint_from_image<HB>\\(.*foundation::algebra::lattices::HappensBeforeLattice<2>::image_type\\)"
   "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >.")
-# A clock over a tag with no source path has no image door, even under IO.
-foundation_neg_compile_test(neg_happens_before_image_without_source_path
-  "no matching function for call to .mint_from_image<HB>\\(.*foundation::algebra::lattices::HappensBeforeLattice<2, \\{anonymous\\}::HiddenClock>::image_type&\\)"
-  "required for the satisfaction of .ImageLattice<Lattice>. .with Lattice = foundation::algebra::lattices::HappensBeforeLattice<2, <unnamed>::HiddenClock>.")
+# A clock over a tag with no number has no image door, even under IO.
+foundation_neg_compile_test(neg_happens_before_image_without_number
+  "no matching function for call to .mint_from_image<HB>\\(.*foundation::algebra::lattices::HappensBeforeLattice<2, neg_happens_before_image_without_number_types::UnnumberedClock>::image_type&\\)"
+  "required for the satisfaction of .ImageLattice<Lattice>. .with Lattice = foundation::algebra::lattices::HappensBeforeLattice<2, neg_happens_before_image_without_number_types::UnnumberedClock>.")
 foundation_neg_compile_test(neg_happens_before_bit_cast
   "no matching function for call to .bit_cast<foundation::algebra::lattices::HappensBeforeLattice<2>::element_type>"
   "the expression .is_trivially_copyable_v<_To> .with _To = foundation::algebra::lattices::HappensBeforeLattice<2, void>::element_type.. evaluated to .false.")
