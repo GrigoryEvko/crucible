@@ -647,14 +647,17 @@ struct BookedSpan {
 //      thread.  A kernel below 6.4 has no such lock of one mapping
 //      (per_vma_anonymous_fault), and there the booking advises nothing.
 //   3. advise MADV_NOHUGEPAGE, so no later fault of the span compacts
-//   4. populate each page that the faults left, on pages of the base size
+//   4. write one byte of each page of the base size, so each page that the
+//      faults left gets a frame.  A populate would hold the mmap lock of the
+//      process until its last page, and each thread that maps would wait.
 //   5. take the census
 // Each byte of the span reads zero.  A unit that got no huge page holds pages
-// of the base size, and the span is still whole and populated.  The calling
-// thread pays each compaction, so a thread that records or replays never
-// calls it.  Zero units give einval, and a refused reserve, commit or
-// populate gives its error.  Complexity: one fault for each unit, one
-// populate and one census.
+// of the base size, and the span is still whole and populated.  A page that
+// the kernel cannot give ends like each fault of the process, by the rule of
+// the kernel for no memory.  The calling thread pays each compaction, so a
+// thread that records or replays never calls it.  Zero units give einval, and
+// a refused reserve or commit gives its error.  Complexity: one write for each
+// page of the base size, and one census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
 
 }  // namespace foundation::os

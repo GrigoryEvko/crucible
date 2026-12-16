@@ -441,9 +441,25 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     return core::Unit{};
 }
 
+namespace {
+
+// Writes one byte of each step of the span with an atomic store of zero.  The
+// compiler keeps each store, and each page reads zero after it as before.
+// Complexity: one write for each step.
+void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
+    for (std::size_t offset = 0; offset < span.size(); offset += step) {
+        __atomic_store_n(&*span.get(offset).expect("each step lies in the span"), std::uint8_t{0}, __ATOMIC_RELAXED);
+    }
+}
+
+}  // namespace
+
 // A refused advice is no error: the span then holds pages of the base size.
-// The write of each unit is an atomic store of zero, so the compiler keeps
-// it, and the page reads zero after it as before.
+// The booking fills the span with stores and not with MADV_POPULATE_WRITE.  A
+// populate holds the mmap lock of the process for reading until its last page,
+// so each thread that maps or unmaps waits for the whole populate.  A store
+// faults under the lock of its own mapping on Linux 6.4 or later, and under
+// the mmap lock for one fault on an older kernel.
 core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept {
     if (units.raw() == 0) return core::err(Errno::einval);
     std::size_t const bytes = units.raw() * kPageSourceHugePageBytes;
@@ -453,15 +469,12 @@ core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) 
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const has_mapping_lock =
         judge_flag(KernelFlag::per_vma_anonymous_fault, running_kernel()) == FlagVerdict::admitted;
+    core::View<std::uint8_t> const span = reservation.bytes_of(range);
     if (has_mapping_lock && reservation.advise_huge(whole) == HugePageAdvice::advised) {
-        core::View<std::uint8_t> const span = reservation.bytes_of(range);
-        for (std::size_t offset = 0; offset < bytes; offset += kPageSourceHugePageBytes) {
-            __atomic_store_n(&*span.get(offset).expect("each unit lies in the span"), std::uint8_t{0},
-                             __ATOMIC_RELAXED);
-        }
+        store_zero_each(span, kPageSourceHugePageBytes);
         static_cast<void>(reservation.advise_no_huge(whole));
     }
-    CRUCIBLE_TRY(_, reservation.populate(range));
+    store_zero_each(span, reservation.page_size().raw());
     core::Option<SpanCensus> census = reservation.census(range).ok();
     return BookedSpan{.reservation = std::move(reservation), .range = range, .census = std::move(census)};
 }
