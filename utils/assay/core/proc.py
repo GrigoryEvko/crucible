@@ -86,6 +86,9 @@ The sweep
     and each child of it stays in that session unless it calls setsid(2).
     At the end of such a command, also a normal end, the module reads the
     session from /proc before the reap of the command (swept_session()).
+    It reads only the descendants of this process, so its cost follows its
+    own tree and not the processes of the host: a traced test stops each
+    open of a file.
     Each live process of the session is a process that the command left,
     and Running.leftovers names it.  The module sends SIGKILL to each such
     process.  It looks again each SWEEP_POLL_S seconds for at most SWEEP_S
@@ -974,18 +977,39 @@ def become_subreaper() -> None:
     _is_subreaper = True
 
 
-def child_pids() -> list[int]:
-    """Return the pid of each child of this process, from the children of each of its threads in /proc (the reap).
+def child_pids(pid: int | None = None) -> list[int]:
+    """Return the pid of each child of a process, or of this process, from the children of each of its threads in /proc.
 
-    Complexity: one read for each thread of this process.
+    A process that ends during the read has no children (the reap).  Complexity: one read for each thread of the
+    process.
     """
+    tasks = f"/proc/{'self' if pid is None else pid}/task"
     found: list[int] = []
-    for thread in os.listdir("/proc/self/task"):
+    try:
+        threads = os.listdir(tasks)
+    except OSError:
+        return found
+    for thread in threads:
         try:
-            with open(f"/proc/self/task/{thread}/children", "rb") as handle:
+            with open(f"{tasks}/{thread}/children", "rb") as handle:
                 found.extend(int(word) for word in handle.read().split())
         except OSError:
             continue
+    return found
+
+
+def descendant_pids() -> list[int]:
+    """Return the pid of each descendant of this process, from the children in /proc, depth first (the sweep).
+
+    Complexity: one read for each thread of each descendant.  The read touches no other process of the host, so a
+    traced test, whose tracer stops each open, pays only for its own tree.
+    """
+    found: list[int] = []
+    waiting = child_pids()
+    while waiting:
+        pid = waiting.pop()
+        found.append(pid)
+        waiting.extend(child_pids(pid))
     return found
 
 
@@ -1017,24 +1041,23 @@ def reaped_orphans() -> list[int]:
 
 
 def session_members(session: int) -> list[tuple[int, str, int]]:
-    """Return the pid, the state and the parent pid of each process of a session, from /proc (the sweep).
+    """Return the pid, the state and the parent pid of each descendant of this process in a session (the sweep).
 
-    A process that ends during the read is not in the list.  Complexity: one read of the stat of each process of the
-    host.
+    The sweep reads only the descendants of this process.  In a subreaper, each orphan of a command stays a
+    descendant, so each process of the session of a command is in reach.  A process that ends during the read is not
+    in the list.  Complexity: one read of the stat and the children of each descendant.
     """
     found: list[tuple[int, str, int]] = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
+    for pid in descendant_pids():
         try:
-            with open(f"/proc/{name}/stat", "rb") as handle:
+            with open(f"/proc/{pid}/stat", "rb") as handle:
                 data = handle.read()
         except OSError:
             continue
         # The fields after the name in parentheses: the state, the parent, the group and the session.
         fields = data[data.rindex(b")") + 2:].split()
         if int(fields[3]) == session:
-            found.append((int(name), fields[0].decode("ascii"), int(fields[1])))
+            found.append((pid, fields[0].decode("ascii"), int(fields[1])))
     return found
 
 
