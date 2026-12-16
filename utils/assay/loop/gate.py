@@ -410,9 +410,17 @@ Stop
     assay.core.proc.  Its group gets SIGINT, and SIGKILL after STOP_GRACE_S
     seconds.  A master of the package then stops in its own way.  Its wait
     sends SIGINT to the group of each child (an interrupt of
-    assay.core.proc), and ninja and ctest stop their jobs.  SIGTERM ends a
-    master with no such step.  Its children run in process groups of their
-    own, and they then go on in the warm tree.
+    assay.core.proc), and ninja and ctest stop their jobs.  Each command
+    runs in a session of its own, and the check makes its process a
+    subreaper, so each orphan of a step comes back to it.  At the end of
+    each step, after a stop or a normal end, the sweep of assay.core.proc
+    sends SIGKILL to each process of the session that is still alive, also
+    a child in a group of its own, and the check reaps it.  Each such
+    process gets a line, so a test that leaks a process shows.  A process
+    that stays alive after SWEEP_S of assay.core.proc gets a line too.  A
+    process that leaves the session with setsid(2) is out of the reach of
+    the sweep, and the check reaps it at its end (the reap of
+    assay.core.proc).
 
 Hang guard
     ctest gives each test of the gate the wall guard TEST_TIMEOUT_S with
@@ -2493,6 +2501,10 @@ class Gate:
         """
         started = time.monotonic()
         host_before, cpu_before = host_jiffies(), children_cpu_seconds()
+        try:
+            proc.become_subreaper()
+        except OSError as problem:
+            raise GateError(f"the gate cannot reap the orphans of its steps: {problem}") from None
         unknown = [path for path in candidate.built if path not in BUILT_FILES]
         if unknown:
             raise GateError(
@@ -2781,7 +2793,10 @@ class Step:
         The command gets MAKEFLAGS of the jobserver of the lease (the jobserver).  A command that runs longer than its
         limit gives the exit of its end.  The command looks at the stop event each STOP_POLL_S seconds (the stop).  The
         step gets the wall time of the call, with the wait for its slot, under the name of the log with no suffix .log,
-        also for a call that a stop or an error ends (step_times).
+        also for a call that a stop or an error ends (step_times).  The command runs in a session of its own.  At its
+        end, also a normal end, the sweep kills each process of the session that the command left, also a child in a
+        group of its own.  Each such process gets a line with its pid, its command line and the log of the step, and so
+        does a process that stays alive (the sweep of assay.core.proc).
 
         Raises:
             Stopped: If the stop event is set before the command starts, or while it runs
@@ -2811,6 +2826,7 @@ class Step:
             stderr=proc.Output.MERGE,
             grace_s=STOP_GRACE_S,
             stop=proc.Stop.INTERRUPT,
+            is_session=True,
         )
         with share.client.held(self.stop) as is_held:
             if not is_held:
@@ -2828,6 +2844,17 @@ class Step:
                     completed = running.poll(STOP_POLL_S)
             except proc.TimedOut as problem:
                 return problem.completed.exit if problem.completed is not None else ExitCode.TOOL_FAILED
+            finally:
+                if running.leftovers:
+                    self.say(
+                        f"loop land: {log}: the step left {len(running.leftovers)} process(es) alive at its end, and "
+                        f"the sweep killed them: {'; '.join(running.leftovers)}"
+                    )
+                if running.survivors:
+                    self.say(
+                        f"loop land: {log}: {len(running.survivors)} process(es) of the step stay alive after "
+                        f"SIGKILL: {'; '.join(running.survivors)}"
+                    )
             return completed.exit
 
     def configure(self, configuration: Configuration, share: heavy.Share, is_again: bool = False) -> str | None:

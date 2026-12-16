@@ -683,6 +683,133 @@ def forked_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
         expect("forked() refuses a process with a second thread", refused is not None)
 
 
+def deep_command(pid_file: Path, is_session: bool, timeout_s: float = SAFE_S, is_ending: bool = False) -> proc.Command:
+    """Return a command whose child starts `sleep 600` in a group of its own, writes its pid, and then sleeps too.
+
+    A stop of the group of the command does not reach the grandchild, because the grandchild is in a different group
+    (the sweep).  With is_ending, the command ends at once after the write, and it leaves the grandchild.
+    """
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen(['sleep', '600'], process_group=0)\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        f"time.sleep({0 if is_ending else 600})\n"
+    )
+    return proc.Command([*python(code), str(pid_file)], timeout_s=timeout_s, grace_s=0.5, is_session=is_session)
+
+
+# A command whose child starts `sleep 0.1` in a session of its own and ends at once.  The sleep leaves the session of
+# the command, so the sweep does not reach it, and it ends as an orphan of the subreaper (the reap).
+ORPHAN_CODE = "import subprocess\nsubprocess.Popen(['sleep', '0.1'], start_new_session=True)\n"
+# The count of commands of the case of the reap, and the wait for the end of their orphans, in seconds.
+ORPHAN_COMMANDS = 8
+ORPHAN_WAIT_S = 0.5
+
+
+def zombie_children() -> list[int]:
+    """Return each child of this process that ended and has no reap yet."""
+    found: list[int] = []
+    for pid in proc.child_pids():
+        with contextlib.suppress(OSError), open(f"/proc/{pid}/stat", "rb") as handle:
+            data = handle.read()
+            if data[data.rindex(b")") + 2 :].split()[0] == b"Z":
+                found.append(pid)
+    return found
+
+
+def orphan_zombies() -> list[int]:
+    """Run ORPHAN_COMMANDS commands that each leave an orphan in a session of its own, then one more command.
+
+    Return each zombie child of this process after the last command.
+    """
+    for _ in range(ORPHAN_COMMANDS):
+        proc.run(proc.Command(python(ORPHAN_CODE), timeout_s=SAFE_S, is_session=True))
+    time.sleep(ORPHAN_WAIT_S)
+    proc.run(proc.Command(python("pass"), timeout_s=SAFE_S, is_session=True))
+    return zombie_children()
+
+
+def deep_grandchild(pid_file: Path) -> int:
+    """Return the pid of the grandchild of a deep command, or -1 when it wrote none in time."""
+    return int(pid_file.read_text(encoding="utf-8")) if wait_for_file(pid_file) else -1
+
+
+def ended_grandchild(pid: int) -> None:
+    """Send SIGKILL to a grandchild that a case left alive, and reap it when it is a child of this process."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+    testing.is_gone(pid)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+def is_named(names: tuple[str, ...], pid: int) -> bool:
+    """Tell if a list of the sweep names exactly one process: the planted `sleep 600` of a pid."""
+    return len(names) == 1 and names[0].startswith(f"{pid} (sleep 600")
+
+
+def sweep_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
+    """Hold the sweep and the reap: the end of a command of its own session leaves no process and no zombie."""
+    proc.become_subreaper()
+    plain = proc.start(deep_command(scratch / "plain.pid", is_session=False))
+    grandchild = deep_grandchild(scratch / "plain.pid")
+    plain.stop()
+    is_left = grandchild > 0 and not testing.is_gone(grandchild, 1.0)
+    ended_grandchild(grandchild)
+    expect(
+        "with no session, a stop of the group of the command leaves its grandchild in a group of its own alive",
+        is_left and plain.leftovers == () and plain.survivors == (),
+    )
+    stopped = proc.start(deep_command(scratch / "stopped.pid", is_session=True))
+    grandchild = deep_grandchild(scratch / "stopped.pid")
+    stopped.stop()
+    is_gone = grandchild > 0 and testing.is_gone(grandchild, 1.0)
+    ended_grandchild(grandchild)
+    expect(
+        f"in a session of its own, a stop of the command kills, names and reaps its grandchild in a group of its own, "
+        f"and no process survives: {stopped.leftovers}",
+        is_gone and is_named(stopped.leftovers, grandchild) and stopped.survivors == (),
+    )
+    limited = proc.start(deep_command(scratch / "limited.pid", is_session=True, timeout_s=2.0))
+    grandchild = deep_grandchild(scratch / "limited.pid")
+    timed_out = refuses(limited.wait, proc.TimedOut)
+    is_gone = grandchild > 0 and testing.is_gone(grandchild, 1.0)
+    ended_grandchild(grandchild)
+    expect(
+        "in a session of its own, the limit of the command kills and reaps its grandchild too",
+        timed_out is not None and is_gone and is_named(limited.leftovers, grandchild) and limited.survivors == (),
+    )
+    ending = proc.start(deep_command(scratch / "ending.pid", is_session=True, is_ending=True))
+    completed = ending.wait()
+    grandchild = deep_grandchild(scratch / "ending.pid")
+    is_gone = grandchild > 0 and testing.is_gone(grandchild, 1.0)
+    ended_grandchild(grandchild)
+    expect(
+        f"a command of its own session that ends with exit 0 and leaves its grandchild gets the grandchild killed, "
+        f"reaped and named: {ending.leftovers}",
+        completed.exit == 0 and is_gone and is_named(ending.leftovers, grandchild) and ending.survivors == (),
+    )
+    with mock.patch.object(proc, "reaped_orphans", list):
+        kept_zombies = orphan_zombies()
+    proc.reaped_orphans()
+    zombies = orphan_zombies()
+    expect(
+        f"with no reap, the orphans of {ORPHAN_COMMANDS} commands stay zombies of the subreaper "
+        f"({len(kept_zombies)}), and with the reap, no zombie stays: {zombies}",
+        len(kept_zombies) == ORPHAN_COMMANDS and zombies == [],
+    )
+    with mock.patch.object(proc, "SWEEP_S", 0.2), mock.patch.object(os, "kill"):
+        kept = proc.start(deep_command(scratch / "kept.pid", is_session=True))
+        grandchild = deep_grandchild(scratch / "kept.pid")
+        kept.stop()
+    ended_grandchild(grandchild)
+    expect(
+        f"a process of the session that stays alive after SWEEP_S gets its pid and its command in the survivors: "
+        f"{kept.survivors}",
+        len(kept.survivors) == 1 and kept.survivors[0].startswith(f"{grandchild} (sleep 600"),
+    )
+
+
 def import_cases(expect: Callable[[str, bool], None]) -> None:
     """Check that the import of the module costs little: it imports no heavy module (why the module imports little)."""
     heavy = ("subprocess", "selectors", "signal", "dataclasses", "enum", "typing", "pathlib", "collections")
@@ -735,6 +862,7 @@ def main(argv: list[str]) -> int:
         stream_cases(expect, Path(scratch))
         interrupt_cases(expect, Path(scratch))
         forked_cases(expect, Path(scratch))
+        sweep_cases(expect, Path(scratch))
     environment_cases(expect)
     pidfd_failure_cases(expect)
     import_cases(expect)

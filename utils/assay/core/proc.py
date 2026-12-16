@@ -80,6 +80,32 @@ A long run
     5.3) tells the loop the end of the command, and the loop reaps the
     command only at the end.
 
+The sweep
+    A child of the command in a group of its own does not get the signals
+    of the group.  A Command with is_session runs in a session of its own,
+    and each child of it stays in that session unless it calls setsid(2).
+    At the end of such a command, also a normal end, the module reads the
+    session from /proc before the reap of the command (swept_session()).
+    Each live process of the session is a process that the command left,
+    and Running.leftovers names it.  The module sends SIGKILL to each such
+    process.  It looks again each SWEEP_POLL_S seconds for at most SWEEP_S
+    seconds, and Running.survivors names each process that stays alive.
+    The module reaps each ended process of the session that is its child.
+    The sweep before the reap keeps the number of the session held, because
+    the command is then a zombie that holds its pid.
+
+The reap
+    become_subreaper() makes this process the reaper of each orphan of its
+    descendants (PR_SET_CHILD_SUBREAPER), so an orphan of a command comes
+    back to it.  The table of live commands holds the pid of each child that
+    this module started and did not reap.  After each end of a command, a
+    subreaper reaps each ended child that is not in the table, until a look
+    reaps nothing (reaped_orphans()).  A start registers its child under
+    the lock of the table, and the reap reads the children under that lock,
+    so the reap never takes the end of a live command.  In a subreaper, each
+    start goes through this module, because the reap would take the end of a
+    child that a different start made.
+
 A forked group
     forked(actions, slots) runs each action of a list in a child process of
     its own.  It gives the end of each action in the sequence of the list.
@@ -153,6 +179,7 @@ Why the module imports little
     runs, and the type checker reads the imports of its block.
 """
 
+import _thread
 import os
 import time
 
@@ -206,6 +233,18 @@ REPOSITORY_VARIABLES = (
 )
 # The phases of the end of a run: no signal yet, the stop signal sent, SIGKILL sent.
 RUNNING, TERMINATED, KILLED = 0, 1, 2
+# The option of prctl(2) that makes a process the reaper of each orphan of its descendants (Linux 3.4, the sweep).
+PR_SET_CHILD_SUBREAPER = 36
+# The longest wait for the end of each process of the session of a stopped command, and the pause between two looks,
+# in seconds (the sweep).
+SWEEP_S = 5.0
+SWEEP_POLL_S = 0.02
+# The table of live commands: the pid of each child that this module started and did not reap yet, and its lock
+# (the reap).  A start registers its child under the lock, and reaped_orphans() reads the children under the lock.
+_live: set[int] = set()
+_live_lock = _thread.allocate_lock()
+# Whether become_subreaper() made this process a subreaper (the reap).
+_is_subreaper = False
 
 
 class Stop:
@@ -236,13 +275,13 @@ KEPT_WORDS = frozenset({Output.CAPTURE, Output.STREAM})
 class Command:
     """One command: its words, its time limit, its directory, its environment, its input and its outputs."""
 
-    __slots__ = ("argv", "timeout_s", "cwd", "env", "stdin", "stdout", "stderr", "grace_s", "stop")
+    __slots__ = ("argv", "timeout_s", "cwd", "env", "stdin", "stdout", "stderr", "grace_s", "stop", "is_session")
 
     def __init__(self, argv: list[str] | tuple[str, ...], *, timeout_s: float,
                  cwd: str | os.PathLike[str] | None = None, env: dict[str, str] | None = None,
                  stdin: bytes = b"", stdout: str | os.PathLike[str] = Output.CAPTURE,
                  stderr: str | os.PathLike[str] = Output.CAPTURE, grace_s: float = KILL_GRACE_S,
-                 stop: str = Stop.TERMINATE) -> None:
+                 stop: str = Stop.TERMINATE, is_session: bool = False) -> None:
         """Hold the parts of one command.
 
         Args:
@@ -255,6 +294,8 @@ class Command:
             stderr: A word of Output other than STREAM, or a path
             grace_s: The wait between the stop signal and SIGKILL at the limit, in seconds
             stop: A word of Stop: the first signal at the limit and of Running.stop()
+            is_session: Start the command in a session of its own, so a stop kills each process of the session
+                (the sweep)
 
         Raises:
             ValueError: If argv is empty, a limit is not permitted, a destination is not permitted, or the stop word
@@ -282,6 +323,7 @@ class Command:
         self.stderr = stderr
         self.grace_s = float(grace_s)
         self.stop = stop
+        self.is_session = is_session
 
     def shown(self) -> str:
         """Return the words of the command as one line for a message, with each word that holds a space quoted."""
@@ -422,9 +464,12 @@ def start(command: Command) -> "Running":
             command.stdout]
         stderr = file_target(command.stderr, opened) if isinstance(command.stderr, os.PathLike) else targets[
             command.stderr]
-        popen = subprocess.Popen(command.argv, cwd=command.cwd, env=child_environment(command.env),
-                                 stdin=subprocess.PIPE if command.stdin else subprocess.DEVNULL, stdout=stdout,
-                                 stderr=stderr, process_group=0)
+        with _live_lock:
+            popen = subprocess.Popen(command.argv, cwd=command.cwd, env=child_environment(command.env),
+                                     stdin=subprocess.PIPE if command.stdin else subprocess.DEVNULL, stdout=stdout,
+                                     stderr=stderr, process_group=None if command.is_session else 0,
+                                     start_new_session=command.is_session)
+            _live.add(popen.pid)
     except OSError as error:
         where = f" in {command.cwd}" if command.cwd else ""
         raise CannotStart(f"the command `{command.shown()}` cannot start{where}: {error}", command, error) from error
@@ -437,9 +482,10 @@ def start(command: Command) -> "Running":
 class Running:
     """A started command: its pid, its pipes, its time limit and the lines that it gave (a long run)."""
 
-    __slots__ = ("command", "pid", "_popen", "_started", "_deadline", "_pidfd", "_selector", "_has_exited",
-                 "_reads", "_chunks", "_stdout_fd", "_stderr_fd", "_input", "_input_offset", "_lines", "_next_line",
-                 "_tail", "_phase", "_phase_at", "_completed", "_timed_out", "_was_interrupted")
+    __slots__ = ("command", "pid", "leftovers", "survivors", "_popen", "_started", "_deadline", "_pidfd",
+                 "_selector", "_has_exited", "_reads", "_chunks", "_stdout_fd", "_stderr_fd", "_input",
+                 "_input_offset", "_lines", "_next_line", "_tail", "_phase", "_phase_at", "_completed", "_timed_out",
+                 "_was_interrupted", "_is_swept")
 
     def __init__(self, command: Command, popen: "subprocess.Popen[bytes]") -> None:
         """Watch a command that subprocess started: its pidfd, its pipes and its limit.
@@ -451,6 +497,9 @@ class Running:
 
         self.command = command
         self.pid = popen.pid
+        self.leftovers: tuple[str, ...] = ()
+        self.survivors: tuple[str, ...] = ()
+        self._is_swept = False
         self._popen = popen
         self._started = time.monotonic()
         self._deadline = self._started + command.timeout_s
@@ -613,6 +662,7 @@ class Running:
             if key.fd == self._pidfd:
                 self._has_exited = True
                 self._selector.unregister(key.fd)
+                self._sweep()
             elif key.fd in self._reads:
                 self._read(key.fd)
             else:
@@ -707,10 +757,31 @@ class Running:
         self._close_input()
         self._finish()
 
+    def _sweep(self) -> None:
+        """Sweep the session of a command of its own session one time, after the end of the command (the sweep).
+
+        A process that the command left can hold an output pipe open, so the loop sweeps at the end of the command,
+        and the pipes then close.
+        """
+        if not self.command.is_session or self._is_swept:
+            return
+        self._is_swept = True
+        self.leftovers, self.survivors = swept_session(self.pid)
+
     def _finish(self) -> None:
-        """Close the input, reap the command, close the pipes, the selector and the pidfd, and make the result."""
+        """Close the input, sweep the session, reap the command, close the pipes, the selector and the pidfd, and make
+        the result.
+
+        The sweep of a command of its own session runs before the reap.  The command is then a zombie that holds its
+        pid, so no new process can take the number of the session (the sweep).  After the reap, the command leaves the
+        table of live commands, and a subreaper reaps each ended orphan (the reap).
+        """
         self._close_input()
+        self._sweep()
         _pid, wait_status, usage = os.wait4(self.pid, 0)
+        with _live_lock:
+            _live.discard(self.pid)
+        reaped_orphans()
         wall_s = time.monotonic() - self._started
         self._popen.returncode = os.waitstatus_to_exitcode(wait_status)
         for stream in (self._popen.stdout, self._popen.stderr):
@@ -798,20 +869,32 @@ def forked[SlotT](actions: Sequence[Callable[[], int]], slots: SlotPool[SlotT]) 
 
 
 def _fork_action(action: Callable[[], int], *streams: object) -> tuple[int, int, int]:
-    """Fork one child that runs an action into a memory file, and return its pid, its pidfd and the file (a forked group)."""
+    """Fork one child that runs an action into a memory file, and return its pid, its pidfd and the file (a forked group).
+
+    The child joins the table of live commands under its lock (the reap).
+    """
+    global _live_lock, _is_subreaper
     for stream in streams:
         flush = getattr(stream, "flush", None)
         if flush is not None:
             flush()
     output = os.memfd_create("forked-action", os.MFD_CLOEXEC)
-    pid = os.fork()
-    if pid == 0:
-        _run_child(action, output)
+    with _live_lock:
+        pid = os.fork()
+        if pid == 0:
+            # The child holds a copy of the held lock and of the table of its parent, so it takes new ones.
+            _live_lock = _thread.allocate_lock()
+            _live.clear()
+            _is_subreaper = False
+            _run_child(action, output)
+        _live.add(pid)
     try:
         pidfd = os.pidfd_open(pid)
     except OSError:
         os.kill(pid, 9)
         os.waitpid(pid, 0)
+        with _live_lock:
+            _live.discard(pid)
         os.close(output)
         raise
     return pid, pidfd, output
@@ -859,6 +942,8 @@ def _run_child(action: Callable[[], int], output: int) -> None:
 def _reaped(pid: int, pidfd: int, output: int) -> Forked:
     """Wait for one child, close its pidfd, and return its status and the bytes of its memory file (a forked group)."""
     _, wait_status = os.waitpid(pid, 0)
+    with _live_lock:
+        _live.discard(pid)
     os.close(pidfd)
     try:
         os.lseek(output, 0, os.SEEK_SET)
@@ -868,6 +953,147 @@ def _reaped(pid: int, pidfd: int, output: int) -> Forked:
     finally:
         os.close(output)
     return Forked(os.waitstatus_to_exitcode(wait_status), b"".join(chunks))
+
+
+def become_subreaper() -> None:
+    """Make this process the reaper of each orphan of its descendants with prctl(2), PR_SET_CHILD_SUBREAPER (the sweep).
+
+    A call again changes nothing.
+
+    Raises:
+        OSError: If the kernel refuses the option
+    """
+    import ctypes
+
+    global _is_subreaper
+    library = ctypes.CDLL(None, use_errno=True)
+    if library.prctl(ctypes.c_int(PR_SET_CHILD_SUBREAPER), ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0),
+                     ctypes.c_ulong(0)) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"prctl(PR_SET_CHILD_SUBREAPER) fails: {os.strerror(error)}")
+    _is_subreaper = True
+
+
+def child_pids() -> list[int]:
+    """Return the pid of each child of this process, from the children of each of its threads in /proc (the reap).
+
+    Complexity: one read for each thread of this process.
+    """
+    found: list[int] = []
+    for thread in os.listdir("/proc/self/task"):
+        try:
+            with open(f"/proc/self/task/{thread}/children", "rb") as handle:
+                found.extend(int(word) for word in handle.read().split())
+        except OSError:
+            continue
+    return found
+
+
+def reaped_orphans() -> list[int]:
+    """Reap each ended child of a subreaper that no live command of this module holds, and return their pids.
+
+    A process that is no subreaper reaps nothing, because a different part of it can wait for a child of its own.  The
+    function holds the lock of the table of live commands, so no start registers a child while it reads the children.
+    It reads the children again until a look reaps nothing (the reap).  Complexity: one read of the children of each
+    thread for each look.
+    """
+    if not _is_subreaper:
+        return []
+    reaped: list[int] = []
+    with _live_lock:
+        while True:
+            count = len(reaped)
+            for pid in child_pids():
+                if pid in _live:
+                    continue
+                try:
+                    ended, _status = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    continue
+                if ended == pid:
+                    reaped.append(pid)
+            if len(reaped) == count:
+                return reaped
+
+
+def session_members(session: int) -> list[tuple[int, str, int]]:
+    """Return the pid, the state and the parent pid of each process of a session, from /proc (the sweep).
+
+    A process that ends during the read is not in the list.  Complexity: one read of the stat of each process of the
+    host.
+    """
+    found: list[tuple[int, str, int]] = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        # The fields after the name in parentheses: the state, the parent, the group and the session.
+        fields = data[data.rindex(b")") + 2:].split()
+        if int(fields[3]) == session:
+            found.append((int(name), fields[0].decode("ascii"), int(fields[1])))
+    return found
+
+
+def process_name(pid: int) -> str:
+    """Return the pid and the words of the command line of a process for a message, or the pid alone."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            words = handle.read().rstrip(b"\0").replace(b"\0", b" ")
+    except OSError:
+        return str(pid)
+    return f"{pid} ({decoded(words)[:120]})"
+
+
+def swept_session(session: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Kill each live process of a session, and reap each ended one that is a child of this process (the sweep).
+
+    The leader of the session is the command, which the caller reaps.  It stays out of the sweep.  A process that left
+    the session with setsid(2) is out of the reach of the sweep.  The sweep sends SIGKILL to each live process of the
+    session, and it looks again each SWEEP_POLL_S seconds for at most SWEEP_S seconds.  A child of this process that
+    ends gets its reap: an orphan of the session is such a child when this process is a subreaper
+    (become_subreaper()).  No live command of this module is in the session, because each such command is the leader
+    of its own session or in the session of this process.
+
+    Returns:
+        The name of each process that was alive at the first look, which the command left, and the name of each
+        process that stays alive at the end of the wait
+
+    Complexity: one read of the processes of the host for each look.
+    """
+    import signal
+
+    deadline = time.monotonic() + SWEEP_S
+    own = os.getpid()
+    left: tuple[str, ...] | None = None
+    while True:
+        alive: list[int] = []
+        for pid, state, parent in session_members(session):
+            if pid == session:
+                continue
+            if state in ("Z", "X"):
+                if parent == own:
+                    try:
+                        os.waitpid(pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                continue
+            alive.append(pid)
+        if left is None:
+            left = tuple(process_name(pid) for pid in alive)
+        if not alive:
+            return left, ()
+        if time.monotonic() >= deadline:
+            return left, tuple(process_name(pid) for pid in alive)
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(SWEEP_POLL_S)
 
 
 def check_destination(program: str, name: str, value: object, words: frozenset[str]) -> None:
