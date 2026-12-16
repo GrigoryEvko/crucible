@@ -266,14 +266,14 @@ include/foundation/ | replace-pending:<bit> | 2 | - | -
 include/foundation/ | replace-pending:<cstring> | 1 | - | -
 include/foundation/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/algebra/ | base-std-entity | 12 | - | -
-include/foundation/algebra/lattices/ | base-std-entity | 33 | - | -
-include/foundation/algebra/lattices/ | base-std-object | 39 | - | -
+include/foundation/algebra/lattices/ | base-std-entity | 31 | - | -
+include/foundation/algebra/lattices/ | base-std-object | 34 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<array> | 4 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<functional> | 1 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<limits> | 6 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<numeric> | 1 | - | -
-include/foundation/algebra/lattices/ | replace-pending:<string> | 3 | - | -
-include/foundation/algebra/lattices/ | replace-pending:<string_view> | 3 | - | -
+include/foundation/algebra/lattices/ | replace-pending:<string> | 2 | - | -
+include/foundation/algebra/lattices/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/algebra/lattices/ | replace-pending:<vector> | 1 | - | -
 include/foundation/contracts/ | base-std-entity | 59 | - | -
 include/foundation/contracts/ | base-std-object | 14 | - | -
@@ -301,7 +301,7 @@ include/foundation/permissions/ | replace-pending:<array> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<tuple> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<vector> | 3 | - | -
-include/foundation/reflect/ | base-std-entity | 120 | - | -
+include/foundation/reflect/ | base-std-entity | 119 | - | -
 include/foundation/reflect/ | base-std-object | 42 | - | -
 include/foundation/reflect/ | replace-pending:<array> | 3 | - | -
 include/foundation/reflect/ | replace-pending:<bit> | 1 | - | -
