@@ -2,11 +2,14 @@
 
 // The wire key of a computation is the federation key of its numbered
 // identity (crucible/cipher/FederationProtocol.h): the keyed hash of the
-// numbered image of the function, of the mark of the content, of the
-// canonical row and of each argument type
+// toolchain word, then of the numbered image of the function, of the mark of
+// the content, of the canonical row and of each argument type
 // (numbered_identity_image of foundation/core/StableIdentity.h).  The image
 // reads the stable_number of the function and of each class, and no name,
-// so two builds, two toolchains and a rename meet in one slot.  It writes
+// so two builds and a rename meet in one slot.  The toolchain word keeps
+// the slots of each toolchain apart, because a compiled body need not run
+// under another compiler: a miss between two toolchains is safe, and a hit
+// is not.  It writes
 // the words of each numbered tree and not their 64-bit ids, so two
 // computations whose ids collide still get two keys.  The row takes part
 // in its canonical form, so two spellings of one row meet in one slot.
@@ -31,6 +34,7 @@
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Protocol.h>
 #include <foundation/core/StableIdentity.h>
+#include <foundation/diag/RowHash.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/permissions/Permission.h>
@@ -117,16 +121,53 @@ concept ArgsCanonicallyOrdered = (::fixy::canonical_order::CanonicallyOrdered<Ar
 // a different kind of content under the same key of the federation.
 struct[[= ::foundation::reflect::stable_number{1}]] ComputationCacheIdentity {};
 
-// The numbered identity of a computation: the numbered image of the
-// function, of the mark, of the canonical row and of each argument type,
-// with static storage.
+namespace detail {
+
+// The identity of a computation for one toolchain: the toolchain word as
+// eight little-endian bytes, then the numbered image of the computation.
+template <std::uint64_t Toolchain, auto FnPtr, typename Row, typename... Args>
+struct ToolchainIdentity final {
+    static constexpr auto numbered =
+        ::foundation::core::numbered_identity_image<FnPtr, ::fixy::federation::federated_identity_family,
+                                                    ComputationCacheIdentity,
+                                                    ::foundation::effects::canonical_row_t<Row>, Args...>();
+    static constexpr std::size_t count = 8 + numbered.size();
+    static constexpr ::fixy::FixedArray<std::byte, count> image =
+        ::fixy::build_fixed_array<std::byte, count>([](auto run) noexcept {
+            auto cursor = run.begin();
+            for (std::size_t shift = 0; shift < 64; shift += 8) {
+                *cursor = std::byte{::fixy::wrapping_narrow<std::uint8_t>(Toolchain >> shift)};
+                ++cursor;
+            }
+            for (std::byte const part : numbered) {
+                *cursor = part;
+                ++cursor;
+            }
+        });
+};
+
+}  // namespace detail
+
+// The identity of a computation under the toolchain word Toolchain: the
+// word, then the numbered image of the function, of the mark, of the
+// canonical row and of each argument type, with static storage.  The
+// numbered image reads no name, so a rename keeps the identity.  The body of
+// a computation is code that one compiler made, and a body of another
+// compiler need not run here, so the word keeps each toolchain in slots of
+// its own: two toolchains miss each other and never hit a body of the
+// other.
+template <std::uint64_t Toolchain, auto FnPtr, typename Row, typename... Args>
+    requires IsCacheableFunction<FnPtr> && IsEffectRow<Row> && ArgsCanonicallyOrdered<Args...>
+[[nodiscard]] constexpr ::fixy::View<std::byte const> computation_identity_for_toolchain() noexcept {
+    return ::fixy::View<std::byte const>{detail::ToolchainIdentity<Toolchain, FnPtr, Row, Args...>::image.view()};
+}
+
+// The identity of a computation under the toolchain of this build
+// (federation_toolchain_tag of foundation/diag/RowHash.h).
 template <auto FnPtr, typename Row, typename... Args>
     requires IsCacheableFunction<FnPtr> && IsEffectRow<Row> && ArgsCanonicallyOrdered<Args...>
 [[nodiscard]] constexpr ::fixy::View<std::byte const> computation_identity() noexcept {
-    return ::fixy::View<std::byte const>{
-        ::foundation::core::numbered_identity_image<FnPtr, ::fixy::federation::federated_identity_family,
-                                                    ComputationCacheIdentity,
-                                                    ::foundation::effects::canonical_row_t<Row>, Args...>()};
+    return computation_identity_for_toolchain<::foundation::diag::federation_toolchain_tag(), FnPtr, Row, Args...>();
 }
 
 // The federation key of a computation under the key of the federation.

@@ -150,17 +150,19 @@ template <auto FnPtr, typename Row, typename... Args, typename Run, typename Pay
 }
 }  // namespace
 
-// The identity of a computation is the numbered image of the function, of
-// the mark of the computation keys, of the canonical row and of each
-// argument type.  It holds no name, so a rename of the function or of its
-// namespace keeps the identity and the key.
+// The identity of a computation is the toolchain word, then the numbered
+// image of the function, of the mark of the computation keys, of the
+// canonical row and of each argument type.  It holds no name, so a rename of
+// the function or of its namespace keeps the identity and the key.
 static void test_t01_identity_reads_numbers_and_no_name() {
     const ::fixy::View<std::byte const> identity = fed::computation_identity<&t_binary, RBgIO, int, double>();
     const auto image =
         ::foundation::core::numbered_identity_image<&t_binary, ::fixy::federation::federated_identity_family,
                                                     fed::ComputationCacheIdentity, eff::canonical_row_t<RBgIO>, int,
                                                     double>();
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(identity, ::fixy::View<std::byte const>{image}));
+    const ::fixy::View<std::byte const> numbered_part =
+        identity.window(8, identity.size() - 8).expect("the identity holds the word of the toolchain first");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(numbered_part, ::fixy::View<std::byte const>{image}));
     CRUCIBLE_TEST_ASSERT(kTest, !holds_text(identity, ::foundation::core::stable_function_name_text<&t_binary>()));
     CRUCIBLE_TEST_ASSERT(kTest, !holds_text(identity, ::fixy::TextView{"t_binary"}));
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(fed::computation_identity<&t_unary, RBg, int>(),
@@ -169,6 +171,32 @@ static void test_t01_identity_reads_numbers_and_no_name() {
                                     == fed::federation_key<&moved::t_renamed, RBg, int>(test_hash_key()));
 
     ::fixy::check::pass(kTest, "  T01 identity_reads_numbers_and_no_name:      PASSED\n");
+}
+
+// Two toolchains give one computation two keys, so a body that one compiler
+// made never answers a lookup of another toolchain.  Under one toolchain a
+// rename still gives one key, and the key of this build is the key of its
+// own toolchain word.
+static void test_t01b_toolchains_keep_apart() {
+    constexpr std::uint64_t first_toolchain = 0x1111222233334444ULL;
+    constexpr std::uint64_t second_toolchain = 0x5555666677778888ULL;
+    const auto key_under = [](::fixy::View<std::byte const> identity) noexcept {
+        return fed::federation_key_of_bytes(test_hash_key(), identity);
+    };
+    const fed::FederationKey first =
+        key_under(fed::computation_identity_for_toolchain<first_toolchain, &t_unary, RBg, int>());
+    const fed::FederationKey second =
+        key_under(fed::computation_identity_for_toolchain<second_toolchain, &t_unary, RBg, int>());
+    CRUCIBLE_TEST_ASSERT(kTest, !(first == second));
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        first == key_under(fed::computation_identity_for_toolchain<first_toolchain, &moved::t_renamed, RBg, int>()));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, fed::federation_key<&t_unary, RBg, int>(test_hash_key())
+                   == key_under(fed::computation_identity_for_toolchain<::foundation::diag::federation_toolchain_tag(),
+                                                                        &t_unary, RBg, int>()));
+
+    ::fixy::check::pass(kTest, "  T01b toolchains_keep_apart:                  PASSED\n");
 }
 
 // The key is the keyed hash of the identity under the key of the
@@ -543,6 +571,7 @@ static void test_gate_c_canonical_stack_deterministic_distinct() {
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_computation_cache_federation — cache bridge\n");
     test_t01_identity_reads_numbers_and_no_name();
+    test_t01b_toolchains_keep_apart();
     test_t02_key_is_the_hash_of_the_identity();
     test_t03_federation_key_takes_part();
     test_t04_deterministic();
