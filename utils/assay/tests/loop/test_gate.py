@@ -131,8 +131,9 @@ with open(build / "configures.txt", "a", encoding="utf-8") as handle:
 # The planted master loop: `syntax --changed` names no preset, `heal BUILD NAME` finds a stale compiler only in a build
 # with stale.txt, and `test
 # BUILD` writes the report of the mode of the build directory.  The mode build gives a build that fails, and the mode late gives an error after a green run.  The
-# mode compile gives a build that fails with a diagnostic of a compiler, and the mode compile-killed also gives the line
-# of a compiler that a kill ended.  The
+# mode compile gives a build that fails with a diagnostic of a compiler in notes.txt, a tracked file, and the mode
+# compile-killed also gives the line of a compiler that a kill ended.  The mode compile-generated writes gen/config.h in
+# the build directory and gives a diagnostic in it, as a missing dependency of a build can.  The
 # master writes MAKEFLAGS to makeflags.txt, the words of the mode to words.txt, the words for ctest after -- to
 # ctest-words.txt, and the times of its start and its end to times.txt.  The mode hang runs
 # until a stop ends it.  The mode plugin makes the test guard_plugin red.
@@ -273,9 +274,15 @@ if mode == "build":
     print("the build gives an error")
     sys.exit(1)
 if mode in ("compile", "compile-killed"):
-    print("src/broken.cpp:3:5: error: expected ';' before '}' token")
+    print("notes.txt:3:5: error: expected ';' before '}' token")
     if mode == "compile-killed":
         print("c++: fatal error: Killed signal terminated program cc1plus")
+    sys.exit(1)
+if mode == "compile-generated":
+    generated = build / "gen" / "config.h"
+    generated.parent.mkdir(exist_ok=True)
+    generated.write_text("#define GENERATED 1\\n")
+    print(f"{generated}:3:5: error: expected ';' before '}}' token")
     sys.exit(1)
 statuses = {"test_passes": "run"}
 if mode in ("flaky", "broken"):
@@ -342,7 +349,7 @@ if words[0] == "check":
     if mode == "reconfigure" and words[2] == "reconfigure-noop":
         sys.exit(1)
     if mode in ("finding", "finding-crash") and words[2] == "reconfigure-noop":
-        print("CMakeLists.txt:12: error: [reconfigure-noop] the second configure compiles again")
+        print("notes.txt:12: error: [reconfigure-noop] the second configure compiles again")
         if mode == "finding-crash":
             print("Traceback (most recent call last):")
         sys.exit(1)
@@ -1241,6 +1248,11 @@ def fixed_failure_cases(expect: testing.Expect) -> None:
     """
     with tempfile.TemporaryDirectory(prefix="gate-fixed-") as work_text:
         work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root, {"src/a.cpp": "int a\n", "include/a.h": "int b;\n"})
+        (root / "build" / "gen").mkdir(parents=True)
+        (root / "build" / "gen" / "a.h").write_text("#define A 1\n", encoding="utf-8")
+        (root / "src" / "new.cpp").write_text("int c\n", encoding="utf-8")
         diagnostic = "src/a.cpp:3:5: error: expected ';' before '}' token\n"
         texts = {
             "compile": diagnostic,
@@ -1249,27 +1261,37 @@ def fixed_failure_cases(expect: testing.Expect) -> None:
             "killed": diagnostic + "c++: fatal error: Killed signal terminated program cc1plus\n",
             "crash": diagnostic + "Traceback (most recent call last):\n",
             "ice": diagnostic + "src/a.cpp:3:5: internal compiler error: Segmentation fault\n",
+            "from-build": "../src/a.cpp:3:5: error: expected ';'\n",
+            "absolute": f"{root / 'src' / 'a.cpp'}:3:5: error: expected ';'\n",
+            "generated": "build/gen/a.h:1:9: error: expected ';'\n",
+            "generated-from-build": "gen/a.h:1:9: error: expected ';'\n",
+            "untracked": "src/new.cpp:1:6: error: expected ';'\n",
+            "no-file": "src/gone.cpp:1:6: error: expected ';'\n",
+            "one-generated": diagnostic + "build/gen/a.h:1:9: error: expected ';'\n",
         }
         for name, text in texts.items():
             (work / f"{name}.log").write_text(text, encoding="utf-8")
-        judged = {name: gate.is_fixed_failure(work / f"{name}.log", 1) for name in texts}
+        judged = {name: gate.is_fixed_failure(work / f"{name}.log", 1, root) for name in texts}
+        expected = {"compile": True, "rule": True, "from-build": True, "absolute": True}
         expect(
-            f"exit 1 with a diagnostic of a compiler or of a rule is a fixed failure, and a log with no diagnostic, a "
-            f"kill, a traceback or an internal compiler error is not: {judged}",
-            judged == {"compile": True, "rule": True, "none": False, "killed": False, "crash": False, "ice": False},
+            f"exit 1 with a diagnostic of a compiler or of a rule in a tracked file of the tree is a fixed failure.  A "
+            f"log with no diagnostic, a kill, a traceback, an internal compiler error, and a diagnostic in a file of a "
+            f"build directory, in an untracked file or in no file are not: {judged}",
+            judged == {name: expected.get(name, False) for name in texts},
         )
-        exits = {status: gate.is_fixed_failure(work / "compile.log", status) for status in (0, 1, 2, 126, 130, -9)}
+        exits = {
+            status: gate.is_fixed_failure(work / "compile.log", status, root) for status in (0, 1, 2, 126, 130, -9)
+        }
         expect(
             f"only an exit of a program that ended by itself with a failure can be fixed: {exits}",
             exits == {0: False, 1: True, 2: True, 126: False, 130: False, -9: False},
         )
         expect(
             "a log that does not read gives no fixed failure",
-            not gate.is_fixed_failure(work / "absent.log", 1),
+            not gate.is_fixed_failure(work / "absent.log", 1, root),
         )
-        root = work / "repo"
-        head = planted_repository(root)
         tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
         planted = planted_gate(work, root, tree, "clean")
         planted.logs.mkdir(parents=True, exist_ok=True)
         (planted.logs / "a.log").write_text(diagnostic, encoding="utf-8")
@@ -1303,7 +1325,7 @@ def run_cases(expect: testing.Expect) -> None:
         suite_reports: dict[str, bool] = {}
         targets: dict[str, list[str]] = {}
         modes = ("clean", "flaky", "broken", "build", "late", "headers", "reconfigure")
-        fixed_modes = ("compile", "compile-killed", "finding", "finding-crash")
+        fixed_modes = ("compile", "compile-killed", "compile-generated", "finding", "finding-crash")
         for mode in (*modes, *fixed_modes):
             planted = planted_gate(work, root, tree, mode)
             (tree / "build" / "cmake.txt").unlink(missing_ok=True)
@@ -1386,16 +1408,17 @@ def run_cases(expect: testing.Expect) -> None:
             and reconfigured.focus == (gate.Focus("default"),),
         )
         fixed = {mode: verdicts[mode].fixed for mode in (*modes, *fixed_modes)}
+        not_fixed = ("compile-killed", "compile-generated", "finding-crash")
         expect(
-            f"a build error with a diagnostic of a compiler and a finding of a rule with a diagnostic are fixed problems, "
-            f"and a red test, a build error with no diagnostic, a compiler that a kill ended and a rule that crashed are "
-            f"not: {fixed}",
+            f"a build error with a diagnostic of a compiler and a finding of a rule with a diagnostic in a tracked file "
+            f"are fixed problems.  A red test, a build error with no diagnostic, a compiler that a kill ended, a "
+            f"diagnostic in a file of the build directory and a rule that crashed are not: {fixed}",
             fixed["compile"] == verdicts["compile"].problems
             and fixed["finding"] == verdicts["finding"].problems
             and not verdicts["compile"].is_accepted
             and not verdicts["finding"].is_accepted
-            and all(fixed[mode] == () for mode in (*modes, "compile-killed", "finding-crash"))
-            and all(not verdicts[mode].is_accepted for mode in ("compile-killed", "finding-crash")),
+            and all(fixed[mode] == () for mode in (*modes, *not_fixed))
+            and all(not verdicts[mode].is_accepted for mode in not_fixed),
         )
         expect("each run leaves the warm tree at the commit", git.head(tree) == commit)
         build = tree / "build"

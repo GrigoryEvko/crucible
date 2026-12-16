@@ -742,7 +742,12 @@ Fixed problems
     confirmation of assay.loop.land).  A problem is fixed only when its
     command ended by itself with an exit of FIXED_EXITS, its log holds a
     diagnostic line of DIAGNOSTIC_LINE, and its log holds no line of
-    CRASH_MARKS (is_fixed_failure()).  So a kill, a command past its limit, a
+    CRASH_MARKS (is_fixed_failure()).  Each path of a diagnostic must also
+    name a tracked file of the warm tree out of each build directory
+    (is_source_path()).  A missing dependency of a build can give a compile
+    error in a generated file one time, with no fault of the change, so a
+    diagnostic in a file of a build directory, in an untracked file or in no
+    file keeps the second run.  So a kill, a command past its limit, a
     kill for memory, a crash of a tool, an internal error of the compiler and
     a red test are never fixed, and they keep their second run.  The problems
     of a build, of a parse, of the headers alone, of the build of the vessel
@@ -926,7 +931,7 @@ BUILT_NOTE = "The gate wrote {paths} from the build of the composed tree."
 BUILD_PROBLEM = "the build or the test run gives an error"
 # A line of a diagnostic of a compiler, of a parse or of a rule of the guard: PATH:LINE[:COLUMN]: [fatal ]error: TEXT
 # (the fixed problems).
-DIAGNOSTIC_LINE = re.compile(rb"^\S+?:\d+(?::\d+)?: (?:fatal )?error: ", re.MULTILINE)
+DIAGNOSTIC_LINE = re.compile(rb"^(\S+?):\d+(?::\d+)?: (?:fatal )?error: ", re.MULTILINE)
 # The words of a log of a step that a crash or a kill ended.  A step with such a line has no fixed problem.
 CRASH_MARKS = (b"Traceback (most recent call last)", b"Killed signal terminated program", b"internal compiler error")
 # The exits of a step that ends by itself with a failure: no signal, no time limit, and a program that started.
@@ -2144,11 +2149,14 @@ def build_directory(tree: Path, configuration: Configuration) -> Path:
     return tree / configuration.build
 
 
-def is_fixed_failure(log: Path, status: int) -> bool:
+def is_fixed_failure(log: Path, status: int, tree: Path) -> bool:
     """Tell if a failed step failed in a way that each run of the same tree repeats (the fixed problems).
 
     The step ended by itself with an exit of FIXED_EXITS, its log holds a line of DIAGNOSTIC_LINE, and the log holds
-    no line of CRASH_MARKS.  A log that does not read gives False.  Complexity: linear in the bytes of the log.
+    no line of CRASH_MARKS.  Each path of a diagnostic is also a tracked file of the tree out of each build directory
+    (is_source_path()).  A missing dependency of a build can give a compile error in a generated file one time, so a
+    diagnostic in such a file keeps its second run.  A log that does not read gives False.  Complexity: linear in the
+    bytes of the log, and one call of git for the paths of the diagnostics.
     """
     if status not in FIXED_EXITS:
         return False
@@ -2156,7 +2164,40 @@ def is_fixed_failure(log: Path, status: int) -> bool:
         data = log.read_bytes()
     except OSError:
         return False
-    return DIAGNOSTIC_LINE.search(data) is not None and not any(mark in data for mark in CRASH_MARKS)
+    paths = {match.decode("utf-8", errors="replace") for match in DIAGNOSTIC_LINE.findall(data)}
+    if not paths or any(mark in data for mark in CRASH_MARKS):
+        return False
+    return all(is_source_path(tree, path) for path in paths)
+
+
+def is_source_path(tree: Path, path: str) -> bool:
+    """Tell if the path of a diagnostic names a tracked file of the tree that is in no build directory.
+
+    A relative path names a file from the tree, or from a build directory, where the compiler runs.  A build directory
+    is a directory of the tree with the name build or a name that starts with build-, as each preset names its build.
+    A path that names no file of the tree, a file of a build directory or a file that git does not track is no source
+    path.  Complexity: one listing of the tree and one call of git.
+    """
+    builds = {
+        entry.name
+        for entry in paths.listing(tree, "build*")
+        if entry.is_dir() and (entry.name == "build" or entry.name.startswith("build-"))
+    }
+    resolved_tree = tree.resolve()
+    named = Path(path)
+    bases = [named] if named.is_absolute() else [tree / named, *(tree / build / named for build in sorted(builds))]
+    for base in bases:
+        resolved = base.resolve()
+        if resolved_tree not in resolved.parents or not resolved.is_file():
+            continue
+        relative = resolved.relative_to(resolved_tree)
+        if relative.parts[0] in builds:
+            return False
+        try:
+            return bool(git.tracked_files(tree, [relative.as_posix()]))
+        except git.GitError:
+            return False
+    return False
 
 
 def log_name(configuration: Configuration, step: str, is_again: bool = False) -> str:
@@ -2754,7 +2795,7 @@ class Step:
         A command that ran past its limit gives no fixed problem.  Else is_fixed_failure() of its log and its exit
         decides (the fixed problems).
         """
-        if log not in self.timed_out and is_fixed_failure(self.gate.logs / log, status):
+        if log not in self.timed_out and is_fixed_failure(self.gate.logs / log, status, self.gate.tree):
             self.fixed.add(problem)
         return problem
 
