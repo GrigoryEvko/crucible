@@ -7,12 +7,19 @@ refuses, does not reach the Vigil.  Its nest gives the opaque op in its place
 (Vigil::give_opaque_op), so a reader of the stream gives the operations of the
 nest to it and not to the next operation.  The region holds the opaque op, the
 plan keeps each tensor born before it alive until it, and the replay matches
-it as each operation.  The check records five loops under CrucibleNative:
+it as each operation.  The check records six loops under CrucibleNative:
 
     raised nest     aten::linear with a weight of the wrong shape runs
                     aten::t, and then the aten::addmm that it runs raises.  A
                     region builds, holds the opaque op, and replays with no
                     divergence
+    raised list op  aten::cat of two tensors whose shapes do not fit raises
+                    in its kernel.  aten::cat takes a list, so its records go
+                    into a frame of the record stack of the Vigil, and the
+                    raise unwinds through the frame and the nest.  The loop
+                    then records aten::cat of two tensors that fit, and
+                    aten::mul on its result.  A region builds, holds the
+                    opaque op, and replays with no divergence
     finished nest   the same loop with a weight of the right shape.  A region
                     builds and holds no opaque op
     raised leaf     crucible_raise::fail raises in its kernel and runs no
@@ -66,6 +73,10 @@ GOOD_WEIGHT = (4, 3)
 BAD_WEIGHT = (4, 5)
 SCALE_SOURCE = (5,)
 COMPLEX_FACTOR = 1 + 2j
+# Two pieces that aten::cat joins along dimension 0, and one whose second
+# dimension does not fit them.
+CAT_PIECE = (2, 3)
+CAT_MISFIT = (2, 4)
 
 # The refused calls in a row of the warm-up, and the shape of the loop after it.
 WARM_UP_CALLS = 200
@@ -184,6 +195,13 @@ def main() -> int:
     def complex_scalar() -> None:
         torch.relu(torch.mul(real_source, COMPLEX_FACTOR).real)
 
+    cat_piece = torch.ones(CAT_PIECE)
+    cat_misfit = torch.ones(CAT_MISFIT)
+
+    def raised_list() -> None:
+        call_and_ignore_raise(lambda: torch.cat([cat_piece, cat_misfit]))
+        torch.cat([cat_piece, cat_piece]).mul(2)
+
     problems: list[str] = []
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
@@ -191,13 +209,15 @@ def main() -> int:
         finished = record_loop(finished_nest, directory, "finished-nest")
         leaf = record_loop(raised_leaf, directory, "raised-leaf")
         complex_loop = record_loop(complex_scalar, directory, "complex-scalar")
+        listed = record_loop(raised_list, directory, "raised-list")
 
     check_replayed("a raised aten::linear", raised, problems)
     check_replayed("a finished aten::linear", finished, problems)
     check_replayed("a raised leaf op", leaf, problems)
     check_replayed("a complex wrapped number", complex_loop, problems)
+    check_replayed("a raised aten::cat", listed, problems)
     for label, region in (("a raised aten::linear", raised), ("a raised leaf op", leaf),
-                          ("a complex wrapped number", complex_loop)):
+                          ("a complex wrapped number", complex_loop), ("a raised aten::cat", listed)):
         if region.num_ops != 0 and region.opaque_ops == 0:
             problems.append(f"the region of the loop of {label} holds no opaque op")
     if finished.opaque_ops != 0:
@@ -208,9 +228,9 @@ def main() -> int:
         print(f"  FAIL: {line}")
     if problems:
         return 1
-    print(f"test_opaque_op: regions of {raised.num_ops}, {finished.num_ops}, {leaf.num_ops} and "
-          f"{complex_loop.num_ops} ops, with {raised.opaque_ops}, 0, {leaf.opaque_ops} and "
-          f"{complex_loop.opaque_ops} opaque op(s)")
+    print(f"test_opaque_op: regions of {raised.num_ops}, {finished.num_ops}, {leaf.num_ops}, "
+          f"{complex_loop.num_ops} and {listed.num_ops} ops, with {raised.opaque_ops}, 0, {leaf.opaque_ops}, "
+          f"{complex_loop.opaque_ops} and {listed.opaque_ops} opaque op(s)")
     return 0
 
 

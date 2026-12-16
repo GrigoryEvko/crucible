@@ -6058,6 +6058,16 @@ if(TARGET crucible_torch_headers)
     set_tests_properties(test_vessel_tensor_kind PROPERTIES DISABLED TRUE)
   endif()
   add_dependencies(crucible_vessel_tests test_vessel_tensor_kind)
+
+  crucible_test(test_vessel_record_unwind)
+  target_link_libraries(test_vessel_record_unwind PRIVATE crucible_torch_headers ${_torch_cuda_needs} ${C10_LIB}
+    ${TORCH_CPU_LIB})
+  set_target_properties(test_vessel_record_unwind PROPERTIES BUILD_RPATH "${_torch_test_rpath}")
+  set_tests_properties(test_vessel_record_unwind PROPERTIES LABELS vessel)
+  if(_vessel_blocker)
+    set_tests_properties(test_vessel_record_unwind PROPERTIES DISABLED TRUE)
+  endif()
+  add_dependencies(crucible_vessel_tests test_vessel_record_unwind)
 endif()
 
 # The self-test of the parse reader.  Exit 3 (the pinned kit is absent) is a
