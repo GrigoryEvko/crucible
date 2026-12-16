@@ -7,12 +7,11 @@
 // the fallback. Both build the same TraceRing::Entry from the bridge functions
 // in record_kernel.h.
 //
-// The operator list is CRUCIBLE_ATEN_OP_LIST from aten_op_table.h, which is
-// the one place the generator emits tokens rather than values: a type cannot be
-// spelled as data, so the operator struct arrives as a macro argument. Each
-// expansion pairs a struct with its table index, and the kernel derives
-// everything else — the signature by reflection, the schema hash, the arity,
-// the masks and the mutability from the row at that index.
+// The operators come from register_aten_ops of aten_op_registrations.h, which
+// the generator of aten_op_table.h writes: a type cannot be spelled as data, so
+// that file names each operator struct in one call, with its table index. The
+// kernel derives everything else — the signature by reflection, the schema
+// hash, the arity, the masks and the mutability from the row at that index.
 //
 // Shards
 //
@@ -29,6 +28,7 @@
 #error "a compile of register.cpp needs CRUCIBLE_VESSEL_REGISTER_SHARD and CRUCIBLE_VESSEL_REGISTER_SHARDS"
 #endif
 
+#include "aten_op_registrations.h"
 #include "record_kernel.h"
 
 #include <ATen/Operators.h>
@@ -202,12 +202,18 @@ void register_kernel(torch::Library& library) {
     library.impl(name.c_str(), Kernel::as_cpp_function());
 }
 
-// The condition depends on TableIndex, so the kernel of an operator of a
-// different shard is not instantiated.
-template <uint32_t TableIndex, class Op>
-void register_kernel_of_shard(torch::Library& library) {
-    if constexpr (shard_of(TableIndex) == kShard) register_kernel<TableIndex, Op>(library);
-}
+// The registrar of register_aten_ops: it registers the kernel of each
+// operator of this shard in the library of the block.  The condition depends
+// on TableIndex, so the kernel of an operator of a different shard is not
+// instantiated.
+struct ShardRegistrar {
+    torch::Library& library;
+
+    template <uint32_t TableIndex, class Op>
+    void add() {
+        if constexpr (shard_of(TableIndex) == kShard) register_kernel<TableIndex, Op>(library);
+    }
+};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace
@@ -218,17 +224,15 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // run and therefore before the background thread can classify one.  dlopen of
 // the library runs the block of each shard before it returns.
 //
-// The block is the registration macro of PyTorch, and the expansion of the
-// list names each operator struct of at::_ops.  So the block is in an opt-out
-// region of the class ABI.
+// The block is the registration macro of PyTorch, so it is in an opt-out
+// region of the class ABI.  register_aten_ops names each operator struct of
+// at::_ops in the region of aten_op_registrations.h.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[block-pytorch-registers]: the block of PyTorch registers the kernel of each operator struct of at::_ops")
 TORCH_LIBRARY_IMPL(aten, Crucible, m) {
     if constexpr (crucible::vessel::kShard == 0)
         crucible::publish_static_ckernel_table<crucible::vessel::kStaticCKernelTable>();
 
-#define CRUCIBLE_REGISTER_ATEN_OP(index, op_struct) \
-    ::crucible::vessel::register_kernel_of_shard<index##u, ::at::_ops::op_struct>(m);
-    CRUCIBLE_ATEN_OP_LIST(CRUCIBLE_REGISTER_ATEN_OP)
-#undef CRUCIBLE_REGISTER_ATEN_OP
+    crucible::vessel::ShardRegistrar registrar{m};
+    crucible::vessel::register_aten_ops(registrar);
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
