@@ -1520,6 +1520,76 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
 }
 
 // =====================================================================
+// The nest and the slots of one recorded operation
+//
+// The kernel below gives each operation of PyTorch to run_recorded_op with a
+// callable that records its arguments into slots, runs it, and gives it to
+// the Vigil.  This part names no type of PyTorch: it takes the context of
+// the producer claim, opens the nest of the operation, and lends the
+// callable its slots from a frame of the record stack of the Vigil or from a
+// list on the stack of the call.  Ret is the result type of the callable,
+// which can be a reference or void.  Each function is inline in the kernel,
+// so the record path has no call more than before.
+// =====================================================================
+
+// Lends the callable Slots slots from a list on the stack of this call.  The
+// list is a window stack, and its foreign door lends its slots to the
+// callable, so each path shares one body of the record, and the mint of the
+// op takes the one writer of the slots.  The list costs a fill of each of
+// its slots.  A new list holds no window, so the window of Slots fits.  An
+// operator with an exact bound records here with each call.
+template <class Ret, uint32_t Slots, class Record>
+CRUCIBLE_INLINE Ret record_on_list(crucible::VigilFgCtx const& fg, crucible::OpDepth depth, Record& record) {
+    ::foundation::core::WindowStack<crucible::TensorMeta, Slots> list{};
+    return list.template with_foreign_window<Slots>(
+        [&](auto slots) -> Ret { return record(fg, depth, ::fixy::erase_brand(std::move(slots))); },
+        []() -> Ret { ::fixy::unreachable(); });
+}
+
+// The list of a deep nest.  The kernel takes this path only when the record
+// stack of the Vigil has fewer free slots than Slots, which a deep nest of
+// operations needs.  The list is in this function, so the frame of the call
+// of the kernel holds no list.
+template <class Ret, uint32_t Slots, class Record>
+CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilFgCtx const& fg, crucible::OpDepth depth, Record& record) {
+    return record_on_list<Ret, Slots>(fg, depth, record);
+}
+
+// Runs one operation in the nest of the Vigil, with Slots slots for its
+// records.  The nest holds the depth of the operation from here until the
+// callable returns or unwinds.  Each operation that the callable runs opens
+// its nest inside this one, so it gets a depth one more.  When the operation
+// raises, or the Vigil refuses it, the close of the nest gives the opaque op
+// in its place (Vigil::with_foreign_op_nest).
+//
+// With RecordsInFrame, the slots come from a frame of the record stack of the
+// Vigil, and else from a list on the stack of this call.  An operation that
+// the callable runs opens its frame past these slots, and its frame closes
+// before the callable returns.  An unwind of an error of PyTorch closes the
+// frame too.  When the stack has fewer free slots than Slots, the slots come
+// from record_on_deep_list.  The callable runs the operator and gives its
+// result, which can be a reference, so the frame is a foreign frame
+// (with_foreign_frame of ValidatedOp.h).
+//
+// The callable takes the context of the producer claim, the depth and the
+// slots, with the brand of their window erased, so each path shares one
+// instance of the body of the record.
+template <class Ret, uint32_t Slots, bool RecordsInFrame, class Record>
+CRUCIBLE_INLINE Ret run_recorded_op(crucible::Vigil& vigil, Record& record) {
+    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+    crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
+    return vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) -> Ret {
+        if constexpr (RecordsInFrame) {
+            return stack.template with_foreign_frame<Slots>(
+                [&](auto slots) -> Ret { return record(fg, depth, ::fixy::erase_brand(std::move(slots))); },
+                [&]() -> Ret { return record_on_deep_list<Ret, Slots>(fg, depth, record); });
+        } else {
+            return record_on_list<Ret, Slots>(fg, depth, record);
+        }
+    });
+}
+
+// =====================================================================
 // The kernel
 // =====================================================================
 
@@ -1631,51 +1701,31 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // MAX_INLINE_METAS slots.
     static constexpr bool kRecordsInFrame = kCapacity == MAX_INLINE_METAS;
 
+    // The first registration of the name of the operator, before its first
+    // record (schema_name_registered above).
+    CRUCIBLE_INLINE static void register_schema_name_first(crucible::Vigil& vigil) {
+        if (!schema_name_registered.load_acquire()) [[unlikely]]
+            register_schema_name_once(vigil);
+    }
+
     // Outlined so that the not-recording path above stays a gate, a branch and
     // a redispatch. Not cold: when recording is on this is the only path that
     // runs, and `cold` would put it in .text.unlikely on that claim.
     //
-    // The nest holds the depth of the operation from here until the
-    // operation returns or unwinds.  Each operation that the redispatch runs
-    // opens its nest inside this one, so it gets a depth one more.  The
-    // dispatch to the Vigil stays after the redispatch, so a child gets to
-    // the Vigil before its parent, as the replay cursor expects.  When the
-    // operation raises, or append_trace_entry refuses it, the close of the
-    // nest gives the opaque op in its place (Vigil::with_foreign_op_nest).
-    //
-    // The frame holds the slots from the record of the inputs to the dispatch
-    // to the Vigil.  An operation that the redispatch runs opens its frame
-    // past these slots, and its frame closes before the redispatch returns.
-    // An unwind of a PyTorch error closes the frame too.  When the stack has
-    // fewer free slots than kCapacity, the kernel records through
-    // call_recording_on_stack.  The arm of the frame runs the operator and
-    // gives its result, which can be a reference, so the frame is a foreign
-    // frame (with_foreign_frame of ValidatedOp.h).
+    // run_recorded_op opens the nest of the operation and lends the record its
+    // slots.  The dispatch to the Vigil stays after the redispatch, so a child
+    // gets to the Vigil before its parent, as the replay cursor expects.
     //
     // The functions from here to call take the arguments of an operator of
     // PyTorch and its dispatch keys, so they are in an ABI region.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[kernel-takes-arguments]: the kernel takes the arguments of an operator of PyTorch and runs it again")
     [[gnu::noinline]] static Ret call_recording(crucible::Vigil& vigil, c10::DispatchKeySet dispatch_keys,
                                                 Args... args) {
-        if (!schema_name_registered.load_acquire()) [[unlikely]]
-            register_schema_name_once(vigil);
-
-        const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-        crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
-        return vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) -> Ret {
-            if constexpr (kRecordsInFrame) {
-                return stack.template with_foreign_frame<kSlots>(
-                    [&](auto slots) -> Ret {
-                        return record_in_slots(vigil, fg, dispatch_keys, depth, ::fixy::erase_brand(std::move(slots)),
-                                               args...);
-                    },
-                    [&]() -> Ret { return call_recording_on_stack(vigil, fg, dispatch_keys, depth, args...); });
-            } else {
-                // The Recording writes its slots across the redispatch, in the
-                // window of a list on the stack of this call.
-                return record_on_list(vigil, fg, dispatch_keys, depth, args...);
-            }
-        });
+        register_schema_name_first(vigil);
+        auto record = [&](crucible::VigilFgCtx const& fg, crucible::OpDepth depth, auto slots) -> Ret {
+            return record_in_slots(vigil, fg, dispatch_keys, depth, std::move(slots), args...);
+        };
+        return run_recorded_op<Ret, kSlots, kRecordsInFrame>(vigil, record);
     }
 
     // The record of an operator, into the slots of a frame or of a list.  Each
@@ -1689,37 +1739,6 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
                     crucible::OpDepth depth, ::fixy::ViewMut<crucible::TensorMeta, Brand, kSlots> metas, Args... args) {
         Recording<kCapacity, kMayOverflow, SlotsLent<Brand>> recording{std::move(metas)};
         return record_operation(vigil, fg, dispatch_keys, depth, recording, args...);
-    }
-
-    // Records the operation through a list on the stack of its caller.  The
-    // list is a window stack, and its foreign door lends its slots to the
-    // Recording of a lent window, so each path shares one body of the record,
-    // and the mint of the op takes the one writer of the slots.  The list
-    // costs a fill of each of its slots.  A new list holds no window, so the
-    // window of kSlots fits.  An operator with an exact bound records here
-    // with each call.
-    CRUCIBLE_INLINE static Ret record_on_list(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                              c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
-                                              Args... args) {
-        ::foundation::core::WindowStack<crucible::TensorMeta, kSlots> list{};
-        return list.template with_foreign_window<kSlots>(
-            [&](auto slots) -> Ret {
-                return record_in_slots(vigil, fg, dispatch_keys, depth, ::fixy::erase_brand(std::move(slots)), args...);
-            },
-            []() -> Ret { ::fixy::unreachable(); });
-    }
-
-    // Records the operation through a list on the stack of this call.  The
-    // kernel takes this path only when the record stack of the Vigil has
-    // fewer free slots than kCapacity, which a deep nest of operations needs.
-    // The list is in this function, so the frame of call_recording holds no
-    // list.
-    CRUCIBLE_COLD static Ret call_recording_on_stack(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                                     c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
-                                                     Args... args)
-        requires kRecordsInFrame
-    {
-        return record_on_list(vigil, fg, dispatch_keys, depth, args...);
     }
 
     // Records each argument with the role of its position (kArgumentRole), in
