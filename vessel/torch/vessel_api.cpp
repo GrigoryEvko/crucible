@@ -382,11 +382,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // trust ladder then refuses the op.
 [[nodiscard]] static crucible::ShapeHash guard_word_of(crucible::TraceRing::Entry const& entry,
                                                        ::fixy::View<const crucible::TensorMeta> records,
-                                                       crucible::OpDepth depth, crucible::EntryMarks marks) noexcept {
+                                                       crucible::OpDepth depth, crucible::EntryMarks marks,
+                                                       crucible::vessel::ListShape const& lists) noexcept {
     const size_t input_count = ::fixy::min(size_t{entry.num_inputs}, records.size());
     return crucible::vessel::compute_shape_hash(
         records.window(0, input_count).expect("the count of the inputs is at most the count of the records"), entry,
-        depth, marks);
+        depth, marks, lists);
 }
 
 // The answer of an entry of a dispatch on the Vigil of a handle: the answer
@@ -435,10 +436,12 @@ template <class Body>
 //
 // give_tail gives the tail of the op to the record stack just before the
 // dispatch (give_scalar_tail of entry_slots.h), so a refused op gives no tail.
+// lists holds the lengths of the list arguments, which the guard word folds.
 template <class Fill, class GiveTail>
 [[nodiscard]] CRUCIBLE_INLINE static CrucibleDispatchResult
 dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_tail,
-                 crucible::vessel::TypedMeta metas_typed, ::foundation::core::WindowCount count) noexcept {
+                 crucible::vessel::TypedMeta metas_typed, ::foundation::core::WindowCount count,
+                 crucible::vessel::ListShape const& lists) noexcept {
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
     const crucible::OpDepth depth = record_stack.depth();
@@ -458,7 +461,7 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
                             ::fixy::build_sealed, [&]() noexcept {
                                 crucible::TraceRing::Entry built{};
                                 fill(built);
-                                built.shape_hash = guard_word_of(built, records.view(), depth, op_entry_marks);
+                                built.shape_hash = guard_word_of(built, records.view(), depth, op_entry_marks, lists);
                                 return built;
                             }};
                         return crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(sealed), std::move(records))
@@ -511,6 +514,20 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-three]: the fold reads the three s
     return true;
 }
 
+// The lengths of the list arguments of a caller of crucible_dispatch_op_ex,
+// folded as the native recording paths fold them (ListShape of
+// entry_slots.h).  The door of the array checked the pointer, so the array
+// holds count lengths.  O(count).
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-lists]: the fold reads the list lengths of a C caller")
+static void fold_ffi_lists(crucible::vessel::TypedArray<const uint64_t> lengths, uint8_t count,
+                           crucible::vessel::ListShape& lists) noexcept {
+    const ::fixy::View<const uint64_t> length_view =
+        ::fixy::mint_foreign_view(lengths.value(), ::fixy::ElementCount{count});
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    for (const uint64_t length : length_view)
+        lists.fold(length);
+}
+
 // The overflow digest of the input records of a caller of
 // crucible_dispatch_op_ex at the positions from first to end, folded as the
 // native recording paths fold the inputs past their records
@@ -557,7 +574,8 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
                 entry.num_inputs = num_inputs;
                 entry.num_outputs = num_outputs;
             },
-            [](crucible::OpRecordStack&) noexcept {}, checked_metas, ::foundation::core::WindowCount{n_metas});
+            [](crucible::OpRecordStack&) noexcept {}, checked_metas, ::foundation::core::WindowCount{n_metas},
+            crucible::vessel::ListShape{});
     });
 }
 
@@ -568,8 +586,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fields-argument-block]: the fields of an argu
 CRUCIBLE_NOINLINE static CrucibleDispatchResult
 dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs, uint16_t num_outputs,
                       const CrucibleMeta* metas, uint32_t n_metas, const int64_t* scalar_values,
-                      const uint8_t* scalar_tags, const uint8_t* scalar_roles, uint16_t num_scalars,
-                      uint8_t op_flags) noexcept {
+                      const uint8_t* scalar_tags, const uint8_t* scalar_roles, uint16_t num_scalars, uint8_t op_flags,
+                      const uint64_t* list_lengths, uint8_t n_lists) noexcept {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return on_dispatch_vigil(handle, [&](crucible::Vigil& vigil) noexcept -> CrucibleDispatchResult {
         // The counts and the flags come from the caller, so a count past the
@@ -594,6 +612,12 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
         crucible::vessel::ScalarArgs<true> scalars{};
         if (!fold_ffi_scalars(checked_values, checked_tags, checked_roles, num_scalars, scalars))
             return refused_dispatch_result();
+        // The lengths of the list arguments, folded as the native paths fold
+        // them.  A count past the bound gives the action REFUSED.
+        if (n_lists > uint8_t{CRUCIBLE_MAX_FFI_LISTS}) return refused_dispatch_result();
+        CRUCIBLE_LET_ELSE(checked_lengths, crucible::vessel::as_array_typed(list_lengths, n_lists),
+                          refused_dispatch_result());
+        fold_ffi_lists(checked_lengths, n_lists, scalars.lists);
         CRUCIBLE_LET_ELSE(metas_typed, crucible::vessel::as_meta_typed(metas, n_metas), refused_dispatch_result());
 
         // The entry keeps the records of the native paths (extract_inputs and
@@ -630,7 +654,8 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
                 if (crucible::vessel::overflows_slots(scalars, overflow)) [[unlikely]]
                     crucible::vessel::give_scalar_tail(stack, scalars, overflow);
             },
-            metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}});
+            metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}},
+            scalars.lists);
     });
 }
 
@@ -640,11 +665,11 @@ CrucibleDispatchResult crucible_dispatch_op_ex(const CrucibleDispatchArgs* args)
     // caller writes during the call changes nothing that the entry reads.
     CRUCIBLE_LET_ELSE(checked_args, crucible::vessel::as_array_typed(args, 1), refused_block_result());
     const CrucibleDispatchArgs& block = *checked_args.value();
-    const bool has_pad = block.pad0 != 0 || block.pad1 != 0;
+    const bool has_pad = block.pad1 != 0;
     if (has_pad) return refused_block_result();
     return dispatch_block_fields(block.handle, block.schema_hash, block.num_inputs, block.num_outputs, block.metas,
                                  block.n_metas, block.scalar_values, block.scalar_tags, block.scalar_roles,
-                                 block.num_scalars, block.op_flags);
+                                 block.num_scalars, block.op_flags, block.list_lengths, block.n_lists);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 

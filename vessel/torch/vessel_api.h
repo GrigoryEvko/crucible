@@ -296,15 +296,22 @@ CRUCIBLE_VESSEL_API CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle h
 // models.  It also bounds the read of the three scalar arrays of a caller
 // that gives a wrong count.
 enum {
-    CRUCIBLE_MAX_FFI_SCALARS = 4096
+    CRUCIBLE_MAX_FFI_SCALARS = 4096,
+    // The most list arguments of one op that crucible_dispatch_op_ex reads
+    // from its caller: the most arguments of a schema of the table of
+    // aten_op_table.h.
+    CRUCIBLE_MAX_FFI_LISTS = 32
 };
 
 // The arguments of one call of crucible_dispatch_op_ex, in one block.  A
 // caller keeps one block for each shape of an op, with the arrays that its
 // pointers name, and writes only the fields that change from call to call.
-// The pad words are zero, and the entry refuses a block with a pad word that
-// is not zero.  ctypes has no const, so its mirror (crucible_native.py)
-// declares each pointer of the block with POINTER of its element type.
+// list_lengths holds n_lists lengths: the count of the elements of each list
+// argument of the op, in the order of its arguments, which the guard word
+// folds (ListShape of entry_slots.h).  The pad word is zero, and the entry
+// refuses a block with a pad word that is not zero.  ctypes has no const, so
+// its mirror (crucible_native.py) declares each pointer of the block with
+// POINTER of its element type.
 typedef struct {
     CrucibleHandle handle;
     uint64_t schema_hash;
@@ -312,12 +319,13 @@ typedef struct {
     const int64_t* scalar_values;
     const uint8_t* scalar_tags;
     const uint8_t* scalar_roles;
+    const uint64_t* list_lengths;
     uint32_t n_metas;
     uint16_t num_inputs;
     uint16_t num_outputs;
     uint16_t num_scalars;
     uint8_t op_flags;
-    uint8_t pad0;
+    uint8_t n_lists;
     uint32_t pad1;
 } CrucibleDispatchArgs;
 
@@ -338,7 +346,8 @@ enum {
 // the caller wrote, such as the record of a Python number.  The entry fills
 // the record of each tensor into metas.  op_traits holds the
 // CRUCIBLE_OP_TRAIT_* bits.  The entry reads the other fields of the op flags
-// from the thread.  The pad words are zero.
+// from the thread.  list_lengths and n_lists are those of CrucibleDispatchArgs.
+// The pad word is zero.
 typedef struct {
     CrucibleHandle handle;
     uint64_t schema_hash;
@@ -347,12 +356,13 @@ typedef struct {
     const int64_t* scalar_values;
     const uint8_t* scalar_tags;
     const uint8_t* scalar_roles;
+    const uint64_t* list_lengths;
     uint32_t n_metas;
     uint16_t num_inputs;
     uint16_t num_outputs;
     uint16_t num_scalars;
     uint8_t op_traits;
-    uint8_t pad0;
+    uint8_t n_lists;
     uint32_t pad1;
 } CrucibleModeOpArgs;
 

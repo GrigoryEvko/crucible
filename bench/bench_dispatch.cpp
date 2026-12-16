@@ -823,6 +823,9 @@ int main() {
         const int64_t* const value_array = &values.at(::fixy::index<0>());
         const uint8_t* const tag_array = &tags.at(::fixy::index<0>());
         const uint8_t* const role_array = &roles.at(::fixy::index<0>());
+        // The tensor list of the parameters and of the gradients, one tensor
+        // each, whose lengths the guard word folds.
+        const ::fixy::FixedArray<uint64_t, 2> lengths{1, 1};
         uint64_t recorded = 0;
         uint64_t tick = 0;
         // One argument block for the shape of the op, as crucible_mode.py keeps
@@ -833,14 +836,15 @@ int main() {
                                    .scalar_values = value_array,
                                    .scalar_tags = tag_array,
                                    .scalar_roles = role_array,
+                                   .list_lengths = &lengths.at(::fixy::index<0>()),
                                    .n_metas = 2,
                                    .num_inputs = 1,
                                    .num_outputs = 1,
                                    .num_scalars = 7,
                                    .op_flags = crucible::OpFlags{}.with_grad_enabled().bits(),
-                                   .pad0 = 0,
+                                   .n_lists = 2,
                                    .pad1 = 0};
-        auto report = bench::Run("crucible_dispatch_op_ex [RECORDING, 2 records, 7 scalars]")
+        auto report = bench::Run("crucible_dispatch_op_ex [RECORDING, 2 records, 7 scalars, 2 lists]")
                           .warmup(RECORD_WARMUP)
                           .samples(RECORD_SAMPLES)
                           .batch(RECORD_BATCH)

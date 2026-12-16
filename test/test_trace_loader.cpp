@@ -185,6 +185,11 @@ static void test_wrong_version() {
     const HeaderImage hdr{.magic = kMagic, .version = 99, .n_ops = 0, .n_metas = 0};
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_image(::fixy::bytes(hdr), "crtrace-wrong-version.bin"),
                                               TraceLoadError::WrongVersion));
+    // A file of version 9 holds guard words that fold no list length, so the
+    // loader refuses it.
+    const HeaderImage previous{.magic = kMagic, .version = 9, .n_ops = 0, .n_metas = 0};
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_image(::fixy::bytes(previous), "crtrace-version-9.bin"),
+                                              TraceLoadError::WrongVersion));
     ::fixy::check::pass(kTest, "  test_wrong_version:             PASSED\n");
 }
 

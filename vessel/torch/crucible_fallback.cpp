@@ -775,16 +775,23 @@ template <class Brand>
             // c10::List iterator dereferences to a proxy whose conversion
             // returns by value, so `const at::Tensor&` binds to a temporary
             // and -Wdangling-reference fires. Take the element by value.
+            // Each list folds its length into the guard word (ListShape of
+            // entry_slots.h), as on the unboxed path.  The walk counts the
+            // elements, so the list is read one time.
+            uint64_t length = 0;
             for (const auto ref : iv.toTensorList()) {
                 const at::Tensor t = ref;
                 if (t.defined()) r.add_input(t, metas);
+                ++length;
             }
+            r.scalars.lists.fold(length);
         } else if (iv.isOptionalTensorList()) {
             // c10::List iterator dereferences to a proxy object (like
             // vector<bool>). Binding `const auto&` to it triggers
             // -Wrange-loop-bind-reference. Use value to avoid the warning.
             // A None element takes one slot with the tag NONE, as on the
             // unboxed path.
+            uint64_t length = 0;
             for (const auto ref : iv.toOptionalTensorList()) {
                 const auto opt = static_cast<std::optional<at::Tensor>>(ref);
                 if (!opt.has_value()) {
@@ -792,7 +799,9 @@ template <class Brand>
                 } else if (opt->defined()) {
                     r.add_input(*opt, metas);
                 }
+                ++length;
             }
+            r.scalars.lists.fold(length);
         } else if (iv.isNone()) {
             // An absent optional, whatever its payload.
             r.scalars.push_absent();
@@ -800,22 +809,31 @@ template <class Brand>
             r.scalars.push(scalar_to_int64(iv), scalar_tag(iv), role);
         } else if (iv.isIntList()) {
             // IntList args (e.g., size=[3,4] in reshape, padding=[1,2] in conv).
+            uint64_t length = 0;
             for (int64_t elem : iv.toIntList()) {
                 r.scalars.push(elem, crucible::ScalarType2::INT, role);
+                ++length;
             }
+            r.scalars.lists.fold(length);
         } else if (iv.isDoubleList()) {
+            uint64_t length = 0;
             for (double elem : iv.toDoubleList()) {
                 r.scalars.push(::fixy::bit_cast<int64_t>(elem), crucible::ScalarType2::FLOAT, role);
+                ++length;
             }
+            r.scalars.lists.fold(length);
         } else if (iv.isList() && iv.toList().elementType()->kind() == c10::NumberType::Kind) {
             // A Scalar[] argument boxes into a list of numbers.  Each element
             // contributes as a Scalar argument does: a complex one gives
             // nothing.
+            uint64_t length = 0;
             for (const auto ref : iv.toList()) {
                 const c10::IValue element = ref;
                 if (element.isInt() || element.isDouble() || element.isBool())
                     r.scalars.push(scalar_to_int64(element), scalar_tag(element), role);
+                ++length;
             }
+            r.scalars.lists.fold(length);
         }
     }
 
@@ -954,7 +972,8 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
             built.num_outputs = counts.outputs;
             built.op_flags = flags;
             crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.overflow);
-            built.shape_hash = compute_shape_hash(first_records(metas, counts.inputs), built, depth, marks);
+            built.shape_hash =
+                compute_shape_hash(first_records(metas, counts.inputs), built, depth, marks, extracted.scalars.lists);
             return built;
         }};
 
@@ -2822,7 +2841,7 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
     refused.dispatch.handle_status = CRUCIBLE_HANDLE_REFUSED;
     CRUCIBLE_LET_ELSE(checked_args, crucible::vessel::as_array_typed(args, 1), refused);
     const CrucibleModeOpArgs& block = *checked_args.value();
-    if (block.pad0 != 0 || block.pad1 != 0) return refused;
+    if (block.pad1 != 0) return refused;
     if (block.n_metas > 0 && (block.tensors == nullptr || block.metas == nullptr)) return refused;
     CrucibleModeOpResult result = refused;
     const uint32_t status = crucible::vessel::mint_gil_held().match(
@@ -2847,12 +2866,13 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
                                                     .scalar_values = block.scalar_values,
                                                     .scalar_tags = block.scalar_tags,
                                                     .scalar_roles = block.scalar_roles,
+                                                    .list_lengths = block.list_lengths,
                                                     .n_metas = block.n_metas,
                                                     .num_inputs = block.num_inputs,
                                                     .num_outputs = block.num_outputs,
                                                     .num_scalars = block.num_scalars,
                                                     .op_flags = flags.bits(),
-                                                    .pad0 = 0,
+                                                    .n_lists = block.n_lists,
                                                     .pad1 = 0};
                 result.dispatch = crucible_dispatch_op_ex(&dispatch);
                 if (result.dispatch.handle_status != CRUCIBLE_HANDLE_LIVE) return uint32_t{CRUCIBLE_HANDLE_LIVE};

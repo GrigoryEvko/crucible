@@ -270,9 +270,9 @@ void test_guard_header_word() {
         expected = combine_ids(expected, 9);
         expected = combine_ids(expected, 0);
         expected = combine_ids(expected, 1);
-        const crucible::ShapeHash guard =
-            crucible::vessel::compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry,
-                                                 crucible::OpDepth{uint16_t{0xFFFF}}, expected_header.marks);
+        const crucible::ShapeHash guard = crucible::vessel::compute_shape_hash(
+            ::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{uint16_t{0xFFFF}},
+            expected_header.marks, crucible::vessel::ListShape{});
         CRUCIBLE_TEST_ASSERT(kTest, guard.raw() == expected && "the layout of the header of the guard word moved");
     }
     ::fixy::check::pass(kTest, "  test_guard_header_word: PASSED\n");

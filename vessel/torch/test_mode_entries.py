@@ -101,6 +101,20 @@ class PassThrough(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
+def copy_of(source: torch.Tensor, first: list[int], second: list[int]) -> torch.Tensor:
+    """The CPU kernel of crucible_lists::two: a copy of the source, which reads no list."""
+    del first, second
+    return source.clone()
+
+
+# An operator of two int[] lists outside the table of aten_op_table.h, so the
+# native session records it through the boxed fallback.  The library lives for
+# the process.
+LISTS_LIBRARY = torch.library.Library("crucible_lists", "FRAGMENT")
+LISTS_LIBRARY.define("two(Tensor source, int[] first, int[] second) -> Tensor")
+LISTS_LIBRARY.impl("two", copy_of, "CPU")
+
+
 def fused_adam(width: int, lr=0.001, maximize: bool = False) -> Callable[[], None]:
     """Return one step of aten::_fused_adam_ over width parameters of distinct extents."""
     params = [torch.ones(4 + i) for i in range(width)]
@@ -157,6 +171,14 @@ def rule_steps() -> list[Rule]:
              lambda: torch.ops.aten._test_optional_floatlist.default(vector, [1.5, 2.5])),
         Rule("a Scalar[] list (the scalars of _foreach_add.ScalarList)",
              lambda: torch.ops.aten._foreach_add.ScalarList([first, second], [1.5, 2])),
+        # The guard word folds the length of each list (ListShape of
+        # entry_slots.h), so the three paths must give one word for an op of
+        # two lists: the unboxed kernel of roll, the boxed fallback of an op
+        # outside the table, and the mode.
+        Rule("two int[] lists on the unboxed path (the shifts and the dims of roll)",
+             lambda: torch.ops.aten.roll.default(source, [1, 0], [0, 1])),
+        Rule("two int[] lists on the boxed path (crucible_lists::two)",
+             lambda: torch.ops.crucible_lists.two.default(source, [2, 3], [3, 1])),
         Rule("a dtype, a layout and a memory format (empty.memory_format)",
              lambda: torch.ops.aten.empty.memory_format([1, 2, 3, 4], dtype=torch.float64, layout=torch.strided,
                                                         memory_format=torch.channels_last)),

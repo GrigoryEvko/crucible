@@ -263,6 +263,32 @@ private:
     Positions positions_{};
 };
 
+// The seed of the fold of the list lengths: "listlens" in ASCII.
+inline constexpr uint64_t kListSeed = 0x6c6973746c656e73ULL;
+
+// The lengths of the list arguments of an operation, in the order of its
+// arguments.  The slots of the record flatten each list with no length, so
+// two calls that split the same slots another way, such as [2, 3] and [3, 1]
+// against [2] and [3, 3, 1], give the same slots.  The guard word folds each
+// length as a full 64-bit value, so the two calls give two words
+// (compute_shape_hash).  The word takes one step of the fold for each list,
+// so a different count of lists gives a different chain of steps, and the
+// word needs no step for the count.  The length of a list is the count of its
+// elements as the caller gave the list, also of an element that gives no
+// slot, such as a symbolic integer.  A list of tensors, of optional tensors,
+// of integers, of floats and of numbers each counts.  An absent optional list
+// counts no list: it is one NONE slot.  `count` counts the lists.  O(1) for
+// each list.
+struct ListShape {
+    uint64_t word = kListSeed;
+    uint32_t count = 0;
+
+    void fold(uint64_t length) noexcept {
+        word = ::foundation::reflect::combine_ids(word, length);
+        count = ::fixy::saturating_add(count, uint32_t{1});
+    }
+};
+
 template <bool MayOverflow>
 struct ScalarArgs;
 
@@ -302,6 +328,9 @@ struct ScalarArgs<false> {
     static constexpr uint16_t kCapacity = kInlineScalars;
 
     StoredScalars inline_scalars{};
+    // The lengths of the list arguments.  An operation of this bound has no
+    // list, because a list has no bound, so this one stays empty.
+    ListShape lists{};
 
     void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
         inline_scalars.push(value, tag, role);
@@ -343,6 +372,9 @@ struct ScalarArgs<true> {
     uint64_t digest = kOverflowSeed;
     crucible::ScalarTail tail{};
     uint32_t folded_data = 0;
+    // The lengths of the list arguments (ListShape), which the guard word
+    // folds.
+    ListShape lists{};
 
     void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
         const bool can_go_into_digest = count >= uint32_t{kCapacity} - 1;
@@ -524,6 +556,9 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
 //   - The value of each structural slot, with the overflow digest of an op
 //     that has more scalars or more inputs than the slots.  A data slot
 //     folds zero, and its role bit tells it from a structural zero.
+//   - The length of each list argument (ListShape), for an op with a
+//     list.  The slots flatten each list, so
+//     the lengths tell two splits of the same slots apart.
 //
 // A changed stride, element type, storage offset, structural scalar or tag
 // thus gives a different word, and the replay diverges.  The word reads no
@@ -621,8 +656,8 @@ using GuardHeader = ::fixy::PackedWord<
 // forward of the iteration.
 [[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
                                                             crucible::TraceRing::Entry const& entry,
-                                                            crucible::OpDepth depth,
-                                                            crucible::EntryMarks marks) noexcept {
+                                                            crucible::OpDepth depth, crucible::EntryMarks marks,
+                                                            ListShape const& lists) noexcept {
     const uint32_t stored = ::fixy::min(uint32_t{entry.num_scalar_args}, uint32_t{kInlineScalars});
     const uint32_t data_bits = uint32_t{entry.data_slot_bits} & ((uint32_t{1} << stored) - 1);
     const uint64_t header = guard_header_of(entry, depth, marks).bits();
@@ -642,6 +677,10 @@ using GuardHeader = ::fixy::PackedWord<
         word = ::foundation::reflect::combine_ids(word, static_cast<uint64_t>(scalar) & structural_mask);
         data_left >>= 1;
     }
+    // An op with no list folds no list word, so its guard word reads no
+    // field of the lists.  The word of the lists folds one step for each
+    // list, so it holds the count of the lists too.
+    if (lists.count != 0) word = ::foundation::reflect::combine_ids(word, lists.word);
     return crucible::ShapeHash{word};
 }
 

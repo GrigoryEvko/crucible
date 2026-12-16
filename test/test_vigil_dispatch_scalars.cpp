@@ -69,8 +69,9 @@ struct LoopScalars {
         slots.push(::fixy::bit_cast<int64_t>(2.0 * scalars.step_size), ScalarType2::FLOAT, ScalarRole::DATA);
     }
     crucible::vessel::write_scalar_slots(d.entry, slots);
-    d.entry.shape_hash = crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs),
-                                                              d.entry, OpDepth{}, crucible::EntryMarks::none);
+    d.entry.shape_hash =
+        crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs), d.entry,
+                                             OpDepth{}, crucible::EntryMarks::none, crucible::vessel::ListShape{});
     return d;
 }
 

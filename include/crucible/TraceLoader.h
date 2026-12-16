@@ -235,10 +235,12 @@ inline constexpr uint64_t TRACE_HEADER_BYTES = 16;
 // element type Undefined keeps its device, rank, layout and two bits.  A word
 // of an earlier version compares with no live op.  Version 9 has the tails of
 // the ops after the metadata records, and the digest slot of an op with a
-// tail folds no value of the scalars of the tail.  The writer writes this
-// version.  The loader reads it and the first version (the first format), and
-// it refuses each other version.
-inline constexpr uint32_t TRACE_FORMAT_VERSION = 9;
+// tail folds no value of the scalars of the tail.  Version 10 has a guard
+// word that folds the length of each list argument of an op (ListShape of
+// vessel/torch/entry_slots.h).  The writer writes this version.  The loader
+// reads it and the first version (the first format), and it refuses each
+// other version.
+inline constexpr uint32_t TRACE_FORMAT_VERSION = 10;
 
 // The bytes of one tail record, and of the count of the tails.
 inline constexpr uint64_t TRACE_TAIL_BYTES = sizeof(ScalarTail);

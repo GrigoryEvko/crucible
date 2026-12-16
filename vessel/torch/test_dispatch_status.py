@@ -22,7 +22,8 @@ crucible_dispatch_op_ex also checks the claim of the scalars: a count past
 CRUCIBLE_MAX_FFI_SCALARS, a null array with a count, a tag of 4 and a role of
 2 give REFUSED.  A count of 257 scalars with each array of that length, and
 data slots in the first five, give RECORD.  A bit of the tag of slot 4 in the
-op flags gives REFUSED.
+op flags gives REFUSED.  A count of lists past CRUCIBLE_MAX_FFI_LISTS and a
+null array of lengths with a count give REFUSED.
 
 The eager word of crucible_create and crucible_observe_eager_numerics has a
 layout (EagerNumerics of crucible/NumericalRecipe.h).  A word with a bit that
@@ -207,6 +208,34 @@ def check_scalar_claims(dispatch_op_ex, handle: int) -> list[str]:
     return problems
 
 
+def check_list_claims(dispatch_op_ex, handle: int) -> list[str]:
+    """Return one line for each claim of the list lengths of crucible_dispatch_op_ex that the entry judges wrongly.
+
+    The guard word folds the length of each list argument.  The count of the
+    lists and the array of their lengths come from the caller, so a count past
+    CRUCIBLE_MAX_FFI_LISTS and a null array with a count give REFUSED, and the
+    entry reads no length.  The most lists with each length give RECORD.
+    """
+    problems: list[str] = []
+    pair = records(2)
+    limit = crucible_native.DispatchLimit.FFI_LISTS
+    lengths = (ctypes.c_uint64 * (limit + 1))(*range(limit + 1))
+    entry = "crucible_dispatch_op_ex"
+    cases = (
+        ("a count of lists past the bound", ctypes.cast(lengths, ctypes.POINTER(ctypes.c_uint64)), limit + 1,
+         DispatchAction.REFUSED),
+        ("a null length array with 2 lists", None, 2, DispatchAction.REFUSED),
+        (f"{limit} lists", ctypes.cast(lengths, ctypes.POINTER(ctypes.c_uint64)), limit, DispatchAction.RECORD),
+        ("no list with a null length array", None, 0, DispatchAction.RECORD),
+    )
+    for case, lengths_at, count, expected in cases:
+        block = crucible_native.CrucibleDispatchArgs(
+            handle=handle, schema_hash=SCHEMA_HASH, metas=ctypes.cast(pair, ctypes.POINTER(Meta)),
+            list_lengths=lengths_at, n_metas=2, num_inputs=1, num_outputs=1, n_lists=count)
+        check(problems, entry, case, dispatch_op_ex(ctypes.byref(block)), expected)
+    return problems
+
+
 # Eager words with a bit that no field of EagerNumerics names, or with the
 # precision 3, which PyTorch does not name.
 UNNAMED_EAGER_WORDS = (1 << 5, 1 << 31, 0x3)
@@ -249,6 +278,7 @@ def main() -> int:
                                                                 None, None, None, 0, 0),
             handle, DispatchAction.RECORD)
         problems += check_scalar_claims(dispatch_op_ex, handle)
+        problems += check_list_claims(dispatch_op_ex, handle)
         problems += check_blocks(dispatch_op_ex, handle)
         problems += check_eager_words(vessel, handle)
     finally:

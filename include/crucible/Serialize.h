@@ -102,8 +102,13 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // of each nested op moved one bit up, so a region of version 22 with such an
 // op holds guard words and a content hash that the current code no longer
 // computes, and the version refuses it.
+// 24 (2026-12-11): the guard word of an op with a list argument folds the
+// length of each list (ListShape of vessel/torch/entry_slots.h), because the
+// slots flatten each list with no length.  A region of version 23 holds guard
+// words and a content hash that the current code no longer computes, and the
+// version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{23});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{24});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

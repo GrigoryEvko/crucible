@@ -477,7 +477,7 @@ static void check_descriptor_images_agree() {
     // The byte length catches size drift, the hash catches content
     // drift at a stable size.
     {
-        static constexpr uint32_t EXPECTED_CDAG_VERSION = 23;
+        static constexpr uint32_t EXPECTED_CDAG_VERSION = 24;
         static_assert(crucible::CDAG_VERSION.value() == EXPECTED_CDAG_VERSION,
                       "CDAG_VERSION bump detected — update wire-byte golden below "
                       "after confirming the new bytes hash to the expected value.");
@@ -515,9 +515,11 @@ static void check_descriptor_images_agree() {
         // the bytes, and the length stays.  CDAG_VERSION 23 moves the depth
         // of the guard word one bit up.  The ops of this region have the
         // depth zero, so only the version word and the checksum move the
-        // bytes.
+        // bytes.  CDAG_VERSION 24 folds the list lengths into the guard word.
+        // The ops of this region have no list, so only the version word and
+        // the checksum move the bytes.
         constexpr size_t EXPECTED_WIRE_BYTES = 1739;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0x5dec143bdaca58bfULL;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0xce9006ab183240ecULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,
@@ -565,6 +567,11 @@ static void check_descriptor_images_agree() {
                                         == LoadError::truncated);
         CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(0, flipped_at(0)) == LoadError::bad_magic);
         CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(4, flipped_at(4)) == LoadError::version_mismatch);
+        // An image of version 23 folds no list length into its guard words,
+        // so the load refuses it with the version error and reads nothing of
+        // it under the layout of version 24.
+        CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(4, std::byte{23}) == LoadError::version_mismatch
+                                        && "an image of version 23 is refused at the load");
         CRUCIBLE_TEST_ASSERT(kTest,
                              reason_with_byte(8, std::byte{static_cast<uint8_t>(crucible::TraceNodeKind::BRANCH)})
                                  == LoadError::wrong_kind);

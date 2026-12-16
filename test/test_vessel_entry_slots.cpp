@@ -418,7 +418,7 @@ void test_built_device_has_one_host_index() {
     TraceRing::Entry entry{};
     entry.num_inputs = ::fixy::narrow<uint16_t>(inputs.size()).expect("a test op has few inputs");
     write_scalar_slots(entry, scalars);
-    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth}, marks);
+    return compute_shape_hash(inputs, entry, crucible::OpDepth{depth}, marks, scalars.lists);
 }
 
 // The guard word of an op with the two inputs, the scalars, the depth and the
@@ -433,7 +433,7 @@ void test_built_device_has_one_host_index() {
 // The guard word of an op with no input and the scalar slots of entry.
 [[nodiscard]] crucible::ShapeHash guard_word_of(TraceRing::Entry const& entry) {
     return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
-                              crucible::EntryMarks::none);
+                              crucible::EntryMarks::none, crucible::vessel::ListShape{});
 }
 
 // Each field that changes the computation of the op changes its guard word.
@@ -533,6 +533,46 @@ void test_guard_word_reads_the_overflow_digest() {
     InputOverflow wide{};
     wide.fold(vector_meta(5));
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(2, 2, narrow)) == guard_word_of(entry_of(2, 2, wide))));
+}
+
+// The guard word of an op of two integer lists with the slots 2, 3, 3, 1,
+// split at split: the first list holds the first split slots.
+[[nodiscard]] crucible::ShapeHash split_lists_word(uint64_t split) {
+    ScalarArgs<true> scalars{};
+    const ::fixy::FixedArray<int64_t, 4> slots{2, 3, 3, 1};
+    for (const int64_t value : slots.view())
+        scalars.push(value, crucible::ScalarType2::INT, crucible::ScalarRole::STRUCTURAL);
+    scalars.lists.fold(split);
+    scalars.lists.fold(4 - split);
+    TraceRing::Entry entry{};
+    write_scalar_slots(entry, scalars, InputOverflow{});
+    return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
+                              crucible::EntryMarks::none, scalars.lists);
+}
+
+// The slots flatten each list with no length, so two splits of one set of
+// slots give one entry.  The guard word folds the length of each list, so the
+// two splits give two words.  An op with no list folds no list word, and an
+// empty list is a list: its length folds.
+void test_guard_word_reads_the_list_lengths() {
+    CRUCIBLE_FATAL_INVARIANT(split_lists_word(2) == split_lists_word(2));
+    CRUCIBLE_FATAL_INVARIANT(!(split_lists_word(2) == split_lists_word(1)));
+    CRUCIBLE_FATAL_INVARIANT(!(split_lists_word(2) == split_lists_word(3)));
+    CRUCIBLE_FATAL_INVARIANT(!(split_lists_word(0) == split_lists_word(4)));
+
+    const TraceRing::Entry entry{};
+    const auto word_of = [&entry](crucible::vessel::ListShape const& lists) {
+        return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
+                                  crucible::EntryMarks::none, lists);
+    };
+    crucible::vessel::ListShape one_empty{};
+    one_empty.fold(0);
+    crucible::vessel::ListShape two_empty = one_empty;
+    two_empty.fold(0);
+    CRUCIBLE_FATAL_INVARIANT(word_of(crucible::vessel::ListShape{}) == guard_word_of(entry));
+    CRUCIBLE_FATAL_INVARIANT(!(word_of(one_empty) == guard_word_of(entry)));
+    CRUCIBLE_FATAL_INVARIANT(!(word_of(one_empty) == word_of(two_empty)));
+    CRUCIBLE_FATAL_INVARIANT(two_empty.count == 2);
 }
 
 // The fields that change at each iteration or in each process leave the
@@ -847,6 +887,7 @@ int main() {
     test_built_device_has_one_host_index();
     test_guard_word_reads_each_field_of_the_computation();
     test_guard_word_reads_the_overflow_digest();
+    test_guard_word_reads_the_list_lengths();
     test_guard_word_ignores_what_changes_at_each_iteration();
     test_guard_word_reads_no_data_value();
     test_overflow_keeps_the_first_data_slots();

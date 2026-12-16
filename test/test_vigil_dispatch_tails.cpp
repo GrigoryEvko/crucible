@@ -71,8 +71,9 @@ struct FusedScalars {
 [[nodiscard]] OpData make_tailed_op(uint32_t iteration, uint32_t op, FusedScalars scalars) {
     OpData d = make_op(iteration, op);
     if (op == kFusedOp) crucible::vessel::write_scalar_slots(d.entry, fused_args(scalars), InputOverflow{});
-    d.entry.shape_hash = crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs),
-                                                              d.entry, OpDepth{}, crucible::EntryMarks::none);
+    d.entry.shape_hash =
+        crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs), d.entry,
+                                             OpDepth{}, crucible::EntryMarks::none, crucible::vessel::ListShape{});
     return d;
 }
 

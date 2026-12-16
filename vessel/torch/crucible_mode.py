@@ -294,13 +294,18 @@ def _push_number(value, role: int, values: list, tags: list, roles: list) -> Non
     roles.append(role)
 
 
-def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list[int], list[int], list[int]]:
-    """Walk the arguments of an op by its plan, and return its inputs and the values, tags and roles of its slots.
+def _extract_inputs(
+        steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list[int], list[int], list[int], list[int]]:
+    """Walk the arguments of an op by its plan, and return its inputs, the values, tags and roles of its slots,
+    and the lengths of its lists.
 
     Each input is a tensor, or a Python number that PyTorch wraps into a
     tensor.  The walk follows the rules at the head of this section, which
     state the rules of extract_inputs of vessel/torch/crucible_fallback.cpp
-    again.  test_mode_entries.py keeps the two statements equal.
+    again.  test_mode_entries.py keeps the two statements equal.  The length
+    of each list argument is the count of its elements as the caller gave the
+    list, which the guard word folds (ListShape of entry_slots.h): a list of
+    tensors, of optional tensors, of integers, of floats or of numbers.
 
     Complexity: O(arguments + elements of the lists).
     """
@@ -308,6 +313,7 @@ def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list
     values: list[int] = []
     tags: list[int] = []
     roles: list[int] = []
+    lengths: list[int] = []
     count = len(args)
     for position, name, default, kind, is_optional, role in steps:
         value = args[position] if position < count else kwargs.get(name, default)
@@ -328,8 +334,10 @@ def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list
                 # (_fill_number_meta).
                 _push_number(value, ROLE_DATA, values, tags, roles)
         elif kind == _KIND_TENSOR_LIST:
+            lengths.append(len(value))
             inputs.extend(element for element in value if element is not None)
         elif kind == _KIND_OPTIONAL_TENSOR_LIST:
+            lengths.append(len(value))
             for element in value:
                 if element is None:
                     values.append(0)
@@ -353,17 +361,20 @@ def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list
         elif kind == _KIND_NUMBER:
             _push_number(value, role, values, tags, roles)
         elif kind == _KIND_INT_LIST:
+            lengths.append(len(value))
             for element in value:
                 if isinstance(element, int):
                     values.append(int(element))
                     tags.append(TAG_INT)
                     roles.append(role)
         elif kind == _KIND_FLOAT_LIST:
+            lengths.append(len(value))
             for element in value:
                 values.append(_INT64.unpack(_DOUBLE.pack(float(element)))[0])
                 tags.append(TAG_FLOAT)
                 roles.append(role)
         elif kind == _KIND_NUMBER_LIST:
+            lengths.append(len(value))
             for element in value:
                 _push_number(element, role, values, tags, roles)
         elif kind in (_KIND_DTYPE, _KIND_LAYOUT, _KIND_MEMORY_FORMAT):
@@ -372,7 +383,7 @@ def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list
                 values.append(ordinal)
                 tags.append(TAG_INT)
                 roles.append(role)
-    return inputs, values, tags, roles
+    return inputs, values, tags, roles, lengths
 
 
 # The c10 ordinals of the objects of each kind that the stack holds as an
@@ -458,7 +469,7 @@ class _CallBlock:
     each array only during the call, so the next call can write them again.
     """
 
-    __slots__ = ("args", "pointer", "metas", "addresses", "values", "tags", "roles")
+    __slots__ = ("args", "pointer", "metas", "addresses", "values", "tags", "roles", "lengths")
 
     def __init__(self, handle: int, schema_hash: int, num_inputs: int, num_outputs: int, num_scalars: int) -> None:
         """Make the block and its arrays for one shape, with the handle of the Vigil of the mode.
@@ -472,6 +483,9 @@ class _CallBlock:
         self.values = (ctypes.c_int64 * num_scalars)() if num_scalars > 0 else None
         self.tags = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
         self.roles = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
+        # The lengths of the list arguments of a call (set_lists), room for the
+        # most lists that the entry reads.
+        self.lengths = (ctypes.c_uint64 * DispatchLimit.FFI_LISTS)()
         self.args = CrucibleModeOpArgs(
             handle=handle, schema_hash=schema_hash,
             tensors=ctypes.cast(self.addresses, ctypes.POINTER(ctypes.c_void_p)) if self.addresses is not None
@@ -482,9 +496,23 @@ class _CallBlock:
             scalar_tags=ctypes.cast(self.tags, ctypes.POINTER(ctypes.c_uint8)) if self.tags is not None else None,
             scalar_roles=ctypes.cast(self.roles, ctypes.POINTER(ctypes.c_uint8)) if self.roles is not None
             else None,
+            list_lengths=ctypes.cast(self.lengths, ctypes.POINTER(ctypes.c_uint64)),
             n_metas=n_metas, num_inputs=num_inputs, num_outputs=num_outputs,
             num_scalars=min(num_scalars, DispatchLimit.FFI_SCALARS + 1))
         self.pointer = ctypes.pointer(self.args)
+
+    def set_lists(self, lengths: list[int]) -> None:
+        """Write the lengths of the list arguments of one call.
+
+        A count past DispatchLimit.FFI_LISTS gives the count word of the
+        bound plus one, so the entry refuses the op and reads no length.
+        O(lists).
+        """
+        if len(lengths) > DispatchLimit.FFI_LISTS:
+            self.args.n_lists = DispatchLimit.FFI_LISTS + 1
+            return
+        self.lengths[:len(lengths)] = lengths
+        self.args.n_lists = len(lengths)
 
 
 # ─── CrucibleMode ──────────────────────────────────────────────────
@@ -624,7 +652,7 @@ class CrucibleMode(TorchDispatchMode):
         if plan is None:
             plan = self._plan_of(func)
         op_name = plan.name
-        inputs, values, tags, roles = _extract_inputs(plan.steps, args, kwargs)
+        inputs, values, tags, roles, lengths = _extract_inputs(plan.steps, args, kwargs)
         outputs = _extract_outputs(result, plan.num_returns)
         num_inputs = len(inputs)
         num_outputs = len(outputs)
@@ -648,11 +676,13 @@ class CrucibleMode(TorchDispatchMode):
                     ctypes.memset(ctypes.addressof(block.metas[i]), 0, ctypes.sizeof(CrucibleMeta))
                     _fill_number_meta(block.metas[i], item, is_input=i < num_inputs)
 
-        # The slots of the op as three arrays of the block.
+        # The slots of the op as three arrays of the block, and the lengths of
+        # its lists.
         if block.values is not None:
             block.values[:] = values
             block.tags[:] = tags
             block.roles[:] = roles
+        block.set_lists(lengths)
         # The C entry reads the other fields of the op flags from the thread.
         # A tensor subclass with __torch_dispatch__ (types is not empty) sets
         # the TORCH_FUNCTION bit, as the Python dispatch key does on the native

@@ -319,7 +319,8 @@ class CrucibleDispatchArgs(ctypes.Structure):
 
     A caller keeps one block for each shape of an op, with the arrays that
     its pointers name, and writes only the fields that change from call to
-    call.  The pad words stay zero.
+    call.  list_lengths holds the n_lists lengths of the list arguments of
+    the op.  The pad word stays zero.
     """
 
     _fields_ = [
@@ -329,12 +330,13 @@ class CrucibleDispatchArgs(ctypes.Structure):
         ("scalar_values", ctypes.POINTER(ctypes.c_int64)),
         ("scalar_tags", ctypes.POINTER(ctypes.c_uint8)),
         ("scalar_roles", ctypes.POINTER(ctypes.c_uint8)),
+        ("list_lengths", ctypes.POINTER(ctypes.c_uint64)),
         ("n_metas", ctypes.c_uint32),
         ("num_inputs", ctypes.c_uint16),
         ("num_outputs", ctypes.c_uint16),
         ("num_scalars", ctypes.c_uint16),
         ("op_flags", ctypes.c_uint8),
-        ("pad0", ctypes.c_uint8),
+        ("n_lists", ctypes.c_uint8),
         ("pad1", ctypes.c_uint32),
     ]
 
@@ -344,8 +346,9 @@ class CrucibleModeOpArgs(ctypes.Structure):
 
     tensors holds the TensorImpl address of each tensor of the op
     (Tensor._cdata), or None for a record that the caller wrote.  op_traits
-    holds the OpTrait bits.  CrucibleMode keeps one block for each shape of an
-    op.  The pad words stay zero.
+    holds the OpTrait bits.  list_lengths holds the n_lists lengths of the
+    list arguments of the op.  CrucibleMode keeps one block for each shape of
+    an op.  The pad word stays zero.
     """
 
     _fields_ = [
@@ -356,12 +359,13 @@ class CrucibleModeOpArgs(ctypes.Structure):
         ("scalar_values", ctypes.POINTER(ctypes.c_int64)),
         ("scalar_tags", ctypes.POINTER(ctypes.c_uint8)),
         ("scalar_roles", ctypes.POINTER(ctypes.c_uint8)),
+        ("list_lengths", ctypes.POINTER(ctypes.c_uint64)),
         ("n_metas", ctypes.c_uint32),
         ("num_inputs", ctypes.c_uint16),
         ("num_outputs", ctypes.c_uint16),
         ("num_scalars", ctypes.c_uint16),
         ("op_traits", ctypes.c_uint8),
-        ("pad0", ctypes.c_uint8),
+        ("n_lists", ctypes.c_uint8),
         ("pad1", ctypes.c_uint32),
     ]
 
@@ -845,6 +849,9 @@ class DispatchLimit(enum.IntEnum):
 
     # The most scalars of one op that crucible_dispatch_op_ex reads.  A count past it gives the action REFUSED.
     FFI_SCALARS = 4096
+    # The most list arguments of one op that crucible_dispatch_op_ex reads.  A count past it gives the action
+    # REFUSED.
+    FFI_LISTS = 32
 
 
 class HandleStatus(enum.IntEnum):

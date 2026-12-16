@@ -105,12 +105,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[case-calls-entries]: the case calls the C ent
                                      .scalar_values = values,
                                      .scalar_tags = tags,
                                      .scalar_roles = roles,
+                                     .list_lengths = nullptr,
                                      .n_metas = n_metas,
                                      .num_inputs = num_inputs,
                                      .num_outputs = num_outputs,
                                      .num_scalars = num_scalars,
                                      .op_flags = op_flags,
-                                     .pad0 = 0,
+                                     .n_lists = 0,
                                      .pad1 = 0};
     return crucible_dispatch_op_ex(&block);
 }
@@ -315,15 +316,16 @@ void test_dispatch_pairs(CrucibleHandle handle) {
                                       .scalar_values = nullptr,
                                       .scalar_tags = nullptr,
                                       .scalar_roles = nullptr,
+                                      .list_lengths = nullptr,
                                       .n_metas = 2,
                                       .num_inputs = 1,
                                       .num_outputs = 1,
                                       .num_scalars = 0,
                                       .op_flags = 0,
-                                      .pad0 = 1,
-                                      .pad1 = 0};
+                                      .n_lists = 0,
+                                      .pad1 = 1};
     EXPECT(crucible_dispatch_op_ex(&padded).handle_status == CRUCIBLE_HANDLE_REFUSED,
-           "an argument block with a pad byte that is not zero is refused");
+           "an argument block with a pad word that is not zero is refused");
     EXPECT(dispatch_ex(handle, kScaleSchema, 2, 1, metas, 2, nullptr, nullptr, nullptr, 0, 0).action
                == CRUCIBLE_ACTION_REFUSED,
            "counts of the inputs and the outputs that do not add up to the records are refused");
