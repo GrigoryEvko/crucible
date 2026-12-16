@@ -694,16 +694,17 @@ void test_overflow_keeps_the_first_data_slots() {
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_integer_entry))
                              && "the tag of a data scalar of the tail moves the word");
 
-    // A data scalar past the sixteen scalars of the tail folds its value into
-    // the digest.
-    constexpr uint32_t kPastTail = 4 + crucible::kScalarTailCapacity + 1;
+    // A data scalar past the fifteen value scalars of the tail folds its
+    // value into the digest.  The last slot of the tail stays for the mark of
+    // the lengths of the lists.
+    constexpr uint32_t kPastTail = 4 + crucible::kTailValueCapacity + 1;
     ScalarArgs<true> past{};
     ScalarArgs<true> past_moved{};
     for (uint32_t index = 0; index < kPastTail; index++) {
         past.push(index, ScalarType2::FLOAT, kData);
         past_moved.push(index + 1 == kPastTail ? 99 : index, ScalarType2::FLOAT, kData);
     }
-    CRUCIBLE_FATAL_INVARIANT(past.tail.size() == crucible::kScalarTailCapacity && past.folded_data == 1);
+    CRUCIBLE_FATAL_INVARIANT(past.tail.size() == crucible::kTailValueCapacity && past.folded_data == 1);
     TraceRing::Entry past_entry{};
     TraceRing::Entry past_moved_entry{};
     write_scalar_slots(past_entry, past, InputOverflow{});
@@ -726,6 +727,83 @@ void test_overflow_keeps_the_first_data_slots() {
     write_scalar_slots(bounded_entry, bounded);
     CRUCIBLE_FATAL_INVARIANT(same_slots(fits_entry, bounded_entry));
     CRUCIBLE_FATAL_INVARIANT(role_of<4>(fits_entry) == kData);
+}
+
+// The scalars of an op with data_scalars data scalars past the four inline
+// slots, then a list of each length of lengths.  O(data_scalars + lists).
+[[nodiscard]] ScalarArgs<true> scalars_with_lists(uint32_t data_scalars, ::fixy::View<const uint64_t> lengths) {
+    ScalarArgs<true> scalars{};
+    for (uint32_t index = 0; index < 4 + data_scalars; index++)
+        scalars.push(index, ScalarType2::FLOAT, index < 4 ? kStructural : kData);
+    for (const uint64_t length : lengths)
+        scalars.lists.fold(length);
+    return scalars;
+}
+
+// True when the tail is the saturated mark after data_scalars data scalars.
+[[nodiscard]] bool is_marked_after(crucible::ScalarTail const& tail, uint32_t data_scalars) {
+    const uint32_t last = data_scalars;
+    if (tail.size() != data_scalars + 1 || tail.data_count() != data_scalars || !tail.is_well_formed()) return false;
+    const crucible::ScalarTailSlot mark = tail.slot(crucible::TailIndex::check(last).expect("the mark is in the tail"));
+    return mark.role == crucible::TailRole::LENGTH && mark.position == crucible::kSaturatedLengths && mark.value == 0;
+}
+
+// An op with two or more lists gives a tail with the length of each list,
+// also with no overflow.  An op with one list gives none.  The tail of an op
+// that overflows holds its data scalars and then the lengths.  Each of the
+// three limits gives the saturated mark in place of the lengths: more than
+// kMaxTailLists lists, a length past kMaxTailLength, and lengths that do not
+// fit after the data scalars.  The old code gave an op with no overflow no
+// tail, so no reader could split its slots.
+void test_tail_holds_the_list_lengths() {
+    using crucible::vessel::gives_tail;
+    using crucible::vessel::tail_of_scalars;
+    const ::fixy::FixedArray<uint64_t, 1> one{3};
+    const ::fixy::FixedArray<uint64_t, 2> two{3, 255};
+    CRUCIBLE_FATAL_INVARIANT(!gives_tail(scalars_with_lists(0, one.view()), InputOverflow{}));
+
+    const ScalarArgs<true> fitting = scalars_with_lists(0, two.view());
+    CRUCIBLE_FATAL_INVARIANT(gives_tail(fitting, InputOverflow{}));
+    const crucible::ScalarTail lengths = tail_of_scalars(fitting, InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(lengths.size() == 2 && lengths.data_count() == 0 && lengths.is_well_formed());
+    const crucible::ScalarTailSlot second = lengths.slot(::fixy::index<1>());
+    CRUCIBLE_FATAL_INVARIANT(second.role == crucible::TailRole::LENGTH && second.position == 1 && second.value == 255);
+
+    // A data scalar at position 4 of an op with no overflow stays inline, so
+    // the tail holds only the lengths.
+    const crucible::ScalarTail inline_data = tail_of_scalars(scalars_with_lists(1, two.view()), InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(inline_data.size() == 2 && inline_data.data_count() == 0);
+
+    const crucible::ScalarTail after_data = tail_of_scalars(scalars_with_lists(3, two.view()), InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(after_data.size() == 5 && after_data.data_count() == 3 && after_data.is_well_formed());
+    CRUCIBLE_FATAL_INVARIANT(after_data.slot(::fixy::index<3>()).position == 0
+                             && after_data.slot(::fixy::index<3>()).value == 3);
+
+    ::fixy::FixedArray<uint64_t, crucible::kMaxTailLists + 1> many{};
+    for (const ::fixy::Index<crucible::kMaxTailLists + 1> list : ::fixy::IndexRange<crucible::kMaxTailLists + 1>{})
+        many.set(list, 2);
+    CRUCIBLE_FATAL_INVARIANT(is_marked_after(tail_of_scalars(scalars_with_lists(0, many.view()), InputOverflow{}), 0)
+                             && "more than eight lists give the mark");
+    const ::fixy::FixedArray<uint64_t, 2> long_list{3, crucible::kMaxTailLength + 1};
+    CRUCIBLE_FATAL_INVARIANT(
+        is_marked_after(tail_of_scalars(scalars_with_lists(0, long_list.view()), InputOverflow{}), 0)
+        && "a length past 255 gives the mark");
+    const crucible::ScalarTail exact = tail_of_scalars(scalars_with_lists(14, two.view()), InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(exact.size() == crucible::kScalarTailCapacity && exact.is_well_formed()
+                             && "fourteen data scalars and two lengths fill the sixteen slots");
+    const ::fixy::FixedArray<uint64_t, 3> three{1, 2, 3};
+    const crucible::ScalarTail full = tail_of_scalars(scalars_with_lists(14, three.view()), InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(is_marked_after(full, 14) && "lengths past the sixteen slots give the mark");
+    const crucible::ScalarTail value_full =
+        tail_of_scalars(scalars_with_lists(crucible::kTailValueCapacity + 3, two.view()), InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(is_marked_after(value_full, crucible::kTailValueCapacity)
+                             && "the mark fits after the most data scalars");
+
+    // The guard word still folds each length of a marked op.
+    const ::fixy::FixedArray<uint64_t, 2> other_long{3, crucible::kMaxTailLength + 2};
+    const ScalarArgs<true> marked = scalars_with_lists(0, long_list.view());
+    const ScalarArgs<true> other_marked = scalars_with_lists(0, other_long.view());
+    CRUCIBLE_FATAL_INVARIANT(!(marked.lists.word == other_marked.lists.word));
 }
 
 // is_structural_scalar finds each row of kStructuralScalars, and no other
@@ -891,6 +969,7 @@ int main() {
     test_guard_word_ignores_what_changes_at_each_iteration();
     test_guard_word_reads_no_data_value();
     test_overflow_keeps_the_first_data_slots();
+    test_tail_holds_the_list_lengths();
     test_is_structural_scalar_reads_each_row();
     test_name_of_zero_fold_registers();
     ::fixy::check::pass(kTest, "test_vessel_entry_slots: PASS\n");

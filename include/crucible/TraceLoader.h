@@ -26,10 +26,11 @@
 //   The tails of the ops (crucible/ScalarTail.h), after the metadata records:
 //     uint32   tail count, at most the op count
 //     Then, per tail, 176 bytes, the bytes of a ScalarTail:
-//       int64    the value of each data scalar past the inline slots, 16 lanes
+//       int64    the value of each scalar of the tail, 16 lanes
 //       uint8    the position of each, 16 lanes
-//       uint8    the tag of each (ScalarType2), 16 lanes
-//       uint8    the count of the data scalars, 1 to 16
+//       uint8    the kind byte of each: the tag (ScalarType2) and the role
+//                (TailRole), 16 lanes
+//       uint8    the count of the scalars, 1 to 16
 //       7 zero bytes
 //       uint64   the index of the op of the tail in the op records
 //     The ops of the tails come in increasing order, and each lane past the
@@ -237,7 +238,9 @@ inline constexpr uint64_t TRACE_HEADER_BYTES = 16;
 // the ops after the metadata records, and the digest slot of an op with a
 // tail folds no value of the scalars of the tail.  Version 10 has a guard
 // word that folds the length of each list argument of an op (ListShape of
-// vessel/torch/entry_slots.h).  The writer writes this version.  The loader
+// vessel/torch/entry_slots.h).  The kind byte of each scalar of a tail holds
+// the role of the scalar, and the tail of an op with two or more lists holds
+// their lengths.  The writer writes this version.  The loader
 // reads it and the first version (the first format), and it refuses each
 // other version.
 inline constexpr uint32_t TRACE_FORMAT_VERSION = 10;
@@ -1219,7 +1222,7 @@ encode_trace_meta(TensorMeta const& meta) noexcept {
 [[nodiscard]] inline ScalarTail tail_of_op(TraceEntry const& op) noexcept {
     ScalarTail tail{};
     for (const ScalarTailSlot& slot : op.scalar_tail()) {
-        const bool is_appended = tail.try_append(slot.value, slot.position, slot.tag);
+        const bool is_appended = tail.try_append_slot(slot);
         CRUCIBLE_FATAL_INVARIANT(is_appended);
     }
     return tail;

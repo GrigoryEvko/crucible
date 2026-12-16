@@ -544,13 +544,14 @@ static void test_try_append_pure_concurrent() {
 // The tail ring: a tail goes in at the head and comes back by its index, with
 // each of its scalars and its ring position.  A full ring refuses a tail
 // until the consumer releases one, and a reset empties the ring.  A tail
-// holds at most kScalarTailCapacity scalars.
+// holds at most kTailValueCapacity data scalars.
 static void test_tail_ring_appends_copies_and_releases() {
     ScalarTail full{};
-    for (uint32_t index = 0; index < kScalarTailCapacity; ++index)
+    for (uint32_t index = 0; index < crucible::kTailValueCapacity; ++index)
         CRUCIBLE_TEST_ASSERT(
             kTest, full.try_append(index, ::fixy::narrow<uint8_t>(index).expect("a tail is short"), ScalarType2::INT));
-    CRUCIBLE_TEST_ASSERT(kTest, !full.try_append(99, 99, ScalarType2::INT) && full.size() == kScalarTailCapacity);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         !full.try_append(99, 99, ScalarType2::INT) && full.size() == crucible::kTailValueCapacity);
 
     crucible::test::OpenLog log{};
     CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(3, 40, 7)) && log.try_append_tail(tail_of(1, 50, 9)));

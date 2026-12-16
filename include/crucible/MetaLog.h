@@ -264,11 +264,24 @@ struct CRUCIBLE_OWNER MetaLog {
     }
 
     // The count of the records of the tail ring (crucible/ScalarTail.h): the
-    // data scalars of an op past its inline slots.  Only an op of more than
-    // five scalars with a data scalar past them takes a record, such as a
-    // fused optimizer step, so the ring is small.
-    static constexpr uint32_t TAIL_CAPACITY = 1u << 14;
-    static constexpr uint32_t TAIL_MASK = TAIL_CAPACITY - 1;
+    // data scalars of an op past its inline slots, and the lengths of its
+    // lists.  Only an op of more than five scalars with a data scalar past
+    // them, such as a fused optimizer step, or an op with two or more lists,
+    // such as a convolution, takes a record.  A model of convolutions gives a
+    // tail to about one op of three, so the ring has the capacity of the trace
+    // ring (TraceRing::CAPACITY, the check file of crucible/TraceRing.h), and
+    // each op of a full trace ring can hold a tail.
+    //
+    // The ring is a reservation of address space (ReservedRing of
+    // foundation/alloc/ReservedRing.h), so the create of a log writes no byte
+    // of it, and each page takes its frame at its first tail.  A model with
+    // no tail costs no memory for the ring.  The first lap of the ring takes
+    // one page fault for each 23 tails, on the cold path of a tail.
+    static constexpr uint32_t TAIL_CAPACITY = 1u << 16;
+    // The tails of one segment of the tail ring.  The ring makes no segment
+    // resident ahead of its writer, so the size only gives the reservation
+    // its shape.
+    static constexpr uint32_t TAIL_SEGMENT = 1u << 10;
 
     // The writers of the five counters (the writer of a counter of
     // fixy/Mutation.h): the producer end writes head, the head of the tails
@@ -492,7 +505,7 @@ private:
         ::fixy::mint_atomic_monotonic<uint64_t, tail_head_writer>(0);
     alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_release_writer> tails_released_ =
         ::fixy::mint_atomic_monotonic<uint64_t, tail_release_writer>(0);
-    ::fixy::FixedHeapArray<ScalarTail, TAIL_CAPACITY> tails_;
+    ::foundation::alloc::ReservedRing<ScalarTail, MetaLog> tails_;
 
 public:
     // The caller gives the allocation capability of its context for the
@@ -507,8 +520,10 @@ public:
     // is below 2^62, which its one door from a value checks one time, so each
     // append of the log steps with no compare.  The host that cannot reserve
     // the address space of the budget ends the process, as an allocation of
-    // the records would.
-    MetaLog(::foundation::effects::Alloc allocation, ::fixy::WideStart start, ::fixy::ByteCount budget = DEFAULT_BUDGET)
+    // the records would.  The allocation capability proves that the context
+    // can take the two reservations, the records and the tails.
+    MetaLog(::foundation::effects::Alloc /*allocation*/, ::fixy::WideStart start,
+            ::fixy::ByteCount budget = DEFAULT_BUDGET)
         : head_{::fixy::mint_atomic_monotonic<uint64_t, head_writer>(start.value())},
           start_{start},
           records_{::foundation::alloc::mint_reserved_ring<TensorMeta, MetaLog>(
@@ -516,7 +531,9 @@ public:
                        .expect("the host reserves the address space of the records of the metadata log")},
           capacity_{records_.capacity()},
           tail_{start},
-          tails_{::fixy::mint_fixed_heap_array<ScalarTail, TAIL_CAPACITY>(allocation, ScalarTail{})} {
+          tails_{::foundation::alloc::mint_reserved_ring<ScalarTail, MetaLog>(::fixy::ElementCount{TAIL_CAPACITY},
+                                                                              ::fixy::ElementCount{TAIL_SEGMENT})
+                     .expect("the host reserves the address space of the tail ring of the metadata log")} {
         // The segment of the start becomes resident here, before any
         // producer, so the first appends take no fault (residency and the hot
         // path).  The rest of the ring costs no frame until the provisioner
@@ -774,10 +791,10 @@ public:
     static void commit_tail(Producer& producer, TailReservation reserved, ScalarTail const& tail,
                             TracePosition position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
-        log.tails_.update(tail_slot_(reserved.head_), [&tail, position](ScalarTail& record) noexcept {
-            record = tail;
-            record.set_trace_position(position);
-        });
+        ::fixy::FixedArray<ScalarTail, 1> record{tail};
+        record.update(::fixy::index<0>(),
+                      [position](ScalarTail& written) noexcept { written.set_trace_position(position); });
+        log.tails_.put_run(reserved.head_, record.view());
         log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), producer.state_.own_tail_head,
                                                         ::fixy::WideStep<1>::one());
     }
@@ -801,7 +818,7 @@ public:
     [[nodiscard]] ScalarTail copy_tail(TailRecord index) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
         const uint64_t raw = ::fixy::bit_cast<uint64_t>(index);
         CRUCIBLE_FATAL_INVARIANT(raw < tail_head_.get() && raw >= tails_released_.get());
-        return tails_.at(tail_slot_(raw));
+        return tails_.at(raw);
     }
 
     // Releases each tail before floor, so the producer can write new tails
@@ -1006,13 +1023,6 @@ private:
     // Only count_refusal_ makes the proof of the counts of refusals, and only
     // fill_run_ of the producer end calls it.
     [[nodiscard]] static constexpr refusal_writer prove_refusal_writer_() noexcept { return {}; }
-
-    // The record of the tail ring of a tail index: the index masked by
-    // TAIL_MASK.  The mask keeps the record below TAIL_CAPACITY, so the check
-    // folds away.
-    [[nodiscard]] static ::fixy::Index<TAIL_CAPACITY> tail_slot_(uint64_t index) noexcept {
-        return ::fixy::Index<TAIL_CAPACITY>::check(index & TAIL_MASK).expect("a masked tail is below the capacity");
-    }
 
     // The run from start up to end, for mint_published_run, which checked it
     // against the two counters.

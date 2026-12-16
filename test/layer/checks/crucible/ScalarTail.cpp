@@ -2,6 +2,8 @@
 
 #include <crucible/ScalarTail.h>
 
+#include <foundation/reflect/ReflectionList.h>
+
 #include <cstddef>
 #include <type_traits>
 
@@ -12,7 +14,7 @@ namespace crucible {
 // record:
 //   bytes   0 to 127   the values
 //   bytes 128 to 143   the positions
-//   bytes 144 to 159   the tags
+//   bytes 144 to 159   the kind bytes
 //   byte  160          the count
 //   bytes 161 to 167   the pad
 //   bytes 168 to 175   the position of the op
@@ -21,8 +23,8 @@ static_assert(alignof(ScalarTail) == 8);
 static_assert(std::is_trivially_copyable_v<ScalarTail>);
 static_assert(std::has_unique_object_representations_v<ScalarTail>);
 
-// A scalar of the tail of an op of a region: the value, the position, the tag
-// and six bytes of pad.
+// A scalar of the tail of an op of a region: the value, the position, the
+// tag, the role and five bytes of pad.
 static_assert(sizeof(ScalarTailSlot) == 16);
 static_assert(std::is_trivially_copyable_v<ScalarTailSlot>);
 static_assert(std::has_unique_object_representations_v<ScalarTailSlot>);
@@ -31,14 +33,48 @@ static_assert(std::has_unique_object_representations_v<ScalarTailSlot>);
 static_assert(sizeof(OpTail) == sizeof(uint32_t));
 static_assert(std::is_trivially_copyable_v<OpTail>);
 
-// A new tail is empty and well formed, and a full tail takes no more scalars.
+// The largest value of an enumerator of ScalarType2, from the enumerators
+// that the type declares.  A new tag above it moves the bound.
+[[nodiscard]] consteval uint32_t largest_tag() noexcept {
+    static constexpr ::foundation::reflect::ReflectionList enumerators =
+        ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^ScalarType2));
+    uint32_t largest = 0;
+    for (const std::meta::info enumerator : enumerators) {
+        const uint32_t value = ::fixy::bit_cast<uint8_t>(std::meta::extract<ScalarType2>(enumerator));
+        if (value > largest) largest = value;
+    }
+    return largest;
+}
+
+// Each tag fits below the role in a kind byte: no tag uses bit 6 or 7.  And
+// each role fits in the two bits above the tag.
+static_assert(largest_tag() < (uint32_t{1} << kTailTagBits));
+static_assert(::fixy::bit_cast<uint8_t>(TailRole::LENGTH) < (1u << (8 - kTailTagBits)));
+
+// Each tag and each role gives a kind byte that decodes to them, and a byte
+// with a tag bit or a role past the names decodes to nothing.
+static_assert(tail_kind_of(tail_kind_byte(ScalarType2::NONE, TailRole::LENGTH))
+                  .match(
+                      [](ScalarTailSlot slot) noexcept {
+                          return slot.tag == ScalarType2::NONE && slot.role == TailRole::LENGTH;
+                      },
+                      [] noexcept { return false; }));
+static_assert(tail_kind_of(0x04).is_none() && tail_kind_of(0xC0).is_none());
+
+// A new tail is empty and well formed.  The value scalars stop at
+// kTailValueCapacity, so the mark keeps its slot, and a full tail takes no
+// more scalars.
 static_assert([] {
     ScalarTail tail{};
     if (!tail.empty() || !tail.is_well_formed()) return false;
-    for (uint8_t position = 4; position < 4 + kScalarTailCapacity; ++position) {
+    for (uint8_t position = 4; position < 4 + kTailValueCapacity; ++position) {
         if (!tail.try_append(int64_t{position}, position, ScalarType2::FLOAT)) return false;
     }
-    return tail.size() == kScalarTailCapacity && !tail.try_append(0, 99, ScalarType2::INT) && tail.is_well_formed();
+    if (tail.try_append(0, 99, ScalarType2::INT)) return false;
+    const bool is_marked =
+        tail.try_append_slot(ScalarTailSlot{.position = kSaturatedLengths, .role = TailRole::LENGTH});
+    return is_marked && tail.size() == kScalarTailCapacity && tail.data_count() == kTailValueCapacity
+        && !tail.try_append_slot(ScalarTailSlot{.position = 0, .role = TailRole::LENGTH}) && tail.is_well_formed();
 }());
 
 // A position before the fifth argument, or a position out of order, is no
@@ -50,6 +86,41 @@ static_assert([] {
     static_cast<void>(reversed.try_append(1, 9, ScalarType2::FLOAT));
     static_cast<void>(reversed.try_append(2, 8, ScalarType2::FLOAT));
     return !early.is_well_formed() && !reversed.is_well_formed();
+}());
+
+// The tail of an op with a data scalar and two lists.
+[[nodiscard]] constexpr ScalarTail tail_of_lengths(::fixy::View<const ScalarTailSlot> lengths) noexcept {
+    ScalarTail tail{};
+    static_cast<void>(tail.try_append(7, 5, ScalarType2::FLOAT));
+    for (const ScalarTailSlot& length : lengths)
+        static_cast<void>(tail.try_append_slot(length));
+    return tail;
+}
+
+[[nodiscard]] constexpr ScalarTailSlot length_slot(uint8_t list, int64_t length) noexcept {
+    return ScalarTailSlot{.value = length, .position = list, .role = TailRole::LENGTH};
+}
+
+// The lengths of each list in the order of the lists are well formed, and so
+// is the mark alone.  One length, a list out of order, a length past
+// kMaxTailLength, a mark with a length, and a value scalar after a length
+// are not.  The follow binds only the data scalar.
+static_assert([] {
+    const ::fixy::FixedArray<ScalarTailSlot, 2> two{length_slot(0, 3), length_slot(1, 255)};
+    const ::fixy::FixedArray<ScalarTailSlot, 1> mark{length_slot(kSaturatedLengths, 0)};
+    const ::fixy::FixedArray<ScalarTailSlot, 1> one{length_slot(0, 3)};
+    const ::fixy::FixedArray<ScalarTailSlot, 2> swapped{length_slot(1, 3), length_slot(0, 3)};
+    const ::fixy::FixedArray<ScalarTailSlot, 2> long_list{length_slot(0, 3), length_slot(1, 256)};
+    const ::fixy::FixedArray<ScalarTailSlot, 3> marked_too{length_slot(0, 3), length_slot(1, 3),
+                                                           length_slot(kSaturatedLengths, 0)};
+    const ::fixy::FixedArray<ScalarTailSlot, 3> value_after{
+        length_slot(0, 3), length_slot(1, 3), ScalarTailSlot{.value = 1, .position = 9, .tag = ScalarType2::FLOAT}};
+    const ScalarTail held = tail_of_lengths(two.view());
+    return held.is_well_formed() && held.data_count() == 1 && held.size() == 3
+        && tail_of_lengths(mark.view()).is_well_formed() && !tail_of_lengths(one.view()).is_well_formed()
+        && !tail_of_lengths(swapped.view()).is_well_formed() && !tail_of_lengths(long_list.view()).is_well_formed()
+        && !tail_of_lengths(marked_too.view()).is_well_formed()
+        && !tail_of_lengths(value_after.view()).is_well_formed();
 }());
 
 // The tail of no op names no index.

@@ -125,14 +125,17 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
                                           ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{i * 10}));
         crucible::TraceEntry::set_scalar_args(frame, holder,
                                               ::fixy::check::run_of(kTest, alloc, frame, static_cast<int64_t>(i * 42)));
-        // The last op has a tail of two data scalars (crucible/ScalarTail.h).
+        // The last op has a tail of two data scalars and the lengths of two
+        // lists (crucible/ScalarTail.h).
         if (i == NUM_OPS - 1) {
             crucible::TraceEntry::set_scalar_tail(
                 frame, holder,
                 ::fixy::check::run_of(
                     kTest, alloc, frame,
                     crucible::ScalarTailSlot{.value = -7, .position = 5, .tag = crucible::ScalarType2::FLOAT},
-                    crucible::ScalarTailSlot{.value = 1 << 20, .position = 9, .tag = crucible::ScalarType2::INT}));
+                    crucible::ScalarTailSlot{.value = 1 << 20, .position = 9, .tag = crucible::ScalarType2::INT},
+                    crucible::ScalarTailSlot{.value = 2, .position = 0, .role = crucible::TailRole::LENGTH},
+                    crucible::ScalarTailSlot{.value = 3, .position = 1, .role = crucible::TailRole::LENGTH}));
         }
     }
     return crucible::make_region(alloc, frame, ops_run);
@@ -436,9 +439,10 @@ static void check_descriptor_images_agree() {
             kTest,
             *loaded_op.scalar_args().get(0).expect("a test reads an element at or past the count of its View")
                 == *source_op.scalar_args().get(0).expect("a test reads an element at or past the count of its View"));
-        // The tail keeps each scalar: its value, its position and its tag.
+        // The tail keeps each scalar: its value, its position, its tag and its
+        // role.
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.scalar_tail(), source_op.scalar_tail()));
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 2 : 0));
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 4 : 0));
 
         CRUCIBLE_TEST_ASSERT(kTest, *loaded_op.input_trace_indices().get(0).expect(
                                         "a test reads an element at or past the count of its View")
@@ -515,11 +519,13 @@ static void check_descriptor_images_agree() {
         // the bytes, and the length stays.  CDAG_VERSION 23 moves the depth
         // of the guard word one bit up.  The ops of this region have the
         // depth zero, so only the version word and the checksum move the
-        // bytes.  CDAG_VERSION 24 folds the list lengths into the guard word.
-        // The ops of this region have no list, so only the version word and
-        // the checksum move the bytes.
-        constexpr size_t EXPECTED_WIRE_BYTES = 1739;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0xce9006ab183240ecULL;
+        // bytes.  CDAG_VERSION 24 folds the list lengths into the guard word,
+        // and the tail of an op holds the role of each scalar and the lengths
+        // of its lists.  The tail of the last op holds the lengths of two
+        // lists, so the image is 20 bytes longer, and the content hash of the
+        // header folds them.
+        constexpr size_t EXPECTED_WIRE_BYTES = 1759;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0xca1254c591f33bbaULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,
@@ -588,6 +594,32 @@ static void check_descriptor_images_agree() {
                                         && "op 0 holds one scalar");
         CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(105, std::byte{0x08}) == LoadError::field_out_of_range
                                         && "a data slot past the count is not an image of the writer");
+
+        // The tail of the last op: the value -7 at the position 5 with the
+        // tag FLOAT starts it, and its four scalars take 10 bytes each.  A
+        // kind byte with a tag bit past the tags or with the role 3, a
+        // second length at the position of the third list, and a length
+        // where a value scalar goes are no image of the writer.
+        const size_t tail_at = [&wire, n] {
+            const ::fixy::FixedArray<uint8_t, 10> first{0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 5, 1};
+            for (size_t at = 0; at + 40 <= n; ++at) {
+                bool is_match = true;
+                for (size_t index = 0; index < 10 && is_match; ++index)
+                    is_match = static_cast<uint8_t>(*wire.get(at + index).expect("the byte is inside the image"))
+                            == first.at(::fixy::Index<10>::check(index).expect("the index is below 10"));
+                if (is_match) return at;
+            }
+            return size_t{0};
+        }();
+        CRUCIBLE_TEST_ASSERT(kTest, tail_at != 0 && "the image holds the tail of the last op");
+        CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(tail_at + 9, std::byte{0x05}) == LoadError::field_out_of_range
+                                        && "a tag bit past the tags");
+        CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(tail_at + 29, std::byte{0xC0}) == LoadError::field_out_of_range
+                                        && "the role 3");
+        CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(tail_at + 38, std::byte{2}) == LoadError::field_out_of_range
+                                        && "a length out of the order of the lists");
+        CRUCIBLE_TEST_ASSERT(kTest, reason_with_byte(tail_at + 19, std::byte{0x80}) == LoadError::field_out_of_range
+                                        && "a length where a value scalar goes");
 
         // A bad magic number and a bad kind byte: the magic comes first.
         const ::fixy::HeapArray<std::byte> bad_kind = with_byte(test.alloc, wire, 8, std::byte{0xFF});

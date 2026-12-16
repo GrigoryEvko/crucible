@@ -56,6 +56,8 @@ struct FusedScalars {
                         .lr = 1e-3 * static_cast<double>(iteration + 1)};
 }
 
+// The fused op also has two tensor lists, of the lengths 2 and 3, as a fused
+// optimizer step has its lists of parameters and of gradients.
 [[nodiscard]] ScalarArgs<true> fused_args(FusedScalars scalars) {
     ScalarArgs<true> args{};
     for (int64_t structural = 1; structural <= 4; ++structural)
@@ -63,6 +65,8 @@ struct FusedScalars {
     args.push(::fixy::bit_cast<int64_t>(scalars.eps), ScalarType2::FLOAT, ScalarRole::DATA);
     args.push(int64_t{9}, ScalarType2::INT, ScalarRole::STRUCTURAL);
     args.push(::fixy::bit_cast<int64_t>(scalars.lr), ScalarType2::FLOAT, ScalarRole::DATA);
+    args.lists.fold(2);
+    args.lists.fold(3);
     return args;
 }
 
@@ -70,10 +74,14 @@ struct FusedScalars {
 // fused op, and the guard word that the record path gives it.
 [[nodiscard]] OpData make_tailed_op(uint32_t iteration, uint32_t op, FusedScalars scalars) {
     OpData d = make_op(iteration, op);
-    if (op == kFusedOp) crucible::vessel::write_scalar_slots(d.entry, fused_args(scalars), InputOverflow{});
-    d.entry.shape_hash =
-        crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs), d.entry,
-                                             OpDepth{}, crucible::EntryMarks::none, crucible::vessel::ListShape{});
+    crucible::vessel::ListShape lists{};
+    if (op == kFusedOp) {
+        const ScalarArgs<true> args = fused_args(scalars);
+        crucible::vessel::write_scalar_slots(d.entry, args, InputOverflow{});
+        lists = args.lists;
+    }
+    d.entry.shape_hash = crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs),
+                                                              d.entry, OpDepth{}, crucible::EntryMarks::none, lists);
     return d;
 }
 
@@ -149,7 +157,21 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
         const VigilFgCtx fg = vigil.mint_producer_context();
         const std::size_t slots = vigil.with_bound_scalars(
             fg, [](::fixy::View<const Vigil::BoundScalar> run) noexcept { return run.size(); });
-        CRUCIBLE_FATAL_INVARIANT(slots == 2 && "the region binds the two scalars of the tail");
+        CRUCIBLE_FATAL_INVARIANT(slots == 2 && "the region binds the two data scalars of the tail");
+        // The tail of the fused op of the region holds the two data scalars,
+        // then the lengths of its two lists, which bind nothing.
+        const bool holds_lengths =
+            vigil.context()
+                .with_active_region([](RegionNode const& region) noexcept {
+                    const ::fixy::View<const ScalarTailSlot> tail = region.op_at(kFusedOp).scalar_tail();
+                    if (tail.size() != 4) return false;
+                    const ScalarTailSlot first = *tail.get(2).expect("the tail holds 4");
+                    const ScalarTailSlot second = *tail.get(3).expect("the tail holds 4");
+                    return first.role == TailRole::LENGTH && first.position == 0 && first.value == 2
+                        && second.role == TailRole::LENGTH && second.position == 1 && second.value == 3;
+                })
+                .expect("the Vigil replays a region");
+        CRUCIBLE_FATAL_INVARIANT(holds_lengths && "the region holds the lengths of the lists of the fused op");
     }
     const uint64_t compiled_before = vigil.compiled_iterations();
     for (uint32_t iteration = 4; iteration < 8; ++iteration) {
@@ -170,19 +192,19 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
     ::fixy::check::pass(kTest, "  test_dispatch_binds_each_scalar_of_a_tail: PASSED\n");
 }
 
-// A data scalar past the sixteen scalars of a tail folds its value into the
-// digest, and the Vigil counts it.
+// A data scalar past the fifteen value scalars of a tail folds its value
+// into the digest, and the Vigil counts it.
 void test_a_data_scalar_past_the_tail_is_counted() {
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     ScalarArgs<true> args{};
-    for (uint32_t index = 0; index < 4 + kScalarTailCapacity + 2; ++index)
+    for (uint32_t index = 0; index < 4 + crucible::kTailValueCapacity + 2; ++index)
         args.push(int64_t{index}, ScalarType2::FLOAT, ScalarRole::DATA);
-    CRUCIBLE_FATAL_INVARIANT(args.tail.size() == kScalarTailCapacity && args.folded_data == 2);
+    CRUCIBLE_FATAL_INVARIANT(args.tail.size() == crucible::kTailValueCapacity && args.folded_data == 2);
     const VigilFgCtx fg = vigil.mint_producer_context();
     crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), args, InputOverflow{});
     CRUCIBLE_FATAL_INVARIANT(vigil.scalar_tail_overflows(fg) == 2);
     const ScalarTail taken = vigil.op_record_stack(fg).take_live_tail();
-    CRUCIBLE_FATAL_INVARIANT(taken.size() == kScalarTailCapacity);
+    CRUCIBLE_FATAL_INVARIANT(taken.size() == crucible::kTailValueCapacity);
     ::fixy::check::pass(kTest, "  test_a_data_scalar_past_the_tail:  PASSED\n");
 }
 
@@ -212,7 +234,7 @@ void test_a_live_tail_that_the_region_does_not_bind_is_refused(::fixy::TestRunne
             for (uint32_t op = 0; op <= kFusedOp; ++op)
                 static_cast<void>(dispatch_tailed_op(vigil, 4, op, TailGift::given));
         },
-        ::fixy::TextView{"foundation: fatal invariant failed: tail_binds == tail.size()"});
+        ::fixy::TextView{"foundation: fatal invariant failed: tail_binds == tail.data_count()"});
     ::fixy::check::pass(test, "  test_a_live_tail_that_the_region_does_not_bind: PASSED\n");
 }
 

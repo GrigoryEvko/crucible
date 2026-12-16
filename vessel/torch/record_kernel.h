@@ -1413,7 +1413,7 @@ CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& /*stack*/,
 template <uint32_t Capacity, class Home>
 CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
                                         const Recording<Capacity, true, Home>& recording) noexcept {
-    if (overflows_slots(recording.scalars, recording.overflow)) [[unlikely]]
+    if (gives_tail(recording.scalars, recording.overflow)) [[unlikely]]
         give_scalar_tail(stack, recording.scalars, recording.overflow);
 }
 

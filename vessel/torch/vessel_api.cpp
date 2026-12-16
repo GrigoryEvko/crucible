@@ -651,7 +651,7 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
                 crucible::vessel::write_scalar_slots(entry, scalars, overflow);
             },
             [&scalars, &overflow](crucible::OpRecordStack& stack) noexcept {
-                if (crucible::vessel::overflows_slots(scalars, overflow)) [[unlikely]]
+                if (crucible::vessel::gives_tail(scalars, overflow)) [[unlikely]]
                     crucible::vessel::give_scalar_tail(stack, scalars, overflow);
             },
             metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}},

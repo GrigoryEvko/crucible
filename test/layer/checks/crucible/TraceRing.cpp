@@ -58,4 +58,8 @@ static_assert(alignof(TraceRing::consumer_state) == 64 && sizeof(TraceRing::cons
 static_assert(sizeof(TraceRing::Producer) == 128 && alignof(TraceRing::Producer) == 64);
 static_assert(sizeof(TraceRing::Consumer) == 128 && alignof(TraceRing::Consumer) == 64);
 
+// The tail ring of the metadata log holds a tail for each op of a full trace
+// ring (MetaLog::TAIL_CAPACITY).
+static_assert(MetaLog::TAIL_CAPACITY == TraceRing::CAPACITY);
+
 }  // namespace crucible

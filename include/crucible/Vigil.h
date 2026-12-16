@@ -1437,23 +1437,24 @@ private:
 
     // The value of the scalar at tail_index of the live tail, for a bound
     // scalar of the region at position.  A live op with no tail, or a tail
-    // whose scalar at that index has another position, ends the process: the
+    // whose scalar at that index has another position or another role than
+    // DATA, ends the process: the
     // first refusal of bind_matched_op_.  Cold, because only an op of a tail
     // reaches it.
     [[gnu::cold]] CRUCIBLE_NOINLINE static int64_t bind_tail_scalar_(ScalarTail const& tail, TailIndex tail_index,
                                                                      uint8_t position) noexcept {
         CRUCIBLE_FATAL_INVARIANT(tail_index.raw() < tail.size());
         const ScalarTailSlot live = tail.slot(tail_index);
-        CRUCIBLE_FATAL_INVARIANT(live.position == position);
+        CRUCIBLE_FATAL_INVARIANT(live.position == position && live.role == TailRole::DATA);
         return live.value;
     }
 
     // The second refusal of bind_matched_op_: a live op with a tail whose
-    // region op bound fewer scalars of the tail than the tail holds ends the
-    // process.
+    // region op bound fewer data scalars of the tail than the tail holds ends
+    // the process.
     [[gnu::cold]] CRUCIBLE_NOINLINE static void refuse_unbound_tail_(ScalarTail const& tail,
                                                                      uint32_t tail_binds) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(tail_binds == tail.size());
+        CRUCIBLE_FATAL_INVARIANT(tail_binds == tail.data_count());
     }
 
     // The cold dispatch paths below are noinline so the hot path needs no
@@ -1892,8 +1893,9 @@ private:
     }
 
     // Writes bound_scalars_: each data slot of an op of the region, and then
-    // each scalar of the tail of the op, in the order of the ops and of the
-    // arguments, with the value of the recording.  Two passes, one to count
+    // each data scalar of the tail of the op, in the order of the ops and of
+    // the arguments, with the value of the recording.  A structural scalar
+    // and a length of the tail bind nothing: the guard word holds them.  Two passes, one to count
     // and one to fill, so the list takes one allocation.  O(the ops of the
     // region and the scalars of their tails).
     [[gnu::cold]] void list_bound_scalars_(const RegionNode& region, uint32_t resume_op) {
@@ -1917,11 +1919,14 @@ private:
                 }
                 uint32_t tail_position = 0;
                 for (const ScalarTailSlot& tail_slot : te.scalar_tail()) {
-                    on_slot(BoundScalar{.op = OpIndex{i},
-                                        .place = ScalarPlace{TailIndex::check(tail_position)
-                                                                 .expect("a tail holds at most kScalarTailCapacity")},
-                                        .position = tail_slot.position,
-                                        .value = tail_slot.value});
+                    if (tail_slot.role == TailRole::DATA)
+                        on_slot(BoundScalar{
+                            .op = OpIndex{i},
+                            .place =
+                                ScalarPlace{
+                                    TailIndex::check(tail_position).expect("a tail holds at most kScalarTailCapacity")},
+                            .position = tail_slot.position,
+                            .value = tail_slot.value});
                     ++tail_position;
                 }
             }

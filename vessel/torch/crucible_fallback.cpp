@@ -1003,7 +1003,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
             [&] [[gnu::always_inline]] (crucible::ValidatedOp certified) {
                 // The tail of the op goes to the Vigil just before its
                 // dispatch, as in append_built_entry_ of record_kernel.h.
-                if (crucible::vessel::overflows_slots(extracted.scalars, extracted.overflow)) [[unlikely]]
+                if (crucible::vessel::gives_tail(extracted.scalars, extracted.overflow)) [[unlikely]]
                     crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), extracted.scalars,
                                                        extracted.overflow);
                 const crucible::DispatchResult result =

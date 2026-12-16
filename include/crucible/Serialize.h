@@ -104,9 +104,11 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // computes, and the version refuses it.
 // 24 (2026-12-11): the guard word of an op with a list argument folds the
 // length of each list (ListShape of vessel/torch/entry_slots.h), because the
-// slots flatten each list with no length.  A region of version 23 holds guard
-// words and a content hash that the current code no longer computes, and the
-// version refuses it.
+// slots flatten each list with no length.  The kind byte of each scalar of a
+// tail holds the role of the scalar in bits 6 and 7, and the tail of an op
+// with two or more lists holds their lengths (crucible/ScalarTail.h).  A
+// region of version 23 holds guard words and a content hash that the current
+// code no longer computes, and the version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
     ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{24});
 
@@ -438,7 +440,7 @@ inline TensorMeta read_meta(Reader& r) {
 // the enumeration would reach the replay switch on the kind.
 inline constexpr size_t kTensorSlotWireBytes = ::fixy::encoded_size_v<TensorSlot>;
 // The bytes of one scalar of the tail of an op on the wire: the value, the
-// position and the tag.
+// position and the kind byte (tail_kind_byte of crucible/ScalarTail.h).
 inline constexpr size_t kScalarTailSlotWireBytes = sizeof(int64_t) + 2;
 
 // The zero bytes between the node kind and the merkle hash of a header.
@@ -632,12 +634,12 @@ CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& r
             w.w(value);
         }
         // The tail: its count in one byte, then the value, the position and
-        // the tag of each scalar, 10 bytes each.
+        // the kind byte (the tag and the role) of each scalar, 10 bytes each.
         w.w(::fixy::narrow<uint8_t>(te.num_tail_scalars()).expect("a tail holds at most kScalarTailCapacity scalars"));
         for (const ScalarTailSlot& slot : te.scalar_tail()) {
             w.w(slot.value);
             w.w(slot.position);
-            w.w(::fixy::bit_cast<uint8_t>(slot.tag));
+            w.w(tail_kind_byte(slot.tag, slot.role));
         }
         for (const OpIndex producer : te.input_trace_indices()) {
             w.w(producer.raw());
@@ -896,9 +898,9 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         TraceEntry::set_scalar_args(frame, op, scalar_args_run);
 
         // The tail.  The writer writes at most kScalarTailCapacity scalars,
-        // a tag that names a ScalarType2, and positions in the order of the
-        // arguments, each past the four inline slots before the digest.  So
-        // the load refuses each other image.
+        // each with a kind byte that names a tag and a role, in the order of
+        // crucible/ScalarTail.h (TailOrder).  So the load refuses each other
+        // image.
         const uint8_t num_tail_scalars = r.r<uint8_t>();
         if (num_tail_scalars > kScalarTailCapacity) [[unlikely]] {
             return ::fixy::err(r.reason_or(LoadError::count_above_limit));
@@ -908,15 +910,22 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         }
         DagFrameRun<ScalarTailSlot, Fresh> tail_run =
             frame.template array<ScalarTailSlot>(a, num_tail_scalars, ScalarTailSlot{});
-        uint32_t next_position = kScalarSlots - 1;
+        TailOrder order{};
         for (ScalarTailSlot& slot : tail_run.view()) {
-            slot.value = r.r<int64_t>();
-            slot.position = r.r<uint8_t>();
-            slot.tag = r.read_enumerator(ScalarType2::INT);
-            if (slot.position < next_position) [[unlikely]] {
+            const int64_t value = r.r<int64_t>();
+            const uint8_t argument = r.r<uint8_t>();
+            const uint8_t kind = r.r<uint8_t>();
+            bool is_taken = false;
+            for (const ScalarTailSlot named : tail_kind_of(kind)) {
+                slot = ScalarTailSlot{.value = value, .position = argument, .tag = named.tag, .role = named.role};
+                is_taken = order.take(slot);
+            }
+            if (!is_taken) [[unlikely]] {
                 return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
             }
-            next_position = uint32_t{slot.position} + 1;
+        }
+        if (!order.is_complete()) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
         }
         TraceEntry::set_scalar_tail(frame, op, tail_run);
 

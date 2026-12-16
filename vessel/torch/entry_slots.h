@@ -279,14 +279,31 @@ inline constexpr uint64_t kListSeed = 0x6c6973746c656e73ULL;
 // of integers, of floats and of numbers each counts.  An absent optional list
 // counts no list: it is one NONE slot.  `count` counts the lists.  O(1) for
 // each list.
+//
+// The shape also keeps the first kMaxTailLists lengths while each is at most
+// kMaxTailLength (crucible/ScalarTail.h), for the tail of an op with two or
+// more lists (append_list_lengths).  `held` counts the kept lengths, so a
+// shape with held below count has a list that the tail cannot hold.
 struct ListShape {
     uint64_t word = kListSeed;
     uint32_t count = 0;
+    uint32_t held = 0;
+    ::fixy::FixedArray<uint8_t, crucible::kMaxTailLists> lengths{};
 
     void fold(uint64_t length) noexcept {
         word = ::foundation::reflect::combine_ids(word, length);
+        if (held == count && length <= crucible::kMaxTailLength) {
+            for (const ::fixy::Index<crucible::kMaxTailLists> index :
+                 ::fixy::Index<crucible::kMaxTailLists>::check(held)) {
+                lengths.set(index, ::fixy::narrow<uint8_t>(length).expect("the test keeps the length in 8 bits"));
+                ++held;
+            }
+        }
         count = ::fixy::saturating_add(count, uint32_t{1});
     }
+
+    // True when the tail of the op holds the length of each list.
+    [[nodiscard]] bool holds_each_length() const noexcept { return held == count; }
 };
 
 template <bool MayOverflow>
@@ -350,8 +367,9 @@ struct ScalarArgs<false> {
 // (crucible/ScalarTail.h), and the digest folds its tag and no value.  The
 // replay binds the value from the tail.  O(1) for each push.
 //
-// The limit of the rule: the tail holds kScalarTailCapacity scalars, each at
-// a position below 256.  A data scalar past that limit has no place for its
+// The limit of the rule: the tail holds kTailValueCapacity value scalars,
+// each at a position below 256, and keeps one slot for the saturated mark of
+// the lengths of the lists (append_list_lengths).  A data scalar past that limit has no place for its
 // value, so its value folds, and in the entry it is structural
 // (write_scalar_slots).  A changed value is then a divergence, after which the
 // operation records again.  A fold of the tag alone would replay a changed
@@ -522,21 +540,63 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
     }
 }
 
-// Gives the tail of an operation whose entry overflows to the record stack of
-// the Vigil, just before the dispatch of the operation, and counts each data
-// scalar past the tail (OpRecordStack::note_folded_data_scalars).  The tail
-// is the data scalars past the inline slots of an entry that overflows.  An
-// entry with no overflow keeps each of its scalars inline, and a scalar of
-// its tail is then also in its last slot, so it gives no tail.  The give
+// True when the operation gives a tail (tail_of_scalars): its entry overflows, or
+// it has two or more lists.  An op with one list has no LENGTH scalar,
+// because the count of its slots gives the length of its list.  Two
+// compares.
+[[nodiscard]] inline bool gives_tail(ScalarArgs<true> const& scalars, InputOverflow const& inputs) noexcept {
+    return overflows_slots(scalars, inputs) || scalars.lists.count >= 2;
+}
+
+// Appends the lengths of the lists of an op with two or more lists to its
+// tail: the length of list i at the position i, or the saturated mark when
+// a list is past kMaxTailLists or kMaxTailLength, or when the lengths do not
+// fit the tail (crucible/ScalarTail.h).  The value scalars take at most
+// kTailValueCapacity slots, so the mark always fits.  O(lists).
+inline void append_list_lengths(crucible::ScalarTail& tail, ListShape const& lists) noexcept {
+    if (lists.count < 2) return;
+    const bool has_room = lists.holds_each_length() && tail.size() + lists.count <= crucible::kScalarTailCapacity;
+    if (!has_room) {
+        const bool is_marked = tail.try_append_slot(
+            crucible::ScalarTailSlot{.position = crucible::kSaturatedLengths, .role = crucible::TailRole::LENGTH});
+        CRUCIBLE_FATAL_INVARIANT(is_marked);
+        return;
+    }
+    for (const ::fixy::Index<crucible::kMaxTailLists> list : ::fixy::IndexRange<crucible::kMaxTailLists>{}) {
+        if (list.raw() >= lists.held) break;
+        const bool is_appended = tail.try_append_slot(
+            crucible::ScalarTailSlot{.value = int64_t{lists.lengths.at(list)},
+                                     .position = ::fixy::narrow<uint8_t>(list.raw()).expect("a list below 8"),
+                                     .role = crucible::TailRole::LENGTH});
+        CRUCIBLE_FATAL_INVARIANT(is_appended);
+    }
+}
+
+// The tail of an operation that gives one (gives_tail): the value scalars
+// past the inline slots of an entry that overflows, then the lengths of its
+// lists.  An entry with no overflow keeps each of its scalars inline, and a
+// scalar of its tail is then also in its last slot, so its tail holds only
+// the lengths.  O(lists).
+[[nodiscard]] inline crucible::ScalarTail tail_of_scalars(ScalarArgs<true> const& scalars,
+                                                          InputOverflow const& inputs) noexcept {
+    crucible::ScalarTail tail = overflows_slots(scalars, inputs) ? scalars.tail : crucible::ScalarTail{};
+    append_list_lengths(tail, scalars.lists);
+    return tail;
+}
+
+// Gives the tail of an operation (tail_of_scalars) to the record stack of the
+// Vigil, just before the dispatch of the operation, and counts each data
+// scalar past the tail (OpRecordStack::note_folded_data_scalars).  The give
 // copies the tail into the slot of the stack one time.  The caller gives no
 // other op to the Vigil between this call and that dispatch, so the dispatch
-// takes the tail.  Each recording path calls it only for an entry that
-// overflows, so it is cold.  O(1).
+// takes the tail.  Each recording path calls it only for an operation that
+// gives a tail, so it is cold.  O(lists).
 [[gnu::cold]] CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack,
                                                              ScalarArgs<true> const& scalars,
                                                              InputOverflow const& inputs) noexcept {
     stack.note_folded_data_scalars(scalars.folded_data);
-    if (!scalars.tail.empty() && overflows_slots(scalars, inputs)) stack.give_live_tail(scalars.tail);
+    const crucible::ScalarTail tail = tail_of_scalars(scalars, inputs);
+    if (!tail.empty()) stack.give_live_tail(tail);
 }
 
 // =====================================================================
