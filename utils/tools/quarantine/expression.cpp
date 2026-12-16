@@ -842,7 +842,8 @@ void check_allocator_signature(tree function_type, location_t location) {
 }
 
 // True when EXPRESSION is a null pointer constant, through its location
-// wrappers and conversions.
+// wrappers and conversions.  A dependent expression of a template pattern has
+// no type, and it is no null pointer constant.
 bool is_null_pointer(tree expression) {
     for (int depth = 0; expression != NULL_TREE && depth < kTypeDepth; ++depth) {
         expression = tree_strip_any_location_wrapper(expression);
@@ -851,9 +852,20 @@ bool is_null_pointer(tree expression) {
         }
         expression = TREE_OPERAND(expression, 0);
     }
-    return expression != NULL_TREE
-        && (expression == nullptr_node || NULLPTR_TYPE_P(TREE_TYPE(expression))
-            || (TREE_CODE(expression) == INTEGER_CST && integer_zerop(expression)));
+    if (expression == NULL_TREE) {
+        return false;
+    }
+    tree type = TREE_TYPE(expression);
+    return expression == nullptr_node || (type != NULL_TREE && NULLPTR_TYPE_P(type))
+        || (TREE_CODE(expression) == INTEGER_CST && integer_zerop(expression));
+}
+
+// True when the operand of the cast CONVERSION has no type: a dependent
+// expression of a template pattern, such as a data member of an object whose
+// class the template names.
+bool has_dependent_operand(tree conversion) {
+    tree operand = TREE_OPERAND(conversion, 0);
+    return operand == NULL_TREE || TREE_TYPE(tree_strip_any_location_wrapper(operand)) == NULL_TREE;
 }
 
 // True when the source spells static_cast or reinterpret_cast at the start of
@@ -934,10 +946,16 @@ bool is_base_view(tree conversion, bool is_pattern) {
 // call whose object is a cast, as in static_cast<Region&&>(region).release().
 // That bind views the object of the call, as each view of an object of the
 // target class does, so it is no route.  A cast to a base of the source class
-// views a subobject, also at an offset, so it is no route either.
+// views a subobject, also at an offset, so it is no route either.  In a
+// template pattern, a cast of an operand with no type gives no line: the class
+// of the source is not known there, and the walk of each instance judges the
+// cast of that instance.
 void check_cast(tree conversion, location_t location, bool is_pattern) {
     tree proof = cast_target_proof(TREE_TYPE(conversion));
     if (proof == NULL_TREE) {
+        return;
+    }
+    if (is_pattern && has_dependent_operand(conversion)) {
         return;
     }
     bool is_nop = TREE_CODE(conversion) == NOP_EXPR || TREE_CODE(conversion) == CONVERT_EXPR;

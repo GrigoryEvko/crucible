@@ -53,4 +53,16 @@ template <class T> Tagged<Door>& upcast_reference_at_offset(Second& second, T) {
     return static_cast<Tagged<Door>&>(second);
 }
 
+// A cast to an rvalue reference of the class of a data member of an object
+// whose class the template names.  In the pattern the member has no type, so
+// the instance judges the cast: it views the member of the class of its
+// target.
+struct Owning {
+    Tagged<Door> tag;
+};
+
+template <class Owner> Tagged<Door>&& member_to_rvalue(Owner& owner) { return static_cast<Tagged<Door>&&>(owner.tag); }
+
+Tagged<Door>&& owned_to_rvalue(Owning& owning) { return member_to_rvalue(owning); }
+
 }  // namespace forge

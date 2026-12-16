@@ -6,9 +6,12 @@
 # location, as it gives a cast to a reference.  The three casts of a derived
 # class to its base in the body of a template (48, 50 and 53) are patterns of
 # the walk, also at an offset, and each one views a subobject: the plugin of
-# main gave a pointer-cast line for each.  The rule quarantine gives its lines
-# for the two arrays, for the placement new, and for the pointer of a derived
-# class and its parameter.
+# main gave a pointer-cast line for each.  The cast of a data member to an
+# rvalue reference in member_to_rvalue (64) has an operand with no type in the
+# pattern, and its instance views the member: the plugin of main ended with a
+# segmentation fault on the null type of that operand.  The rule quarantine
+# gives its lines for the two arrays, for the placement new, and for the
+# pointer of a derived class and its parameter.
 
 compile casts src/casts.cpp stage=c
 exit casts pass
