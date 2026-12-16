@@ -1622,6 +1622,11 @@
       "constructor": "(?<!~)\\bReservedRange\\("
     },
     {
+      "name": "neg_witness_os_spancensus_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSpanCensus\\("
+    },
+    {
       "name": "neg_witness_os_syscallkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSyscallKey\\("
@@ -2210,6 +2215,10 @@
     },
     {
       "type": "foundation::os::CommittedRange",
+      "header": "foundation/os/PageSource.h"
+    },
+    {
+      "type": "foundation::os::SpanCensus",
       "header": "foundation/os/PageSource.h"
     },
     {
