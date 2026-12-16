@@ -113,6 +113,7 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Index.h>
@@ -245,7 +246,7 @@ class SpanCensus final {
 public:
     [[nodiscard]] constexpr SpanUnits units() const noexcept { return units_; }
     [[nodiscard]] constexpr std::size_t huge_units() const noexcept {
-        return static_cast<std::size_t>(__builtin_popcountll(huge_mask_));
+        return core::wrapping_narrow<std::size_t>(__builtin_popcountll(huge_mask_));
     }
     [[nodiscard]] constexpr bool is_all_huge() const noexcept { return huge_units() == units_.raw(); }
 
@@ -541,8 +542,10 @@ public:
     // PAGEMAP_SCAN with PAGE_IS_HUGE on /proc/self/pagemap.  A range that is
     // not whole units at an address of a unit, or that holds more than
     // kMaxSpanUnits units, gives einval.  A kernel below 6.7 gives enosys (the
-    // row pagemap_scan of foundation/os/KernelFloor.h).  Complexity: one open,
-    // one ioctl and one close.
+    // row pagemap_scan of foundation/os/KernelFloor.h).  The census reads no
+    // smaps there: the smaps file holds a record of each mapping of the
+    // process, so its size has no bound, and a read of one record would take
+    // a buffer of no bound.  Complexity: one open, one ioctl and one close.
     [[nodiscard]] core::Result<SpanCensus, Errno> census(CommittedRange const& range) noexcept;
 
     // Makes huge pages of each whole huge page of the range before the call
