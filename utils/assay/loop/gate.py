@@ -240,6 +240,20 @@ Warm tree
     reads the history of the landing.  The gate refuses a warm tree in the
     work tree of the repository.
 
+    The run of the base has a warm tree of its own, TREE-base, beside the
+    warm tree of its lane (base_tree_name(), Gate.is_base).  That tree holds
+    the commit of the branch, and its build directories stay from one run of
+    the base to the next.  So the run of the base builds only the landings
+    since the last run of the base, and the warm tree of the batch stays on
+    the commits of the batch for the runs of the search.  The run of the base
+    keeps each step and each check, as it runs in the warm tree of the lane.
+    The second set of build directories costs about 40 GiB of disk when each
+    configuration ran there: on 2026-12-16 a preflight measured build 10.2
+    GiB, bench-fuzz 8.8, ubsan-strict 4.9, release-v3 4.3, tsan 4.3, vessel
+    2.0 and the two parse builds 0.5 each, and release adds about 5.  A run
+    of the base builds only the configurations of its focus, so the set
+    grows to that size over the runs.
+
 Run of a configuration
     The HEAD of the warm tree is the commit, with no branch.  The change of the
     tree is then the commit on its first parent (assay.core.git, the
@@ -870,6 +884,8 @@ from assay.setup import pins as cmake_pin
 # The directory of the warm tree, the lock of the tree, the directory of the logs and the lock of its runs, in the work
 # directory (the logs).
 TREE = "tree"
+# The suffix of the name of the warm tree of the run of the base of a lane (the warm tree).
+BASE_TREE_SUFFIX = "-base"
 LOCK = "tree.lock"
 LOGS = "logs"
 RUNS_LOCK = "logs.lock"
@@ -1156,7 +1172,8 @@ class Candidate:
     is the reason of each row of a budget that the gate raises with no text of its own, or "".  `budget_rows` holds
     the item and the text of each row with a text of its own (the raise of a budget).  `lowers`
     holds the rule, the item and the reason of the cut of each row that the gate lowers, and a candidate with a lower
-    selects each configuration (the lower of a budget).
+    selects each configuration (the lower of a budget).  `is_base` runs the check of the commit of the branch in the
+    warm tree of the base of the lane (the warm tree).
     """
 
     head: str
@@ -1170,6 +1187,7 @@ class Candidate:
     budget_reason: str = ""
     lowers: tuple[tuple[str, str, str], ...] = ()
     budget_rows: tuple[tuple[str, str], ...] = ()
+    is_base: bool = False
 
     @property
     def has_budget_reason(self) -> bool:
@@ -2356,7 +2374,8 @@ class Gate:
     each lease the priority of the gate (the priority of the gate of assay.loop.heavy), and a lease with no such
     priority never grows past `jobs`.  `parallel` bounds the count of
     the leases of the check that hold slots at the same time, or None for no bound.  `is_stop_on_problem` sets the
-    stop at the first problem of a configuration (the stop).  The gate keeps each default.
+    stop at the first problem of a configuration (the stop).  The gate keeps each default.  `is_base` runs the check in
+    the warm tree of the base of the lane in place of its warm tree (the warm tree).
     """
 
     root: Path
@@ -2376,6 +2395,7 @@ class Gate:
     is_gate_lease: bool = True
     parallel: threading.BoundedSemaphore | None = field(default=None, compare=False)
     is_stop_on_problem: bool = True
+    is_base: bool = False
 
     @property
     def guard_words(self) -> list[str]:
@@ -2389,8 +2409,13 @@ class Gate:
 
     @property
     def tree(self) -> Path:
-        """The tree of the check: the own tree of a different caller, else the warm tree of the lane (the lanes)."""
-        return self.own_tree if self.own_tree is not None else self.work / tree_name(self.lane)
+        """The tree of the check: the own tree of a different caller, else the warm tree of the lane or of its base.
+
+        The lanes and the warm tree give the rules.
+        """
+        if self.own_tree is not None:
+            return self.own_tree
+        return self.work / (base_tree_name(self.lane) if self.is_base else tree_name(self.lane))
 
     @property
     def logs(self) -> Path:
@@ -2721,13 +2746,15 @@ class Gate:
     def check_in_run(self, candidate: Candidate, is_retry: bool) -> Verdict:
         """Check a candidate with its logs in a new run, which stays live until the check ends (the logs).
 
+        A candidate with `is_base` runs in the warm tree of the base of the lane (the warm tree).
+
         Raises:
             GateError: If check() gives the error
             git.GitError: If a git command fails
             OSError: If the directory of the run or its lock cannot be made
         """
         with hold_run(self.work, self.cited()) as run:
-            return replace(self, run=run).check(candidate, is_retry)
+            return replace(self, run=run, is_base=self.is_base or candidate.is_base).check(candidate, is_retry)
 
 
 # ── The step of a check ────────────────────────────────────────────────────
@@ -4056,6 +4083,11 @@ def hold_run(
 def tree_name(lane: int) -> str:
     """Return the name of the warm tree of a lane in the work directory: TREE, then TREE-2 and TREE-3 (the lanes)."""
     return TREE if lane == 0 else f"{TREE}-{lane + 1}"
+
+
+def base_tree_name(lane: int) -> str:
+    """Return the name of the warm tree of the run of the base of a lane: TREE-base, then TREE-2-base (the warm tree)."""
+    return f"{tree_name(lane)}{BASE_TREE_SUFFIX}"
 
 
 def lock_name(lane: int) -> str:

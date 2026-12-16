@@ -3067,10 +3067,11 @@ class BatchLanding:
 
         The run is a retry.  With a focus, it runs only the focus: the red tests and the configurations with a problem
         of the first run.  With no focus, it runs the tests of the configurations of the batch with an input that
-        changed.
+        changed.  The candidate runs in the warm tree of the base, so the warm tree of the batch keeps the commits of
+        the batch (the warm tree of assay.loop.gate).
         """
         title = f"the run of the base at {self.base[:SHORT_HASH]}"
-        candidate = gate.Candidate(self.base, self.base, tuple(changed), focus=tuple(focus), title=title)
+        candidate = gate.Candidate(self.base, self.base, tuple(changed), focus=tuple(focus), title=title, is_base=True)
         verdict = self.check(candidate, True)
         self.runs.append(Run(candidate, (), (), (), verdict))
         self.base_run = len(self.runs) - 1

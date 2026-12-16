@@ -766,8 +766,10 @@ def ledger_refusal_cases(expect: testing.Expect, work: Path) -> None:
     expect(
         f"a request whose red run gives only ledger rows of guard tests is refused after the run of the batch and the "
         f"run of the base, with no second run of its tree.  The gate ran {len(seen)} times, and the refusal gives "
-        f"{lines}",
+        f"{lines}.  Only the candidate of the run of the base runs in the warm tree of the base",
         len(seen) == 2
+        and not seen[0][0].is_base
+        and seen[1][0].is_base
         and 1 in decisions
         and decisions[1].status == ExitCode.FINDINGS
         and lines[:1] == [land.LEDGER_LEAD]

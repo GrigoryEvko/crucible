@@ -3499,6 +3499,23 @@ def lock_cases(expect: testing.Expect) -> None:
             and gate.LANES == min(gate.MOST_LANES, max(1, proc.DEFAULT_JOBS // heavy.SLICE))
             and gate.LANES <= 5,
         )
+        lane_gate = gate.Gate(work, work / "base-trees", 1, False, lane=1)
+        trees: list[Path] = []
+
+        def tree_of_check(checked: gate.Gate, _candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
+            """Keep the tree of the gate that the run checks with, and accept."""
+            trees.append(checked.tree)
+            return gate.Verdict((), (), 0.0)
+
+        with mock.patch.object(gate.Gate, "check", tree_of_check):
+            lane_gate.check_in_run(gate.Candidate("a" * 40, "b" * 40, ()), False)
+            lane_gate.check_in_run(gate.Candidate("a" * 40, "a" * 40, (), is_base=True), True)
+        expect(
+            f"a candidate of the run of the base runs in the warm tree of the base of its lane, and each other candidate "
+            f"in the warm tree of the lane: {trees}",
+            trees == [work / "base-trees" / "tree-2", work / "base-trees" / "tree-2-base"]
+            and gate.Gate(work, work / "land", 1, False, is_base=True).tree == work / "land" / "tree-base",
+        )
         names: list[str] = []
         for _ in range(gate.RUNS_KEPT + 2):
             with gate.hold_run(work / "land") as name:
