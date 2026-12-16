@@ -465,6 +465,21 @@ static_assert(fd::detail::fmix64_fold_unique_sorted(std::array<std::uint64_t, 0>
 static_assert(fd::detail::FEDERATION_TOOLCHAIN_TAG != 0);
 static_assert(fd::federation_toolchain_tag() == fd::detail::FEDERATION_TOOLCHAIN_TAG);
 
+// The tag folds the compiler version, the release of the standard library
+// and the ABI version, so a build under another -fabi-version takes other
+// slots.
+// The seed is the offset basis of FNV-1a.
+consteval std::uint64_t toolchain_tag_of_the_macros() {
+    namespace fr = ::foundation::reflect;
+    std::uint64_t tag = 0xcbf29ce484222325ULL;
+    tag = fr::combine_ids(tag, __GNUC__);
+    tag = fr::combine_ids(tag, __GNUC_MINOR__);
+    tag = fr::combine_ids(tag, __GNUC_PATCHLEVEL__);
+    tag = fr::combine_ids(tag, __GLIBCXX__);
+    return fr::combine_ids(tag, __GXX_ABI_VERSION);
+}
+static_assert(fd::federation_toolchain_tag() == toolchain_tag_of_the_macros());
+
 // ── The wire format ──────────────────────────────────────────────────
 //
 // Read the file header before touching a literal below.

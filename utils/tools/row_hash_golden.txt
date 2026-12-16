@@ -3,7 +3,7 @@
 # matrix-size:     59
 # fold-seed:       0xf0117a11eda11a5e
 # fold-anchor:     0x6c64cdfbaf2d35fe
-# toolchain-tag:   0x531f2bb4b45652c8
+# toolchain-tag:   0x7a9b2b03fe54c60a
 # (a diff means a row_hash_contribution specialisation moved. Name the ceremony in the commit message and recapture this golden.)
 # (the R** lines fold no reflected name and are portable across toolchains. Every other line is not.)
 G01_Linear               0x1d459776daf5970d

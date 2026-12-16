@@ -232,17 +232,16 @@ inline constexpr std::uint64_t EMPTY_ROW_HASH = cardinality_seed(0);
 // there.  It guards the body of an entry, which is code that one compiler
 // made.
 //
-// Two ABI macros that the documented tuple names are absent here, and
-// measurement settles both.
+// __GXX_ABI_VERSION folds in.  It moves under -fabi-version, and that flag
+// changes the ABI of the code that a compiler makes: the layout, the
+// passing and the mangled names of some types.  A body of one ABI version
+// need not run under another, so two versions take two slots.
+// display_string_of gives the same spelling under each version (measured
+// on this toolchain at 1021, 1018 and 1015), so the names alone would not
+// keep them apart.
 //
-// __GXX_ABI_VERSION moves under -fabi-version while display_string_of
-// returns a byte-identical spelling. Measured on this toolchain at 1021,
-// 1018 and 1015, against one spelling of std::string and of int. The
-// macro governs mangled names, which this fold never reads. To fold it in
-// would separate peers that share one reflected-name universe.
-//
-// _GLIBCXX_USE_CXX11_ABI has one admissible value in any translation unit
-// that can compute a hash at all. bits/version.h gates
+// _GLIBCXX_USE_CXX11_ABI stays out.  It has one admissible value in any
+// translation unit that can compute a hash at all. bits/version.h gates
 // __glibcxx_reflection on that macro, so the old ABI declares no
 // display_string_of and compiles none of this. The macro does reach a
 // type spelling where it is live, because std::string prints under the
@@ -258,6 +257,7 @@ inline constexpr std::uint64_t EMPTY_ROW_HASH = cardinality_seed(0);
     h = combine_ids(h, static_cast<std::uint64_t>(__GNUC_MINOR__));
     h = combine_ids(h, static_cast<std::uint64_t>(__GNUC_PATCHLEVEL__));
     h = combine_ids(h, static_cast<std::uint64_t>(__GLIBCXX__));
+    h = combine_ids(h, static_cast<std::uint64_t>(__GXX_ABI_VERSION));
     return h;
 }
 
