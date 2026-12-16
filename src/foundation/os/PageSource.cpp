@@ -12,6 +12,7 @@
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/MemoryPolicyWords.h>
+#include <foundation/os/OpenFlags.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -33,6 +34,10 @@ struct PageSourceDoor {
     }
 
     [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept { return CommittedRange{range}; }
+
+    [[nodiscard]] static SpanCensus census(SpanUnits units, std::uint64_t huge_mask) noexcept {
+        return SpanCensus{units, huge_mask};
+    }
 };
 
 // The source of the keys of the calls of this file (SyscallKey of
@@ -271,6 +276,54 @@ Placement Reservation::bind(ReservedRange const& range, Placement placement) noe
     return bound.is_ok() ? placement : Placement::unknown();
 }
 
+HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseNoHugePage)).is_ok()
+             ? HugePageAdvice::advised
+             : HugePageAdvice::refused;
+}
+
+// The scan gives at most one run for each unit, because a run is a stretch of
+// units of one category.  The runs of huge pages start and end at a unit,
+// because a huge page maps one whole unit.
+core::Result<SpanCensus, Errno> Reservation::census(CommittedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    std::uintptr_t const start = word_of(first);
+    std::size_t const bytes = range.size().raw();
+    bool const is_whole_units = start % kPageSourceHugePageBytes == 0 && bytes % kPageSourceHugePageBytes == 0;
+    if (!is_whole_units || bytes == 0) return core::err(Errno::einval);
+    CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / kPageSourceHugePageBytes), core::err(Errno::einval));
+    if (judge_flag(KernelFlag::pagemap_scan, running_kernel()) != FlagVerdict::admitted) {
+        return core::err(Errno::enosys);
+    }
+    CRUCIBLE_TRY(descriptor, result_of(raw_syscall(key_of<Syscall::openat>(), kAtCurrentDirectory, "/proc/self/pagemap",
+                                                   kOpenReadOnly | kOpenCloseOnExec)));
+    KernelPageRegion runs[kMaxSpanUnits]{};
+    KernelPagemapScan scan{
+        .size = sizeof(KernelPagemapScan),
+        .start = start,
+        .end = start + bytes,
+        .vec = word_of(static_cast<void const*>(runs)),
+        .vec_len = kMaxSpanUnits,
+        .category_mask = kPageIsHuge,
+        .return_mask = kPageIsHuge,
+    };
+    long const answer =
+        raw_syscall(key_of<Syscall::ioctl>(), descriptor, kPagemapScan, static_cast<void const*>(&scan));
+    static_cast<void>(raw_syscall(key_of<Syscall::close>(), descriptor));
+    CRUCIBLE_TRY(count, result_of(answer));
+    std::uint64_t mask = 0;
+    for (std::uint64_t run = 0; run < count && run < kMaxSpanUnits; ++run) {
+        std::uint64_t const run_first =
+            (runs[run].start - start + kPageSourceHugePageBytes - 1) / kPageSourceHugePageBytes;
+        std::uint64_t const run_end = (runs[run].end - start) / kPageSourceHugePageBytes;
+        for (std::uint64_t unit = run_first; unit < run_end && unit < kMaxSpanUnits; ++unit) {
+            mask |= std::uint64_t{1} << unit;
+        }
+    }
+    return detail::PageSourceDoor::census(units, mask);
+}
+
 HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseHugePage)).is_ok()
@@ -386,6 +439,31 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     first_ = place;
     bytes_ = size;
     return core::Unit{};
+}
+
+// A refused advice is no error: the span then holds pages of the base size.
+// The write of each unit is an atomic store of zero, so the compiler keeps
+// it, and the page reads zero after it as before.
+core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept {
+    if (units.raw() == 0) return core::err(Errno::einval);
+    std::size_t const bytes = units.raw() * kPageSourceHugePageBytes;
+    CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
+    ReservedRange const whole = reservation.whole();
+    if (placement.kind() != PlacementKind::unknown) static_cast<void>(reservation.bind(whole, placement));
+    CRUCIBLE_TRY(range, reservation.commit(whole));
+    bool const has_mapping_lock =
+        judge_flag(KernelFlag::per_vma_anonymous_fault, running_kernel()) == FlagVerdict::admitted;
+    if (has_mapping_lock && reservation.advise_huge(whole) == HugePageAdvice::advised) {
+        core::View<std::uint8_t> const span = reservation.bytes_of(range);
+        for (std::size_t offset = 0; offset < bytes; offset += kPageSourceHugePageBytes) {
+            __atomic_store_n(&*span.get(offset).expect("each unit lies in the span"), std::uint8_t{0},
+                             __ATOMIC_RELAXED);
+        }
+        static_cast<void>(reservation.advise_no_huge(whole));
+    }
+    CRUCIBLE_TRY(_, reservation.populate(range));
+    core::Option<SpanCensus> census = reservation.census(range).ok();
+    return BookedSpan{.reservation = std::move(reservation), .range = range, .census = std::move(census)};
 }
 
 }  // namespace foundation::os

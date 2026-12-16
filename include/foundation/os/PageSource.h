@@ -43,6 +43,9 @@
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node or
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
+//   advise_no_huge(range)  MADV_NOHUGEPAGE
+//   census(range)          PAGEMAP_SCAN with PAGE_IS_HUGE: the 2 MiB units
+//                          of the range that a huge page maps (the spans)
 //   collapse(range)        MADV_COLLAPSE of each whole huge page
 //   populate(range)        MADV_POPULATE_WRITE
 //   populate_by_kernel(range)
@@ -55,6 +58,14 @@
 //                          node of the first page
 //   grow(bytes)            mremap of the whole reservation to more bytes
 //   current_node()         getcpu: the node of the CPU of the calling thread
+//
+// Spans
+//   A span is a reservation of whole 2 MiB units at the alignment of a unit,
+//   one mapping of its own.  book_span makes one with huge pages where the
+//   host gives them, and its census tells which units got one.  A fault of a
+//   range with MADV_HUGEPAGE can run compaction and reclaim on the faulting
+//   thread, so only a thread that may wait calls book_span, and the span then
+//   holds MADV_NOHUGEPAGE: no later fault of it waits for compaction.
 //
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
@@ -209,6 +220,49 @@ enum class HugePageAdvice : std::uint8_t {
 enum class PageKind : std::uint8_t {
     base,
     huge,
+};
+
+// The largest count of the 2 MiB units of a span that a census reads and a
+// booking makes (the spans).  128 MiB, one bit for each unit in one word.
+inline constexpr std::size_t kMaxSpanUnits = 64;
+
+// A count of the 2 MiB units of a span, from 0 to kMaxSpanUnits.  A booking
+// refuses zero with einval.
+using SpanUnits = core::Index<kMaxSpanUnits + 1>;
+
+namespace detail {
+
+struct PageSourceDoor;
+
+}  // namespace detail
+
+// The census of a committed range of whole 2 MiB units (the spans): the count
+// of its units, and the units that a huge page maps, one bit for each unit
+// from the first.  The kernel gave each bit at the census, and the kernel can
+// split or move a huge page later, so a census is a fact of its time.  Only
+// the door makes one.
+class SpanCensus final {
+public:
+    [[nodiscard]] constexpr SpanUnits units() const noexcept { return units_; }
+    [[nodiscard]] constexpr std::size_t huge_units() const noexcept {
+        return static_cast<std::size_t>(__builtin_popcountll(huge_mask_));
+    }
+    [[nodiscard]] constexpr bool is_all_huge() const noexcept { return huge_units() == units_.raw(); }
+
+    // The kind of the unit at index, or no value for an index past the
+    // units.
+    [[nodiscard]] constexpr core::Option<PageKind> kind_of(std::size_t unit) const noexcept {
+        if (unit >= units_.raw()) return core::none;
+        return core::some(((huge_mask_ >> unit) & 1U) != 0 ? PageKind::huge : PageKind::base);
+    }
+
+private:
+    friend struct detail::PageSourceDoor;
+
+    constexpr SpanCensus(SpanUnits units, std::uint64_t huge_mask) noexcept : units_{units}, huge_mask_{huge_mask} {}
+
+    SpanUnits units_{core::index<0>()};
+    std::uint64_t huge_mask_ = 0;
 };
 
 // The result of populate (the fallbacks).
@@ -478,6 +532,19 @@ public:
     // Asks for transparent huge pages in the range.
     [[nodiscard]] HugePageAdvice advise_huge(ReservedRange const& range) noexcept;
 
+    // Asks for no transparent huge page in the range (MADV_NOHUGEPAGE).  The
+    // huge pages that the range holds stay, and no later fault of the range
+    // takes a huge page or enters compaction.
+    [[nodiscard]] HugePageAdvice advise_no_huge(ReservedRange const& range) noexcept;
+
+    // The census of a committed range of whole 2 MiB units (the spans), by
+    // PAGEMAP_SCAN with PAGE_IS_HUGE on /proc/self/pagemap.  A range that is
+    // not whole units at an address of a unit, or that holds more than
+    // kMaxSpanUnits units, gives einval.  A kernel below 6.7 gives enosys (the
+    // row pagemap_scan of foundation/os/KernelFloor.h).  Complexity: one open,
+    // one ioctl and one close.
+    [[nodiscard]] core::Result<SpanCensus, Errno> census(CommittedRange const& range) noexcept;
+
     // Makes huge pages of each whole huge page of the range before the call
     // returns.  A range with no whole huge page gets the base pages and
     // issues no call.
@@ -558,5 +625,33 @@ private:
 // The node of the CPU of the calling thread at the call.  The thread can
 // move to another CPU at once after the call.
 [[nodiscard]] core::Result<NumaNodeId, Errno> current_node() noexcept;
+
+// A span that a booking made (book_span): its reservation, the committed
+// range of the whole reservation, and the census of the range.  The census
+// has no value on a kernel below 6.7, which has no PAGEMAP_SCAN.
+struct BookedSpan {
+    Reservation reservation;
+    CommittedRange range;
+    core::Option<SpanCensus> census{};
+};
+
+// Books a span of units whole 2 MiB units at the alignment of a unit, with
+// huge pages where the host gives them (the spans):
+//   1. reserve the span, bind it to the placement, and commit it
+//   2. advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
+//      takes a huge page under the lock of the mapping of the span alone, and
+//      its compaction runs on the calling thread and holds no lock of another
+//      thread.  A kernel below 6.4 has no such lock of one mapping
+//      (per_vma_anonymous_fault), and there the booking advises nothing.
+//   3. advise MADV_NOHUGEPAGE, so no later fault of the span compacts
+//   4. populate each page that the faults left, on pages of the base size
+//   5. take the census
+// Each byte of the span reads zero.  A unit that got no huge page holds pages
+// of the base size, and the span is still whole and populated.  The calling
+// thread pays each compaction, so a thread that records or replays never
+// calls it.  Zero units give einval, and a refused reserve, commit or
+// populate gives its error.  Complexity: one fault for each unit, one
+// populate and one census.
+[[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
 
 }  // namespace foundation::os

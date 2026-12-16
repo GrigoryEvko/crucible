@@ -21,6 +21,7 @@
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
 #include <foundation/os/Syscall.h>
@@ -31,6 +32,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+
+// The words of the census of the page source door (foundation/os/MapWords.h)
+// are the words of <linux/fs.h>, whose one door is this file.
+static_assert(::foundation::os::kPagemapScan == PAGEMAP_SCAN, "kPagemapScan is not PAGEMAP_SCAN of <linux/fs.h>");
+static_assert(::foundation::os::kPageIsHuge == PAGE_IS_HUGE, "kPageIsHuge is not PAGE_IS_HUGE of <linux/fs.h>");
+static_assert(sizeof(::foundation::os::KernelPageRegion) == sizeof(::page_region),
+              "KernelPageRegion is not the size of struct page_region");
+static_assert(offsetof(::foundation::os::KernelPageRegion, categories) == offsetof(::page_region, categories),
+              "KernelPageRegion::categories is not at the place of categories of struct page_region");
+static_assert(sizeof(::foundation::os::KernelPagemapScan) == sizeof(::pm_scan_arg),
+              "KernelPagemapScan is not the size of struct pm_scan_arg");
+static_assert(offsetof(::foundation::os::KernelPagemapScan, vec) == offsetof(::pm_scan_arg, vec),
+              "KernelPagemapScan::vec is not at the place of vec of struct pm_scan_arg");
+static_assert(offsetof(::foundation::os::KernelPagemapScan, return_mask) == offsetof(::pm_scan_arg, return_mask),
+              "KernelPagemapScan::return_mask is not at the place of return_mask of struct pm_scan_arg");
 
 namespace fixy::fs::detail {
 

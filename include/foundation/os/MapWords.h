@@ -11,6 +11,8 @@
 //
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
+#include <cstdint>
+
 namespace foundation::os {
 
 // No access, for a guard page.  PROT_NONE.
@@ -96,5 +98,39 @@ inline constexpr unsigned kFileSystemRecordWords = 15;
 // The type of the file system of hugetlbfs in the word f_type.  HUGETLBFS_MAGIC
 // of <linux/magic.h>.
 inline constexpr unsigned long kHugetlbfsMagic = 0x958458f6;
+
+// The ioctl of /proc/self/pagemap that gives the runs of pages of a range in
+// some categories (PAGEMAP_SCAN of <linux/fs.h>), and the category of a page
+// that a huge page of the THP maps (PAGE_IS_HUGE).  The door of <linux/fs.h>,
+// src/fixy/os/Fs.cpp, holds the check of these words and of the two records
+// below.
+inline constexpr unsigned long kPagemapScan = 0xC0606610;
+inline constexpr std::uint64_t kPageIsHuge = std::uint64_t{1} << 6;
+
+// One run of pages that the scan gives: its first byte, the byte after it,
+// and its categories (struct page_region).
+struct KernelPageRegion {
+    std::uint64_t start = 0;
+    std::uint64_t end = 0;
+    std::uint64_t categories = 0;
+};
+
+// The argument of the scan (struct pm_scan_arg): the size of the record, the
+// flags, the range, the address where the walk stopped, the array of runs and
+// its count, a bound of pages, and the masks of the categories.
+struct KernelPagemapScan {
+    std::uint64_t size = 0;
+    std::uint64_t flags = 0;
+    std::uint64_t start = 0;
+    std::uint64_t end = 0;
+    std::uint64_t walk_end = 0;
+    std::uint64_t vec = 0;
+    std::uint64_t vec_len = 0;
+    std::uint64_t max_pages = 0;
+    std::uint64_t category_inverted = 0;
+    std::uint64_t category_mask = 0;
+    std::uint64_t category_anyof_mask = 0;
+    std::uint64_t return_mask = 0;
+};
 
 }  // namespace foundation::os

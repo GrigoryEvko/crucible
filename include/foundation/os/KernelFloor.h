@@ -233,6 +233,13 @@ enum class KernelFlag : std::uint8_t {
     // STATX_ATTR_VERITY of the open of a file with fs-verity of fixy/os/Fs.h,
     // which the read of the type gives in the same call.
     status_attribute_verity,
+    // PAGEMAP_SCAN and PAGE_IS_HUGE of the census of a span of the page source
+    // door of foundation/os/PageSource.h.
+    pagemap_scan,
+    // The lock of one mapping that an anonymous fault takes in place of the
+    // mmap lock.  The booking of a span of the page source faults huge pages
+    // in only under it, so its compaction holds no lock of another thread.
+    per_vma_anonymous_fault,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -297,6 +304,17 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "AT_EMPTY_PATH, AT_STATX_DONT_SYNC, STATX_TYPE"};
         case KernelFlag::status_attribute_verity:
             return FlagFloor{.release = {5, 5, 0}, .need = FlagNeed::each_call, .word = "STATX_ATTR_VERITY"};
+        case KernelFlag::pagemap_scan:
+            return FlagFloor{.release = {6, 7, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "PAGEMAP_SCAN, PAGE_IS_HUGE",
+                             .fallback = "The census of a span gives enosys, and no span is known to hold huge pages."};
+        case KernelFlag::per_vma_anonymous_fault:
+            return FlagFloor{.release = {6, 4, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "the lock of one mapping of an anonymous fault",
+                             .fallback = "The booking of a span advises no huge page, so no fault of it compacts under "
+                                         "the mmap lock. The span gets pages of the base size."};
         case KernelFlag::resolve_beneath:
             return FlagFloor{
                 .release = {5, 6, 0}, .need = FlagNeed::each_call, .word = "RESOLVE_BENEATH, RESOLVE_NO_MAGICLINKS"};
