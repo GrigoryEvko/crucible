@@ -24,9 +24,19 @@
 // it checks by reflection that each tag, each predicate class and each
 // canonical wrapper has a row.
 //
+// The federated row hash of a type is the numbered id of its federated form
+// in this family: the type with each effect row in its canonical form
+// (canonical_row_t of foundation/effects/Row.h), and with the tags of each
+// PermSet in the order of their numbered ids.  So two spellings of one row
+// and two orders of one set of tags give one hash, and a rename gives one
+// hash too.  The in-process row hash of foundation/diag/RowHash.h reads
+// reflected names, and it never leaves the process.  A key that a peer of
+// another toolchain can read is federation_key_with_toolchain below.
+//
 // The blocks:
-//   base + 1 to 99      the effect row and the canonical wrappers, with the
-//                       parts that their aliases name
+//   base + 1 to 99      the effect row, the canonical wrappers and the
+//                       permission set, with the parts that their aliases
+//                       name
 //   base + 100 to 299   the tags of fixy/Tags.h
 //   base + 300 to 499   the predicate classes of fixy/Predicates.h
 
@@ -41,8 +51,12 @@
 #include <fixy/Tags.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/effects/Computation.h>
+#include <foundation/diag/RowHash.h>
 #include <foundation/effects/Row.h>
+#include <foundation/permissions/PermSet.h>
+#include <foundation/reflect/Mix.h>
 #include <foundation/reflect/NumberedId.h>
+#include <foundation/reflect/ReflectionList.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -84,6 +98,7 @@ inline constexpr entry roster[] = {
     {.entity = ^^::fixy::Refinement, .number = base + 14},
     {.entity = ^^::fixy::Secret, .number = base + 15},
     {.entity = ^^::fixy::Qtt, .number = base + 16},
+    {.entity = ^^::foundation::permissions::PermSet, .number = base + 17},
 
     // The tags of fixy/Tags.h.
     {.entity = ^^src::FromUser, .number = base + 100},
@@ -225,5 +240,165 @@ inline constexpr ::foundation::reflect::numbered_family federated_identity_famil
     }
     return true;
 }
+
+namespace detail::federated_form {
+
+// The template arguments of a specialization that the walk builds, one at a
+// time.
+template <std::meta::info... Arguments>
+struct argument_pack {};
+
+template <class Pack, std::meta::info Next>
+struct appended;
+
+template <std::meta::info... Arguments, std::meta::info Next>
+struct appended<argument_pack<Arguments...>, Next> {
+    using type = argument_pack<Arguments..., Next>;
+};
+
+template <class Pack, std::meta::info Next>
+using appended_t = typename appended<Pack, Next>::type;
+
+// The specialization of the template with the arguments of the pack.  The
+// walk asks for it only with one argument or more.
+template <std::meta::info Template, class Pack>
+struct substituted;
+
+template <std::meta::info Template, std::meta::info... Arguments>
+struct substituted<Template, argument_pack<Arguments...>> {
+    [[nodiscard]] static consteval std::meta::info make() {
+        std::meta::info const arguments[] = {Arguments...};
+        return std::meta::substitute(Template, arguments);
+    }
+    static constexpr std::meta::info value = make();
+};
+
+template <std::meta::info Template, class Pack>
+inline constexpr std::meta::info substituted_v = substituted<Template, Pack>::value;
+
+template <class Element, std::size_t Extent>
+using extent_array_t = Element[Extent];
+
+[[nodiscard]] consteval std::meta::info form_of(std::meta::info type);
+
+// The pack with one more argument after its last.
+[[nodiscard]] consteval std::meta::info with_argument(std::meta::info pack, std::meta::info argument) {
+    return std::meta::dealias(std::meta::substitute(^^appended_t, {pack, std::meta::reflect_constant(argument)}));
+}
+
+// The federated form of a template argument: of a type, its form, and of a
+// value or a template, the argument itself.
+[[nodiscard]] consteval std::meta::info form_of_argument(std::meta::info argument) {
+    return std::meta::is_type(argument) ? form_of(argument) : argument;
+}
+
+// The specialization with each argument in its form, and with the tags of a
+// PermSet in the order of their numbered ids.  Two tags with one numbered
+// id keep the order of their places, and they give one image in either
+// order.  Complexity: linear in the arguments, and quadratic for the tags of
+// a PermSet.
+[[nodiscard]] consteval std::meta::info form_of_specialization(std::meta::info type) {
+    const std::meta::info family = std::meta::template_of(type);
+    if (family == ^^::foundation::effects::Row) return ::foundation::effects::canonical_row_of(type);
+    const ::foundation::reflect::ReflectionList arguments = ::foundation::reflect::template_arguments_list(type);
+    const std::size_t count = arguments.size();
+    std::meta::info pack = ^^argument_pack<>;
+    bool is_changed = false;
+    if (family == ^^::foundation::permissions::PermSet) {
+        std::uint64_t last_id = 0;
+        std::size_t last_place = count;
+        for (std::size_t slot = 0; slot < count; ++slot) {
+            std::size_t chosen = count;
+            std::uint64_t chosen_id = 0;
+            for (std::size_t place = 0; place < count; ++place) {
+                const std::uint64_t id =
+                    ::foundation::reflect::numbered_id(form_of(arguments[place]), federated_identity_family);
+                const bool is_after_last = last_place == count || id > last_id || (id == last_id && place > last_place);
+                const bool is_before_chosen = chosen == count || id < chosen_id || (id == chosen_id && place < chosen);
+                if (is_after_last && is_before_chosen) {
+                    chosen = place;
+                    chosen_id = id;
+                }
+            }
+            const std::meta::info formed = form_of(arguments[chosen]);
+            is_changed = is_changed || chosen != slot || formed != arguments[chosen];
+            pack = with_argument(pack, formed);
+            last_id = chosen_id;
+            last_place = chosen;
+        }
+    } else {
+        for (const std::meta::info argument : arguments) {
+            const std::meta::info formed = form_of_argument(argument);
+            is_changed = is_changed || formed != argument;
+            pack = with_argument(pack, formed);
+        }
+    }
+    if (!is_changed) return type;
+    return std::meta::extract<std::meta::info>(
+        std::meta::substitute(^^substituted_v, {std::meta::reflect_constant(family), pack}));
+}
+
+// The federated form of a type: the type with each effect row and each
+// PermSet inside it in its canonical form.  A qualifier, a pointer, a
+// reference and an array keep their place.  Complexity: linear in the nodes
+// of the tree of template arguments.
+[[nodiscard]] consteval std::meta::info form_of(std::meta::info type) {
+    type = std::meta::dealias(type);
+    if (std::meta::is_const_type(type)) return std::meta::add_const(form_of(std::meta::remove_const(type)));
+    if (std::meta::is_volatile_type(type)) return std::meta::add_volatile(form_of(std::meta::remove_volatile(type)));
+    if (std::meta::is_lvalue_reference_type(type)) {
+        return std::meta::add_lvalue_reference(form_of(std::meta::remove_reference(type)));
+    }
+    if (std::meta::is_rvalue_reference_type(type)) {
+        return std::meta::add_rvalue_reference(form_of(std::meta::remove_reference(type)));
+    }
+    if (std::meta::is_pointer_type(type)) return std::meta::add_pointer(form_of(std::meta::remove_pointer(type)));
+    if (std::meta::is_array_type(type)) {
+        const std::meta::info element = std::meta::remove_extent(type);
+        const std::meta::info formed = form_of(element);
+        if (formed == element) return type;
+        return std::meta::dealias(
+            std::meta::substitute(^^extent_array_t, {formed, std::meta::reflect_constant(std::meta::extent(type))}));
+    }
+    if ((std::meta::is_class_type(type) || std::meta::is_enum_type(type)) && std::meta::has_template_arguments(type)) {
+        return form_of_specialization(type);
+    }
+    return type;
+}
+
+}  // namespace detail::federated_form
+
+// The federated form of the type: the type with each effect row in its
+// canonical form and with the tags of each PermSet in the order of their
+// numbered ids.
+[[nodiscard]] consteval std::meta::info federated_form_of(std::meta::info type) {
+    return detail::federated_form::form_of(type);
+}
+
+// The federated row hash of T: the numbered id of the federated form of T in
+// the federated family.  It reads numbers and no name, so two builds, two
+// toolchains and a rename give one hash.  A class of T with no number stops
+// the build, and the refusal names it.
+template <class T>
+[[nodiscard]] consteval std::uint64_t federated_row_hash() {
+    return ::foundation::reflect::numbered_id(federated_form_of(^^T), federated_identity_family);
+}
+
+template <class T>
+inline constexpr std::uint64_t federated_row_hash_v = federated_row_hash<T>();
+
+// The key of T for peers that can run another toolchain: the toolchain tag
+// of foundation/diag/RowHash.h, then the federated row hash of T.  The hash
+// reads no name, so the names need no guard of a toolchain.  The tag stays
+// for the body of the entry: it is code that one compiler made, and the body
+// of another compiler need not run here.  So two toolchains take two slots,
+// and a miss between them is safe where a hit is not.
+template <class T>
+[[nodiscard]] consteval std::uint64_t federation_key_with_toolchain() {
+    return ::foundation::reflect::combine_ids(::foundation::diag::federation_toolchain_tag(), federated_row_hash<T>());
+}
+
+template <class T>
+inline constexpr std::uint64_t federation_key_with_toolchain_v = federation_key_with_toolchain<T>();
 
 }  // namespace fixy::federation

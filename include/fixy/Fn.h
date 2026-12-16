@@ -649,7 +649,7 @@ concept CtxAdmitsBinding =
 // Portability is the bound foundation/diag/RowHash.h sets out. A grade's
 // identity comes from a reflected name, so these keys agree only among
 // peers on one toolchain, and peers that are not must key through
-// federation_key_with_toolchain.
+// federation_key_with_toolchain of fixy/FederatedNumbers.h.
 
 namespace detail::row_hash {
 

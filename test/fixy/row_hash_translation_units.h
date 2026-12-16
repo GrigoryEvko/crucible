@@ -5,12 +5,14 @@
 // the linker keep one copy, and the test would compare that copy with
 // itself.
 //
-// Every entry folds a reflected name.  The refinements fold the name of
-// their predicate's class.  A closure predicate would fold a name that
-// depends on the unit.
+// Every entry but the last folds a reflected name.  The refinements fold
+// the name of their predicate's class.  A closure predicate would fold a
+// name that depends on the unit.  The last entry is the federated key,
+// which reads numbers.
 
 #pragma once
 
+#include <fixy/FederatedNumbers.h>
 #include <fixy/Fn.h>
 #include <fixy/Refined.h>
 #include <fixy/Secret.h>
@@ -55,7 +57,7 @@ namespace {
         fd::row_hash_contribution_v<::fixy::fn<int>>,
         fr::stable_type_id(^^::fixy::IsPositive),
         fr::stable_type_id(^^::fixy::Refined<::fixy::positive, int>),
-        fd::federation_key_with_toolchain_v<::fixy::Refined<::fixy::positive, int>>,
+        ::fixy::federation::federation_key_with_toolchain_v<::fixy::Refined<::fixy::positive, int>>,
     };
 }
 

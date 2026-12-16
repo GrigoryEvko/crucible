@@ -456,28 +456,14 @@ static_assert(fd::detail::fmix64_fold_unique_sorted(std::array<std::uint64_t, 3>
               == fd::detail::fmix64_fold(std::array<std::uint64_t, 2>{1, 2}, 0xBB));
 static_assert(fd::detail::fmix64_fold_unique_sorted(std::array<std::uint64_t, 0>{}, 0xCC) == 0xCC);
 
-// ── The federation key ───────────────────────────────────────────────
+// ── The toolchain tag ────────────────────────────────────────────────
 //
-// The toolchain tag is not a row hash. It only ever enters a key that
-// spans toolchains, and folding it in leaves every published row hash
-// and every pin below untouched.
+// The toolchain tag is not a row hash. It only enters a key that spans
+// toolchains (test/fixy/test_federated_numbers.cpp), and it leaves every
+// row hash and every pin below untouched.
 
 static_assert(fd::detail::FEDERATION_TOOLCHAIN_TAG != 0);
 static_assert(fd::federation_toolchain_tag() == fd::detail::FEDERATION_TOOLCHAIN_TAG);
-
-// A key carrying the tag is disjoint from the bare hash, which is what
-// keeps the two kinds of peer from reading each other's slots.
-static_assert(fd::federation_key_with_toolchain_v<EmptyRow> != row_hash_contribution_v<EmptyRow>);
-static_assert(fd::federation_key_with_toolchain_v<Row<Effect::Alloc>> != row_hash_contribution_v<Row<Effect::Alloc>>);
-
-// It keeps every property the bare hash has: row-discriminating,
-// payload-blind, and clear of the empty-slot marker.
-static_assert(fd::federation_key_with_toolchain_v<Row<Effect::Alloc>>
-              != fd::federation_key_with_toolchain_v<Row<Effect::IO>>);
-static_assert(fd::federation_key_with_toolchain_v<Row<Effect::Alloc>> != fd::federation_key_with_toolchain_v<EmptyRow>);
-static_assert(fd::federation_key_with_toolchain_v<fe::Computation<EmptyRow, int>>
-              == fd::federation_key_with_toolchain_v<fe::Computation<EmptyRow, double>>);
-static_assert(fd::federation_key_with_toolchain_v<EmptyRow> != static_cast<std::uint64_t>(-1));
 
 // ── The wire format ──────────────────────────────────────────────────
 //

@@ -69,18 +69,16 @@
 // So two peers on different toolchains can compute different hashes for
 // one graded type. Or they can collide two graded types onto one slot,
 // when their names happen to hash alike. A miss is safe and a hit is
-// not, and nothing here selects between them. Peers that may differ must
-// key through federation_key_with_toolchain, which makes the two
-// toolchains disjoint by construction.
+// not, and nothing here selects between them.  So the row hash of this
+// header is an identity inside one process, and no file and no wire
+// carries it.
 //
-// The toolchain stays out of row_hash_contribution, and the reason is
-// the row specialisation rather than any hash already published. That
-// value is portable. To fold the toolchain in unconditionally would make
-// the one portable half non-portable, in exchange for a guarantee the
-// caller already takes per key.  A key that crosses a process boundary
-// reads no hash of this header: the federation key of
-// crucible/cipher/ComputationCacheFederation.h is a keyed hash of the
-// stable names, the canonical row among them.
+// A key that crosses a process boundary reads no hash of this header.
+// The federated row hash of fixy/FederatedNumbers.h reads declared numbers
+// and no name, and federation_key_with_toolchain there folds the toolchain
+// tag below in.  The federation key of
+// crucible/cipher/ComputationCacheFederation.h reads the numbered image of
+// the computation, the canonical row among it, after the toolchain tag.
 //
 // A cross-build witness covers the rest. utils/tools/dump_row_hashes.cpp prints
 // this fold from a separate binary and CI diffs the output against a
@@ -229,7 +227,10 @@ inline constexpr std::uint64_t EMPTY_ROW_HASH = cardinality_seed(0);
 // macros alone. It touches no reflected name, so it is identical on any
 // machine running one toolchain and differs across toolchains by
 // construction. That is exactly the discriminator a cross-toolchain
-// federation key needs, and it stays out of the row hash itself.
+// federation key needs, and it stays out of the row hash itself.  The
+// federated keys read numbers and no name, so the tag guards no name
+// there.  It guards the body of an entry, which is code that one compiler
+// made.
 //
 // Two ABI macros that the documented tuple names are absent here, and
 // measurement settles both.
@@ -686,20 +687,10 @@ template <typename T>
 template <typename T>
 inline constexpr std::uint64_t row_hash_of_v = row_hash_of<T>();
 
-// Peers on one toolchain join on the bare row hash and need nothing
-// here. Peers that may run different compilers or different major
-// versions of one compiler key through the function below, which folds
-// the toolchain in and maps the same computation to disjoint slots on
-// each side. That prevents both the silent collision and the false
-// sharing of a slot whose reflected-name bits only happened to match.
+// The tag of the toolchain of this build.  A key that a peer of another
+// toolchain can read folds it in, so two toolchains take two slots for one
+// computation: federation_key_with_toolchain of fixy/FederatedNumbers.h
+// and the computation identity of crucible/cipher/ComputationCacheFederation.h.
 [[nodiscard]] consteval std::uint64_t federation_toolchain_tag() noexcept { return detail::FEDERATION_TOOLCHAIN_TAG; }
-
-template <typename T>
-[[nodiscard]] consteval std::uint64_t federation_key_with_toolchain() noexcept {
-    return detail::combine_ids(detail::FEDERATION_TOOLCHAIN_TAG, row_hash_contribution_v<T>);
-}
-
-template <typename T>
-inline constexpr std::uint64_t federation_key_with_toolchain_v = federation_key_with_toolchain<T>();
 
 }  // namespace foundation::diag

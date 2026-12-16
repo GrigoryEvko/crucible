@@ -114,7 +114,7 @@ struct golden_row {
     std::uint64_t offset = 0;
 };
 
-inline constexpr ::fixy::FixedArray<golden_row, 118> golden{
+inline constexpr ::fixy::FixedArray<golden_row, 119> golden{
     golden_row{^^::foundation::effects::Row, 1},
     golden_row{^^::foundation::effects::Computation, 2},
     golden_row{^^::foundation::algebra::Graded, 3},
@@ -131,6 +131,7 @@ inline constexpr ::fixy::FixedArray<golden_row, 118> golden{
     golden_row{^^::fixy::Refinement, 14},
     golden_row{^^::fixy::Secret, 15},
     golden_row{^^::fixy::Qtt, 16},
+    golden_row{^^::foundation::permissions::PermSet, 17},
     golden_row{^^::fixy::tags::source::FromUser, 100},
     golden_row{^^::fixy::tags::source::FromDb, 101},
     golden_row{^^::fixy::tags::source::FromConfig, 102},
@@ -245,6 +246,62 @@ consteval bool keeps_each_golden_number() {
     return true;
 }
 static_assert(keeps_each_golden_number());
+
+// The federated row hash.  Two spellings of one row and two orders of one
+// set of tags give one hash, inside a wrapper too.  A rename of a numbered
+// class gives one hash.  The key with the toolchain folds the tag of the
+// toolchain over the hash.
+namespace eff = ::foundation::effects;
+namespace perm = ::foundation::permissions;
+using Effect = eff::Effect;
+using FromDb = ::fixy::tags::source::FromDb;
+using Verified = ::fixy::tags::trust::Verified;
+using AllocIo = eff::Row<Effect::Alloc, Effect::IO>;
+using IoAllocIo = eff::Row<Effect::IO, Effect::Alloc, Effect::IO>;
+
+namespace before_rename {
+struct[[= ::foundation::reflect::stable_number{7}]] Payload {};
+}  // namespace before_rename
+
+namespace after_rename {
+struct[[= ::foundation::reflect::stable_number{7}]] Moved {};
+}  // namespace after_rename
+
+static_assert(fed::federated_form_of(^^IoAllocIo) == std::meta::dealias(^^AllocIo));
+static_assert(fed::federated_form_of(^^eff::Computation<IoAllocIo, int> const*)
+              == ^^eff::Computation<AllocIo, int> const*);
+static_assert(fed::federated_form_of(^^eff::Computation<AllocIo, int>) == ^^eff::Computation<AllocIo, int>);
+
+static_assert(fed::federated_row_hash_v<AllocIo> == fed::federated_row_hash_v<IoAllocIo>);
+static_assert(fed::federated_row_hash_v<eff::Computation<AllocIo, int>>
+              == fed::federated_row_hash_v<eff::Computation<IoAllocIo, int>>);
+static_assert(fed::federated_row_hash_v<perm::PermSet<FromUser, FromDb, Verified>>
+              == fed::federated_row_hash_v<perm::PermSet<Verified, FromUser, FromDb>>);
+static_assert(fed::federated_row_hash_v<eff::Computation<eff::Row<>, perm::PermSet<FromDb, FromUser>>>
+              == fed::federated_row_hash_v<eff::Computation<eff::Row<>, perm::PermSet<FromUser, FromDb>>>);
+static_assert(fed::federated_row_hash_v<before_rename::Payload> == fed::federated_row_hash_v<after_rename::Moved>);
+
+static_assert(fed::federated_row_hash_v<eff::Row<Effect::Alloc>> != fed::federated_row_hash_v<eff::Row<Effect::IO>>);
+static_assert(fed::federated_row_hash_v<eff::Row<Effect::Alloc>> != fed::federated_row_hash_v<eff::Row<>>);
+static_assert(fed::federated_row_hash_v<perm::PermSet<FromUser>>
+              != fed::federated_row_hash_v<perm::PermSet<FromUser, FromDb>>);
+static_assert(fed::federated_row_hash_v<eff::Computation<eff::Row<>, int>>
+              != fed::federated_row_hash_v<eff::Computation<eff::Row<>, double>>);
+
+static_assert(fed::federation_key_with_toolchain_v<AllocIo>
+              == ::foundation::reflect::combine_ids(::foundation::diag::federation_toolchain_tag(),
+                                                    fed::federated_row_hash_v<AllocIo>));
+static_assert(fed::federation_key_with_toolchain_v<AllocIo> == fed::federation_key_with_toolchain_v<IoAllocIo>);
+static_assert(fed::federation_key_with_toolchain_v<AllocIo> != fed::federated_row_hash_v<AllocIo>);
+
+// The golden words of the federated row hash.  The hash reads numbers, the
+// codes of the fundamental types and the values of the effects, so a change
+// of a word is a change of the key that each peer reads.
+static_assert(fed::federated_row_hash_v<eff::Row<>> == 0x5f14779fbc5f8cc8ULL);
+static_assert(fed::federated_row_hash_v<AllocIo> == 0x3431b6495b2f6e2eULL);
+static_assert(fed::federated_row_hash_v<eff::Computation<AllocIo, int>> == 0x423ca0267781aeccULL);
+static_assert(fed::federated_row_hash_v<perm::PermSet<FromUser, FromDb, Verified>> == 0xc6cb7a1cd9b5898eULL);
+static_assert(fed::federated_row_hash_v<::fixy::Refined<::fixy::positive, int>> == 0x493b77b6e086e380ULL);
 
 }  // namespace test_federated_numbers_types
 
