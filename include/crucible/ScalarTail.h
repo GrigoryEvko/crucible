@@ -213,6 +213,15 @@ public:
         return try_append_slot(ScalarTailSlot{.value = value, .position = position, .tag = tag});
     }
 
+    // Appends one structural scalar, or gives false when the tail holds
+    // kTailValueCapacity value scalars.  The digest of the op folds its value
+    // in each case.  O(1).
+    [[nodiscard]] constexpr bool try_append_structural(int64_t value, uint8_t position, ScalarType2 tag) noexcept {
+        if (count_ >= kTailValueCapacity) return false;
+        return try_append_slot(
+            ScalarTailSlot{.value = value, .position = position, .tag = tag, .role = TailRole::STRUCTURAL});
+    }
+
     // Appends one scalar of any role, or gives false when the tail is full.
     // The caller keeps the order of the head of this file, which
     // is_well_formed tests.  O(1).

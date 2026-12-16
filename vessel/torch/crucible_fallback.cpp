@@ -1483,11 +1483,12 @@ struct ArgumentPlan {
     bool is_optional = false;
 };
 
-// The most inputs, outputs and inline scalars of an op that a replay copies.
-// An op with more is refused.
+// The most inputs, outputs and scalars of an op that a replay copies.  An op
+// with more is refused.  The scalars are the four inline scalars before the
+// digest slot and the value scalars of a tail (crucible/ScalarTail.h).
 inline constexpr uint32_t kReplayMaxInputs = 8;
 inline constexpr uint32_t kReplayMaxOutputs = 4;
-inline constexpr uint32_t kReplayMaxScalars = 5;
+inline constexpr uint32_t kReplayMaxScalars = (crucible::kScalarSlots - 1) + crucible::kTailValueCapacity;
 
 // The checked positions of the inputs, the outputs and the scalars of an op.
 [[nodiscard]] static ::fixy::Index<kReplayMaxInputs> input_index(uint32_t position) noexcept {
@@ -1519,8 +1520,13 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
 // gives it out in a HeapArray and lends no part of the region.  A kernel can
 // raise an error of PyTorch, and the body of a region read throws nothing, so
 // the calls of the kernels run on the copy after the read ends.  external
-// holds the mark of the plan of the slot of each input.  is_refused is 1 for
-// an op with more inputs, outputs or scalars than a copy holds.
+// holds the mark of the plan of the slot of each input.  scalars and tags
+// hold each scalar of the op in the order of its arguments, the inline ones
+// and then the value scalars of its tail, and lengths holds the length of
+// each list of an op with two or more lists (the LENGTH scalars of its tail).
+// is_refused is 1 for an op that a copy cannot hold: more inputs, outputs or
+// scalars than a copy holds, a tail that can miss a scalar, or the saturated
+// mark of the lengths.
 struct RecordedOpPod {
     crucible::SchemaHash schema_hash{};
     ::fixy::FixedArray<crucible::TensorMeta, kReplayMaxInputs> input_metas{};
@@ -1528,13 +1534,13 @@ struct RecordedOpPod {
     ::fixy::FixedArray<uint8_t, kReplayMaxInputs> external{};
     ::fixy::FixedArray<uint32_t, kReplayMaxOutputs> outputs{};
     ::fixy::FixedArray<int64_t, kReplayMaxScalars> scalars{};
-    uint16_t tags = 0;
+    ::fixy::FixedArray<uint8_t, kReplayMaxScalars> tags{};
+    ::fixy::FixedArray<uint8_t, crucible::kMaxTailLists> lengths{};
     uint8_t num_inputs = 0;
     uint8_t num_outputs = 0;
     uint8_t num_scalars = 0;
+    uint8_t num_lengths = 0;
     uint8_t is_refused = 0;
-    uint8_t pad0 = 0;
-    uint8_t pad1 = 0;
 };
 
 // The ops of depth zero of the active region, in order, each nested op, in
@@ -1548,20 +1554,70 @@ struct CopiedRegion {
     bool has_plan = false;
 };
 
+// Copies the scalars and the list lengths of op into pod, or gives false
+// when the copy cannot rebuild them.
+//
+// An op whose entry does not overflow holds each scalar inline, and its tail
+// holds only the lengths of its lists.  An op whose entry overflows holds its
+// first four scalars inline and its digest in slot 4, and its tail holds each
+// scalar from the position 4 on (ScalarArgs<true> of entry_slots.h).  So a
+// tail with a value scalar names an entry that overflows.  An entry that
+// overflows only by its inputs has more than kReplayMaxInputs inputs, and
+// pod_of refuses it first.
+//
+// The copy refuses a tail that can miss a scalar: a tail with
+// kTailValueCapacity value scalars can have left a later scalar out.  It
+// refuses a gap in the positions, and the saturated mark of the lengths.
+// O(kScalarSlots + kScalarTailCapacity).
+[[nodiscard]] static bool copy_scalars(crucible::TraceEntry const& op, RecordedOpPod& pod) noexcept {
+    const ::fixy::View<const crucible::ScalarTailSlot> tail = op.scalar_tail();
+    uint32_t values = 0;
+    for (crucible::ScalarTailSlot const& slot : tail) {
+        if (slot.role != crucible::TailRole::LENGTH) ++values;
+    }
+    const uint32_t stored = op.num_scalar_args();
+    if (values != 0 && (stored != crucible::kScalarSlots || values >= crucible::kTailValueCapacity)) return false;
+    if (values == 0 && stored > crucible::kScalarSlots) return false;
+    const uint32_t inline_count = values == 0 ? stored : crucible::kScalarSlots - 1;
+    const uint32_t inline_tags = op.scalar_kinds.tags();
+    uint32_t position = 0;
+    for (int64_t const value : op.scalar_args()) {
+        if (position == inline_count) break;
+        pod.scalars.set(scalar_index(position), value);
+        pod.tags.set(scalar_index(position),
+                     ::fixy::narrow<uint8_t>((inline_tags >> (crucible::kScalarTypeBits * position)) & 3U)
+                         .expect("a tag of two bits"));
+        ++position;
+    }
+    for (crucible::ScalarTailSlot const& slot : tail) {
+        if (slot.role == crucible::TailRole::LENGTH) {
+            if (slot.position == crucible::kSaturatedLengths) return false;
+            pod.lengths.set(::fixy::Index<crucible::kMaxTailLists>::check(pod.num_lengths)
+                                .expect("a tail holds at most kMaxTailLists lengths"),
+                            ::fixy::narrow<uint8_t>(slot.value).expect("a held length fits a byte"));
+            ++pod.num_lengths;
+            continue;
+        }
+        if (slot.position != position) return false;
+        pod.scalars.set(scalar_index(position), slot.value);
+        pod.tags.set(scalar_index(position), ::fixy::bit_cast<uint8_t>(slot.tag));
+        ++position;
+    }
+    pod.num_scalars = ::fixy::narrow<uint8_t>(position).expect("a scalar count below the cap");
+    return true;
+}
+
 // The copy of one op of depth zero.  is_external holds the external mark of
 // each slot of the plan.  Linear in the records of the op.
 [[nodiscard]] static RecordedOpPod pod_of(crucible::TraceEntry const& op,
                                           ::fixy::HeapArray<uint8_t> const& is_external) noexcept {
     RecordedOpPod pod{.schema_hash = op.schema_hash};
-    pod.tags = op.scalar_kinds.tags();
-    if (op.num_inputs() > kReplayMaxInputs || op.num_outputs() > kReplayMaxOutputs
-        || op.num_scalar_args() > kReplayMaxScalars || op.num_tail_scalars() != 0) {
+    if (op.num_inputs() > kReplayMaxInputs || op.num_outputs() > kReplayMaxOutputs || !copy_scalars(op, pod)) {
         pod.is_refused = 1;
         return pod;
     }
     pod.num_inputs = ::fixy::narrow<uint8_t>(op.num_inputs()).expect("an input count below the cap");
     pod.num_outputs = ::fixy::narrow<uint8_t>(op.num_outputs()).expect("an output count below the cap");
-    pod.num_scalars = ::fixy::narrow<uint8_t>(op.num_scalar_args()).expect("a scalar count below the cap");
     uint32_t position = 0;
     for (crucible::SlotId const slot : op.input_slot_ids()) {
         pod.inputs.set(input_index(position), slot.raw());
@@ -1576,11 +1632,6 @@ struct CopiedRegion {
     position = 0;
     for (crucible::SlotId const slot : op.output_slot_ids()) {
         pod.outputs.set(output_index(position), slot.raw());
-        ++position;
-    }
-    position = 0;
-    for (int64_t const value : op.scalar_args()) {
-        pod.scalars.set(scalar_index(position), value);
         ++position;
     }
     return pod;
@@ -1631,10 +1682,10 @@ struct CopiedRegion {
     return copied;
 }
 
-// The tag of the scalar slot at position of an op (ScalarType2 of
-// crucible/TraceRing.h): two bits for each slot, slot 0 in the low bits.
+// The tag of the scalar at position of an op (ScalarType2 of
+// crucible/TraceRing.h).
 [[nodiscard]] static uint32_t scalar_tag_at(RecordedOpPod const& pod, uint32_t position) noexcept {
-    return (uint32_t{pod.tags} >> (2U * position)) & 3U;
+    return pod.tags.at(scalar_index(position));
 }
 
 inline constexpr uint32_t kTagInt = 0;
@@ -1892,11 +1943,14 @@ struct DispatchState {
 //
 // The record flattens a list of integers into one INT slot for each element,
 // with no length.  The length that a schema states, such as int[2], binds no
-// caller: sum takes int[1] dim and a list of two dims.  So the walk takes at
-// most one list for each schema, and the list takes the slots that the other
-// arguments leave.  A schema with two lists, such as conv1d with its stride,
-// padding and dilation, is refused, because the slots cannot tell where one
-// list ends.  An absent optional list takes one NONE slot.  Linear in the
+// caller: sum takes int[1] dim and a list of two dims.  An op with two or more
+// lists keeps the length of each in its tail (the LENGTH scalars of
+// crucible/ScalarTail.h), and the walk gives each list its length in the
+// order of the lists, such as the stride, the padding and the dilation of a
+// convolution.  An op with one list keeps no length, and its list takes the
+// slots that the other arguments leave.  A schema with two lists and an op
+// with no lengths, such as an op whose second list is an absent optional, is
+// refused.  An absent optional list takes one NONE slot.  Linear in the
 // arguments of the schema and the scalar slots.
 template <class PutTensor, class PutWrapped, class PutValue>
 [[nodiscard]] static bool walk_arguments(RecordedOpPod const& pod, c10::FunctionSchema const& schema,
@@ -1925,14 +1979,17 @@ template <class PutTensor, class PutWrapped, class PutValue>
     const uint32_t present = input_count - required_tensors;
     if (present != 0 && present != optional_tensors) return false;
     const bool are_optionals_present = present != 0;
-    if (lists > 1) return false;
+    const bool has_lengths = pod.num_lengths != 0;
+    if (lists > 1 && !has_lengths) return false;
     // An absent optional tensor takes one NONE slot.
     if (!are_optionals_present) fixed_slots += optional_tensors;
     if (fixed_slots > scalar_count) return false;
+    // The length of the one list of an op with no lengths.
     const uint32_t list_length = scalar_count - fixed_slots;
 
     uint32_t next_input = 0;
     uint32_t next_scalar = 0;
+    uint32_t next_list = 0;
     for (c10::Argument const& argument : schema.arguments()) {
         const ArgumentPlan plan = plan_of(argument);
         if (plan.source == ArgumentSource::Tensor
@@ -1960,9 +2017,16 @@ template <class PutTensor, class PutWrapped, class PutValue>
         }
         if (plan.source == ArgumentSource::IntegerList
             && !(plan.is_optional && next_scalar < scalar_count && scalar_tag_at(pod, next_scalar) == kTagNone)) {
-            if (list_length > scalar_count - next_scalar) return false;
+            uint32_t length = list_length;
+            if (has_lengths) {
+                if (next_list >= pod.num_lengths) return false;
+                length = pod.lengths.at(::fixy::Index<crucible::kMaxTailLists>::check(next_list).expect(
+                    "a list below the count of the lengths"));
+                ++next_list;
+            }
+            if (length > scalar_count - next_scalar) return false;
             c10::List<int64_t> elements;
-            for (uint32_t element = 0; element < list_length; ++element) {
+            for (uint32_t element = 0; element < length; ++element) {
                 if (scalar_tag_at(pod, next_scalar) != kTagInt) return false;
                 elements.push_back(pod.scalars.at(scalar_index(next_scalar)));
                 ++next_scalar;
@@ -2008,7 +2072,7 @@ template <class PutTensor, class PutWrapped, class PutValue>
                 return false;
         }
     }
-    return next_input == input_count && next_scalar == scalar_count;
+    return next_input == input_count && next_scalar == scalar_count && next_list == pod.num_lengths;
 }
 
 // The kernel of one op of depth zero: its operator handle, the boxed

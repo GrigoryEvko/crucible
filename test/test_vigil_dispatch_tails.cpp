@@ -158,15 +158,18 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
         const std::size_t slots = vigil.with_bound_scalars(
             fg, [](::fixy::View<const Vigil::BoundScalar> run) noexcept { return run.size(); });
         CRUCIBLE_FATAL_INVARIANT(slots == 2 && "the region binds the two data scalars of the tail");
-        // The tail of the fused op of the region holds the two data scalars,
-        // then the lengths of its two lists, which bind nothing.
+        // The tail of the fused op of the region holds the scalars from the
+        // position 4 on (eps, the structural 9 and lr), then the lengths of
+        // its two lists.  The structural scalar and the lengths bind nothing.
         const bool holds_lengths =
             vigil.context()
                 .with_active_region([](RegionNode const& region) noexcept {
                     const ::fixy::View<const ScalarTailSlot> tail = region.op_at(kFusedOp).scalar_tail();
-                    if (tail.size() != 4) return false;
-                    const ScalarTailSlot first = *tail.get(2).expect("the tail holds 4");
-                    const ScalarTailSlot second = *tail.get(3).expect("the tail holds 4");
+                    if (tail.size() != 5) return false;
+                    const ScalarTailSlot structural = *tail.get(1).expect("the tail holds 5");
+                    if (structural.role != TailRole::STRUCTURAL || structural.value != 9) return false;
+                    const ScalarTailSlot first = *tail.get(3).expect("the tail holds 5");
+                    const ScalarTailSlot second = *tail.get(4).expect("the tail holds 5");
                     return first.role == TailRole::LENGTH && first.position == 0 && first.value == 2
                         && second.role == TailRole::LENGTH && second.position == 1 && second.value == 3;
                 })

@@ -32,12 +32,14 @@ the same order on one thread:
                with one list of integers, gives the bits of the eager forward
                with DONE
     two lists  conv1d takes three lists of integers in four slots, which fit
-               the entry.  The record holds no length of a list, so the slots
-               cannot tell where one list ends: the prepare gives
-               ARGUMENT_KIND, and the forward runs eagerly
-    refused    a region with an op of more scalars than an entry holds
-               (conv2d, seven integers) gives the prepare outcome
-               ARGUMENT_KIND and runs eagerly
+               the entry.  The tail of the op holds the length of each list,
+               so the replay gives the bits of the eager forward with DONE
+    overflow   conv2d takes seven integers, more than an entry holds.  The
+               tail holds the scalars past the entry and the lengths of the
+               lists, so the replay gives the bits of the eager forward
+    refused    a region with an op of twenty integers (a view to twenty
+               dimensions), whose tail can miss a scalar, gives the prepare
+               outcome ARGUMENT_KIND and runs eagerly
     storage    a parameter whose storage changes after the verify (.data of a
                copy) gives BINDING, and the forward runs eagerly with the new
                weights
@@ -235,27 +237,55 @@ print("the child ended", flush=True)
 
 TWO_LISTS = PRELUDE + """
 # conv1d takes three lists of one integer each (stride, padding, dilation) and
-# groups: four slots, which fit the entry.  The record holds no length of a
-# list, so the slots cannot tell where one list ends, and the prepare refuses
-# the op.  This refusal keeps two calls that split the same slots another way
-# from replaying as one.
+# groups: four slots, which fit the entry.  The tail of the op holds the
+# length of each list, so the replay splits the slots into the three lists.
 model = nn.Sequential(nn.Conv1d(4, 8, kernel_size=3, padding=1), nn.ReLU()).eval()
 inputs = torch.randn(2, 4, 16)
 with torch.no_grad():
     eager = model(inputs)
 with CrucibleNative() as ctx:
-    wrap_and_verify(ctx, model, inputs)
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    before = done(ctx)
     with torch.no_grad():
-        result = model(inputs)
-    print(f"the prepare gives ARGUMENT_KIND: {ctx.prepare_outcomes[ReplayOutcome.ARGUMENT_KIND] >= 1}", flush=True)
-    print(f"no replay ran: {ctx.replay_outcomes[ReplayOutcome.DONE] == 0}", flush=True)
-    print(f"the refused region gives the eager result: {torch.equal(result, eager)}", flush=True)
+        replayed = model(inputs)
+    print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+OVERFLOW = PRELUDE + """
+# conv2d takes seven integers: more than an entry holds.  Its tail holds the
+# scalars from the position 4 on (the dilation and groups, structural) and
+# the length of each of its three lists, so the replay rebuilds each
+# argument.
+model = nn.Sequential(nn.Conv2d(3, 4, kernel_size=3, padding=1), nn.ReLU()).eval()
+inputs = torch.randn(2, 3, 8, 8)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        replayed = model(inputs)
+    print(f"the outcome is DONE: {done(ctx) == before + 1}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
 print("the child ended", flush=True)
 """
 
 REFUSED = PRELUDE + """
-model = nn.Sequential(nn.Conv2d(3, 4, kernel_size=3, padding=1), nn.ReLU()).eval()
-inputs = torch.randn(2, 3, 8, 8)
+# A view to twenty dimensions takes twenty integers.  The tail holds at most
+# fifteen value scalars, so it can miss a scalar, and the prepare refuses
+# the op.
+class Wide(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.inner = nn.Linear(16, 16)
+    def forward(self, x):
+        y = self.inner(x).relu()
+        return y.view([1] * 19 + [y.numel()]).sum(-1)
+
+model = Wide().eval()
+inputs = torch.randn(4, 16)
 with torch.no_grad():
     eager = model(inputs)
 with CrucibleNative() as ctx:
@@ -597,8 +627,10 @@ CASES = {
     "grad": (GRAD, ("the entry refuses grad mode: True", "grad mode runs eagerly: True")),
     "lists": (LISTS, ("the session replays: True", "the outcome is DONE: True",
                       "the replay gives the bits of eager: True")),
-    "two lists": (TWO_LISTS, ("the prepare gives ARGUMENT_KIND: True", "no replay ran: True",
-                              "the refused region gives the eager result: True")),
+    "two lists": (TWO_LISTS, ("the session replays: True", "the outcome is DONE: True",
+                              "the replay gives the bits of eager: True")),
+    "overflow": (OVERFLOW, ("the session replays: True", "the outcome is DONE: True",
+                            "the replay gives the bits of eager: True")),
     "refused": (REFUSED, ("the prepare gives ARGUMENT_KIND: True", "no replay ran: True",
                           "the refused region gives the eager result: True")),
     "storage": (STORAGE, ("the outcome is BINDING: True", "no replay ran: True",

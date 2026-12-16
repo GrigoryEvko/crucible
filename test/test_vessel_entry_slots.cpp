@@ -682,9 +682,28 @@ void test_overflow_keeps_the_first_data_slots() {
                              && "a data value of the tail moves no word");
     CRUCIBLE_FATAL_INVARIANT(crucible::vessel::overflows_slots(late_moved, InputOverflow{})
                              && "an entry that overflows gives its tail");
+    // The tail holds each scalar from the position 4 on: the structural
+    // scalars at 4 and 6, whose values the digest folds too, and the data
+    // scalar at 5.
     crucible::ScalarTail const& moved_tail = late_moved.tail;
-    CRUCIBLE_FATAL_INVARIANT(moved_tail.size() == 1 && moved_tail.slot(::fixy::index<0>()).position == 5
-                             && moved_tail.value(::fixy::index<0>()) == 99);
+    CRUCIBLE_FATAL_INVARIANT(moved_tail.size() == 3 && moved_tail.data_count() == 1);
+    CRUCIBLE_FATAL_INVARIANT(moved_tail.slot(::fixy::index<0>()).role == crucible::TailRole::STRUCTURAL
+                             && moved_tail.slot(::fixy::index<0>()).position == 4
+                             && moved_tail.value(::fixy::index<0>()) == 4);
+    CRUCIBLE_FATAL_INVARIANT(moved_tail.slot(::fixy::index<1>()).role == crucible::TailRole::DATA
+                             && moved_tail.slot(::fixy::index<1>()).position == 5
+                             && moved_tail.value(::fixy::index<1>()) == 99);
+    CRUCIBLE_FATAL_INVARIANT(moved_tail.slot(::fixy::index<2>()).role == crucible::TailRole::STRUCTURAL
+                             && moved_tail.slot(::fixy::index<2>()).position == 6 && moved_tail.is_well_formed());
+    // A structural value of the tail still moves the word, through the
+    // digest.
+    ScalarArgs<true> late_structural{};
+    for (uint32_t index = 0; index < kCount; index++)
+        late_structural.push(index == 6 ? 77 : index, ScalarType2::FLOAT, index == 5 ? kData : kStructural);
+    TraceRing::Entry late_structural_entry{};
+    write_scalar_slots(late_structural_entry, late_structural, InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_structural_entry))
+                             && "a structural value of the tail moves the word");
     // The tag of a data scalar of the tail moves the word.
     ScalarArgs<true> late_integer{};
     for (uint32_t index = 0; index < kCount; index++)

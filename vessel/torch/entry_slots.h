@@ -365,11 +365,17 @@ struct ScalarArgs<false> {
 // in the last slot or before it, so a data scalar at or past the last slot
 // can go into the digest.  Such a scalar goes into the tail of the operation
 // (crucible/ScalarTail.h), and the digest folds its tag and no value.  The
-// replay binds the value from the tail.  O(1) for each push.
+// replay binds the value from the tail.  A structural scalar at the same
+// positions goes into the tail too, with the role STRUCTURAL, and the digest
+// still folds its value.  The tail keeps it for a reader that rebuilds the
+// arguments of the op, such as the replay of crucible_fallback.cpp.  O(1)
+// for each push.
 //
 // The limit of the rule: the tail holds kTailValueCapacity value scalars,
 // each at a position below 256, and keeps one slot for the saturated mark of
-// the lengths of the lists (append_list_lengths).  A data scalar past that limit has no place for its
+// the lengths of the lists (append_list_lengths).  A structural scalar past
+// that limit stays out of the tail, and its value folds as before.  A data
+// scalar past that limit has no place for its
 // value, so its value folds, and in the entry it is structural
 // (write_scalar_slots).  A changed value is then a divergence, after which the
 // operation records again.  A fold of the tag alone would replay a changed
@@ -398,8 +404,8 @@ struct ScalarArgs<true> {
         const bool can_go_into_digest = count >= uint32_t{kCapacity} - 1;
         const bool is_data = role == crucible::ScalarRole::DATA;
         bool is_value_bound = is_data && !can_go_into_digest;
-        if (is_data && can_go_into_digest) [[unlikely]]
-            is_value_bound = push_tail_(value, tag);
+        if (can_go_into_digest) [[unlikely]]
+            is_value_bound = push_tail_(value, tag, role);
         inline_scalars.push(value, tag, role);
         // One combine for each scalar, over two words.  The step word holds
         // the position in its high 32 bits and the tag in its low 8 bits.
@@ -419,14 +425,24 @@ struct ScalarArgs<true> {
     void push_absent() noexcept { push(0, crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL); }
 
 private:
-    // Puts a data scalar at the position count into the tail, or counts it in
-    // folded_data when the tail is full or the position is past
-    // kMaxTailPosition.  Gives true when the tail took the value.
-    [[gnu::cold]] bool push_tail_(int64_t value, crucible::ScalarType2 tag) noexcept {
-        if (count <= kMaxTailPosition
-            && tail.try_append(value, ::fixy::narrow<uint8_t>(count).expect("the test keeps the position in 8 bits"),
-                               tag))
-            return true;
+    // Puts a scalar at the position count into the tail, with the role of a
+    // data scalar or of a structural scalar.  Gives true when the tail took
+    // the value of a data scalar, so the digest folds no value of it.  A data
+    // scalar that finds the tail full or its position past kMaxTailPosition
+    // counts in folded_data.  A structural scalar gives false in each case,
+    // because the digest folds its value.
+    [[gnu::cold]] bool push_tail_(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
+        const bool is_data = role == crucible::ScalarRole::DATA;
+        if (count > kMaxTailPosition) {
+            if (is_data) folded_data = ::fixy::saturating_add(folded_data, uint32_t{1});
+            return false;
+        }
+        const uint8_t position = ::fixy::narrow<uint8_t>(count).expect("the test keeps the position in 8 bits");
+        if (!is_data) {
+            static_cast<void>(tail.try_append_structural(value, position, tag));
+            return false;
+        }
+        if (tail.try_append(value, position, tag)) return true;
         folded_data = ::fixy::saturating_add(folded_data, uint32_t{1});
         return false;
     }
