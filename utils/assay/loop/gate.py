@@ -252,7 +252,11 @@ Warm tree
     GiB, bench-fuzz 8.8, ubsan-strict 4.9, release-v3 4.3, tsan 4.3, vessel
     2.0 and the two parse builds 0.5 each, and release adds about 5.  A run
     of the base builds only the configurations of its focus, so the set
-    grows to that size over the runs.
+    grows to that size over the runs.  Each lane has its own base tree, so
+    the five lanes can take about 200 GiB.  Before each run of the base, the
+    gate reads the free space of the work directory (Gate.free_gb).  Below
+    BASE_TREE_FLOOR_GB, 150 GiB, the run of the base runs in the warm tree
+    of the lane as before, and the gate writes one line that says so.
 
 Run of a configuration
     The HEAD of the warm tree is the commit, with no branch.  The change of the
@@ -884,8 +888,10 @@ from assay.setup import pins as cmake_pin
 # The directory of the warm tree, the lock of the tree, the directory of the logs and the lock of its runs, in the work
 # directory (the logs).
 TREE = "tree"
-# The suffix of the name of the warm tree of the run of the base of a lane (the warm tree).
+# The suffix of the name of the warm tree of the run of the base of a lane, and the least free space of the work
+# directory, in GiB, at which a run of the base makes or grows that tree (the warm tree).
 BASE_TREE_SUFFIX = "-base"
+BASE_TREE_FLOOR_GB = 150.0
 LOCK = "tree.lock"
 LOGS = "logs"
 RUNS_LOCK = "logs.lock"
@@ -2375,7 +2381,8 @@ class Gate:
     priority never grows past `jobs`.  `parallel` bounds the count of
     the leases of the check that hold slots at the same time, or None for no bound.  `is_stop_on_problem` sets the
     stop at the first problem of a configuration (the stop).  The gate keeps each default.  `is_base` runs the check in
-    the warm tree of the base of the lane in place of its warm tree (the warm tree).
+    the warm tree of the base of the lane in place of its warm tree, and `free_gb` reads the free space of a directory
+    in GiB for the floor of that tree (the warm tree).
     """
 
     root: Path
@@ -2396,6 +2403,7 @@ class Gate:
     parallel: threading.BoundedSemaphore | None = field(default=None, compare=False)
     is_stop_on_problem: bool = True
     is_base: bool = False
+    free_gb: Callable[[Path], float] = field(default=lambda path: free_disk_gb(path), compare=False)
 
     @property
     def guard_words(self) -> list[str]:
@@ -2746,15 +2754,25 @@ class Gate:
     def check_in_run(self, candidate: Candidate, is_retry: bool) -> Verdict:
         """Check a candidate with its logs in a new run, which stays live until the check ends (the logs).
 
-        A candidate with `is_base` runs in the warm tree of the base of the lane (the warm tree).
+        A candidate with `is_base` runs in the warm tree of the base of the lane, when the work directory has at least
+        BASE_TREE_FLOOR_GB free.  Else it runs in the warm tree of the lane, and a line says so (the warm tree).
 
         Raises:
             GateError: If check() gives the error
             git.GitError: If a git command fails
             OSError: If the directory of the run or its lock cannot be made
         """
+        is_base = self.is_base or candidate.is_base
+        if is_base:
+            free_gb = self.free_gb(self.work)
+            if free_gb < BASE_TREE_FLOOR_GB:
+                is_base = False
+                check_report.write_line(
+                    f"loop land: the work directory has {free_gb:.0f} GiB free, below the floor of "
+                    f"{BASE_TREE_FLOOR_GB:.0f} GiB, so the run of the base runs in the warm tree of the lane"
+                )
         with hold_run(self.work, self.cited()) as run:
-            return replace(self, run=run, is_base=self.is_base or candidate.is_base).check(candidate, is_retry)
+            return replace(self, run=run, is_base=is_base).check(candidate, is_retry)
 
 
 # ── The step of a check ────────────────────────────────────────────────────
@@ -4083,6 +4101,15 @@ def hold_run(
 def tree_name(lane: int) -> str:
     """Return the name of the warm tree of a lane in the work directory: TREE, then TREE-2 and TREE-3 (the lanes)."""
     return TREE if lane == 0 else f"{TREE}-{lane + 1}"
+
+
+def free_disk_gb(path: Path) -> float:
+    """Return the free space of the file system of a directory for this user, in GiB, or 0.0 when it does not read."""
+    try:
+        stats = os.statvfs(path)
+    except OSError:
+        return 0.0
+    return stats.f_bavail * stats.f_frsize / 2**30
 
 
 def base_tree_name(lane: int) -> str:

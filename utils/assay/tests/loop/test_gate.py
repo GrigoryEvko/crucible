@@ -3499,7 +3499,8 @@ def lock_cases(expect: testing.Expect) -> None:
             and gate.LANES == min(gate.MOST_LANES, max(1, proc.DEFAULT_JOBS // heavy.SLICE))
             and gate.LANES <= 5,
         )
-        lane_gate = gate.Gate(work, work / "base-trees", 1, False, lane=1)
+        lane_gate = gate.Gate(work, work / "base-trees", 1, False, lane=1, free_gb=lambda _path: 500.0)
+        full_gate = replace(lane_gate, free_gb=lambda _path: gate.BASE_TREE_FLOOR_GB - 1.0)
         trees: list[Path] = []
 
         def tree_of_check(checked: gate.Gate, _candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
@@ -3507,14 +3508,22 @@ def lock_cases(expect: testing.Expect) -> None:
             trees.append(checked.tree)
             return gate.Verdict((), (), 0.0)
 
+        base_candidate = gate.Candidate("a" * 40, "a" * 40, (), is_base=True)
         with mock.patch.object(gate.Gate, "check", tree_of_check):
             lane_gate.check_in_run(gate.Candidate("a" * 40, "b" * 40, ()), False)
-            lane_gate.check_in_run(gate.Candidate("a" * 40, "a" * 40, (), is_base=True), True)
+            lane_gate.check_in_run(base_candidate, True)
+            _, printed = testing.captured(lambda: full_gate.check_in_run(base_candidate, True))
         expect(
             f"a candidate of the run of the base runs in the warm tree of the base of its lane, and each other candidate "
-            f"in the warm tree of the lane: {trees}",
-            trees == [work / "base-trees" / "tree-2", work / "base-trees" / "tree-2-base"]
+            f"in the warm tree of the lane: {trees[:2]}",
+            trees[:2] == [work / "base-trees" / "tree-2", work / "base-trees" / "tree-2-base"]
             and gate.Gate(work, work / "land", 1, False, is_base=True).tree == work / "land" / "tree-base",
+        )
+        expect(
+            f"with less free space than the floor, the run of the base runs in the warm tree of the lane, and a line "
+            f"says so: {trees[2:]}, {printed.strip()!r}",
+            trees[2:] == [work / "base-trees" / "tree-2"]
+            and "below the floor of 150 GiB, so the run of the base runs in the warm tree of the lane" in printed,
         )
         names: list[str] = []
         for _ in range(gate.RUNS_KEPT + 2):
