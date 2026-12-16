@@ -735,6 +735,19 @@ Verdict
     corrects it.  Main must stay green.  The verdict gives the focus of each
     configuration with a problem, for the run of the base.
 
+Fixed problems
+    Some problems repeat on each run of the same tree: a compile error, a
+    parse error and a finding of a rule.  The verdict gives each such problem
+    in Verdict.fixed, and the landing then refuses with no second run (the
+    confirmation of assay.loop.land).  A problem is fixed only when its
+    command ended by itself with an exit of FIXED_EXITS, its log holds a
+    diagnostic line of DIAGNOSTIC_LINE, and its log holds no line of
+    CRASH_MARKS (is_fixed_failure()).  So a kill, a command past its limit, a
+    kill for memory, a crash of a tool, an internal error of the compiler and
+    a red test are never fixed, and they keep their second run.  The problems
+    of a build, of a parse, of the headers alone, of the build of the vessel
+    and of a check of a rule can be fixed.
+
 Failing items
     The verdict also gives the failing items of its problems (Verdict.items),
     and the landing compares the items of two runs, not their problems (the
@@ -911,6 +924,13 @@ BUILT_NOTE = "The gate wrote {paths} from the build of the composed tree."
 # The words of the problem of a build error of a configuration of objects, in `loop test` and before it (the built
 # files).  The two give the same words, so the run of the base compares them (the run of the base).
 BUILD_PROBLEM = "the build or the test run gives an error"
+# A line of a diagnostic of a compiler, of a parse or of a rule of the guard: PATH:LINE[:COLUMN]: [fatal ]error: TEXT
+# (the fixed problems).
+DIAGNOSTIC_LINE = re.compile(rb"^\S+?:\d+(?::\d+)?: (?:fatal )?error: ", re.MULTILINE)
+# The words of a log of a step that a crash or a kill ended.  A step with such a line has no fixed problem.
+CRASH_MARKS = (b"Traceback (most recent call last)", b"Killed signal terminated program", b"internal compiler error")
+# The exits of a step that ends by itself with a failure: no signal, no time limit, and a program that started.
+FIXED_EXITS = range(1, 126)
 # The test of the suite that checks each rule of the engine plugin, the prefix of the test of a rule of the engine elf,
 # and the reason cell of a new row that the gate gives (the ratchet rows).
 PLUGIN_TEST = "guard_plugin"
@@ -1189,7 +1209,9 @@ class Verdict:
     STAT_FILE does not read.  `cpu_seconds` is the CPU time of the processes that the run started and waited for, and
     `host_cpus` the count of the CPUs of the host, so cpu_seconds / (seconds * host_cpus) is the share of the run (the
     use of the host).  `step_times` gives the wall seconds of each step of the run, in the sequence of their ends
-    (Step.step_times).  Its first step, prepare, is the move of the warm tree and the selection.
+    (Step.step_times).  Its first step, prepare, is the move of the warm tree and the selection.  `fixed` holds each
+    problem that each run of the same tree repeats: a compile error, a parse error or a rule finding with a diagnostic
+    (the fixed problems).
     """
 
     configurations: tuple[str, ...]
@@ -1212,6 +1234,7 @@ class Verdict:
     cpu_seconds: float = 0.0
     host_cpus: int = 0
     step_times: tuple[tuple[str, float], ...] = ()
+    fixed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""
@@ -2121,6 +2144,21 @@ def build_directory(tree: Path, configuration: Configuration) -> Path:
     return tree / configuration.build
 
 
+def is_fixed_failure(log: Path, status: int) -> bool:
+    """Tell if a failed step failed in a way that each run of the same tree repeats (the fixed problems).
+
+    The step ended by itself with an exit of FIXED_EXITS, its log holds a line of DIAGNOSTIC_LINE, and the log holds
+    no line of CRASH_MARKS.  A log that does not read gives False.  Complexity: linear in the bytes of the log.
+    """
+    if status not in FIXED_EXITS:
+        return False
+    try:
+        data = log.read_bytes()
+    except OSError:
+        return False
+    return DIAGNOSTIC_LINE.search(data) is not None and not any(mark in data for mark in CRASH_MARKS)
+
+
 def log_name(configuration: Configuration, step: str, is_again: bool = False) -> str:
     """Return the name of the log of one step of a configuration, with AGAIN_MARK in the round after the reduce.
 
@@ -2618,6 +2656,7 @@ class Gate:
             round(children_cpu_seconds() - cpu_before, 1),
             os.cpu_count() or 0,
             tuple(step.step_times),
+            tuple(problem for item in outcomes for problem in item.problems if problem in step.fixed),
         )
 
     def ratchet(
@@ -2666,7 +2705,9 @@ class Step:
     names no crossed row and of a raise that wrote nothing, and the verdict gives each one as a problem
     (raise_budgets(), written_row_texts()).  `step_times` gets the name and the wall seconds of each step at its end:
     each command of run_logged(), with the name of its log, and each wait of wait_built().  Each thread of the step
-    appends to it, and the check reads it after each thread ended.
+    appends to it, and the check reads it after each thread ended.  `fixed` gets each problem that each run of the same
+    tree repeats (fixed_problem()), and `timed_out` the log of each command that ran past its limit.  Each thread adds
+    to them, and the check reads them after each thread ended.
     """
 
     __slots__ = (
@@ -2676,10 +2717,12 @@ class Step:
         "built_ready",
         "candidate",
         "environment",
+        "fixed",
         "gate",
         "raise_problems",
         "step_times",
         "stop",
+        "timed_out",
         "unchecked",
     )
 
@@ -2695,6 +2738,8 @@ class Step:
         self.unchecked: frozenset[str] = frozenset()
         self.raise_problems: tuple[str, ...] = ()
         self.step_times: list[tuple[str, float]] = []
+        self.fixed: set[str] = set()
+        self.timed_out: set[str] = set()
         if not candidate.built:
             self.built_ready.set()
         self._said = threading.Lock()
@@ -2702,6 +2747,16 @@ class Step:
     def time_step(self, name: str, began: float) -> None:
         """Append the wall seconds of one step since `began`, a time of time.monotonic(), with one decimal."""
         self.step_times.append((name, round(time.monotonic() - began, 1)))
+
+    def fixed_problem(self, problem: str, log: str, status: int) -> str:
+        """Return the problem of a failed command, and keep it in `fixed` when each run of the tree repeats it.
+
+        A command that ran past its limit gives no fixed problem.  Else is_fixed_failure() of its log and its exit
+        decides (the fixed problems).
+        """
+        if log not in self.timed_out and is_fixed_failure(self.gate.logs / log, status):
+            self.fixed.add(problem)
+        return problem
 
     def say(self, text: str) -> None:
         """Write one line of the gate, with no line of a different thread in it."""
@@ -2843,6 +2898,7 @@ class Step:
                         raise Stopped
                     completed = running.poll(STOP_POLL_S)
             except proc.TimedOut as problem:
+                self.timed_out.add(log)
                 return problem.completed.exit if problem.completed is not None else ExitCode.TOOL_FAILED
             finally:
                 if running.leftovers:
@@ -3020,8 +3076,9 @@ class Step:
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "test.log")
         command = [configured_program(build, "cmake"), "--build", str(build)]
-        if self.run_logged(command, log, share, proc.BUILD_S) != 0:
-            return f"{configuration.name}: {BUILD_PROBLEM}, see {self.gate.logs / log}"
+        status = self.run_logged(command, log, share, proc.BUILD_S)
+        if status != 0:
+            return self.fixed_problem(f"{configuration.name}: {BUILD_PROBLEM}, see {self.gate.logs / log}", log, status)
         return None
 
     def written_built(self, configuration: Configuration, share: heavy.Share) -> list[str]:
@@ -3121,7 +3178,9 @@ class Step:
                     f"{configuration.name}: the rule {rule} reads no object of {' and '.join(targets)}, so the gate "
                     f"cannot check the build, see {self.gate.logs / log}"
                 )
-            return f"{configuration.name}: the rule {rule} gives findings, see {self.gate.logs / log}"
+            return self.fixed_problem(
+                f"{configuration.name}: the rule {rule} gives findings, see {self.gate.logs / log}", log, status
+            )
 
         return [problem for problem in self.concurrently(list(rules), check_one) if problem is not None]
 
@@ -3544,8 +3603,10 @@ class Step:
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "syntax.log")
         command = [*self.gate.master("loop"), "syntax", str(build), "-j", str(share.jobs)]
-        if self.run_logged(command, log, share, TEST_RUN_S) != 0:
-            return [f"{configuration.name}: a unit does not parse, see {self.gate.logs / log}"]
+        status = self.run_logged(command, log, share, TEST_RUN_S)
+        if status != 0:
+            problem = f"{configuration.name}: a unit does not parse, see {self.gate.logs / log}"
+            return [self.fixed_problem(problem, log, status)]
         self.wait_built(configuration)
         return self.checked(configuration, COUNTED_RULES, share)
 
@@ -3586,7 +3647,7 @@ class Step:
             except ctest_reader.CtestError as problem_text:
                 return [f"{configuration.name}: the test report does not read: {problem_text}"], (), ()
         elif status != 0:
-            return [f"{configuration.name}: {BUILD_PROBLEM}, see {logs / log}"], (), ()
+            return [self.fixed_problem(f"{configuration.name}: {BUILD_PROBLEM}, see {logs / log}", log, status)], (), ()
         problems, still, flaky = self.judge(
             configuration, report, statuses, status, log, "`loop test`", share, is_again
         )
@@ -3615,11 +3676,13 @@ class Step:
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "headers.log", is_again)
         command = [configured_program(build, "cmake"), "--build", str(build), "--target", ALONE_TARGET]
-        if self.run_logged(command, log, share, TEST_RUN_S) != 0:
-            return (
+        status = self.run_logged(command, log, share, TEST_RUN_S)
+        if status != 0:
+            problem = (
                 f"{configuration.name}: a header does not compile alone (the target {ALONE_TARGET}), "
                 f"see {self.gate.logs / log}"
             )
+            return self.fixed_problem(problem, log, status)
         return None
 
     def judge(
@@ -3687,9 +3750,11 @@ class Step:
         logs = self.gate.logs
         log = log_name(configuration, "build.log", is_again)
         command = [configured_program(build, "cmake"), "--build", str(build), "--target", *VESSEL_TARGETS]
-        if self.run_logged(command, log, share, TEST_RUN_S) != 0:
+        status = self.run_logged(command, log, share, TEST_RUN_S)
+        if status != 0:
             targets = " and ".join(VESSEL_TARGETS)
-            return [f"{configuration.name}: the build of {targets} gives an error, see {logs / log}"], (), ()
+            problem = f"{configuration.name}: the build of {targets} gives an error, see {logs / log}"
+            return [self.fixed_problem(problem, log, status)], (), ()
         checked = self.checked(configuration, vessel_rules(self.gate.tree), share, is_again, VESSEL_TARGETS)
         if checked:
             return checked, (), ()

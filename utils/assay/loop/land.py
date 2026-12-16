@@ -347,6 +347,12 @@ Confirmation
     (is_ledger_refusal()).  A guard test reads the build, and the build of
     one tree gives the same count each time.  So a second run gives no new
     fact, and the rows of the refusal tell the author what to write.
+    A red run whose problems are each fixed refuses its request with no
+    second run and no run alone too (is_fixed_refusal()).  A fixed problem is
+    a compile error, a parse error or a rule finding with a diagnostic, which
+    each run of the tree repeats (the fixed problems of assay.loop.gate).  A
+    kill, a run past its limit, a kill for memory, a crash of a tool and a
+    red test keep the second run.
     A run of a different tree cannot show that a problem repeats.  An
     example is a request that needs an accepted request of the batch, such
     as a test of a module of that request.
@@ -1009,6 +1015,11 @@ FLAKY_MARK = "loop land: FLAKY, "
 # The first line of the refusal of a request whose red run gives only ledger rows of guard tests (the confirmation).
 LEDGER_LEAD = (
     "loop land: REJECTED, the build gives a count above a row of a ledger, so the gate refuses after one red run"
+)
+# The first line of the refusal of a request whose red run has only fixed problems (the confirmation).
+FIXED_LEAD = (
+    "loop land: REJECTED, each problem is a compile error, a parse error or a rule finding, which each run of the "
+    "tree repeats, so the gate refuses after one red run"
 )
 # The ledger of the rule quarantine, the kinds of its rows of an opt-out region, and the cells of such a row (the
 # admitted rows).
@@ -2293,6 +2304,15 @@ def is_ledger_refusal(verdict: gate.Verdict) -> bool:
     return all(test.startswith(gate.RULE_TEST_PREFIX) for test in tests)
 
 
+def is_fixed_refusal(verdict: gate.Verdict) -> bool:
+    """Return True when a red run has problems and each one is fixed: each run of the tree repeats it (the confirmation).
+
+    The fixed problems of assay.loop.gate give the kinds: a compile error, a parse error and a rule finding, each with a
+    diagnostic.  A kill, a limit, a crash of a tool or a red test is never fixed.  Complexity: linear in the problems.
+    """
+    return bool(verdict.problems) and all(problem in verdict.fixed for problem in verdict.problems)
+
+
 def shown_item(verdict: gate.Verdict, item: str) -> str:
     """Return one failing item of a verdict with LOGS_MARK as the replacement of the directory of its logs."""
     return item.replace(verdict.logs, LOGS_MARK) if verdict.logs else item
@@ -3145,6 +3165,9 @@ class BatchLanding:
         """
         if is_ledger_refusal(self.runs[red_run].verdict):
             self.reject(queued, red_run, LEDGER_LEAD)
+            return None
+        if is_fixed_refusal(self.runs[red_run].verdict):
+            self.reject(queued, red_run, FIXED_LEAD)
             return None
         links, lost = self.compose_chain(accepted, [queued])
         if lost:

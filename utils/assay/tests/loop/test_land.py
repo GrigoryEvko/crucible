@@ -785,6 +785,60 @@ def ledger_refusal_cases(expect: testing.Expect, work: Path) -> None:
         "a red run of guard tests with no row is not a ledger refusal",
         not land.is_ledger_refusal(gate.Verdict(("debug",), ("p",), 1.0, items=("debug: guard_plugin",))),
     )
+    fixed_refusal_cases(expect, work)
+
+
+def fixed_refusal_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the refusal of a request whose red run has only fixed problems: no second run, no run alone.
+
+    The planted gate is red on a commit with r1.txt.  Its problem is fixed, or with the word test in r1.txt a red test,
+    which is not fixed.
+    """
+    for kind, is_fixed in (("compile", True), ("test", False)):
+        root = work / f"repo-fixed-{kind}"
+        head = planted_repository(root)
+        (root / "r1.txt").write_text(f"{kind}\n", encoding="utf-8")
+        seen: list[tuple[gate.Candidate, bool]] = []
+
+        def fixed_gate(
+            candidate: gate.Candidate,
+            is_retry: bool,
+            root: Path = root,
+            seen: list[tuple[gate.Candidate, bool]] = seen,
+        ) -> gate.Verdict:
+            """Reject a commit with r1.txt, with a fixed build error, or with a red test when r1.txt says test."""
+            seen.append((candidate, is_retry))
+            shown = git.show(root, candidate.commit, "r1.txt")
+            if shown is None:
+                return gate.Verdict(("debug",), (), 1.0)
+            if shown == b"test\n":
+                return gate.Verdict(("debug",), ("debug: red alone too: test_one",), 1.0)
+            problem = f"debug: {gate.BUILD_PROBLEM}, see debug.test.log"
+            return gate.Verdict(("debug",), (problem,), 1.0, fixed=(problem,))
+
+        decisions, _ = bare_landing(root, [request_of(("Add r1",), own=("r1.txt",))], fixed_gate)
+        lines = [line.content for line in decisions[1].lines] if 1 in decisions else []
+        runs = len(seen)
+        if is_fixed:
+            expect(
+                f"a request whose red run has only fixed problems is refused after the run of the batch and the run of "
+                f"the base, with no second run of its tree: {runs} runs, {lines[:1]}",
+                runs == 2
+                and decisions[1].status == ExitCode.FINDINGS
+                and lines[:1] == [land.FIXED_LEAD]
+                and git.head(root) == head,
+            )
+        else:
+            expect(
+                f"a request whose red run has a red test gets the second run of its tree before its refusal: {runs} runs",
+                runs == 3 and decisions[1].status == ExitCode.FINDINGS and lines[:1] != [land.FIXED_LEAD],
+            )
+    expect(
+        "a red run with a problem that is not fixed is no fixed refusal, and an accepted run is none either",
+        not land.is_fixed_refusal(gate.Verdict(("debug",), ("a", "b"), 1.0, fixed=("a",)))
+        and not land.is_fixed_refusal(gate.Verdict(("debug",), (), 1.0))
+        and land.is_fixed_refusal(gate.Verdict(("debug",), ("a", "b"), 1.0, fixed=("a", "b"))),
+    )
 
 
 def item_cases(expect: testing.Expect, work: Path) -> None:

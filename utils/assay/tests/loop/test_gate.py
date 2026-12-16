@@ -131,6 +131,8 @@ with open(build / "configures.txt", "a", encoding="utf-8") as handle:
 # The planted master loop: `syntax --changed` names no preset, `heal BUILD NAME` finds a stale compiler only in a build
 # with stale.txt, and `test
 # BUILD` writes the report of the mode of the build directory.  The mode build gives a build that fails, and the mode late gives an error after a green run.  The
+# mode compile gives a build that fails with a diagnostic of a compiler, and the mode compile-killed also gives the line
+# of a compiler that a kill ended.  The
 # master writes MAKEFLAGS to makeflags.txt, the words of the mode to words.txt, the words for ctest after -- to
 # ctest-words.txt, and the times of its start and its end to times.txt.  The mode hang runs
 # until a stop ends it.  The mode plugin makes the test guard_plugin red.
@@ -270,6 +272,11 @@ with open(build / "times.txt", "a") as handle:
 if mode == "build":
     print("the build gives an error")
     sys.exit(1)
+if mode in ("compile", "compile-killed"):
+    print("src/broken.cpp:3:5: error: expected ';' before '}' token")
+    if mode == "compile-killed":
+        print("c++: fatal error: Killed signal terminated program cc1plus")
+    sys.exit(1)
 statuses = {"test_passes": "run"}
 if mode in ("flaky", "broken"):
     statuses["test_" + mode] = "fail"
@@ -299,10 +306,11 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # The planted master guard: `warnings` gives 0, and `check` writes its rule and the base of the change, and does not
 # apply.  In a build with the mode parse-falls, `check` gives findings when the commit of the warm tree holds the fall
 # of the planted ledger, as after the fold of the gate.  In a build with the mode reconfigure, `check` of the rule
-# reconfigure-noop gives findings.  `write` of door-unit lowers the count 2 of its ledger to 1, as the reduce of the
-# gate does.  `write --rule object-size --reason TEXT` raises the row of include/a.h from 3.1 to 3.3 with that reason,
-# as a raise of a budget does, also in each other row with that value.  In a build whose raise.txt holds fails, that
-# write exits 1, and with nothing it changes no row.  `write --row ITEM... --reason TEXT` writes
+# reconfigure-noop gives findings.  In a build with the mode finding, that check also prints a line of a diagnostic of
+# the rule, and in the mode finding-crash it then prints the first line of a traceback.  `write` of door-unit lowers
+# the count 2 of its ledger to 1, as the reduce of the gate does.  `write --rule object-size --reason TEXT` raises the
+# row of include/a.h from 3.1 to 3.3 with that reason, as a raise of a budget does, also in each other row with that
+# value.  In a build whose raise.txt holds fails, that write exits 1, and with nothing it changes no row.  `write --row ITEM... --reason TEXT` writes
 # that reason into each row of the path ITEM.  `write --lower --row ITEM --reason TEXT` lowers the row of step-cost
 # from 123.912 to
 # 111.001 with that reason, as a lower of a budget does, and exits 1 for the item of a row that is not there.  `write --admit --reason TEXT` adds a row of door-unit, or two rows of owners, with that
@@ -332,6 +340,11 @@ if words[0] == "check":
         with open(build / "targets.txt", "a", encoding="utf-8") as handle:
             handle.write(f"{words[2]} {' '.join(targets)}\\n")
     if mode == "reconfigure" and words[2] == "reconfigure-noop":
+        sys.exit(1)
+    if mode in ("finding", "finding-crash") and words[2] == "reconfigure-noop":
+        print("CMakeLists.txt:12: error: [reconfigure-noop] the second configure compiles again")
+        if mode == "finding-crash":
+            print("Traceback (most recent call last):")
         sys.exit(1)
     if mode == "vessel-finding" and words[2] == "lifetime-twin":
         sys.exit(1)
@@ -1221,6 +1234,56 @@ def every_gate(work: Path, root: Path, tree: Path, modes: Mapping[str, str] | No
     return replace(planted, is_every=True, is_v4=True)
 
 
+def fixed_failure_cases(expect: testing.Expect) -> None:
+    """Hold is_fixed_failure(): a plain exit and a diagnostic make a fixed failure, and a crash, a kill or a limit not.
+
+    A Step with a planted gate keeps the problem of a command that ran past its limit out of its fixed problems.
+    """
+    with tempfile.TemporaryDirectory(prefix="gate-fixed-") as work_text:
+        work = Path(work_text)
+        diagnostic = "src/a.cpp:3:5: error: expected ';' before '}' token\n"
+        texts = {
+            "compile": diagnostic,
+            "rule": "include/a.h:7: error: [quarantine] a std type outside the base\n",
+            "none": "ninja: build stopped: subcommand failed.\n",
+            "killed": diagnostic + "c++: fatal error: Killed signal terminated program cc1plus\n",
+            "crash": diagnostic + "Traceback (most recent call last):\n",
+            "ice": diagnostic + "src/a.cpp:3:5: internal compiler error: Segmentation fault\n",
+        }
+        for name, text in texts.items():
+            (work / f"{name}.log").write_text(text, encoding="utf-8")
+        judged = {name: gate.is_fixed_failure(work / f"{name}.log", 1) for name in texts}
+        expect(
+            f"exit 1 with a diagnostic of a compiler or of a rule is a fixed failure, and a log with no diagnostic, a "
+            f"kill, a traceback or an internal compiler error is not: {judged}",
+            judged == {"compile": True, "rule": True, "none": False, "killed": False, "crash": False, "ice": False},
+        )
+        exits = {status: gate.is_fixed_failure(work / "compile.log", status) for status in (0, 1, 2, 126, 130, -9)}
+        expect(
+            f"only an exit of a program that ended by itself with a failure can be fixed: {exits}",
+            exits == {0: False, 1: True, 2: True, 126: False, 130: False, -9: False},
+        )
+        expect(
+            "a log that does not read gives no fixed failure",
+            not gate.is_fixed_failure(work / "absent.log", 1),
+        )
+        root = work / "repo"
+        head = planted_repository(root)
+        tree = work / "land" / gate.TREE
+        planted = planted_gate(work, root, tree, "clean")
+        planted.logs.mkdir(parents=True, exist_ok=True)
+        (planted.logs / "a.log").write_text(diagnostic, encoding="utf-8")
+        (planted.logs / "b.log").write_text(diagnostic, encoding="utf-8")
+        step = gate.Step(planted, gate.Candidate(head, head, ()), {})
+        step.timed_out.add("b.log")
+        step.fixed_problem("a problem", "a.log", 1)
+        step.fixed_problem("b problem", "b.log", 1)
+        expect(
+            f"a step keeps the problem of a fixed failure, and not the problem of a command past its limit: {step.fixed}",
+            step.fixed == {"a problem"},
+        )
+
+
 def run_cases(expect: testing.Expect) -> None:
     """Hold the verdict of a run: a red test that is green alone, a test that is red alone too, and a build error.
 
@@ -1239,7 +1302,9 @@ def run_cases(expect: testing.Expect) -> None:
         outputs: dict[str, str] = {}
         suite_reports: dict[str, bool] = {}
         targets: dict[str, list[str]] = {}
-        for mode in ("clean", "flaky", "broken", "build", "late", "headers", "reconfigure"):
+        modes = ("clean", "flaky", "broken", "build", "late", "headers", "reconfigure")
+        fixed_modes = ("compile", "compile-killed", "finding", "finding-crash")
+        for mode in (*modes, *fixed_modes):
             planted = planted_gate(work, root, tree, mode)
             (tree / "build" / "cmake.txt").unlink(missing_ok=True)
 
@@ -1320,13 +1385,25 @@ def run_cases(expect: testing.Expect) -> None:
             and reconfigured.problems[0].startswith("default: the rule reconfigure-noop gives findings")
             and reconfigured.focus == (gate.Focus("default"),),
         )
+        fixed = {mode: verdicts[mode].fixed for mode in (*modes, *fixed_modes)}
+        expect(
+            f"a build error with a diagnostic of a compiler and a finding of a rule with a diagnostic are fixed problems, "
+            f"and a red test, a build error with no diagnostic, a compiler that a kill ended and a rule that crashed are "
+            f"not: {fixed}",
+            fixed["compile"] == verdicts["compile"].problems
+            and fixed["finding"] == verdicts["finding"].problems
+            and not verdicts["compile"].is_accepted
+            and not verdicts["finding"].is_accepted
+            and all(fixed[mode] == () for mode in (*modes, "compile-killed", "finding-crash"))
+            and all(not verdicts[mode].is_accepted for mode in ("compile-killed", "finding-crash")),
+        )
         expect("each run leaves the warm tree at the commit", git.head(tree) == commit)
         build = tree / "build"
         checks = (build / "checks.txt").read_text(encoding="utf-8").splitlines()
         expect(
             f"the suite of one commit gets no base of the change, and only the rule reconfigure-noop runs after it, "
             f"one time in each run with no other problem: {checks}",
-            (build / "base.txt").read_text(encoding="utf-8") == "-" and checks == ["reconfigure-noop -"] * 3,
+            (build / "base.txt").read_text(encoding="utf-8") == "-" and checks == ["reconfigure-noop -"] * 5,
         )
         (build / "checks.txt").unlink()
         commit_change(root, "notes.txt", "the first of two commits\n")
@@ -3561,6 +3638,7 @@ def main(argv: list[str]) -> int:
             reduce_parse_cases,
             built_cases,
             bound_cases,
+            fixed_failure_cases,
             built_fixture_cases,
             ratchet_cases,
             budget_cases,
