@@ -12,7 +12,11 @@ The master does four steps and no other step:
      the CRC-32 and the size of its source, and not the time of the source
      (_ContentStamped).  The stamp of Python holds the time in whole seconds,
      so a rewrite in the same second with the same size reads the old form.
-  3. It puts utils/ at the front of the module path.
+  3. It puts utils/ at the front of the module path.  When its parent
+     ignores SIGINT, such as a shell with no job control for a command with
+     &, it takes the default handler of Python for SIGINT again.  Each child
+     then starts with the default action, and the stop of the gate (SIGINT
+     to the group of a step) ends the step.
   4. It finds the subcommand in SUBCOMMANDS, imports only the module of the
      subcommand, and calls the function main of that module with the words
      after the subcommand.  The exit status is the value that main returns.
@@ -62,6 +66,10 @@ else:
 _UTILS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if sys.path[:1] != [_UTILS]:
     sys.path.insert(0, _UTILS)
+import signal
+
+if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 # Each subcommand: its module, and the line of the help text.  A subcommand
 # with no line is for a tool, and the help text does not list it.

@@ -12,7 +12,11 @@ The master does five steps and no other step:
      the CRC-32 and the size of its source, and not the time of the source
      (_ContentStamped).  The stamp of Python holds the time in whole seconds,
      so a rewrite in the same second with the same size reads the old form.
-  3. It puts utils/ at the front of the module path.
+  3. It puts utils/ at the front of the module path.  When its parent
+     ignores SIGINT, such as a shell with no job control for a command with
+     &, it takes the default handler of Python for SIGINT again.  Each child
+     then starts with the default action, and the stop of the gate (SIGINT
+     to the group of a step) ends the step.
   4. For a subcommand of EXPENDABLE, it raises the OOM score of its own
      process to OOM_SCORE_ADJ (THE OOM SCORE).
   5. It finds the subcommand in SUBCOMMANDS, imports only the module of the
@@ -34,9 +38,10 @@ CMake starts `loop step` for each compile and each link, ccache starts `loop
 meter-compiler` for the compiler run of a miss, and ctest starts `loop
 test-step` for each test and `loop fixture` for each negative fixture.  git
 starts `loop merge-file` for each generated file of a merge (the driver of
-assay.loop.merge).  So this file imports only os, sys, importlib.machinery and
-zlib, and the import of the module of the subcommand is the only other import
-of the dispatch.  The two imports for the compiled cache cost less than 1 ms.
+assay.loop.merge).  So this file imports only os, sys, importlib.machinery,
+zlib and signal, and the import of the module of the subcommand is the only
+other import of the dispatch.  The two imports for the compiled cache cost less
+than 1 ms, and the module of each subcommand imports signal itself.
 
 Steps 1 to 3 run at the top level of this file.  A child process of
 multiprocessing runs this file again as __mp_main__, so the child gets the
@@ -83,6 +88,10 @@ else:
 _UTILS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if sys.path[:1] != [_UTILS]:
     sys.path.insert(0, _UTILS)
+import signal
+
+if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 # Each subcommand: its module, and the line of the help text.  A subcommand
 # with no line is for a tool (CMake, ccache, ctest, a guard or the gate of a

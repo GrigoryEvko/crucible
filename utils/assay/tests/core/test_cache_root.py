@@ -1,7 +1,8 @@
-"""The test of the root of the caches as text (assay.core.cache_root), and its agreement with assay.core.cache.
+"""The test of the root of the caches as text (assay.core.cache_root), and of the preamble of the masters.
 
-`guard selftest tests.core.test_cache_root` runs the test.  Each case writes
-one line.  Exit 0 when each case holds, else 1.
+The root agrees with assay.core.cache.  The preamble of each master of utils/bin sets the compiled cache and the
+handling of SIGINT.  `guard selftest tests.core.test_cache_root` runs the test.  Each case writes one line.  Exit 0
+when each case holds, else 1.
 """
 
 import os
@@ -26,6 +27,18 @@ sys.path.append(sys.argv[2])
 import planted_module
 print(planted_module.LABEL)
 """
+# A child that ignores SIGINT, as a shell with no job control does for a command with &, runs the preamble of a master
+# or with "-" no preamble, and starts a grandchild.  It prints the line SigIgn of the status of the grandchild.
+IGNORING_CHILD = """
+import runpy, signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+if sys.argv[1] != "-":
+    runpy.run_path(sys.argv[1], run_name="__mp_main__")
+status = subprocess.run(["cat", "/proc/self/status"], capture_output=True, text=True, check=True).stdout
+print(next(line for line in status.splitlines() if line.startswith("SigIgn:")).split()[1])
+"""
+# The bit of SIGINT in the mask SigIgn of /proc/PID/status: bit 1 for signal 2.
+SIGINT_BIT = 1 << 1
 # Two texts of the planted module with the same count of bytes.
 OLD_TEXT = 'LABEL = "old label"\n'
 NEW_TEXT = 'LABEL = "new label"\n'
@@ -115,6 +128,35 @@ def compiled_cases(expect: testing.Expect) -> None:
         )
 
 
+def is_grandchild_ignoring(master: str) -> bool:
+    """Tell if the grandchild of a child that ignores SIGINT and runs the preamble of a master, or "-", ignores it.
+
+    Raises:
+        proc.ToolFailed: If the child cannot start
+        ValueError: If the child prints no mask
+    """
+    words = [sys.executable, "-c", IGNORING_CHILD, master]
+    completed = proc.run(proc.Command(words, timeout_s=proc.TOOL_S))
+    return bool(int(completed.stdout.decode("ascii").strip(), 16) & SIGINT_BIT)
+
+
+def signal_cases(expect: testing.Expect) -> None:
+    """Hold the handling of SIGINT: a master that its parent starts with SIGINT ignored gives its child the default.
+
+    The gate stops a step with SIGINT to its group.  A step that ignores SIGINT ends only at the kill after the grace,
+    and its child in a group of its own then stays (the stop of assay.loop.gate).
+    """
+    expect(
+        "with no master, the grandchild of a child that ignores SIGINT ignores it too",
+        is_grandchild_ignoring("-"),
+    )
+    for name in MASTERS:
+        expect(
+            f"after the preamble of {name}, the grandchild of a child that ignores SIGINT has the default action",
+            not is_grandchild_ignoring(str(UTILS / "bin" / name)),
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (root_cases, compiled_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (root_cases, compiled_cases, signal_cases))
