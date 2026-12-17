@@ -19,6 +19,11 @@
 //   - A flush of a run whose blocks of two slabs alternate, and of a run
 //     whose blocks alternate between two words of a bitmap, keeps each
 //     bitmap sound.
+//   - A census runs in a loop while a second thread claims chunks for its
+//     own heap.  Under ThreadSanitizer, no read of an owner entry races
+//     with its write.
+//   - On aarch64, a block with a tag byte goes back through the erased
+//     release and the ambient free, and the flush takes it.
 //   - In a child process, each with releases after the bad one that fill the
 //     bin and force a flush with the bad address in its older half: a second
 //     release of one block dies, also with a block of a second slab between
@@ -35,6 +40,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Philox.h>
 #include <foundation/effects/Effect.h>
 
@@ -352,6 +359,81 @@ void take_blocks(alloc::HeapState& heap, alloc::SizeClass size_class, Held& held
     heap.flush_bins();
 }
 
+// The blocks of the largest class that the claiming thread takes: each one is
+// a run of a chunk that the heap of the thread claims in the window.
+constexpr std::size_t kClaimBlocks = 24;
+
+// The steps of the test of the census beside a claim.
+enum class CensusStep : std::uint32_t {
+    start,
+    counting,
+    claimed,
+};
+
+// A census reads the owner entry of each claimed chunk of the window, also a
+// chunk that another heap claims at the same time.  One thread counts its
+// heap in a loop while a second thread claims chunks for its own heap.  Under
+// ThreadSanitizer, a plain store of an entry beside a plain load is a
+// reported race, so this test fails there when an entry is no atomic cell.
+void census_beside_a_claim_of_chunks(TestRunnerCtx const& test) {
+    core::Atomic<CensusStep> step{CensusStep::start};
+    std::size_t counts = 0;
+    bool is_sound = false;
+    auto counting = [&step, &counts, &is_sound]() noexcept {
+        alloc::HeapState& heap = alloc::claim_thread_heap();
+        alloc::AddressWord const block = heap.allocate(class_of(2));
+        step.store_release(CensusStep::counting);
+        bool is_each_sound = true;
+        while (step.load_acquire() != CensusStep::claimed) {
+            is_each_sound = is_each_sound && heap.census().chunks().raw() != 0;
+            ++counts;
+        }
+        heap.release(class_of(2), block);
+        is_sound = is_each_sound;
+    };
+    auto claiming = [&step]() noexcept {
+        while (step.load_acquire() != CensusStep::counting) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        alloc::HeapState& heap = alloc::claim_thread_heap();
+        core::FixedArray<alloc::AddressWord, kClaimBlocks> blocks{};
+        for (core::Index<kClaimBlocks> const index : core::IndexRange<kClaimBlocks>{}) {
+            blocks.set(index, heap.allocate(class_of(alloc::kSizeClassCount)));
+        }
+        for (core::Index<kClaimBlocks> const index : core::IndexRange<kClaimBlocks>{}) {
+            heap.release(class_of(alloc::kSizeClassCount), blocks.at(index));
+        }
+        step.store_release(CensusStep::claimed);
+    };
+    ::fixy::thread::run_joined_raw_probe(
+        ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, TestRunnerCtx{::foundation::effects::testing::test()},
+        "the step and the counts under test are the state of the run", ::fixy::thread::ThreadOptions{},
+        static_cast<decltype(counting)&&>(counting), static_cast<decltype(claiming)&&>(claiming))
+        .expect("the thread door starts the counting thread and the claiming thread");
+    CRUCIBLE_TEST_ASSERT(test, is_sound && counts != 0);
+    pass(test, "  census_beside_a_claim_of_chunks: PASSED\n");
+}
+
+// A block of the heap with a tag byte, as MTE and HWASan give on aarch64,
+// goes back through the erased release and the ambient free, and the flush
+// takes each word as the block of the heap.  x86-64 has no tag byte: a
+// tagged address faults there, and the window test refuses it.
+void tagged_block_goes_back_to_its_heap(TestRunnerCtx const& test) {
+#if defined(__aarch64__)
+    bool const is_home = on_other_thread([] noexcept {
+        alloc::HeapState& heap = alloc::claim_thread_heap();
+        constexpr std::uint64_t kTag = std::uint64_t{0x2A} << 56;
+        alloc::AddressWord const first = heap.allocate(class_of(2));
+        alloc::AddressWord const second = heap.allocate(class_of(2));
+        heap.release(class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(first) | kTag});
+        heap.release_any(class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(second) | kTag});
+        return is_empty_after_flush(heap);
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_home);
+#endif
+    pass(test, "  tagged_block_goes_back_to_its_heap: PASSED\n");
+}
+
 void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
     // A second release of one block: the two words of the block are the two
     // oldest words of the full bin.
@@ -461,6 +543,8 @@ int main() {
     sequence_is_the_same_on_two_heaps(test);
     first_allocation_claims_through_the_sentinel(test);
     flush_takes_each_slab_and_each_word(test);
+    census_beside_a_claim_of_chunks(test);
+    tagged_block_goes_back_to_its_heap(test);
     bad_releases_die_at_the_flush(test);
     pass(test, "test_alloc_heap_state: PASSED\n");
     return 0;

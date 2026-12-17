@@ -55,6 +55,14 @@ namespace {
                 static_cast<std::uint64_t>(block), std::uint32_t{static_cast<std::uint16_t>(owner)});
 }
 
+// The fatal text of an ambient free of an address outside the window of the
+// heap, such as an address of the C library, of a stack or of a page owner.
+[[noreturn]] CRUCIBLE_COLD void die_outside_window(AddressWord block, ChunkOwner heap) noexcept {
+    core::fatal("foundation: a release gave the address {} to the ambient free of the heap {}, and the address is "
+                "outside the window of the heap.  Only a block of the allocator goes back through a release",
+                static_cast<std::uint64_t>(block), std::uint32_t{static_cast<std::uint16_t>(heap)});
+}
+
 }  // namespace
 
 namespace detail {
@@ -135,8 +143,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
         return;
     }
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
-        release(size_class, block);
-        return;
+        die_outside_window(block, self_);
     }
     ChunkOwner const owner = chunk_map_.owner_of(block);
     if (heap_of(owner).is_none()) die_no_owner(block, owner);

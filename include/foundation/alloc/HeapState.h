@@ -398,19 +398,23 @@ public:
     // the erased release).  The word came from allocate of this heap with the
     // same class, and only a flush checks that.  The release sets the erased
     // mark of the bin in the store of head, so the flush checks each block of
-    // the bin (the erased mark).  Complexity: O(1), eight instructions with a
-    // constant class.  A full bin takes the flush, which sets the mark after
-    // its sentinel test.
+    // the bin (the erased mark).  The release drops the tag byte of the word
+    // first (the tag byte of foundation/alloc/ChunkMap.h), so each bin holds
+    // words with no tag, and the window test of a flush reads the address
+    // alone.  Complexity: O(1), eight instructions with a constant class, and
+    // one more on aarch64 for the tag.  A full bin takes the flush, which sets
+    // the mark after its sentinel test.
     [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
+        AddressWord const word = strip_tag(block);
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
         std::uint64_t const head = bin.head;
         if (head <= bin.full_limit) [[unlikely]] {
-            flush_(size_class, block, detail::ReleaseKind::erased);
+            flush_(size_class, word, detail::ReleaseKind::erased);
             return;
         }
         std::uint64_t const next = head - sizeof(AddressWord);
-        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = block;
+        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = word;
         bin.head = next | detail::kErasedMark;
     }
 
@@ -422,32 +426,35 @@ public:
     // of its owner with one exchange and opens an envelope of the key.  So no
     // path takes a lock, waits or calls the kernel.  An address outside the
     // window reads no entry of the map: it takes the cold post, which claims
-    // a heap for the sentinel and gives any other such address to the bin,
-    // so the flush ends the process with its text.  Complexity: O(1); the
-    // window test, the owner test, then the release or the store of one word.
+    // a heap for the sentinel and ends the process for each other heap.  So
+    // no foreign address reaches a bin, where the next allocation of its
+    // class would give it to a new owner.  The free drops the tag byte of the
+    // word first, as release does, so the window test, the bins and the
+    // envelopes read the address alone.  Complexity: O(1); the window test,
+    // the owner test, then the release or the store of one word.
     [[gnu::always_inline]] void release_any(SizeClass size_class, AddressWord block) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
-        if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_)
-            [[unlikely]] {
-            post_and_open_(size_class, block);
+        AddressWord const word = strip_tag(block);
+        if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) [[unlikely]] {
+            post_and_open_(size_class, word);
             return;
         }
-        ChunkOwner const owner = chunk_map_.owner_of(block);
+        ChunkOwner const owner = chunk_map_.owner_of(word);
         if (owner == self_) [[likely]] {
-            release(size_class, block);
+            release(size_class, word);
             return;
         }
         OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
         if (slot.key != envelope_key_of(owner, size_class)) [[unlikely]] {
-            post_and_open_(size_class, block);
+            post_and_open_(size_class, word);
             return;
         }
         std::uint64_t const cursor = slot.cursor;
         if (cursor == slot.end) [[unlikely]] {
-            post_and_open_(size_class, block);
+            post_and_open_(size_class, word);
             return;
         }
-        *__builtin_bit_cast(AddressWord*, cursor) = block;
+        *__builtin_bit_cast(AddressWord*, cursor) = word;
         slot.cursor = cursor + sizeof(AddressWord);
     }
 

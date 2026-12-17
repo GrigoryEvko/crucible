@@ -19,6 +19,8 @@
 //     claims no envelope after the eighth round.
 //   - In a child process, a block that another thread frees two times dies
 //     at the drain of the owner.
+//   - In a child process, an address outside the window dies at the ambient
+//     free, before any allocation can give it out.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
@@ -385,6 +387,25 @@ void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
     pass(test, "  second_remote_free_dies_at_the_drain: PASSED\n");
 }
 
+// An address outside the window of the heap, such as an address of the C
+// library or of a stack, ends the process at the ambient free.  A word that
+// reached the bin would be the next block of its class for a new owner.
+void foreign_address_dies_at_the_ambient_free(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            static_cast<void>(heap.allocate(class_of(2)));
+            alloc::AddressWord const foreign{std::uint64_t{4096}};
+            heap.release_any(class_of(2), foreign);
+            // The old code put the word on top of the bin: this allocation
+            // gave it out, and the child ended with no abort.
+            static_cast<void>(heap.allocate(class_of(2)));
+        },
+        "is outside the window of the heap");
+    pass(test, "  foreign_address_dies_at_the_ambient_free: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -396,6 +417,7 @@ int main() {
     flush_outbox_posts_each_open_envelope(test);
     one_way_frees_reuse_their_envelopes(test);
     second_remote_free_dies_at_the_drain(test);
+    foreign_address_dies_at_the_ambient_free(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
 }

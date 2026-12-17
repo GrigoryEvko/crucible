@@ -3,6 +3,7 @@
 #include <foundation/alloc/ChunkMap.h>
 
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Index.h>
 
 #include <cstdint>
@@ -19,6 +20,11 @@ static_assert(kChunksPerExtent == 512 && kExtentBytes == kChunkBytes * kChunksPe
 // The owner entry is 16 bits, zero bytes are no owner, and 0xFFFF is a span.
 static_assert(sizeof(ChunkOwner) == 2);
 static_assert(ChunkOwner{} == ChunkOwner::none);
+
+// The cell of an entry has the size and the alignment of the entry, so the
+// map of entries of two bytes is an array of cells (the map read).
+static_assert(sizeof(::foundation::core::Atomic<ChunkOwner>) == sizeof(ChunkOwner));
+static_assert(alignof(::foundation::core::Atomic<ChunkOwner>) == alignof(ChunkOwner));
 static_assert(static_cast<std::uint16_t>(ChunkOwner::span) == 0xFFFF);
 
 // The ids of the heap table are 1 to 65,534, so no id is the entry of no

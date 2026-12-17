@@ -151,7 +151,9 @@ void Window::set_owner(ChunkIndex chunk, ChunkOwner owner) noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < record_.chunk_count());
     std::uint64_t const map = static_cast<std::uint64_t>(record_.region_base()) + layout_.map_offset().raw();
     std::uint64_t const entry = map + std::uint64_t{chunk.raw()} * sizeof(ChunkOwner);
-    *__builtin_bit_cast(ChunkOwner*, entry) = owner;
+    // The entry is an Atomic<ChunkOwner> cell, so a census of another heap
+    // can read it at the same time (the map read of ChunkMap.h).
+    __builtin_bit_cast(core::Atomic<ChunkOwner>*, entry)->store_release(owner);
 }
 
 core::Option<ChunkIndex> ChunkSource::claim_chunk() noexcept {

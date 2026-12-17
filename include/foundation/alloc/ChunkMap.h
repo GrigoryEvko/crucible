@@ -68,8 +68,13 @@
 //
 //   One thread writes the entry of a chunk: the thread that takes or gives
 //   back the chunk, before it gives out a block of it, or after the last
-//   block of it ended.  A thread that frees a block got the block through a
-//   publish that happens after the write, so the read is a plain load.
+//   block of it ended.  The entry is an Atomic<ChunkOwner> cell of
+//   foundation/core/Atomic.h: the write is a release store, and owner_of is
+//   an acquire load.  A thread that frees a block got the block through a
+//   publish that happens after the write.  But the census of a heap reads
+//   the entry of each claimed chunk of the window, also a chunk that another
+//   thread claims at the same time, so each read is atomic.  On x86-64 the
+//   acquire load is the same movzwl, and on aarch64 it is one ldarh.
 //
 // Tag byte
 //   On aarch64 a load or a store ignores the top byte of its address (top
@@ -90,6 +95,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -222,14 +228,15 @@ public:
 
     // The entry of the chunk of an address of the window of the map, with or
     // without a tag byte.  The caller proves that the address is inside the
-    // window.  Complexity: O(1), one shift and one load on x86-64, one
+    // window.  The read is an acquire load of the cell of the entry (the map
+    // read).  Complexity: O(1), one shift and one load on x86-64, one
     // bit-field extract and one load on aarch64 (the tag byte).
     [[nodiscard]] ChunkOwner owner_of(AddressWord address) const noexcept {
         // The shift left drops the tag, as strip_tag does.  GCC makes this
         // form one ubfx and one load with a scaled index on aarch64.  A mask
         // gives a lsr and a ubfiz there, one more instruction.
         std::uint64_t const chunk = (static_cast<std::uint64_t>(address) << kTagBits) >> (kTagBits + kChunkShift);
-        return *__builtin_bit_cast(ChunkOwner const*, word_ + (chunk << 1));
+        return __builtin_bit_cast(::foundation::core::Atomic<ChunkOwner> const*, word_ + (chunk << 1))->load_acquire();
     }
 
     [[nodiscard]] constexpr bool is_empty() const noexcept { return word_ == 0; }
