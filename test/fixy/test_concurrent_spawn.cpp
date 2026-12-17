@@ -610,6 +610,45 @@ void run_waiting_shards_with_refused_workers() noexcept {
     return failures;
 }
 
+// The host of the start cost of the rule: an L3 of 16 MiB for 8 CPUs, 9 CPUs,
+// and the start of a thread at 3 MiB.
+constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
+                                                     .l2_bytes = 1 * MiB,
+                                                     .l3_bytes = 16 * MiB,
+                                                     .process_cpus = 9,
+                                                     .largest_l3_group_cpus = 8,
+                                                     .numa_nodes = 2,
+                                                     .thread_start_bytes =
+                                                         fixy::concurrent::parallelism_rule_detail::kThreadStartBytes};
+
+// Independent shards run on the seats of a host, which started one time, so
+// the rule prices each unit of their factor at the join of a worker of the
+// pool.  A walk of 12 MiB in L3 then runs on 4 threads, where the start of a
+// thread would keep it on one.  Shards that wait on each other still get a
+// thread each.
+[[nodiscard]] int parallel_for_prices_independent_units_at_a_pool_join() noexcept {
+    constexpr fixy::concurrent::WorkBudget walk{.read_bytes = 8 * MiB, .write_bytes = 4 * MiB};
+    int failures = 0;
+    if (fixy::concurrent::ParallelismRule::recommend_for(kStartCostHost, walk).is_parallel()) {
+        ::fixy::report(::fixy::Sink::Err, "the start of a thread does not keep a walk of 12 MiB on one thread\n");
+        ++failures;
+    }
+    if (std::size_t const threads =
+            spawn::choose_parallel_for_threads(spawn::BodyCoupling::Independent, kStartCostHost, walk, 8);
+        threads != 4) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "independent shards of a walk of 12 MiB in L3 run on {} threads, want 4 at the cost of a "
+                       "pool join\n",
+                       threads);
+        ++failures;
+    }
+    if (spawn::choose_parallel_for_threads(spawn::BodyCoupling::WaitOnEachOther, kStartCostHost, walk, 8) != 8) {
+        ::fixy::report(::fixy::Sink::Err, "eight shards that wait on each other do not get a thread each\n");
+        ++failures;
+    }
+    return failures;
+}
+
 // A working set in the private cache of one core is already hot there, so
 // the parallelism rule keeps it on the calling thread.  A mint that
 // started one thread per shard whatever the budget would fail here.
@@ -636,7 +675,8 @@ void run_waiting_shards_with_refused_workers() noexcept {
 // calling thread is a worker of the host for the call, so it can run shards.
 [[nodiscard]] int parallel_for_dram_bound_caps_threads_at_the_factor() {
     const auto budget = dram_bound_budget();
-    const auto decision = fixy::concurrent::ParallelismRule::recommend(budget);
+    const auto decision = fixy::concurrent::ParallelismRule::recommend_for(
+        fixy::concurrent::apply_pool_join_cost(fixy::concurrent::ParallelismRule::host_facts()), budget);
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     ShardThreads<16> record{};
     record.run(spawn::independent_parts(*host), budget);
@@ -683,7 +723,8 @@ void run_waiting_shards_with_refused_workers() noexcept {
 [[nodiscard]] int parallel_for_l3_resident_shares_threads() {
     const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
     const fixy::concurrent::WorkBudget budget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
-    const auto decision = fixy::concurrent::ParallelismRule::recommend(budget);
+    const auto decision =
+        fixy::concurrent::ParallelismRule::recommend_for(fixy::concurrent::apply_pool_join_cost(host), budget);
     ::fixy::Box<pool_host_rig::Host> const pool = pool_host_rig::mint_host();
     ShardThreads<16> record{};
     record.run(spawn::independent_parts(*pool), budget);
@@ -713,6 +754,7 @@ int main() {
     if (const int rc = spawn_arm_follows_the_budget(); rc != 0) return rc;
     if (const int rc = spawn_exchange_ends_under_each_budget(); rc != 0) return rc;
     if (const int rc = parallel_for_barrier_ends_under_each_budget(); rc != 0) return rc;
+    if (const int rc = parallel_for_prices_independent_units_at_a_pool_join(); rc != 0) return rc;
     if (const int rc = parallel_for_of_waiting_shards_dies_when_no_worker_starts(); rc != 0) return rc;
     if (const int rc = parallel_for_visits_every_element_once(); rc != 0) return rc;
     if (const int rc = parallel_for_with_one_shard_runs_inline(); rc != 0) return rc;

@@ -436,17 +436,19 @@ enum class SpawnArm : std::uint8_t {
 
 // The count of the threads that run the shards of one parallel loop of
 // shards of this coupling, with this budget, on this host (design note 4).
-// Shards that wait on each other get one thread each.  For independent
-// shards, a sequential decision of the parallelism rule gives one, which is
-// the calling thread, and a parallel decision gives its factor, never more
-// threads than shards.
+// Shards that wait on each other get one thread each.  Independent shards
+// run on the workers of a PoolHost, so the rule prices each unit of their
+// factor at the join of a worker of the pool (apply_pool_join_cost of
+// fixy/concurrent/ParallelismRule.h).  A sequential decision gives one,
+// which is the calling thread, and a parallel decision gives its factor,
+// never more threads than shards.
 [[nodiscard]] constexpr std::size_t choose_parallel_for_threads(BodyCoupling coupling,
                                                                 ::fixy::concurrent::HostFacts const& host,
                                                                 ::fixy::concurrent::WorkBudget budget,
                                                                 std::size_t shards) noexcept {
     if (coupling == BodyCoupling::WaitOnEachOther) return shards;
     const ::fixy::concurrent::ParallelismDecision decision =
-        ::fixy::concurrent::ParallelismRule::recommend_for(host, budget);
+        ::fixy::concurrent::ParallelismRule::recommend_for(::fixy::concurrent::apply_pool_join_cost(host), budget);
     if (!decision.is_parallel()) return 1;
     return decision.factor < shards ? decision.factor : shards;
 }

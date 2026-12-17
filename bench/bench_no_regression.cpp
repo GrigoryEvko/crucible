@@ -308,6 +308,13 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
     run_range(runs_of(inputs), Range{0, inputs.units}, sink, ::foundation::core::foreign_first(rows));
 }
 
+// The decision of the rule for the rule arm.  The arm runs on the seats of a
+// host, so each unit of the factor costs the join of a worker of the pool
+// (apply_pool_join_cost), as in mint_parallel_for.
+[[nodiscard]] fc::ParallelismDecision decide_rule_arm(fc::WorkBudget budget) noexcept {
+    return fc::ParallelismRule::recommend_for(fc::apply_pool_join_cost(fc::ParallelismRule::host_facts()), budget);
+}
+
 // The options of the seats of the host of the rule arm (the cores of a run of
 // bench_harness.h).  On a claim of loop bench of at least two cores, the
 // measuring thread of a fan-out takes the core of slot 0, and the seats of
@@ -322,8 +329,7 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
     if (cores.count() < 2) return ::fixy::thread::ThreadOptions{};
     using CoreCount = ::fixy::Quantity<::fixy::unit::Element, std::size_t>;
     const ::fixy::CpuIndex measuring = cores.of_slot(bench::kMeasuringSlot).expect("a claim of two cores has slot 0");
-    const ::fixy::AffinityMask threads =
-        cores.first_slots_apart(measuring, CoreCount{fc::ParallelismRule::recommend(budget).factor});
+    const ::fixy::AffinityMask threads = cores.first_slots_apart(measuring, CoreCount{decide_rule_arm(budget).factor});
     return ::fixy::thread::ThreadOptions{.affinity = threads, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
@@ -333,8 +339,7 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
 // with the CPUs of the options.  The seats start one time for each workload,
 // before its rows.
 [[nodiscard]] ::fixy::Box<Host> mint_rule_host(bench::Cores const& cores, fc::WorkBudget budget) noexcept {
-    std::size_t const seats =
-        ::fixy::max(std::size_t{1}, ::fixy::min(fc::ParallelismRule::recommend(budget).factor, kPieces));
+    std::size_t const seats = ::fixy::max(std::size_t{1}, ::fixy::min(decide_rule_arm(budget).factor, kPieces));
     return fc::mint_pool_host<kPieces, 1>(
                HostCtx{eff::testing::bg()}, rule_thread_options(cores, budget),
                fc::WorkerPlan<kPieces>::flat(
@@ -556,7 +561,7 @@ namespace {
         case Strategy::Sequential:
             return false;
         case Strategy::Rule:
-            return fc::ParallelismRule::recommend(w.budget).is_parallel();
+            return decide_rule_arm(w.budget).is_parallel();
         case Strategy::ForcedParallel:
             return true;
         default:
@@ -756,7 +761,7 @@ int main() {
         const double seq_p50 = seq.pct.p50;
         const double rul_p50 = rul.pct.p50;
         const double frc_p50 = frc.pct.p50;
-        const auto dec = fc::ParallelismRule::recommend(w.budget);
+        const auto dec = decide_rule_arm(w.budget);
         bench::print("  {} tier={} rule={} factor={} "
                      "rule/seq={}x rule/forced={}x\n",
                      Name{w.name}, static_cast<unsigned>(dec.tier),

@@ -54,19 +54,21 @@
 //  3. is_core_private_tier and is_core_resident name the one question the
 //     callers ask, so no caller writes its own comparison.
 //
-//  4. Start cost.  mint_parallel_for starts and joins one thread for
-//     each unit of the factor in each call, and the caller runs no shard.
-//     The cost of one start and join, in the bytes that one core walks in
-//     the same time, is HostFacts::thread_start_bytes.  A factor f then
-//     costs ws / f for the work of each thread and f * thread_start_bytes
-//     for the starts, and one thread costs ws.  The rule takes the factor
-//     of the ladder, up to the cap of the tier, with the least cost, and
-//     the smaller factor of two with one cost.  A set whose work no factor
-//     of two or more makes cheaper stays sequential.  With a start cost of
-//     zero, such as a pool of workers that start once, the cost falls with
-//     each factor, and the rule takes the cap of the tier.  host_facts()
-//     gives the measure kThreadStartBytes of this tree, and a test gives a
-//     host of its own.
+//  4. Start cost.  A spawn of children and a loop of waiting parts start
+//     and join one thread for each unit of the factor in each call.  The
+//     cost of one unit, in the bytes that one core walks in the same time,
+//     is HostFacts::thread_start_bytes.  A factor f then costs ws / f for
+//     the work of each thread and f * thread_start_bytes for the units, and
+//     one thread costs ws.  The rule takes the factor of the ladder, up to
+//     the cap of the tier, with the least cost, and the smaller factor of
+//     two with one cost.  A set whose work no factor of two or more makes
+//     cheaper stays sequential.  With a start cost of zero the cost falls
+//     with each factor, and the rule takes the cap of the tier.
+//     host_facts() gives the measure kThreadStartBytes of this tree, and a
+//     test gives a host of its own.  A loop of independent parts runs on the
+//     seats of a PoolHost, which started one time, so a unit of its factor
+//     costs the join of one worker of the pool and no start:
+//     apply_pool_join_cost gives the facts with kPoolJoinBytes.
 
 #include <fixy/handle/Once.h>
 #include <fixy/os/Topology.h>
@@ -154,10 +156,21 @@ inline constexpr std::size_t kL3ResidentMaxFactor = 4;
 // raw loop of the add over 12 MiB in L3 takes 314 to 316 us, so one core
 // walks 39.8 bytes in a ns.  The product is 3.01 MB, rounded to 3 MiB.  4
 // and 8 threads cost 69 to 93 us for each thread.  The constant is a
-// measure of the VM, and it holds only until the walk runs on a pool of
-// workers.  Such a pool starts its workers once, so the cost of a start
-// then leaves the rule, and the pool replaces this constant.
+// measure of the VM.  It prices the units that start a thread: a child of a
+// spawn and a waiting part.  A loop of independent parts runs on a pool, and
+// kPoolJoinBytes prices its units.
 inline constexpr std::size_t kThreadStartBytes = std::size_t{3} << 20;
+
+// The cost of one worker of a PoolHost in a loop of independent parts, in the
+// bytes that one core walks in the same time (the start cost).  The seats
+// started one time, so a unit costs the wake, the steals and the join of one
+// worker.  The rows of the host of bench/bench_worker_pool.cpp on the fenced
+// cores of luks-a, on 2026-12-17: an empty loop of 1024 grains through one
+// host.run takes 1.93 to 2.10 us at p50 with 2 threads and 3.97 to 4.02 us
+// with 4 threads, so about 1.03 us for each thread.  At the walk of one core
+// of kThreadStartBytes, 39.8 bytes in a ns, the product is 41.0 kB, which is
+// 40 KiB.
+inline constexpr std::size_t kPoolJoinBytes = std::size_t{40} << 10;
 
 // Rounds down, so a request between two ladder entries under-spawns.
 [[nodiscard]] constexpr std::size_t round_to_factor_ladder(std::size_t want) noexcept {
@@ -187,6 +200,14 @@ struct HostFacts {
     // the tier alone.
     std::size_t thread_start_bytes = 0;
 };
+
+// The facts of the host for a loop whose units run on the workers of a
+// PoolHost (the start cost): each unit costs the join of one worker of the
+// pool, kPoolJoinBytes, in place of the start of a thread.
+[[nodiscard]] constexpr HostFacts apply_pool_join_cost(HostFacts host) noexcept {
+    host.thread_start_bytes = parallelism_rule_detail::kPoolJoinBytes;
+    return host;
+}
 
 namespace parallelism_rule_detail {
 

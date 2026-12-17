@@ -74,6 +74,11 @@ static_assert(ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_by
 static_assert(ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_bytes = std::size_t{192} << 20}).factor
               == 8);
 
+// A unit on a worker of a pool costs a join and no start, so the walk that a
+// start keeps sequential runs at the cap of its tier.
+static_assert(apply_pool_join_cost(kStartCostHost).thread_start_bytes == ladder::kPoolJoinBytes);
+static_assert(ParallelismRule::recommend_for(apply_pool_join_cost(kStartCostHost), kWalk).factor == 4);
+
 static_assert(is_core_private_tier(Tier::L1Resident));
 static_assert(is_core_private_tier(Tier::L2Resident));
 static_assert(!is_core_private_tier(Tier::L3Resident));
