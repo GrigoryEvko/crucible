@@ -23,6 +23,7 @@
 #include <foundation/algebra/lattices/LifetimeLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 #include <foundation/algebra/lattices/NumaNodeLattice.h>
+#include <foundation/algebra/lattices/PageBackingLattice.h>
 #include <foundation/algebra/lattices/PinningRequirementLattice.h>
 #include <foundation/algebra/lattices/ProductLattice.h>
 #include <foundation/algebra/lattices/RecipeFamilyLattice.h>
@@ -37,6 +38,7 @@
 #include <foundation/reflect/ReflectionList.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <meta>
 #include <string_view>
@@ -103,6 +105,7 @@ template <typename L, typename E = typename L::element_type>
 static_assert(std::is_base_of_v<fl::ChainLatticeOps<fl::DetSafeTier>, fl::DetSafeLattice>);
 static_assert(every_tier_collapses<fl::DetSafeLattice>());
 static_assert(every_tier_collapses<fl::AllocClassLattice>());
+static_assert(every_tier_collapses<fl::PageBackingLattice>());
 static_assert(every_tier_collapses<fl::HotPathLattice>());
 static_assert(every_tier_collapses<fl::CipherTierLattice>());
 static_assert(every_tier_collapses<fl::ResidencyHeatLattice>());
@@ -240,21 +243,15 @@ using pin_at_t = typename L::template At<V>;
 // it holds no growing list.  O(n^2) in the number of pins, at compile time
 // only.
 [[nodiscard]] consteval bool pins_stay_apart() {
-    ::fixy::FixedArray<PinSource, 15> const sources{pin_source<fl::DetSafeLattice>(),
-                                                    pin_source<fl::AllocClassLattice>(),
-                                                    pin_source<fl::HotPathLattice>(),
-                                                    pin_source<fl::CipherTierLattice>(),
-                                                    pin_source<fl::ResidencyHeatLattice>(),
-                                                    pin_source<fl::ToleranceLattice>(),
-                                                    pin_source<fl::WaitLattice>(),
-                                                    pin_source<fl::LifetimeLattice>(),
-                                                    pin_source<fl::BarrierStrengthLattice>(),
-                                                    pin_source<fl::SuspendBehaviorLattice>(),
-                                                    pin_source<fl::PinningRequirementLattice>(),
-                                                    pin_source<fl::SchedulerPolicyLattice>(),
-                                                    pin_source<fl::VendorLattice>(),
-                                                    pin_source<fl::MemoryScopeLattice>(),
-                                                    pin_source<fl::ClockSourceLattice, fl::ClockSource>()};
+    ::fixy::FixedArray<PinSource, 16> const sources{
+        pin_source<fl::DetSafeLattice>(),         pin_source<fl::AllocClassLattice>(),
+        pin_source<fl::PageBackingLattice>(),     pin_source<fl::HotPathLattice>(),
+        pin_source<fl::CipherTierLattice>(),      pin_source<fl::ResidencyHeatLattice>(),
+        pin_source<fl::ToleranceLattice>(),       pin_source<fl::WaitLattice>(),
+        pin_source<fl::LifetimeLattice>(),        pin_source<fl::BarrierStrengthLattice>(),
+        pin_source<fl::SuspendBehaviorLattice>(), pin_source<fl::PinningRequirementLattice>(),
+        pin_source<fl::SchedulerPolicyLattice>(), pin_source<fl::VendorLattice>(),
+        pin_source<fl::MemoryScopeLattice>(),     pin_source<fl::ClockSourceLattice, fl::ClockSource>()};
     for (PinSource const& held_source : sources) {
         fr::ReflectionList const held_enumerators =
             fr::reflection_list(std::meta::enumerators_of(held_source.pinned_enum));
@@ -294,11 +291,11 @@ template <typename... Lattices>
     return true;
 }
 static_assert(leq_refuses_foreign_elements<
-              fl::DetSafeLattice, fl::AllocClassLattice, fl::HotPathLattice, fl::CipherTierLattice,
-              fl::ResidencyHeatLattice, fl::ToleranceLattice, fl::WaitLattice, fl::LifetimeLattice,
-              fl::BarrierStrengthLattice, fl::SuspendBehaviorLattice, fl::PinningRequirementLattice,
-              fl::SchedulerPolicyLattice, fl::VendorLattice, fl::MemoryScopeLattice, fl::RecipeFamilyLattice,
-              fl::NumaNodeLattice, fl::AffinityLattice, fl::ClockSourceLattice>());
+              fl::DetSafeLattice, fl::AllocClassLattice, fl::PageBackingLattice, fl::HotPathLattice,
+              fl::CipherTierLattice, fl::ResidencyHeatLattice, fl::ToleranceLattice, fl::WaitLattice,
+              fl::LifetimeLattice, fl::BarrierStrengthLattice, fl::SuspendBehaviorLattice,
+              fl::PinningRequirementLattice, fl::SchedulerPolicyLattice, fl::VendorLattice, fl::MemoryScopeLattice,
+              fl::RecipeFamilyLattice, fl::NumaNodeLattice, fl::AffinityLattice, fl::ClockSourceLattice>());
 
 // The clock lattice orders projected points, not sources, and each slot
 // of a point takes the enum of its own axis only.
@@ -406,6 +403,27 @@ void alloc_class_lattice_runs_at_run_time() {
 
     alloc_class_tag::StackAlloc::element_type e{};
     [[maybe_unused]] AllocClassTag rec = e;
+}
+
+// The order of the backing at run time: a value that the compiler cannot
+// fold walks leq, join and meet of the two tiers.
+void page_backing_lattice_runs_at_run_time() {
+    using fl::PageBackingLattice;
+    using fl::PageBackingTag;
+    volatile std::uint8_t raw_huge = 1;
+    PageBackingTag const huge = static_cast<PageBackingTag>(raw_huge);
+    PageBackingTag const base = PageBackingLattice::bottom();
+    CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::leq(base, huge) && !PageBackingLattice::leq(huge, base));
+    CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::join(base, huge) == PageBackingTag::Huge);
+    CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::meet(base, huge) == PageBackingTag::Base);
+    CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::top() == huge);
+
+    OneByteValue value{42};
+    PinnedGraded<fl::page_backing_tag::HugePages, OneByteValue> const held{test_authority::key(), value,
+                                                                           fl::page_backing_tag::HugePages::bottom()};
+    CRUCIBLE_FATAL_INVARIANT(held.peek().c == 42);
+    fl::PageBackingTag const pinned = fl::page_backing_tag::HugePages::element_type{};
+    CRUCIBLE_FATAL_INVARIANT(pinned == PageBackingTag::Huge);
 }
 
 void hot_path_lattice_runs_at_run_time() {
@@ -922,6 +940,7 @@ int main() {
     chain_lattice_runs_at_run_time();
     det_safe_lattice_runs_at_run_time();
     alloc_class_lattice_runs_at_run_time();
+    page_backing_lattice_runs_at_run_time();
     hot_path_lattice_runs_at_run_time();
     cipher_tier_lattice_runs_at_run_time();
     tolerance_lattice_runs_at_run_time();

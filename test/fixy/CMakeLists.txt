@@ -2539,6 +2539,21 @@ fixy_neg_compile_test(neg_bands_opaque_lifetime_key_context_not_test
 fixy_neg_compile_test(neg_bands_opaque_lifetime_no_key
   "neg_bands_opaque_lifetime_no_key\\.cpp:8:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::LifetimeLattice::At<foundation::algebra::lattices::Lifetime::PER_FLEET>"
   "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
+fixy_neg_compile_test(neg_bands_page_backing_key_outside_door
+  "neg_bands_page_backing_key_outside_door\\.cpp:8:[0-9]+: error: .constexpr fixy::PageBackingKey::PageBackingKey\\(\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_page_backing_key_kept
+  "neg_bands_page_backing_key_kept\\.cpp:11:[0-9]+: error: .constexpr fixy::PageBackingKey::PageBackingKey\\(const fixy::PageBackingKey&\\). is private within this context"
+  "fixy/Bands\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_bands_page_backing_key_without_context
+  "no matching function for call to .mint_page_backing_key\\(\\)."
+  "candidate expects 1 argument, 0 provided")
+fixy_neg_compile_test(neg_bands_page_backing_key_context_not_test
+  "no matching function for call to .mint_page_backing_key\\("
+  "required for the satisfaction of .CtxMintsTestBandKey<Ctx>.")
+fixy_neg_compile_test(neg_bands_page_backing_no_key
+  "neg_bands_page_backing_no_key\\.cpp:7:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::PageBackingLattice::At<foundation::algebra::lattices::PageBackingTag::Huge>"
+  "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
 
 # A RecipeSpec takes its two axes at mint_recipe_spec and nowhere else.
 # Braces meet no constructor, and the door refuses a reference payload and

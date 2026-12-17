@@ -61,16 +61,19 @@ template <class B>
         return fixy::mint_band<B>(fixy::mint_alloc_class_key(kTest), std::move(value));
     } else if constexpr (fixy::IsBandOf<fixy::WaitLattice, B>) {
         return fixy::mint_band<B>(fixy::mint_wait_key(kTest), std::move(value));
+    } else if constexpr (fixy::IsBandOf<fixy::PageBackingLattice, B>) {
+        return fixy::mint_band<B>(fixy::mint_page_backing_key(kTest), std::move(value));
     } else {
         return fixy::mint_band<B>(fixy::mint_opaque_lifetime_key(kTest), std::move(value));
     }
 }
 
-// The four lattices whose tier a gate reads as evidence.
+// The five lattices whose tier a gate reads as evidence.
 template <typename L>
 inline constexpr bool is_gated_lattice =
     std::is_same_v<L, fixy::DetSafeLattice> || std::is_same_v<L, fixy::AllocClassLattice>
-    || std::is_same_v<L, fixy::WaitLattice> || std::is_same_v<L, fixy::LifetimeLattice>;
+    || std::is_same_v<L, fixy::WaitLattice> || std::is_same_v<L, fixy::LifetimeLattice>
+    || std::is_same_v<L, fixy::PageBackingLattice>;
 
 // A band over every tier of a lattice costs sizeof(T), aligns as T, is
 // a Graded specialization with the substrate's diagnostic surface,
@@ -126,6 +129,7 @@ template <typename L, template <auto, class> class Band>
 
 static_assert(every_tier_is_a_band<fixy::DetSafeLattice, fixy::DetSafe>());
 static_assert(every_tier_is_a_band<fixy::AllocClassLattice, fixy::AllocClass>());
+static_assert(every_tier_is_a_band<fixy::PageBackingLattice, fixy::PageBacking>());
 static_assert(every_tier_is_a_band<fixy::CipherTierLattice, fixy::CipherTier>());
 static_assert(every_tier_is_a_band<fixy::WaitLattice, fixy::Wait>());
 static_assert(every_tier_is_a_band<fixy::ToleranceLattice, fixy::NumericalTier>());
@@ -273,6 +277,7 @@ template <typename L, template <auto, class> class Band>
 
 static_assert(tiers_stay_apart<fixy::DetSafeLattice, fixy::DetSafe>());
 static_assert(tiers_stay_apart<fixy::AllocClassLattice, fixy::AllocClass>());
+static_assert(tiers_stay_apart<fixy::PageBackingLattice, fixy::PageBacking>());
 static_assert(tiers_stay_apart<fixy::CipherTierLattice, fixy::CipherTier>());
 static_assert(tiers_stay_apart<fixy::WaitLattice, fixy::Wait>());
 static_assert(tiers_stay_apart<fixy::ToleranceLattice, fixy::NumericalTier>());

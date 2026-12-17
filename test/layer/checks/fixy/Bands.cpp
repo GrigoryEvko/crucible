@@ -77,6 +77,7 @@ inline constexpr auto det_safe_door = [] { return mint_det_safe_key(check_ctx); 
 inline constexpr auto alloc_class_door = [] { return mint_alloc_class_key(check_ctx); };
 inline constexpr auto wait_door = [] { return mint_wait_key(check_ctx); };
 inline constexpr auto opaque_lifetime_door = [] { return mint_opaque_lifetime_key(check_ctx); };
+inline constexpr auto page_backing_door = [] { return mint_page_backing_key(check_ctx); };
 
 // The test door of a key takes only a context that owns Test, and no door of
 // a key takes no argument.  The fixtures of the test doors show the refusals
@@ -107,6 +108,16 @@ static_assert(can_mint_band<wait::Block<int>>);
 static_assert(!can_mint_band<opaque_lifetime::PerFleet<int>>
               && can_mint_band<opaque_lifetime::PerFleet<int>, opaque_lifetime_door>);
 static_assert(can_mint_band<opaque_lifetime::PerRequest<int>>);
+// Huge pages are a measured fact, so the mint of the tier Huge takes the key
+// of the door that read the census.  Base pages are the bottom, and their
+// mint takes no key.
+static_assert(EvidenceBand<page_backing::Huge<int>> && !EvidenceBand<page_backing::Base<int>>);
+static_assert(!can_mint_band<page_backing::Huge<int>> && can_mint_band<page_backing::Huge<int>, page_backing_door>);
+static_assert(can_mint_band<page_backing::Base<int>> && !can_mint_band<page_backing::Base<int>, page_backing_door>);
+static_assert(!can_mint_band<page_backing::Huge<int>, alloc_class_door>,
+              "the key of the allocation class opens no band of the page backing");
+static_assert(satisfies_v<page_backing::Huge<int>, PageBackingTag_v::Base>
+              && !satisfies_v<page_backing::Base<int>, PageBackingTag_v::Huge>);
 static_assert(!can_mint_band<alloc_class::Pool<int>, det_safe_door>);
 static_assert(!can_mint_band<det_safe::Pure<int>, wait_door>);
 static_assert(can_mint_band<cipher_tier::Hot<int>> && !EvidenceBand<cipher_tier::Hot<int>>);

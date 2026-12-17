@@ -58,6 +58,7 @@
 #include <foundation/algebra/lattices/HotPathLattice.h>
 #include <foundation/algebra/lattices/LifetimeLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
+#include <foundation/algebra/lattices/PageBackingLattice.h>
 #include <foundation/algebra/lattices/ProductLattice.h>
 #include <foundation/algebra/lattices/RecipeFamilyLattice.h>
 #include <foundation/algebra/lattices/ResidencyHeatLattice.h>
@@ -81,6 +82,7 @@ namespace fixy {
 // The enum of the tiers of each band, under the name that the band uses.
 using DetSafeTier_v = ::foundation::algebra::lattices::DetSafeTier;
 using AllocClassTag_v = ::foundation::algebra::lattices::AllocClassTag;
+using PageBackingTag_v = ::foundation::algebra::lattices::PageBackingTag;
 using HotPathTier_v = ::foundation::algebra::lattices::HotPathTier;
 using CipherTierTag_v = ::foundation::algebra::lattices::CipherTierTag;
 using WaitStrategy_v = ::foundation::algebra::lattices::WaitStrategy;
@@ -97,6 +99,7 @@ using ::foundation::algebra::lattices::DetSafeLattice;
 using ::foundation::algebra::lattices::HotPathLattice;
 using ::foundation::algebra::lattices::LifetimeLattice;
 using ::foundation::algebra::lattices::MemoryScopeLattice;
+using ::foundation::algebra::lattices::PageBackingLattice;
 using ::foundation::algebra::lattices::RecipeFamilyLattice;
 using ::foundation::algebra::lattices::ResidencyHeatLattice;
 using ::foundation::algebra::lattices::ToleranceLattice;
@@ -195,21 +198,24 @@ concept ExactBand = IsBand<B> && std::same_as<B, std::remove_cvref_t<B>>;
 // A gate reads the tier of four bands as evidence: ClaimsReplay of
 // fixy/Collision.h reads DetSafe, ClaimsNoAllocation reads AllocClass,
 // ClaimsUserSpaceWait reads Wait, and LifetimePinnedRegion of
-// crucible/Cipher.h reads OpaqueLifetime.  A tier above the bottom of such
-// a band is a claim that the gate trusts and no check proves.  So the mint
-// of such a band takes the key of its lattice first, as
-// mint_band<det_safe::Pure<T>>(key, value).
+// crucible/Cipher.h reads OpaqueLifetime.  The tier Huge of PageBacking is a
+// fact that the census of a span measured, which a pool of huge pages reads.
+// A tier above the bottom of such a band is a claim that the gate trusts
+// and no check proves.  So the mint of such a band takes the key of its
+// lattice first, as mint_band<det_safe::Pure<T>>(key, value).
 //
 // A key comes from two doors.  A door that computes a value whose claim
-// holds takes its key from a grant: DetSafeKeyGrant<Grant> or
-// AllocClassKeyGrant<Grant>.  This header declares each grant template and
-// defines none.  Each header of such a door holds one specialization with its
-// own grant tag, whose private member make_ names the doors of that header as
-// its friends.  A home owner row of utils/rule-table.txt names the headers
-// that hold a specialization, so a specialization in another file is a
-// finding of the rule home.  A test takes its key from a context that owns
-// Test (mint_det_safe_key(ctx) and the three others), and only the testing
-// door of foundation/effects/Effect.h makes such a context.
+// holds takes its key from a grant: DetSafeKeyGrant<Grant>,
+// AllocClassKeyGrant<Grant> or PageBackingKeyGrant<Grant>.  The grant of
+// PageBacking belongs to a door that reads the census of the span.  This
+// header declares each grant template and defines none.  Each header of such
+// a door holds one specialization with its own grant tag, whose private
+// member make_ names the doors of that header as its friends.  A home owner
+// row of utils/rule-table.txt names the headers that hold a specialization,
+// so a specialization in another file is a finding of the rule home.  A test
+// takes its key from a context that owns Test (mint_det_safe_key(ctx) and the
+// four others), and only the testing door of foundation/effects/Effect.h
+// makes such a context.
 //
 // The bottom tier of the chain satisfies only the requirement that each
 // band of the lattice satisfies.  It claims nothing that a band with no key
@@ -226,6 +232,7 @@ class DetSafeKey;
 class AllocClassKey;
 class WaitKey;
 class OpaqueLifetimeKey;
+class PageBackingKey;
 
 // The grants of the keys of the doors that compute a value whose claim holds
 // (above).  No definition: each header of such a door holds one
@@ -234,6 +241,8 @@ template <class Grant>
 struct DetSafeKeyGrant;
 template <class Grant>
 struct AllocClassKeyGrant;
+template <class Grant>
+struct PageBackingKeyGrant;
 
 // A context of a test: it owns Test, which only the testing door of
 // foundation/effects/Effect.h gives.
@@ -253,6 +262,9 @@ template <class Ctx>
 template <class Ctx>
     requires CtxMintsTestBandKey<Ctx>
 [[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key(Ctx const& ctx) noexcept;
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr PageBackingKey mint_page_backing_key(Ctx const& ctx) noexcept;
 
 // The key of a DetSafe band above NonDeterministicSyscall.
 class [[nodiscard]] DetSafeKey final {
@@ -316,6 +328,23 @@ public:
         delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
+// The key of a PageBacking band above Base: the door that read the census of
+// a span, through its grant, or a test.
+class [[nodiscard]] PageBackingKey final {
+    template <class Grant>
+    friend struct PageBackingKeyGrant;
+    template <class Ctx>
+        requires CtxMintsTestBandKey<Ctx>
+    friend constexpr PageBackingKey mint_page_backing_key(Ctx const& ctx) noexcept;
+
+    constexpr PageBackingKey() noexcept {}
+    constexpr PageBackingKey(PageBackingKey const&) noexcept {}
+
+public:
+    PageBackingKey&
+    operator=(PageBackingKey const&) = delete("a key of a band serves one call: make the key in the call of mint_band");
+};
+
 // The test door of each key.
 template <class Ctx>
     requires CtxMintsTestBandKey<Ctx>
@@ -337,6 +366,11 @@ template <class Ctx>
 [[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key(Ctx const& /*ctx*/) noexcept {
     return OpaqueLifetimeKey{};
 }
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr PageBackingKey mint_page_backing_key(Ctx const& /*ctx*/) noexcept {
+    return PageBackingKey{};
+}
 
 // The key that the mint of a band takes, or void for a band of a lattice
 // that no gate reads.
@@ -345,7 +379,9 @@ using band_key_t = std::conditional_t<
     IsBandOf<DetSafeLattice, B>, DetSafeKey,
     std::conditional_t<IsBandOf<AllocClassLattice, B>, AllocClassKey,
                        std::conditional_t<IsBandOf<WaitLattice, B>, WaitKey,
-                                          std::conditional_t<IsBandOf<LifetimeLattice, B>, OpaqueLifetimeKey, void>>>>;
+                                          std::conditional_t<IsBandOf<LifetimeLattice, B>, OpaqueLifetimeKey,
+                                                             std::conditional_t<IsBandOf<PageBackingLattice, B>,
+                                                                                PageBackingKey, void>>>>>;
 
 // A band whose tier a gate reads as evidence: a band of a lattice with a
 // key, at a tier above the bottom of its chain.
@@ -487,6 +523,12 @@ template <AllocClassTag_v Tag, class T>
 using AllocClass = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
                                                  AllocClassLattice::At<Tag>, T, BandDoor>;
 
+// The pages that back the storage: base pages, or a huge page for each unit
+// as the census of the span measured.  Huge pages are higher.
+template <PageBackingTag_v Tag, class T>
+using PageBacking = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
+                                                  PageBackingLattice::At<Tag>, T, BandDoor>;
+
 // Where the persisted bytes live.  Faster recovery is higher.
 template <CipherTierTag_v Tier, class T>
 using CipherTier = ::foundation::algebra::Graded<::foundation::algebra::ModalityKind::Absolute,
@@ -587,6 +629,13 @@ using Mmap = AllocClass<AllocClassTag_v::Mmap, T>;
 template <typename T>
 using HugePage = AllocClass<AllocClassTag_v::HugePage, T>;
 }  // namespace alloc_class
+
+namespace page_backing {
+template <typename T>
+using Base = PageBacking<PageBackingTag_v::Base, T>;
+template <typename T>
+using Huge = PageBacking<PageBackingTag_v::Huge, T>;
+}  // namespace page_backing
 
 namespace cipher_tier {
 template <typename T>

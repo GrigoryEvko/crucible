@@ -1063,6 +1063,7 @@ witness <fixy/Bands.h> private | fixy::DetSafeKey | fixy::DetSafeKey{}
 witness <fixy/Bands.h> private | fixy::AllocClassKey | fixy::AllocClassKey{}
 witness <fixy/Bands.h> private | fixy::WaitKey | fixy::WaitKey{}
 witness <fixy/Bands.h> private | fixy::OpaqueLifetimeKey | fixy::OpaqueLifetimeKey{}
+witness <fixy/Bands.h> private | fixy::PageBackingKey | fixy::PageBackingKey{}
 witness <fixy/Secret.h> private | fixy::Secret<int> | fixy::Secret<int>{foundation::algebra::graded_from_call, []() noexcept { return 42; }}
 witness <fixy/Tagged.h> private | fixy::Tagged<int, fixy::tags::source::External> | fixy::Tagged<int, fixy::tags::source::External>{42}
 witness <fixy/Fn.h> private | fixy::fn<int> | fixy::fn<int>{42}
