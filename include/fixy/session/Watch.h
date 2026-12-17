@@ -128,11 +128,12 @@
 //     against that endpoint.  No C++ event marks the first moment that a
 //     thread can reach an object, so no check can run there.
 //   - The table has a fixed capacity.  A session minted when it is full
-//     is not tracked, and a thread with no free slot is not either.  The
-//     mint of a test channel and the rewind of a channel give a refusal
-//     with the two Resources then (UntrackedChannel of fixy/session/
-//     Handle.h), because a rewind reads the records of the two ends of a
-//     channel.
+//     is not tracked.  The mint of a test channel and the rewind of a
+//     channel give a refusal with the two Resources then (UntrackedChannel
+//     of fixy/session/Handle.h), because a rewind reads the records of the
+//     two ends of a channel.  Each thread has a slot: the watch names a
+//     thread by its dense slot of foundation/ThreadSlot.h, whose full table
+//     ends the process.
 //   - A record holds at most 2^31 - 1 sessions, the generations of a word
 //     of 32 bits (foundation/core/Generation.h).  The end of the last one
 //     retires the record, and a claim then takes another record.  So no key
@@ -162,6 +163,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
+#include <foundation/ThreadSlot.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Generation.h>
@@ -230,7 +232,9 @@ enum class[[= ::foundation::core::open_values{}]] priority : std::uint32_t {
 };
 
 inline constexpr std::uint32_t endpoint_capacity = 4096;
-inline constexpr std::uint32_t thread_capacity = 1024;
+// The thread records of the watch: one for each dense slot of a thread
+// (foundation/ThreadSlot.h).
+inline constexpr std::uint32_t thread_capacity = ::foundation::kMaxThreadSlots;
 
 // The polls of a wait from one trace point to the next.  A power of two.
 inline constexpr std::uint32_t polls_per_trace_point = 1024;
@@ -252,10 +256,6 @@ class WatchHooks;
 namespace detail {
 
 inline constexpr std::uint64_t low_half = 0xFFFFFFFFu;
-
-// A thread that found no free slot records this owner token.  The
-// detector reads it as an unknown holder.
-inline constexpr std::uint64_t untracked_owner = ~std::uint64_t{0};
 
 // Packs a one-based index with a word of 32 bits above it, as the word of
 // an endpoint_id.  Zero is none.  The owner token of a thread holds its
@@ -314,12 +314,11 @@ struct alignas(64) endpoint_record {
     ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::StaticText>> site_file{};
 };
 
-// One thread that has touched the watch.  The state is the generation of
-// the slot (record_state): odd while a thread holds the slot.  A thread
-// claims the slot with a compare-and-swap from a free state to its start,
+// One thread that has touched the watch, at the index of its dense slot
+// (foundation/ThreadSlot.h).  The generation of the slot in the table of the
+// slots tells which thread holds the slot: the claim of the slot starts it,
 // and the end of the thread ends it.
 struct alignas(64) thread_record {
-    ::foundation::core::Atomic<std::uint32_t> state{};
     // The word of the key of the endpoint that the thread waits on, or zero.
     ::foundation::core::Atomic<std::uint64_t> blocked_on{};
     // Counts the waits of the thread, so that a detector can tell one
@@ -356,7 +355,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_owner_toke
 
 // The holder stamp of this thread: its one-based slot index, with the
 // low bits of the count of the owners of the slot above it.  Zero until
-// the thread claims a slot, and for a thread that found no free slot.  The
+// the first use of the watch on the thread.  The
 // check file of this header checks that the one-based slot index fits the
 // low bits.  The stamp has 5 bits of the count, so it tells a thread from
 // an earlier owner of its slot until the slot has 32 more owners.  This is
@@ -409,10 +408,16 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 }
 
 // True when the thread slot of the owner token `owner` still holds the
-// thread of the token: the state of the slot is the generation of the
-// token.  One load.
+// thread of the token: the generation of the slot in the table of the slots
+// is the generation of the token.  A token with no slot, whose one-based
+// index is zero or past the table, holds no thread.  One load.
 [[nodiscard]] inline bool is_owner_current(std::uint64_t owner) noexcept {
-    return thread_at_(index_of(owner)).state.load_acquire() == generation_of(owner);
+    return ::foundation::core::Index<thread_capacity>::check(index_of(owner) - 1U)
+        .match(
+            [owner](::foundation::core::Index<thread_capacity> slot) noexcept {
+                return ::foundation::slot_generation_at(slot).raw() == generation_of(owner);
+            },
+            [] noexcept { return false; });
 }
 
 // The count of the records that a claim ever took: a bound of each walk
@@ -423,58 +428,46 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
     return claimed < endpoint_capacity ? claimed : endpoint_capacity;
 }
 
-// Frees the slot of a thread when the thread ends.  Only the cold claim
-// below names it, so no hot path pays for its destructor.
+// Clears the record and the thread storage of the watch when the thread
+// ends.  The end of the dense slot of the thread (foundation/ThreadSlot.h)
+// ends its generation, so no stale owner token matches it.  The claim below
+// builds the releaser after the claim of the dense slot, so the releaser
+// runs first at the end of the thread.  Only the cold claim names it, so no
+// hot path pays for its destructor.
 class slot_releaser {
 public:
     slot_releaser() noexcept = default;
-    slot_releaser(const slot_releaser&) = delete("one releaser owns the slot of its thread");
-    slot_releaser& operator=(const slot_releaser&) = delete("one releaser owns the slot of its thread");
+    slot_releaser(const slot_releaser&) = delete("one releaser owns the record of its thread");
+    slot_releaser& operator=(const slot_releaser&) = delete("one releaser owns the record of its thread");
 
-    /// Takes the one-based slot that the claim of the thread took, with the
-    /// word of the live generation that the claim started.
-    void adopt(std::uint32_t slot, live_generation generation) noexcept {
-        slot_ = slot;
-        generation_ = generation.raw();
-    }
+    /// Takes the one-based slot of the thread.
+    void adopt(std::uint32_t slot) noexcept { slot_ = slot; }
 
-    /// Publishes that the thread waits on nothing, and ends the generation
-    /// of the slot, so no stale owner token matches it.  The slot is free
-    /// after the end, or retired, and a claim takes no retired slot.
+    /// Publishes that the thread waits on nothing, and clears the owner token
+    /// and the holder stamp, so a later use on the thread claims again.
     ~slot_releaser() {
         if (slot_ == 0) return;
-        thread_record& me = thread_at_(slot_);
-        me.blocked_on.store_release(0);
-        // The releaser keeps the word that its claim started, so the word is
-        // own data.
-        me.state.store_release(record_state::of_own_word(generation_).live_of_own_slot().ended().raw());
+        thread_at_(slot_).blocked_on.store_release(0);
         tls_owner_token = 0;
         tls_holder_stamp = 0;
     }
 
 private:
     std::uint32_t slot_ = 0;
-    std::uint32_t generation_ = 0;
 };
 
-/// Claims a thread slot for the calling thread and returns its owner
-/// token.  A full table gives the untracked token, and the thread keeps
-/// it.  Complexity: linear in thread_capacity, once for each thread.
+/// Names the dense slot of the calling thread in the thread storage of the
+/// watch, and returns its owner token: the one-based slot and the live
+/// generation of the slot.  Complexity: the claim of the dense slot, linear
+/// in the slots, once for each thread.
 CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_thread_slot() noexcept {
-    for (std::uint32_t slot = 1; slot <= thread_capacity; ++slot) {
-        thread_record& candidate = thread_at_(slot);
-        const record_state state = record_state::of_own_word(candidate.state.load_acquire());
-        // A live slot belongs to a thread, and a retired slot takes no thread.
-        if (!state.is_free()) continue;
-        const live_generation started = state.free_of_own_slot().started();
-        if (candidate.state.cas_acq_rel(state.raw(), started.raw()).is_err()) continue;
-        thread_local slot_releaser releaser;
-        releaser.adopt(slot, started);
-        tls_owner_token = pack(slot, started.raw());
-        tls_holder_stamp = holder_stamp_of(slot, started);
-        return tls_owner_token;
-    }
-    tls_owner_token = untracked_owner;
+    const ::foundation::ThreadSlotKey key = ::foundation::current_thread_slot_key();
+    const std::uint32_t slot = key.slot().raw() + 1;
+    const live_generation started = key.generation();
+    thread_local slot_releaser releaser;
+    releaser.adopt(slot);
+    tls_owner_token = pack(slot, started.raw());
+    tls_holder_stamp = holder_stamp_of(slot, started);
     return tls_owner_token;
 }
 
@@ -590,7 +583,7 @@ struct wait_chain {
         const endpoint_id peer = id_of_own_word(record_at_(record_index(current)).peer.load_acquire());
         if (!is_current(peer)) return chain;
         const std::uint64_t holder = record_at_(record_index(peer)).owner.load_acquire();
-        if (holder == 0 || holder == untracked_owner) return chain;
+        // A record with no holder has the token zero, which names no slot.
         if (!is_owner_current(holder)) return chain;
         const thread_record& thread = thread_at_(index_of(holder));
         chain.links[chain.count++] = chain_link{
@@ -813,7 +806,7 @@ namespace detail {
             const std::uint64_t self = owner_token();
             record.owner.store_release(self);
             record.state.store_release(started.raw());
-            if (self != untracked_owner) remember_held(self, key);
+            remember_held(self, key);
         } else {
             record.owner.store_release(0);
             record.state.store_release(started.raw());
@@ -955,7 +948,7 @@ struct session_ref {
     const std::uint64_t token = detail::owner_token();
     if (detail::is_current(endpoint)) {
         detail::record_at_(record_index(endpoint)).owner.store_release(token);
-        if (token != detail::untracked_owner) detail::remember_held(token, endpoint);
+        detail::remember_held(token, endpoint);
     }
     return current_thread_slot();
 }
@@ -1066,7 +1059,6 @@ public:
     explicit wait_scope(endpoint_id endpoint) noexcept {
         if (!detail::is_current(endpoint)) return;
         const std::uint64_t self = detail::owner_token();
-        if (self == detail::untracked_owner) return;
         endpoint_ = endpoint;
         self_ = self;
         detail::check_wait_order(self, endpoint_);

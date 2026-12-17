@@ -18,13 +18,21 @@
 // deadlock, and the wait aborts in a child process.  A wait inside that wait
 // traces the cycle first, and the outer wait does not take that trace for
 // its own.
+//
+// The slot of a thread is its dense slot of foundation/ThreadSlot.h.  The
+// idle slot is the last slot of that table, whose generation the test
+// writes.  A child of a fork holds no owner token of a thread of its parent
+// that the child lacks.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/session/Entry.h>
+#include <fixy/os/ThreadTasks.h>
 #include <fixy/session/Watch.h>
 
+#include <foundation/ThreadSlot.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/Mix.h>
@@ -57,6 +65,13 @@ constexpr std::uint32_t kMaxTracePoints = 1u << 20;
 
 // The one-based thread slot that no thread runs.
 constexpr std::uint32_t kIdleSlot = w::thread_capacity;
+
+// The generation word of the idle slot in the table of the dense slots of
+// foundation/ThreadSlot.h, which the test writes to stand for a thread that
+// holds the slot.
+[[nodiscard]] ::foundation::core::Atomic<std::uint32_t>& idle_generation() noexcept {
+    return ::foundation::detail::thread_slot_table.cells[kIdleSlot - 1].generation;
+}
 
 // The generation of the idle slot in the first cycle of the family.  The
 // state of a slot that a thread holds is odd, so each member of the family
@@ -151,13 +166,13 @@ void with_cycle(Body body) {
     w::link(cycle.waited, cycle.waited_peer);
     w::link(cycle.idle_waits, cycle.held);
     wd::thread_record& idle = wd::thread_at_(kIdleSlot);
-    const bool is_reserved = idle.state.cas_acq_rel(0, kFirstGeneration).is_ok();
+    const bool is_reserved = idle_generation().cas_acq_rel(0, kFirstGeneration).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, is_reserved);
     idle.blocked_on.store_release(std::to_underlying(cycle.idle_waits));
     wd::record_at_(w::record_index(cycle.idle_waits)).owner.store_release(wd::pack(kIdleSlot, kFirstGeneration));
     body(cycle);
     idle.blocked_on.store_release(0);
-    idle.state.store_release(0);
+    idle_generation().store_release(0);
     std::move(waited_end).detach(s::detach_reason::TestInstrumentation{});
     std::move(waited_peer_end).detach(s::detach_reason::TestInstrumentation{});
     std::move(idle_end).detach(s::detach_reason::TestInstrumentation{});
@@ -168,7 +183,7 @@ void with_cycle(Body body) {
 // names the idle slot the holder of `waited_peer`.
 void install(const Cycle& cycle, Member member) noexcept {
     wd::thread_record& idle = wd::thread_at_(kIdleSlot);
-    idle.state.store_release(member.generation);
+    idle_generation().store_release(member.generation);
     idle.wait_epoch.store_release(member.wait_epoch);
     wd::record_at_(w::record_index(cycle.waited_peer)).owner.store_release(wd::pack(kIdleSlot, member.generation));
 }
@@ -277,12 +292,57 @@ void chain_and_suspect_have_no_padding_byte() {
     crucible::test::expect_no_padding_byte<^^wd::suspect_cycle>(kTest);
 }
 
+// The owner token of a thread of the parent that runs while the parent forks.
+constinit ::foundation::core::Atomic<std::uint64_t> other_token{0};
+// Set by the parent when the other thread can end.
+constinit ::foundation::core::Atomic<std::uint32_t> may_end{0};
+
+// A child of a fork holds only the thread that forked.  The sweep of the
+// thread slots in the child ends the slot of each other thread, so the owner
+// token of a thread of the parent names no thread in the child, while it
+// still names its thread in the parent.
+void a_child_holds_no_token_of_a_thread_it_lacks() {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_beside_each(
+        bg, ::fixy::thread::ThreadOptions{}, ::foundation::core::Index<2>::check(1).expect("one thread"),
+        [](::fixy::thread::BesideIndex /*index*/) noexcept {
+            other_token.store_release(wd::owner_token());
+            while (may_end.load_acquire() == 0) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        },
+        [] noexcept {
+            while (other_token.load_acquire() == 0) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            std::uint64_t const token = other_token.load_acquire();
+            CRUCIBLE_TEST_ASSERT(kTest, wd::is_owner_current(token));
+            CRUCIBLE_TEST_ASSERT(kTest, wd::is_owner_current(wd::owner_token()));
+            ::fixy::check::expect_dies(
+                kTest,
+                [token] noexcept {
+                    ::foundation::core::fatal("in the child the other token is {} and the own token is {}",
+                                              wd::is_owner_current(token) ? ::fixy::TextView{"current"}
+                                                                          : ::fixy::TextView{"stale"},
+                                              wd::is_owner_current(wd::owner_token()) ? ::fixy::TextView{"current"}
+                                                                                      : ::fixy::TextView{"stale"});
+                },
+                "in the child the other token is stale and the own token is current");
+            CRUCIBLE_TEST_ASSERT(kTest, wd::is_owner_current(token));
+            may_end.store_release(1);
+        })
+        .expect("the host starts the other thread");
+    CRUCIBLE_TEST_ASSERT(kTest, !wd::is_owner_current(other_token.load_acquire()));
+    ::fixy::check::pass(kTest, "  a_child_holds_no_token_of_a_thread_it_lacks: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     chain_and_suspect_have_no_padding_byte();
     with_cycle(cycles_of_one_digest_are_no_deadlock);
     with_cycle(one_cycle_at_two_traces_of_one_wait_is_a_deadlock);
+    a_child_holds_no_token_of_a_thread_it_lacks();
     ::fixy::check::pass(kTest, "test_session_watch_cycle: OK\n");
     return 0;
 }
