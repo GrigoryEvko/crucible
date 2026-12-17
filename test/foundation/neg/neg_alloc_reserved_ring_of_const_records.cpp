@@ -19,7 +19,7 @@ struct Owner {};
 
 int main() {
     auto ring = ::foundation::alloc::mint_reserved_ring<std::uint64_t const, Owner>(
-        ::foundation::core::ElementCount{1024}, ::foundation::core::ElementCount{256});
+        ::foundation::alloc::RingRecords{std::uint64_t{1024}}, ::foundation::alloc::RingRecords{std::uint64_t{256}});
     static_cast<void>(ring);
     return 0;
 }

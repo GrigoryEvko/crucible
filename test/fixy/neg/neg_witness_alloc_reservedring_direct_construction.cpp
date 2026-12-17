@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), std::uint64_t{1024}, std::uint64_t{256}};
+    [[maybe_unused]] auto forged = foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), foundation::alloc::RingRecords{std::uint64_t{1024}}, foundation::alloc::RingRecords{std::uint64_t{256}}};
     return 0;
 }

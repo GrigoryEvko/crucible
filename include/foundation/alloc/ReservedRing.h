@@ -57,6 +57,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -78,6 +79,14 @@ concept ReservedRingElement = core::ViewElement<T> && (!std::is_const_v<T>) && s
 
 template <ReservedRingElement T, class Owner>
 class ReservedRing;
+
+// The domain of a count of the records of a ring: its capacity and its
+// segment.
+struct RingRecordsTag final {};
+
+// A count of the records of a ring, a power of two, so the slot of a position
+// is one AND and the segment count is one shift.
+using RingRecords = core::PowerOfTwo<RingRecordsTag, std::uint64_t>;
 
 namespace detail {
 
@@ -147,9 +156,9 @@ public:
     ReservedRing& operator=(ReservedRing&&) noexcept = delete("a ring keeps the one reservation of its mint");
     ~ReservedRing() = default;
 
-    [[nodiscard]] std::uint64_t capacity() const noexcept { return capacity_; }
-    [[nodiscard]] std::uint64_t segment_records() const noexcept { return segment_records_; }
-    [[nodiscard]] std::uint64_t segment_count() const noexcept { return capacity_ >> segment_shift_; }
+    [[nodiscard]] std::uint64_t capacity() const noexcept { return capacity_.value(); }
+    [[nodiscard]] std::uint64_t segment_records() const noexcept { return segment_.value(); }
+    [[nodiscard]] std::uint64_t segment_count() const noexcept { return segment_.quotient(capacity_.value()); }
 
     // Makes the pages of the segment resident for a write with
     // MADV_POPULATE_WRITE, and changes no byte.  A writer can write the
@@ -175,7 +184,7 @@ public:
         CRUCIBLE_PRE(segment < segment_count());
         CRUCIBLE_PRE(parts > 0 && part < parts);
         std::size_t const page = reservation_.page_size().raw();
-        std::size_t const segment_bytes = segment_records_ * sizeof(T);
+        std::size_t const segment_bytes = segment_.value() * sizeof(T);
         std::size_t const segment_first = segment * segment_bytes;
         std::size_t const first = (segment_first + part * segment_bytes / parts) / page * page;
         std::size_t const end = (segment_first + (part + 1) * segment_bytes / parts + page - 1) / page * page;
@@ -191,14 +200,12 @@ private:
     friend Owner;
     friend struct detail::ReservedRingBuild;
 
-    ReservedRing(os::Reservation&& reservation, os::CommittedRange committed, std::uint64_t capacity,
-                 std::uint64_t segment) noexcept
+    ReservedRing(os::Reservation&& reservation, os::CommittedRange committed, RingRecords capacity,
+                 RingRecords segment) noexcept
         : reservation_{static_cast<os::Reservation&&>(reservation)},
           committed_{committed},
           capacity_{capacity},
-          mask_{capacity - 1},
-          segment_records_{segment},
-          segment_shift_{static_cast<std::uint32_t>(__builtin_ctzll(segment))} {
+          segment_{segment} {
         // first_of_ is a hidden friend of View, which the lookup of its
         // arguments finds.
         first_ = first_of_(core::detail::BaseLayerRead{}, reservation_.bytes_of(committed_));
@@ -206,7 +213,7 @@ private:
 
     // The address of the slot of position.
     [[nodiscard]] CRUCIBLE_INLINE std::uint8_t* slot_bytes_(std::uint64_t position) const noexcept {
-        return first_ + (position & mask_) * sizeof(T);
+        return first_ + capacity_.remainder(position) * sizeof(T);
     }
 
     // Copy-constructs each record of part into the slots from slot on.  The
@@ -247,15 +254,15 @@ private:
     // with no frame, and its call costs the record path about as much as the
     // call of memcpy that it replaces.
     CRUCIBLE_INLINE void put_run(std::uint64_t position, core::View<T const> run) noexcept {
-        CRUCIBLE_PRE(run.size() <= capacity_);
+        CRUCIBLE_PRE(run.size() <= capacity_.value());
         copy_run_(position, run);
     }
 
     // The copy of put_run, with no test of the precondition.
     [[gnu::noinline, gnu::hot]] void copy_run_(std::uint64_t position, core::View<T const> run) noexcept {
         std::uint64_t const count = run.size();
-        std::uint64_t const slot = position & mask_;
-        std::uint64_t const room = capacity_ - slot;
+        std::uint64_t const slot = capacity_.remainder(position);
+        std::uint64_t const room = capacity_.value() - slot;
         std::uint64_t const head = count <= room ? count : room;
         construct_(slot, run.window(0, head).expect("the first part lies in the run"));
         if (head < count) [[unlikely]] {
@@ -266,8 +273,8 @@ private:
     // The count records from the slot of position, within one lap of the
     // slots.  The Owner proves each written.
     [[nodiscard]] core::View<T const> window(std::uint64_t position, std::uint64_t count) const noexcept {
-        std::uint64_t const slot = position & mask_;
-        CRUCIBLE_PRE(count <= capacity_ - slot);
+        std::uint64_t const slot = capacity_.remainder(position);
+        CRUCIBLE_PRE(count <= capacity_.value() - slot);
         return core::ReservedRingDoor::written_run_(
             __builtin_launder(static_cast<T const*>(static_cast<void const*>(slot_bytes_(position)))), count);
     }
@@ -296,7 +303,7 @@ private:
     [[nodiscard]] core::Result<std::uint64_t, os::DecommitRefusal> decommit_segment(std::uint64_t segment) noexcept {
         CRUCIBLE_PRE(segment < segment_count());
         std::size_t const page = reservation_.page_size().raw();
-        std::size_t const segment_bytes = segment_records_ * sizeof(T);
+        std::size_t const segment_bytes = segment_.value() * sizeof(T);
         std::size_t const first = (segment * segment_bytes + page - 1) / page * page;
         std::size_t const end = ((segment + 1) * segment_bytes) / page * page;
         if (end <= first) return std::uint64_t{0};
@@ -320,7 +327,7 @@ private:
     [[nodiscard]] bool holds(T const& record) const noexcept {
         std::uintptr_t const address = __builtin_bit_cast(std::uintptr_t, __builtin_addressof(record));
         std::uintptr_t const first = __builtin_bit_cast(std::uintptr_t, first_);
-        return address >= first && address - first < capacity_ * sizeof(T);
+        return address >= first && address - first < capacity_.value() * sizeof(T);
     }
 
     // The bytes of the ring, which the page doors read as a range only.
@@ -329,10 +336,8 @@ private:
     os::Reservation reservation_;
     os::CommittedRange committed_;
     std::uint8_t* first_ = nullptr;
-    std::uint64_t capacity_ = 0;
-    std::uint64_t mask_ = 0;
-    std::uint64_t segment_records_ = 0;
-    std::uint32_t segment_shift_ = 0;
+    RingRecords capacity_{std::uint64_t{1}};
+    RingRecords segment_{std::uint64_t{1}};
 };
 
 namespace detail {
@@ -340,7 +345,7 @@ namespace detail {
 struct ReservedRingBuild {
     template <ReservedRingElement T, class Owner>
     [[nodiscard]] static ReservedRing<T, Owner> build(os::Reservation&& reservation, os::CommittedRange committed,
-                                                      std::uint64_t capacity, std::uint64_t segment) noexcept {
+                                                      RingRecords capacity, RingRecords segment) noexcept {
         return ReservedRing<T, Owner>{static_cast<os::Reservation&&>(reservation), committed, capacity, segment};
     }
 };
@@ -348,21 +353,17 @@ struct ReservedRingBuild {
 }  // namespace detail
 
 // Reserves and commits the address space of the ring.  Each count is a power
-// of two, and segment is at most capacity.  The reserve and the commit give
-// the error of the kernel.  Complexity: two calls of the kernel.
+// of two by its type, and segment is at most capacity.  The reserve and the
+// commit give the error of the kernel.  Complexity: two calls of the kernel.
 template <ReservedRingElement T, class Owner>
-[[nodiscard]] core::Result<ReservedRing<T, Owner>, os::Errno> mint_reserved_ring(core::ElementCount capacity,
-                                                                                 core::ElementCount segment) noexcept {
-    std::uint64_t const records = capacity.raw();
-    std::uint64_t const segment_records = segment.raw();
-    CRUCIBLE_PRE(records != 0 && (records & (records - 1)) == 0);
-    CRUCIBLE_PRE(segment_records != 0 && (segment_records & (segment_records - 1)) == 0);
-    CRUCIBLE_PRE(segment_records <= records);
-    CRUCIBLE_PRE(records <= (std::uint64_t{1} << 40) / sizeof(T));
-    CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{records * sizeof(T)}, os::ReserveAlignment::page));
+[[nodiscard]] core::Result<ReservedRing<T, Owner>, os::Errno> mint_reserved_ring(RingRecords capacity,
+                                                                                 RingRecords segment) noexcept {
+    CRUCIBLE_PRE(segment <= capacity);
+    CRUCIBLE_PRE(capacity.value() <= (std::uint64_t{1} << 40) / sizeof(T));
+    CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{capacity.value() * sizeof(T)}, os::ReserveAlignment::page));
     CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
-    return detail::ReservedRingBuild::build<T, Owner>(static_cast<os::Reservation&&>(reservation), committed, records,
-                                                      segment_records);
+    return detail::ReservedRingBuild::build<T, Owner>(static_cast<os::Reservation&&>(reservation), committed, capacity,
+                                                      segment);
 }
 
 }  // namespace foundation::alloc

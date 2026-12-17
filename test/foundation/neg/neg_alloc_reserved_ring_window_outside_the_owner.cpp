@@ -17,9 +17,10 @@ struct Owner {};
 }  // namespace
 
 int main() {
-    auto ring = ::foundation::alloc::mint_reserved_ring<std::uint64_t, Owner>(::foundation::core::ElementCount{1024},
-                                                                              ::foundation::core::ElementCount{256})
-                    .expect("the host reserves a small ring");
+    auto ring =
+        ::foundation::alloc::mint_reserved_ring<std::uint64_t, Owner>(
+            ::foundation::alloc::RingRecords{std::uint64_t{1024}}, ::foundation::alloc::RingRecords{std::uint64_t{256}})
+            .expect("the host reserves a small ring");
     auto const records = ring.window(0, 1);
     static_cast<void>(records);
     return 0;

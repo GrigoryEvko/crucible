@@ -852,7 +852,7 @@ witness <foundation/alloc/Window.h> private | foundation::alloc::Window | founda
 # A reserved ring owns the reservation of its slots, which its mint reserved
 # and committed whole.  Only mint_reserved_ring builds one, so the count of
 # its slots and of its segments are powers of two.
-witness <foundation/alloc/ReservedRing.h> private | foundation::alloc::ReservedRing<int, int> | foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), std::uint64_t{1024}, std::uint64_t{256}}
+witness <foundation/alloc/ReservedRing.h> private | foundation::alloc::ReservedRing<int, int> | foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), foundation::alloc::RingRecords{std::uint64_t{1024}}, foundation::alloc::RingRecords{std::uint64_t{256}}}
 # A block of a heap scope names one block that the heap of the scope gave.
 # Only allocate of the scope builds one.
 witness <foundation/heap/HeapScope.h> private | foundation::heap::LocalBlock<foundation::alloc::SizeClass{1}, forge::brand> | foundation::heap::LocalBlock<foundation::alloc::SizeClass{1}, forge::brand>{forge::rvalue<foundation::alloc::AddressWord>()}

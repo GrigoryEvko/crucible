@@ -85,7 +85,7 @@ constexpr std::uint64_t kCapacity = 1024;
 constexpr std::uint64_t kSegment = 256;
 
 [[nodiscard]] Ring ring_or_end() noexcept {
-    return alloc::mint_reserved_ring<Record, RingOwner>(::fixy::ElementCount{kCapacity}, ::fixy::ElementCount{kSegment})
+    return alloc::mint_reserved_ring<Record, RingOwner>(alloc::RingRecords{kCapacity}, alloc::RingRecords{kSegment})
         .expect("the host reserves and commits a small ring");
 }
 
@@ -312,8 +312,8 @@ struct CountedOwner {
 };
 
 void test_copy_construct_of_a_record_that_is_not_trivially_copyable() {
-    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner>(::fixy::ElementCount{kCapacity},
-                                                                                     ::fixy::ElementCount{kSegment})
+    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner>(alloc::RingRecords{kCapacity},
+                                                                                     alloc::RingRecords{kSegment})
                                   .expect("the host reserves and commits a small ring");
     ::fixy::FixedArray<CountedRecord, 4> run{};
     for (std::uint64_t index = 0; index < 4; ++index)
