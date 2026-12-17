@@ -35,11 +35,17 @@
 //   item, as the steal of a LIFO worker of crossbeam-deque does.  That batch
 //   drains faster than the single steal only with two to four thieves, and
 //   slower from eight thieves up, so the deque gives only the single steal.
+//   The drain rows of bench/bench_chase_lev_deque.cpp measure the single
+//   steal.
 //
 // Full push
 //   push_bottom gives the item back in a DequeFull when the deque holds
 //   Capacity items, so a pool runs that task inline on the owner, as Cilk
 //   does.  No task is lost, and the buffer needs no growth.
+//
+// Tasks
+//   The deque of a pool holds a TaskIndex, a 32-bit index into the task
+//   array of the pool, so each cell stays lock-free.
 //
 // Ends
 //   The deque is a body that the code of its ends reads, as the Worker and
@@ -150,6 +156,14 @@ using Steal = ::foundation::core::OneOf<T, StealEmpty, StealRetry>;
 template <DequeValue T>
 struct DequeFull final {
     T item{};
+};
+
+// The index of a task in the task array of a pool, which the deque of the pool
+// holds (the tasks).  An enumeration with no enumerators: a strong index of 32
+// bits with no arithmetic, whose number comes out only through a cast.  The
+// cells of the deque start from a value of their own, so the index has a
+// default value, and an Id of foundation/core/Id.h has none.
+enum class TaskIndex : std::uint32_t {
 };
 
 template <DequeValue T, std::size_t Capacity>
