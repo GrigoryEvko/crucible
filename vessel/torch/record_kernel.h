@@ -1142,17 +1142,13 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
         // ivalue_to_const_ref_overload_return specialization, and ArrayRef
         // dereferences to the element, so both bind to the list's own storage.
         // Each list folds its length into the guard word (ListShape of
-        // entry_slots.h).  The walk counts the elements.
-        uint64_t length = 0;
-        for (const at::Tensor& tensor : value) {
+        // entry_slots.h).  The list gives its length in O(1).
+        for (const at::Tensor& tensor : value)
             recording.add_input(tensor);
-            ++length;
-        }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::OptionalTensorList) {
         // A c10::List iterator dereferences to a proxy whose conversion
         // returns by value, so a reference would bind to a temporary.
-        uint64_t length = 0;
         for (const auto element : value) {
             const std::optional<at::Tensor> tensor = element;
             if (tensor.has_value()) {
@@ -1160,9 +1156,8 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
             } else {
                 recording.scalars.push_absent();
             }
-            ++length;
         }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::Optional) {
         if (value.has_value()) {
             record_argument<Role>(recording, *value);
@@ -1189,33 +1184,21 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
         if (const auto concrete = value.maybe_as_int(); concrete.has_value())
             recording.scalars.push(*concrete, crucible::ScalarType2::INT, Role);
     } else if constexpr (kind == ArgumentKind::IntegerList) {
-        uint64_t length = 0;
-        for (const int64_t element : value) {
+        for (const int64_t element : value)
             recording.scalars.push(element, crucible::ScalarType2::INT, Role);
-            ++length;
-        }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::DoubleList) {
-        uint64_t length = 0;
-        for (const double element : value) {
+        for (const double element : value)
             recording.scalars.push(::fixy::bit_cast<int64_t>(element), crucible::ScalarType2::FLOAT, Role);
-            ++length;
-        }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::SymIntList) {
-        uint64_t length = 0;
-        for (const c10::SymInt& element : value) {
+        for (const c10::SymInt& element : value)
             record_argument<Role>(recording, element);
-            ++length;
-        }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::ScalarList) {
-        uint64_t length = 0;
-        for (const at::Scalar& element : value) {
+        for (const at::Scalar& element : value)
             record_argument<Role>(recording, element);
-            ++length;
-        }
-        recording.scalars.lists.fold(length);
+        recording.scalars.lists.fold(value.size());
     } else {
         static_assert(kind == ArgumentKind::Ignored, "every ArgumentKind must have a branch");
     }
