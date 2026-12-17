@@ -20,6 +20,27 @@
 // Both CAS sites on top are seq_cst on success, so the total order
 // admits exactly one winner.
 //
+// Steals
+//   A steal gives a Steal: its item, or one of two misses.  StealEmpty says
+//   that the deque held no item.  StealRetry says that the owner or another
+//   thief won the item of a lost CAS, so the victim can still hold work, and
+//   the thief tries it again before it looks at another victim or sleeps.  A
+//   lost CAS never gives StealEmpty.  These are the three ends of Steal of
+//   crossbeam-deque (StealResult).
+//
+// No batch steal
+//   pop_bottom takes a cell with no CAS while it sees more than one item, and
+//   that holds only while each thief moves top by one.  So one CAS for n
+//   items is not safe here, and a batch takes a fence and a CAS for each
+//   item, as the steal of a LIFO worker of crossbeam-deque does.  That batch
+//   drains faster than the single steal only with two to four thieves, and
+//   slower from eight thieves up, so the deque gives only the single steal.
+//
+// Full push
+//   push_bottom gives the item back in a DequeFull when the deque holds
+//   Capacity items, so a pool runs that task inline on the owner, as Cilk
+//   does.  No task is lost, and the buffer needs no growth.
+//
 // Ends
 //   The deque is a body that the code of its ends reads, as the Worker and
 //   the Stealer of crossbeam-deque split one deque.  The body has no public
@@ -75,6 +96,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
@@ -101,6 +123,34 @@ concept DequeValue =
 // The role of the cell of bottom, which the proof of its writer names (the
 // cell of an owner of foundation/core/Atomic.h).
 struct DequeBottom final {};
+
+// The three ends of a steal (the steals).
+enum class StealResult : std::uint8_t {
+    Success,
+    Empty,
+    Retry,
+};
+
+// A steal that gives no item: StealEmpty or StealRetry (the steals).
+template <StealResult Kind>
+    requires(Kind != StealResult::Success)
+struct StealMiss final {
+    [[nodiscard]] friend constexpr bool operator==(StealMiss, StealMiss) noexcept = default;
+};
+
+using StealEmpty = StealMiss<StealResult::Empty>;
+using StealRetry = StealMiss<StealResult::Retry>;
+
+// The end of a steal: its item, StealEmpty or StealRetry (the steals).
+template <DequeValue T>
+using Steal = ::foundation::core::OneOf<T, StealEmpty, StealRetry>;
+
+// The item of a push into a full deque, which the push gives back (the full
+// push).
+template <DequeValue T>
+struct DequeFull final {
+    T item{};
+};
 
 template <DequeValue T, std::size_t Capacity>
 class ChaseLevDeque;
@@ -196,17 +246,19 @@ private:
     // the capacity check counts completed steals.  The release store of
     // the cell and the release store of bottom that advertises it keep
     // the cell ahead of bottom.  The owner is the one writer of bottom,
-    // so its relaxed load of bottom reads its own last store.
-    [[nodiscard]] bool push_bottom_(bottom_proof const& proof, T item) noexcept {
+    // so its relaxed load of bottom reads its own last store.  A full deque
+    // gives the item back (the full push).
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, DequeFull<T>>
+    push_bottom_(bottom_proof const& proof, T item) noexcept {
         const std::int64_t b = bottom_.load_owned(proof);
         const std::int64_t t = top_.get();
         if (b - t >= static_cast<std::int64_t>(Capacity)) [[unlikely]] {
-            return false;
+            return ::foundation::core::err(DequeFull<T>{.item = item});
         }
         buffer_.with_element(cell_of_(b),
                              [item](::foundation::core::Atomic<T>& cell) noexcept { cell.store_release(item); });
         bottom_.store_release(proof, b + 1);
-        return true;
+        return ::foundation::core::Unit{};
     }
 
     // The owner is the one writer of bottom, and the relaxed loads of
@@ -247,11 +299,11 @@ private:
         return ::foundation::core::Option<T>::some(item);
     }
 
-    // Any thread.  Returns no value when the deque is empty and also when
-    // another thief or the owner wins the race, which are not
-    // distinguished.  This does not spin, so the caller retries.
-    [[nodiscard]] ::foundation::core::Option<T> steal_top_() noexcept {
-        std::int64_t t = top_.get();
+    // Any thread.  Gives StealEmpty when the deque is empty, and StealRetry
+    // when another thief or the owner wins the race for the item at top.
+    // This does not spin, so the caller tries again (the steals).
+    [[nodiscard]] Steal<T> steal_top_() noexcept {
+        std::int64_t const t = top_.get();
         // The second critical point.  It keeps the bottom load from
         // moving ahead of the top load, where it would miss an owner
         // decrement that happened after that load.
@@ -261,7 +313,7 @@ private:
         std::int64_t const b = bottom_.load_acquire();
 
         if (t >= b) {
-            return ::foundation::core::none;
+            return StealEmpty{};
         }
 
         // Speculative: a lost CAS below means the owner or another
@@ -270,10 +322,9 @@ private:
         T const item = buffer_.at(cell_of_(t)).load_acquire();
 
         if (!top_.compare_exchange_advance_seq_cst(t, t + 1)) {
-            return ::foundation::core::none;
+            return StealRetry{};
         }
-
-        return ::foundation::core::Option<T>::some(item);
+        return item;
     }
 
     // Snapshots.  Both values can change before the call returns, so
@@ -340,9 +391,12 @@ public:
     OwnerEnd& operator=(OwnerEnd&&) = delete("an OwnerEnd names one deque for its life");
     ~OwnerEnd() = default;
 
-    // Pushes an item at the bottom, or gives false when the deque holds
-    // Capacity items.  Complexity: O(1).
-    [[nodiscard]] bool push_bottom(T item) noexcept { return deque_->push_bottom_(prove_bottom_(), item); }
+    // Pushes an item at the bottom, or gives the item back in a DequeFull
+    // when the deque holds Capacity items, so the caller runs it (the full
+    // push).  Complexity: O(1).
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, DequeFull<T>> push_bottom(T item) noexcept {
+        return deque_->push_bottom_(prove_bottom_(), item);
+    }
 
     // Takes the last item that the owner pushed, or no value when the deque
     // is empty or a thief won the last item.  Complexity: O(1).
@@ -372,9 +426,10 @@ public:
     StealerEnd& operator=(StealerEnd const&) = delete("a StealerEnd names one deque for its life");
     ~StealerEnd() = default;
 
-    // Takes the oldest item, or no value when the deque is empty or another
-    // thread won the item.  Complexity: O(1).
-    [[nodiscard]] ::foundation::core::Option<T> steal_top() const noexcept { return deque_->steal_top_(); }
+    // Takes the oldest item, or gives StealEmpty for an empty deque and
+    // StealRetry when another thread won the item (the steals).  Complexity:
+    // O(1).
+    [[nodiscard]] Steal<T> steal_top() const noexcept { return deque_->steal_top_(); }
 
     [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
         return deque_->size_approx_(nondet);

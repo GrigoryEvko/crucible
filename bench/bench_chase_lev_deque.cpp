@@ -27,6 +27,8 @@ namespace {
 using Deque = ::fixy::concurrent::ChaseLevDeque<std::uint64_t, 1024>;
 using Owner = Deque::OwnerEnd;
 using Stealer = Deque::StealerEnd;
+using ::fixy::concurrent::StealEmpty;
+using ::fixy::concurrent::StealRetry;
 
 // A time in nanoseconds, as the nearest count of picoseconds.
 [[nodiscard]] std::uint64_t picoseconds(double nanoseconds) noexcept {
@@ -46,8 +48,15 @@ void print_row(::fixy::TextView name, bench::Report const& measured) noexcept {
                                   []() noexcept { return std::uint64_t{0}; });
 }
 
+// The item of a steal, or zero for StealEmpty and StealRetry.
+[[nodiscard]] std::uint64_t item_or_zero(::fixy::concurrent::Steal<std::uint64_t> stolen) noexcept {
+    return std::move(stolen).match([](std::uint64_t item) noexcept { return item; },
+                                   [](StealEmpty) noexcept { return std::uint64_t{0}; },
+                                   [](StealRetry) noexcept { return std::uint64_t{0}; });
+}
+
 [[gnu::noinline, gnu::aligned(64)]] bool push_once(Owner& owner, std::uint64_t item) noexcept {
-    return owner.push_bottom(item);
+    return owner.push_bottom(item).is_ok();
 }
 
 [[gnu::noinline, gnu::aligned(64)]] std::uint64_t pop_once(Owner& owner) noexcept {
@@ -68,11 +77,11 @@ void print_row(::fixy::TextView name, bench::Report const& measured) noexcept {
     Stealer const stealer = thief;
     std::uint64_t sum = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
-        sum += owner.push_bottom(round) ? std::uint64_t{1} : std::uint64_t{0};
+        sum += owner.push_bottom(round).is_ok() ? std::uint64_t{1} : std::uint64_t{0};
         sum += item_or_zero(stealer.steal_top());
     }
     for (std::uint64_t round = 0; round < rounds; ++round) {
-        sum += owner.push_bottom(round) ? std::uint64_t{1} : std::uint64_t{0};
+        sum += owner.push_bottom(round).is_ok() ? std::uint64_t{1} : std::uint64_t{0};
         sum += item_or_zero(owner.pop_bottom());
     }
     ::foundation::linear::drop(std::move(owner));

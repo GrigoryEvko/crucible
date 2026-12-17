@@ -393,7 +393,7 @@ void owner_end_second_writer_on_two_threads() {
                       [handle = std::move(moved)]() mutable noexcept {
                           std::uint64_t pushed = 0;
                           for (std::uint64_t item = 0; item < kDequeItems; ++item) {
-                              if (handle.push_bottom(item)) ++pushed;
+                              if (handle.push_bottom(item).is_ok()) ++pushed;
                               static_cast<void>(handle.pop_bottom());
                           }
                           ::foundation::linear::drop(std::move(handle));
@@ -402,7 +402,7 @@ void owner_end_second_writer_on_two_threads() {
                       [old_name]() noexcept {
                           std::uint64_t pushed = 0;
                           for (std::uint64_t item = 0; item < kDequeItems; ++item) {
-                              if (old_name->push_bottom(item)) ++pushed;
+                              if (old_name->push_bottom(item).is_ok()) ++pushed;
                           }
                           return pushed;
                       })
@@ -450,8 +450,10 @@ void moved_from_owner_ends_end_the_process(::fixy::TestRunnerCtx const& test) {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner moved{std::move(ends.owner)};
-    bool const is_pushed = moved.push_bottom(5) && moved.push_bottom(6);
-    std::uint64_t const stolen = ends.stealer.steal_top().value_or(0);
+    bool const is_pushed = moved.push_bottom(5).is_ok() && moved.push_bottom(6).is_ok();
+    std::uint64_t const stolen = ends.stealer.steal_top().match(
+        [](std::uint64_t item) noexcept { return item; }, [](c::StealEmpty) noexcept { return std::uint64_t{0}; },
+        [](c::StealRetry) noexcept { return std::uint64_t{0}; });
     std::uint64_t const popped = moved.pop_bottom().value_or(0);
     ::foundation::linear::drop(std::move(moved));
     return is_pushed && stolen == 5 && popped == 6 ? 0 : 1;

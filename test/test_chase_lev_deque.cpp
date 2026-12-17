@@ -10,6 +10,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/effects/Effect.h>
@@ -36,6 +37,14 @@ template <class T>
 [[nodiscard]] std::uint64_t item_or_none(::fixy::Option<T> taken) noexcept {
     return std::move(taken).match([](T item) noexcept { return std::uint64_t{item}; },
                                   []() noexcept { return kNoItem; });
+}
+
+// The item of a steal, or kNoItem for StealEmpty and for StealRetry.
+template <class T>
+[[nodiscard]] std::uint64_t item_or_none(::fixy::concurrent::Steal<T> stolen) noexcept {
+    return std::move(stolen).match([](T item) noexcept { return std::uint64_t{item}; },
+                                   [](::fixy::concurrent::StealEmpty) noexcept { return kNoItem; },
+                                   [](::fixy::concurrent::StealRetry) noexcept { return kNoItem; });
 }
 
 }  // namespace
@@ -79,7 +88,7 @@ static void test_empty_deque() {
     CRUCIBLE_TEST_ASSERT(kTest, ends.owner.empty_approx(kSnapshot));
     CRUCIBLE_TEST_ASSERT(kTest, ends.stealer.size_approx(kSnapshot) == 0);
     CRUCIBLE_TEST_ASSERT(kTest, ends.owner.pop_bottom().is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, ends.stealer.steal_top().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, ends.stealer.steal_top().is<StealEmpty>());
     ::foundation::linear::drop(std::move(ends.owner));
     ::fixy::check::pass(kTest, "  test_empty_deque: PASSED\n");
 }
@@ -89,7 +98,7 @@ static void test_single_thread_lifo() {
     auto ends = mint_chase_lev_ends(dq);
 
     for (uint64_t i = 0; i < 32; ++i) {
-        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i));
+        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i).is_ok());
     }
     CRUCIBLE_TEST_ASSERT(kTest, ends.owner.size_approx(kSnapshot) == 32);
 
@@ -110,7 +119,7 @@ static void test_single_thread_steal_fifo() {
     auto ends = mint_chase_lev_ends(dq);
 
     for (uint64_t i = 0; i < 32; ++i) {
-        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i));
+        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i).is_ok());
     }
     // The thief's end is the opposite one, so it drains oldest first.  A
     // copy of the StealerEnd steals from the same deque.
@@ -118,7 +127,7 @@ static void test_single_thread_steal_fifo() {
     for (uint64_t i = 0; i < 32; ++i) {
         CRUCIBLE_TEST_ASSERT(kTest, item_or_none(thief.steal_top()) == i);
     }
-    CRUCIBLE_TEST_ASSERT(kTest, ends.stealer.steal_top().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, ends.stealer.steal_top().is<StealEmpty>());
 
     ::foundation::linear::drop(std::move(ends.owner));
     ::fixy::check::pass(kTest, "  test_single_thread_steal_fifo: PASSED\n");
@@ -128,15 +137,20 @@ static void test_capacity_bound() {
     ChaseLevDeque<uint64_t, 8> dq;
     auto ends = mint_chase_lev_ends(dq);
     for (uint64_t i = 0; i < 8; ++i) {
-        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i));
+        CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(i).is_ok());
     }
-    CRUCIBLE_TEST_ASSERT(kTest, !ends.owner.push_bottom(99));
+    // A push into the full deque gives its item back, so the caller runs the
+    // task inline and loses none.
+    std::uint64_t const given_back =
+        ends.owner.push_bottom(99).match([](::fixy::Unit) noexcept { return kNoItem; },
+                                         [](DequeFull<std::uint64_t> full) noexcept { return full.item; });
+    CRUCIBLE_TEST_ASSERT(kTest, given_back == 99);
     CRUCIBLE_TEST_ASSERT(kTest, ends.owner.size_approx(kSnapshot) == 8);
 
     // Freeing one slot has to make room again, so the refusal above is
     // about occupancy and not a latched state.
     CRUCIBLE_TEST_ASSERT(kTest, item_or_none(ends.owner.pop_bottom()) == 7);
-    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(99));
+    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(99).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, ends.owner.size_approx(kSnapshot) == 8);
 
     ::foundation::linear::drop(std::move(ends.owner));
@@ -147,9 +161,9 @@ static void test_interleaved_single_thread() {
     ChaseLevDeque<uint64_t, 32> dq;
     auto ends = mint_chase_lev_ends(dq);
 
-    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(1));
-    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(2));
-    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(3));
+    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(1).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(2).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, ends.owner.push_bottom(3).is_ok());
 
     // Stealing from the owning thread is unusual but permitted, and it
     // takes from the far end just as a thief would.
@@ -217,7 +231,7 @@ static void test_stress_one_owner_n_thieves() {
         }
     };
     // Gives the item of a take to receive, and false when the take gave none.
-    auto receive_taken = [&receive](::fixy::Option<uint64_t> taken) {
+    auto receive_taken = [&receive](auto taken) {
         std::uint64_t const item = item_or_none(std::move(taken));
         if (item == kNoItem) return false;
         receive(item);
@@ -227,12 +241,10 @@ static void test_stress_one_owner_n_thieves() {
     // The OwnerEnd moves into the closure of the owner thread, which ends it.
     std::jthread owner([&, owner_end = std::move(ends.owner)](std::stop_token /*st*/) mutable {
         for (uint64_t i = 0; i < N_ITEMS; ++i) {
-            // A full queue means the thieves are behind.  The owner
-            // takes from its own end while it waits, so the retry
-            // cannot deadlock even if every thief stalls.
-            while (!owner_end.push_bottom(i)) {
-                static_cast<void>(receive_taken(owner_end.pop_bottom()));
-                CRUCIBLE_SPIN_PAUSE;
+            // A full queue means the thieves are behind.  The push gives
+            // the item back, and the owner runs it inline, as a pool does.
+            if (owner_end.push_bottom(i).is_err()) {
+                receive(i);
             }
             // These interleaved takes are what put the owner and a
             // thief on the same element, which is the race the whole
@@ -320,7 +332,7 @@ static void test_stress_high_contention() {
         }
     };
     // Gives the item of a take to receive, and false when the take gave none.
-    auto receive_taken = [&receive](::fixy::Option<uint32_t> taken) {
+    auto receive_taken = [&receive](auto taken) {
         std::uint64_t const item = item_or_none(std::move(taken));
         if (item == kNoItem) return false;
         receive(item);
@@ -329,9 +341,8 @@ static void test_stress_high_contention() {
 
     std::jthread owner([&, owner_end = std::move(ends.owner)](std::stop_token /*st*/) mutable {
         for (uint32_t i = 0; i < N_ITEMS; ++i) {
-            while (!owner_end.push_bottom(i)) {
-                static_cast<void>(receive_taken(owner_end.pop_bottom()));
-                CRUCIBLE_SPIN_PAUSE;
+            if (owner_end.push_bottom(i).is_err()) {
+                receive(i);
             }
         }
         while (receive_taken(owner_end.pop_bottom())) {}
@@ -369,6 +380,290 @@ static void test_stress_high_contention() {
     ::fixy::check::pass(kTest, "  test_stress_high_contention: PASSED\n");
 }
 
+// A steal of an empty deque gives StealEmpty, also while many thieves steal at
+// the same time: only a lost CAS gives StealRetry, and a thief of an empty
+// deque tries no CAS.
+static void test_retry_never_from_empty() {
+    constexpr std::size_t kThieves = 8;
+    constexpr std::uint64_t kSteals = 20000;
+    ChaseLevDeque<uint64_t, 64> dq;
+    auto ends = mint_chase_lev_ends(dq);
+    ChaseLevDeque<uint64_t, 64>::StealerEnd const stealer = ends.stealer;
+    ::fixy::Atomic<std::uint64_t> retries{0};
+    ::fixy::Atomic<std::uint64_t> empties{0};
+    auto const steal = [stealer, &retries, &empties](::fixy::thread::BesideIndex /*index*/) noexcept {
+        for (std::uint64_t attempt = 0; attempt < kSteals; ++attempt) {
+            Steal<uint64_t> const stolen = stealer.steal_top();
+            if (stolen.is<StealRetry>()) static_cast<void>(retries.fetch_add_acq_rel(1));
+            if (stolen.is<StealEmpty>()) static_cast<void>(empties.fetch_add_acq_rel(1));
+        }
+    };
+    auto const thieves = ::fixy::thread::BesideCount<kThieves>::check(kThieves).expect("eight is at most eight");
+    ::fixy::thread::run_beside_each(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                    ::fixy::thread::ThreadOptions{}, thieves, steal, []() noexcept {})
+        .expect("the test starts eight thieves");
+    CRUCIBLE_TEST_ASSERT(kTest, retries.load_acquire() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, empties.load_acquire() == kSteals * kThieves);
+    ::foundation::linear::drop(std::move(ends.owner));
+    ::fixy::check::pass(kTest, "  test_retry_never_from_empty: PASSED\n");
+}
+
+// The race of the steals with pop_bottom over the last items.  Each round of
+// the owner pushes a few items, from one to kRaceRoundMost, and then pops
+// until its deque is empty, while each thief takes bursts of the victim.  A
+// thief of the deque takes a burst with one steal_top for each item, and it
+// stops a burst at its first miss.  Philox chooses the count of each round
+// and the size of each burst from the seed of the run, so each seed gives a
+// different mix of the race.  The marks of the items then name each item that
+// came out two times and each item that never came out.
+constexpr std::uint32_t kRaceItems = 20000;
+constexpr std::size_t kRaceThieves = 3;
+constexpr std::uint32_t kRaceRoundMost = 6;
+constexpr std::uint32_t kRaceBurstMost = 8;
+constexpr std::uint64_t kRaceSeeds = 16;
+using RaceDeque = ChaseLevDeque<std::uint32_t, 64>;
+using RaceItem = ::fixy::Index<kRaceItems>;
+
+// The counts of one run of the race.
+struct RaceOutcome {
+    std::size_t missing = 0;
+    std::uint64_t duplicates = 0;
+};
+
+// The marks of one run of the race, which the owner and each thief write
+// through atomics: a mark for each item, the count of duplicates, and the end
+// of the owner.
+struct RaceMarks {
+    ::fixy::FixedArray<::fixy::Atomic<bool>, kRaceItems> is_taken{};
+    ::fixy::Atomic<std::uint64_t> duplicates{0};
+    ::fixy::Atomic<bool> is_owner_done{false};
+
+    // Marks an item that a thread took, and counts a duplicate when the item
+    // came out before or is no item of the run.
+    void receive(std::uint64_t item) noexcept {
+        bool const is_duplicate = RaceItem::check(item).match(
+            [this](RaceItem at) noexcept {
+                return is_taken.with_element(
+                    at, [](::fixy::Atomic<bool>& mark) noexcept { return mark.exchange_acq_rel(true); });
+            },
+            []() noexcept { return true; });
+        if (is_duplicate) static_cast<void>(duplicates.fetch_add_acq_rel(1));
+    }
+
+    // The counts of the run, after each thread of the run ended.
+    [[nodiscard]] RaceOutcome outcome() const noexcept {
+        RaceOutcome counted{};
+        for (RaceItem const at : ::foundation::core::IndexRange<kRaceItems>{}) {
+            if (!is_taken.at(at).load_acquire()) ++counted.missing;
+        }
+        counted.duplicates = duplicates.load_acquire();
+        return counted;
+    }
+};
+
+// A word of the Philox stream of a key at a position.
+[[nodiscard]] static std::uint32_t race_word(std::uint64_t key, std::uint64_t position) noexcept {
+    ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(position, key);
+    return block.at(::foundation::core::index<0>());
+}
+
+// A planted burst with one CAS for n items, on a deque with the steps of the
+// owner of ChaseLevDeque.  pop_bottom takes a cell with no CAS while it sees
+// more than one item, so a thief that moves top by n with one CAS can take an
+// item that the owner takes too.  The race must see that duplicate, which
+// shows that it sees a lost exclusion over the last items.  The wait between
+// the reads of the items and the CAS stands for a thief that the scheduler
+// stops there.  It ends when the owner pops an item that the plant read, so
+// the race meets the defect in each run, on each build.
+class OneCasDeque {
+public:
+    [[nodiscard]] bool push(std::uint32_t item) noexcept {
+        std::int64_t const b = bottom_.load_acquire();
+        if (b - top_.load_acquire() >= static_cast<std::int64_t>(kCells)) return false;
+        cells_.with_element(cell_of_(b), [item](::foundation::core::Atomic<std::uint32_t>& cell) noexcept {
+            cell.store_release(item);
+        });
+        bottom_.store_release(b + 1);
+        return true;
+    }
+
+    [[nodiscard]] ::fixy::Option<std::uint32_t> pop() noexcept {
+        std::int64_t const b = bottom_.load_acquire() - 1;
+        bottom_.store_release(b);
+        ::foundation::core::fence_seq_cst();
+        std::int64_t const t = top_.load_acquire();
+        if (t > b) {
+            bottom_.store_release(b + 1);
+            return ::fixy::none;
+        }
+        std::uint32_t const item = cells_.at(cell_of_(b)).load_acquire();
+        if (t < b) return ::fixy::some(item);
+        bool const has_won = top_.cas_seq_cst(t, t + 1).is_ok();
+        bottom_.store_release(b + 1);
+        if (!has_won) return ::fixy::none;
+        return ::fixy::some(item);
+    }
+
+    // The planted burst: it reads n items and moves top by n with one CAS.
+    [[nodiscard]] bool take(std::uint32_t burst, RaceMarks& marks) noexcept {
+        std::int64_t const t = top_.load_acquire();
+        ::foundation::core::fence_seq_cst();
+        std::int64_t const b = bottom_.load_acquire();
+        if (t >= b) return false;
+        std::int64_t const half = (b - t + 1) / 2;
+        std::int64_t const count = std::int64_t{burst} < half ? std::int64_t{burst} : half;
+        ::fixy::FixedList<std::uint32_t, kRaceBurstMost> items{};
+        for (std::int64_t i = 0; i < count; ++i) {
+            static_cast<void>(items.append(cells_.at(cell_of_(t + i)).load_acquire()));
+        }
+        // The plant waits until the owner pops the last item that it read, as
+        // a thief that the scheduler stops between its reads and its CAS.
+        for (std::uint32_t pause = 0; pause < kWaitMost && bottom_.load_acquire() > t + count - 1; ++pause) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        if (top_.cas_seq_cst(t, t + count).is_err()) return false;
+        for (std::uint32_t const item : items) {
+            marks.receive(item);
+        }
+        return true;
+    }
+
+private:
+    static constexpr std::size_t kCells = 64;
+    // The most pauses of a wait of the plant for the owner.
+    static constexpr std::uint32_t kWaitMost = 1U << 16;
+
+    // A position is never negative, so its bits are its value.
+    [[nodiscard]] static ::foundation::core::Index<kCells> cell_of_(std::int64_t position) noexcept {
+        return ::foundation::core::Index<kCells>::mask(::fixy::bit_cast<std::uint64_t>(position));
+    }
+
+    alignas(64)::foundation::core::Atomic<std::int64_t> top_{0};
+    alignas(64)::foundation::core::Atomic<std::int64_t> bottom_{0};
+    alignas(64)::foundation::core::FixedArray<::foundation::core::Atomic<std::uint32_t>, kCells> cells_{};
+};
+
+// The owner steps of the race on the OwnerEnd of the deque and on the plant:
+// a push gives false when it gives the item back, and a pop gives the item of
+// a take or no value.
+[[nodiscard]] static bool race_push(RaceDeque::OwnerEnd& owner, std::uint32_t item) noexcept {
+    return owner.push_bottom(item).is_ok();
+}
+[[nodiscard]] static ::fixy::Option<std::uint32_t> race_pop(RaceDeque::OwnerEnd& owner) noexcept {
+    return owner.pop_bottom();
+}
+[[nodiscard]] static bool race_push(OneCasDeque& plant, std::uint32_t item) noexcept { return plant.push(item); }
+[[nodiscard]] static ::fixy::Option<std::uint32_t> race_pop(OneCasDeque& plant) noexcept { return plant.pop(); }
+
+// The rounds of the owner of one run of the race.  A full deque gives the item
+// back, and the owner runs it.  The owner then marks its end, so a thief that
+// finds no item after that end stops.
+template <class Owner>
+static void run_owner_rounds(std::uint64_t seed, RaceMarks& marks, Owner& owner) noexcept {
+    std::uint32_t next = 0;
+    std::uint64_t position = 0;
+    while (next < kRaceItems) {
+        std::uint32_t const round = 1 + race_word(seed, position++) % kRaceRoundMost;
+        for (std::uint32_t pushed = 0; pushed < round && next < kRaceItems; ++pushed, ++next) {
+            if (!race_push(owner, next)) marks.receive(next);
+        }
+        while (true) {
+            std::uint64_t const item = item_or_none(race_pop(owner));
+            if (item == kNoItem) break;
+            marks.receive(item);
+        }
+    }
+    marks.is_owner_done.store_release(true);
+}
+
+// The thieves of one run of the race, each on a thread of its own.  take
+// takes one burst into the marks, and gives false when it took no item.
+template <class Take>
+static void run_race_thieves(std::uint64_t seed, RaceMarks& marks, Take const& take) noexcept {
+    auto const thief = [seed, &marks, take](::fixy::thread::BesideIndex index) noexcept {
+        std::uint64_t const key = seed ^ ((std::uint64_t{index.raw()} + 1) << 40);
+        std::uint64_t position = 0;
+        while (true) {
+            std::uint32_t const burst = 1 + race_word(key, position++) % kRaceBurstMost;
+            if (take(burst, marks)) continue;
+            // The owner pops until its deque is empty, so after its end one
+            // more take that gives nothing ends the thief.
+            if (marks.is_owner_done.load_acquire() && !take(burst, marks)) break;
+        }
+    };
+    auto const thieves =
+        ::fixy::thread::BesideCount<kRaceThieves>::check(kRaceThieves).expect("three is at most three");
+    ::fixy::thread::run_beside_each(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                    ::fixy::thread::ThreadOptions{}, thieves, thief, []() noexcept {})
+        .expect("the race starts its thieves");
+}
+
+// The steals against pop_bottom over the last items, for each seed: each item
+// comes out one time.
+static void test_last_item_race() {
+    for (std::uint64_t seed = 1; seed <= kRaceSeeds; ++seed) {
+        RaceMarks marks{};
+        RaceDeque victim;
+        auto ends = mint_chase_lev_ends(victim);
+        RaceDeque::StealerEnd const stealer = ends.stealer;
+        ::fixy::thread::run_beside(
+            ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+            [seed, &marks, owner = std::move(ends.owner)]() mutable noexcept {
+                run_owner_rounds(seed, marks, owner);
+                ::foundation::linear::drop(std::move(owner));
+            },
+            [seed, &marks, stealer]() noexcept {
+                run_race_thieves(seed, marks, [stealer](std::uint32_t burst, RaceMarks& into) noexcept {
+                    bool has_taken = false;
+                    for (std::uint32_t attempt = 0; attempt < burst; ++attempt) {
+                        std::uint64_t const item = item_or_none(stealer.steal_top());
+                        if (item == kNoItem) break;
+                        into.receive(item);
+                        has_taken = true;
+                    }
+                    return has_taken;
+                });
+            })
+            .expect("the race starts its owner");
+        RaceOutcome const outcome = marks.outcome();
+        if (outcome.missing != 0 || outcome.duplicates != 0) {
+            ::fixy::report(::fixy::Sink::Out, "    seed {}: missing {}, duplicates {}\n", seed, outcome.missing,
+                           outcome.duplicates);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, outcome.missing == 0 && "the race lost an item");
+        CRUCIBLE_TEST_ASSERT(kTest, outcome.duplicates == 0 && "the race gave an item two times");
+    }
+    ::fixy::check::pass(kTest, "  test_last_item_race: PASSED\n");
+}
+
+// The race sees a planted burst with one CAS for n items: an item comes out
+// two times.  The runs go on with the next seed until one sees a duplicate, up
+// to kPlantSeedsMost seeds.
+static void test_last_item_race_sees_one_cas() {
+    constexpr std::uint64_t kPlantSeedsMost = 256;
+    std::uint64_t duplicates = 0;
+    std::uint64_t seed = 0;
+    while (duplicates == 0 && seed < kPlantSeedsMost) {
+        ++seed;
+        RaceMarks marks{};
+        OneCasDeque plant;
+        ::fixy::thread::run_beside(
+            ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+            [seed, &marks, &plant]() noexcept { run_owner_rounds(seed, marks, plant); },
+            [seed, &marks, &plant]() noexcept {
+                run_race_thieves(seed, marks, [&plant](std::uint32_t burst, RaceMarks& into) noexcept {
+                    return plant.take(burst, into);
+                });
+            })
+            .expect("the race starts its owner");
+        duplicates += marks.outcome().duplicates;
+    }
+    ::fixy::report(::fixy::Sink::Out, "    the planted burst with one CAS gave {} duplicates by seed {}\n", duplicates,
+                   seed);
+    CRUCIBLE_TEST_ASSERT(kTest, duplicates > 0 && "the race did not see a burst with one CAS");
+    ::fixy::check::pass(kTest, "  test_last_item_race_sees_one_cas: PASSED\n");
+}
+
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_chase_lev_deque:\n");
 
@@ -380,6 +675,9 @@ int main() {
     test_one_owner();
     test_stress_one_owner_n_thieves();
     test_stress_high_contention();
+    test_retry_never_from_empty();
+    test_last_item_race();
+    test_last_item_race_sees_one_cas();
 
     ::fixy::check::pass(kTest, "test_chase_lev_deque: ALL PASSED\n");
     return 0;

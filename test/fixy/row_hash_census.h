@@ -1808,6 +1808,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::PushRefused,
      "the refusal of a push of a parked wire that moves its items: the item back and the reason, a value that the "
      "caller takes and never a kernel signature argument"},
+    {^^::fixy::concurrent::StealMiss,
+     "a steal of a deque that took no item: an empty class of the empty deque or of a lost race, a value that the "
+     "thief takes and never a kernel signature argument"},
+    {^^::fixy::concurrent::DequeFull,
+     "the refusal of a push into a full deque: the item back, a value that the owner takes and runs inline, and "
+     "never a kernel signature argument"},
     {^^::fixy::concurrent::RefusedFork,
      "the refusal of a fork whose threads did not start: the error number and the parent, a value that the caller "
      "takes and never a kernel signature argument"},
