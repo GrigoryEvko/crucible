@@ -267,6 +267,11 @@
       "constructor": "(?<!~)\\bConsumerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_countlatch_arrival_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bArrival\\("
+    },
+    {
       "name": "neg_witness_concurrent_erasedjob_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bErasedJob\\("
@@ -382,6 +387,11 @@
       "constructor": "(?<!~)\\bPermissionForkThreads\\("
     },
     {
+      "name": "neg_witness_concurrent_phaser_seat_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSeat\\("
+    },
+    {
       "name": "neg_witness_concurrent_pipeline_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPipeline\\("
@@ -470,6 +480,11 @@
       "name": "neg_witness_concurrent_swmrstage_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSwmrStage\\("
+    },
+    {
+      "name": "neg_witness_concurrent_treebarrier_seat_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSeat\\("
     },
     {
       "name": "neg_witness_core_address_direct_construction",
@@ -2407,6 +2422,18 @@
     {
       "type": "fixy::concurrent::EventWait",
       "header": "fixy/concurrent/EventCount.h"
+    },
+    {
+      "type": "fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4>::Seat",
+      "header": "fixy/concurrent/Barrier.h"
+    },
+    {
+      "type": "fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival",
+      "header": "fixy/concurrent/CountLatch.h"
+    },
+    {
+      "type": "fixy::concurrent::Phaser<fixy::concurrent::Spin, 4>::Seat",
+      "header": "fixy/concurrent/Phaser.h"
     },
     {
       "type": "fixy::concurrent::StageCpuClaim<1>",

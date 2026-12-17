@@ -5638,6 +5638,11 @@ fixy_neg_compile_test(neg_mpmc_ring_capacity_past_the_step_bound
   "template constraint failure for .template<class T, long unsigned int Capacity, fixy::concurrent::CellSpacing Spacing>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::MpmcRing."
   "constraints not satisfied")
 
+# The tree barrier, the count latch and the phaser, with their planted
+# defects.  The runs start up to 25 threads, which spin or park.
+fixy_test(test_concurrent_barrier)
+set_tests_properties(test_concurrent_barrier PROPERTIES PROCESSORS 25)
+
 # The ring of lanes gives the same merged stream under each schedule.  Each
 # run starts four producer threads and a consumer thread.
 fixy_test(test_lane_ring)

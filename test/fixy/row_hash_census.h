@@ -36,7 +36,9 @@
 #include <fixy/Checked.h>
 #include <fixy/Collision.h>
 #include <fixy/concurrent/AtomicSnapshot.h>
+#include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/CountLatch.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/LaneRing.h>
@@ -47,6 +49,7 @@
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/Phaser.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/Spawn.h>
@@ -2438,6 +2441,15 @@ inline constexpr StatedZero kZeros[] = {
      "the worker of one thread of a pool, which a body borrows for one call, never a kernel signature argument"},
     {^^::fixy::concurrent::WorkerPool,
      "the pool that run_worker_pool holds in its frame, never a value in a kernel signature"},
+    {^^::fixy::concurrent::TreeBarrier,
+     "a barrier of the threads of a step: an owner that its participants hold in place, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::CountLatch,
+     "a latch of a join: an owner that its arrivals and its waiter hold in place, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::Phaser,
+     "a barrier of phases: an owner that its parties hold in place, never a value in a kernel signature"},
+    {^^::fixy::concurrent::BarrierSlotTag, "the tag of the slot of a barrier, a latch or a phaser: it holds no value"},
     {^^::fixy::session::witness::AtProtocol, kVocabulary},
     {^^::fixy::session::witness::UnderRow, kVocabulary},
 };
