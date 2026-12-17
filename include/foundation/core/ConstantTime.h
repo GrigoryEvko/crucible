@@ -78,13 +78,13 @@ template <std::unsigned_integral T>
 [[nodiscard]] constexpr bool eq(::foundation::core::View<std::byte const> a,
                                 ::foundation::core::View<std::byte const> b) noexcept {
     CRUCIBLE_FATAL_INVARIANT(a.size() == b.size());
-    std::byte acc{0};
+    std::uint8_t acc = 0;
     auto cursor = b.begin();
     for (std::byte const byte : a) {
-        acc |= byte ^ *cursor;
+        acc = static_cast<std::uint8_t>(acc | (static_cast<std::uint8_t>(byte) ^ static_cast<std::uint8_t>(*cursor)));
         ++cursor;
     }
-    return detail::is_zero_without_compare(static_cast<std::uint8_t>(acc));
+    return detail::is_zero_without_compare(acc);
 }
 
 namespace detail {
@@ -130,7 +130,7 @@ template <std::size_t N>
     if consteval {
         auto cursor = b.begin();
         for (std::byte const byte : a) {
-            acc |= static_cast<std::uint64_t>(byte ^ *cursor);
+            acc |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(byte) ^ static_cast<std::uint8_t>(*cursor));
             ++cursor;
         }
     } else {
@@ -140,7 +140,9 @@ template <std::size_t N>
             ((acc |= detail::word_difference<W, N>(left, right)), ...);
         }(std::make_index_sequence<words>{});
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            ((acc |= static_cast<std::uint64_t>(left[words * word_bytes + I] ^ right[words * word_bytes + I])), ...);
+            ((acc |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(left[words * word_bytes + I])
+                                                ^ static_cast<std::uint8_t>(right[words * word_bytes + I]))),
+             ...);
         }(std::make_index_sequence<N % word_bytes>{});
     }
     return detail::is_zero_without_compare(acc);
