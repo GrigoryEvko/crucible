@@ -3,10 +3,10 @@
 // A pool of workers that start one time and serve each caller until the pool
 // ends: the long-lived form of the pool of fixy/concurrent/WorkerPool.h.
 //
-//   mint_pool_host<MaxWorkers, MaxCallers>(ctx, options, places)
-//                       starts one worker for each place, and gives the Box
-//                       of the host, or a RefusedSeats when a worker did not
-//                       start
+//   mint_pool_host<MaxWorkers, MaxCallers>(ctx, options, plan)
+//                       starts one seat for each worker of the plan, and
+//                       gives the Box of the host, or a RefusedSeats when a
+//                       seat did not start
 //   host.run(ctx, body) runs body(worker) on the calling thread as the worker
 //                       of a caller slot, and gives the value of the body
 //   the end of the host stops each worker and joins it
@@ -49,11 +49,16 @@
 //   second slot, and when each slot is claimed it runs alone.
 //
 // Places of the seats
-//   Each seat starts its thread in a call of its own, so the thread door
-//   would give each seat the first CPU of a mask under OneCpuEach.  The host
-//   gives seat k the options of seat_options: the CPU k of the mask, modulo
-//   the count of the CPUs of the mask, as the thread door gives the thread k
-//   of one call.
+//   The pool holds the WorkerPlan of the host (fixy/concurrent/WorkerPlan.h),
+//   and seat k is worker k of the plan.  Each seat starts its thread in a
+//   call of its own, with the options of seat_options.  A seat that the plan
+//   gives a CPU, such as a seat of WorkerPlan::of_host, takes that CPU alone.
+//   So two seats never share one core, and the seats of one L3 group sit next
+//   to each other in the steal order.  A seat with no CPU in the plan, such
+//   as a seat of a flat plan, takes the CPU k of the mask under OneCpuEach,
+//   modulo the count of the CPUs of the mask, as the thread door gives the
+//   thread k of one call.  The thread door would give each seat the first
+//   CPU of the mask, because each seat is a call of its own.
 //
 // Stages of a pipeline
 //   A stage of fixy/concurrent/Pipeline.h loops for the life of its pipeline
@@ -74,6 +79,7 @@
 //   body of a run runs on the calling thread, and the halves of its joins
 //   pass the closure check of the joins of WorkerPool.h.
 
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/ThreadTasks.h>
@@ -127,21 +133,29 @@ class WorkerPoolRefDoor final : ::foundation::NoObject<WorkerPoolRefDoor> {
 
 namespace fixy::concurrent {
 
-// The options of the thread of seat k (the places of the seats): under
-// OneCpuEach, the CPU k of the mask, modulo the count of its CPUs, as the only
-// CPU of the thread.  Each other option, and an empty mask, stays as it is.
-// Complexity: linear in the CPUs of the mask.
-[[nodiscard]] constexpr ::fixy::thread::ThreadOptions seat_options(::fixy::thread::ThreadOptions const& options,
-                                                                   std::uint32_t seat) noexcept {
+// The options of the thread of seat k (the places of the seats): the CPU of
+// worker k of the plan, as the only CPU of the thread.  A seat that the plan
+// gives no CPU takes under OneCpuEach the CPU k of the mask, modulo the count
+// of its CPUs.  Each other option stays as it is, and so do the options of a
+// seat with no CPU under SharedMask or with an empty mask.  Complexity: linear
+// in the CPUs of the mask.
+template <std::size_t MaxWorkers>
+[[nodiscard]] ::fixy::thread::ThreadOptions seat_options(WorkerPlan<MaxWorkers> const& plan,
+                                                         ::fixy::thread::ThreadOptions const& options,
+                                                         std::uint32_t seat) noexcept {
+    ::fixy::thread::ThreadOptions one = options;
+    one.placement = ::fixy::thread::ThreadPlacement::SharedMask;
+    for (::foundation::algebra::lattices::CpuIndex const cpu : plan.cpu_of(RosterWorker{seat})) {
+        one.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a plan has a mask");
+        return one;
+    }
     std::uint16_t const count = options.affinity.popcount();
     if (options.placement != ::fixy::thread::ThreadPlacement::OneCpuEach || count == 0) return options;
     std::uint32_t const position = seat % count;
     std::uint32_t at = 0;
     for (::foundation::algebra::lattices::CpuIndex const cpu : options.affinity) {
         if (at == position) {
-            ::fixy::thread::ThreadOptions one = options;
             one.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask");
-            one.placement = ::fixy::thread::ThreadPlacement::SharedMask;
             return one;
         }
         ++at;
@@ -175,14 +189,14 @@ public:
     using PoolRef = ::foundation::core::Ref<Pool const, SeatBrand<Pool>>;
 
     // Starts the thread of the seat when the index is below the count of the
-    // places, with the options.  A start that fails keeps its error number in
-    // the seat, and the seat then holds no thread.
+    // workers of the plan, with the options.  A start that fails keeps its
+    // error number in the seat, and the seat then holds no thread.
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerSeat(SeatKey<MaxWorkers, MaxCallers> /*key*/, PoolRef pool, std::uint32_t index, Ctx const& ctx,
-               ::fixy::thread::ThreadOptions const& options, std::size_t places) noexcept
+               ::fixy::thread::ThreadOptions const& options, std::size_t workers) noexcept
         : pool_{pool}, index_{index} {
-        if (index_ >= places) return;
+        if (index_ >= workers) return;
         auto started = ::fixy::thread::mint_owner_thread<&WorkerSeat::thread_, &WorkerSeat::request_stop_>(
             ctx, options, *this, [](WorkerSeat& seat) noexcept { seat.serve_(); });
         if (started.is_err()) {
@@ -231,7 +245,7 @@ class HostKey final {
         requires CtxRunsWorkerPool<Ctx>
     friend ::foundation::core::Result<::foundation::core::Box<PoolHost<Workers, Callers>>, RefusedSeats>
     mint_pool_host(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-                   ::foundation::core::View<WorkerPlace const> places) noexcept;
+                   WorkerPlan<Workers> const& plan) noexcept;
     constexpr HostKey() noexcept = default;
 
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
@@ -251,12 +265,12 @@ public:
     using Seat = WorkerSeat<MaxWorkers, MaxCallers>;
 
     // Builds the pool, then the seats, and each seat below the count of the
-    // places starts its thread.
+    // workers of the plan starts its thread.
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     PoolHost(HostKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-             ::foundation::core::View<WorkerPlace const> places) noexcept
-        : PoolHost(ctx, options, places, std::make_index_sequence<MaxWorkers>{}) {}
+             WorkerPlan<MaxWorkers> const& plan) noexcept
+        : PoolHost(ctx, options, plan, std::make_index_sequence<MaxWorkers>{}) {}
 
     PoolHost(PoolHost const&) = delete("each seat borrows the pool of the host at one address");
     PoolHost& operator=(PoolHost const&) = delete("each seat borrows the pool of the host at one address");
@@ -299,11 +313,11 @@ public:
 
 private:
     template <class Ctx, std::size_t... Is>
-    PoolHost(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-             ::foundation::core::View<WorkerPlace const> places, std::index_sequence<Is...> /*seats*/) noexcept
-        : pool_{ctx, places},
+    PoolHost(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options, WorkerPlan<MaxWorkers> const& plan,
+             std::index_sequence<Is...> /*seats*/) noexcept
+        : pool_{ctx, plan},
           seats_{Seat{SeatKey<MaxWorkers, MaxCallers>{}, lend_pool_(pool_), static_cast<std::uint32_t>(Is), ctx,
-                      seat_options(options, static_cast<std::uint32_t>(Is)), places.size()}...} {}
+                      seat_options(plan, options, static_cast<std::uint32_t>(Is)), plan.count()}...} {}
 
     // The Ref of the pool that each seat holds (the seats).
     [[nodiscard]] static typename Seat::PoolRef lend_pool_(Pool const& pool) noexcept {
@@ -321,21 +335,20 @@ private:
     Seat seats_[MaxWorkers];
 };
 
-// Starts a host of one worker for each place, and gives its Box, or the
-// RefusedSeats of the first seat that did not start (the seats).  The host
-// of a refusal ends in the mint and joins each seat that started.
-// Complexity: one start of a thread for each place.
+// Starts a host of one seat for each worker of the plan, and gives its Box,
+// or the RefusedSeats of the first seat that did not start (the seats).  The
+// host of a refusal ends in the mint and joins each seat that started.
+// Complexity: one start of a thread for each worker of the plan.
 template <std::size_t MaxWorkers, std::size_t MaxCallers, class Ctx>
     requires CtxRunsWorkerPool<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Box<PoolHost<MaxWorkers, MaxCallers>>, RefusedSeats>
 mint_pool_host(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-               ::foundation::core::View<WorkerPlace const> places) noexcept {
-    CRUCIBLE_PRE(places.size() >= 1 && places.size() <= MaxWorkers);
+               WorkerPlan<MaxWorkers> const& plan) noexcept {
     using Host = PoolHost<MaxWorkers, MaxCallers>;
     using Answer = ::foundation::core::Result<::foundation::core::Box<Host>, RefusedSeats>;
     ::foundation::core::Box<Host> host = ::foundation::core::mint_box<Host>(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-        HostKey<MaxWorkers, MaxCallers>{}, ctx, options, places);
+        HostKey<MaxWorkers, MaxCallers>{}, ctx, options, plan);
     ::foundation::core::Option<RefusedSeats> refusal = host->refused_seats();
     if (refusal.is_some()) return Answer{::foundation::core::err(std::move(refusal).expect("a refusal of a seat"))};
     return Answer{std::move(host)};

@@ -659,11 +659,10 @@ void run_waiting_shards_with_refused_workers() noexcept {
 // threads at most, whatever the factor.
 [[nodiscard]] int parallel_for_runs_on_the_threads_of_the_host() {
     using OneSeat = fixy::concurrent::PoolHost<1, 1>;
-    ::fixy::FixedArray<fixy::concurrent::WorkerPlace, 1> const places{};
-    ::fixy::Box<OneSeat> const host =
-        fixy::concurrent::mint_pool_host<1, 1>(pool_host_rig::HostCtx{eff::testing::bg()},
-                                               fixy::thread::ThreadOptions{}, places.view())
-            .expect("the test starts the seat of its host");
+    ::fixy::Box<OneSeat> const host = fixy::concurrent::mint_pool_host<1, 1>(
+                                          pool_host_rig::HostCtx{eff::testing::bg()}, fixy::thread::ThreadOptions{},
+                                          fixy::concurrent::WorkerPlan<1>::flat(fixy::concurrent::WorkerCount{1}))
+                                          .expect("the test starts the seat of its host");
     ShardThreads<16> record{};
     record.run(spawn::independent_parts(*host), dram_bound_budget());
     if (!record.every_shard_ran_once()) {

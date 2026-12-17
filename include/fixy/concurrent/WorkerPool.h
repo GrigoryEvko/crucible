@@ -3,8 +3,8 @@
 // A pool of workers that steal work from each other: a join of two halves, a
 // loop over the grains of a plan, and a reduce of the grains in a fixed tree.
 //
-//   run_worker_pool<MaxWorkers>(ctx, options, places, body)
-//                       starts one worker for each place after the first one
+//   run_worker_pool<MaxWorkers>(ctx, options, plan, body)
+//                       starts each worker of the plan after the first one
 //                       time, runs body(caller) on the calling thread as
 //                       worker 0, then stops and joins the workers.  The call
 //                       gives the value of the body
@@ -66,10 +66,23 @@
 //   The pool holds one deque for each worker, and its constructor mints the
 //   stealer end of each one (mint_chase_lev_stealer), so each thief can steal
 //   from the start.  A worker mints the owner end of its own deque on its own
-//   thread.  A worker with no work steals from the next workers in index
-//   order, and parks through the SleepRoster.  The caller is worker 0 of its
-//   own call.  The pool lives in the frame of run_worker_pool, which joins
-//   each worker before it returns.
+//   thread.  A worker with no work searches by the plan, and parks through
+//   the SleepRoster.  The caller is worker 0 of its own call.  The pool lives
+//   in the frame of run_worker_pool, which joins each worker before it
+//   returns.
+//
+// Plan
+//   The pool holds the WorkerPlan of its workers by value
+//   (fixy/concurrent/WorkerPlan.h): the place of each worker, which the
+//   SleepRoster reads, and the steal order.  A search of a worker walks the
+//   other workers by the rings of its steal order, near first, two rounds of
+//   each ring, and then the claimed caller slots in slot order.  A lost race
+//   tries the same victim one more time.  A caller slot has no place in the
+//   plan, so its search walks each worker one time from worker 0, and then
+//   the other claimed slots.  A plan of the host also gives each worker a
+//   CPU, which the seats of PoolHost take.  run_worker_pool starts its
+//   workers in one call of the thread door, so they take the options of the
+//   call.
 //
 // Caller slots
 //   A pool of MaxCallers caller slots also serves threads that are no worker
@@ -135,6 +148,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Closure.h>
@@ -482,15 +496,17 @@ public:
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
 
     // Takes the key of the futex call and the bare tag of Nondet from the
-    // context, and the place of each worker (the gate).
+    // context (the gate), and a copy of the plan of the workers (the plan).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
-    WorkerPool(Ctx const& ctx, ::foundation::core::View<WorkerPlace const> places) noexcept
-        : roster_{places},
-          stealers_{stealers_of_(places.size() + MaxCallers)},
+    WorkerPool(Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
+        : plan_{plan},
+          roster_{plan_.places()},
+          stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
-          workers_{static_cast<std::uint32_t>(places.size())} {}
+          workers_{
+              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {}
 
     WorkerPool(WorkerPool const&) = delete("each worker borrows the pool at one address");
     WorkerPool& operator=(WorkerPool const&) = delete("each worker borrows the pool at one address");
@@ -671,12 +687,6 @@ private:
         static_cast<void>(claimed_slots_.fetch_and_acq_rel(~(std::uint64_t{1} << slot)));
     }
 
-    // True when the member at the index is a worker, or a caller slot that a
-    // caller holds in the word of the claims.
-    [[nodiscard]] bool is_live_member_(std::uint32_t index, std::uint64_t claimed) const noexcept {
-        return index < workers_ || ((claimed >> (index - workers_)) & 1) != 0;
-    }
-
     // The loop of a worker: it takes jobs through the roster until the stop.
     void serve_(Worker& self) const noexcept {
         while (true) {
@@ -688,32 +698,46 @@ private:
         }
     }
 
-    // One search: the stop, a job of the next worker that holds one, or no
-    // value.
+    // One search: the stop, a job of a victim, or no value (the plan).  The
+    // walk of the plan names no caller slot, and the walk of the slots skips
+    // the slot of the searcher.  Complexity: linear in the workers and the
+    // caller slots, with no allocation.
     [[nodiscard]] ::foundation::core::Option<StolenJob> search_(Worker& self) const noexcept {
+        using ::fixy::topology::StealStep;
         if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
-        std::uint32_t const members = workers_ + static_cast<std::uint32_t>(MaxCallers);
-        std::uint64_t const claimed = MaxCallers == 0 ? 0 : claimed_slots_.load_acquire();
-        for (std::uint32_t step = 1; step < members; ++step) {
-            std::uint32_t const victim = (self.index_ + step) % members;
-            if (!is_live_member_(victim, claimed)) continue;
-            ::foundation::core::Option<StolenJob> stolen = steal_from_(victim);
-            if (stolen.is_some()) return stolen;
+        ::foundation::core::Option<StolenJob> found{};
+        plan_.visit_victims(
+            ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}),
+            [this, &found](VictimWorker victim) noexcept { return steal_step_(victim.worker.raw(), found); });
+        if (MaxCallers == 0 || found.is_some()) return found;
+        std::uint64_t claimed = claimed_slots_.load_acquire();
+        while (claimed != 0) {
+            std::uint32_t const victim = workers_ + static_cast<std::uint32_t>(__builtin_ctzll(claimed));
+            claimed &= claimed - 1;
+            if (victim == self.index_) continue;
+            StealStep step = steal_step_(victim, found);
+            if (step == StealStep::retry) step = steal_step_(victim, found);
+            if (step == StealStep::stop) break;
         }
-        return ::foundation::core::none;
+        return found;
     }
 
-    // One steal from a victim: its oldest job, or no value for an empty deque
-    // and a lost race.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> steal_from_(std::uint32_t victim) const noexcept {
-        using Answer = ::foundation::core::Option<StolenJob>;
+    // One steal from a victim, as a step of a walk: stop when the steal took
+    // the oldest job of the victim, which it writes in found, retry after a
+    // lost race, and next for an empty deque.
+    [[nodiscard]] ::fixy::topology::StealStep steal_step_(std::uint32_t victim,
+                                                          ::foundation::core::Option<StolenJob>& found) const noexcept {
+        using ::fixy::topology::StealStep;
         return (*stealers_.get(victim).expect("a worker of the pool has a stealer end"))
             .steal_top()
             .match(
-                [victim](TaskIndex depth) noexcept {
-                    return Answer::some(StolenJob{.victim = victim, .depth = static_cast<std::uint32_t>(depth)});
+                [victim, &found](TaskIndex depth) noexcept {
+                    found = ::foundation::core::Option<StolenJob>::some(
+                        StolenJob{.victim = victim, .depth = static_cast<std::uint32_t>(depth)});
+                    return StealStep::stop;
                 },
-                [](StealEmpty) noexcept { return Answer{}; }, [](StealRetry) noexcept { return Answer{}; });
+                [](StealEmpty) noexcept { return StealStep::next; },
+                [](StealRetry) noexcept { return StealStep::retry; });
     }
 
     // Runs the job of a frame that a steal took, then opens the latch of the
@@ -730,8 +754,8 @@ private:
     void help_(Worker& self, JobFrame const& frame) const noexcept {
         std::uint32_t const thief = frame.thief();
         if (thief != JobFrame::kNoThief) {
-            ::foundation::core::Option<StolenJob> from_thief = steal_from_(thief);
-            if (from_thief.is_some()) {
+            ::foundation::core::Option<StolenJob> from_thief{};
+            if (steal_step_(thief, from_thief) == ::fixy::topology::StealStep::stop) {
                 run_stolen_(self, std::move(from_thief).expect("a job of the thief"));
                 return;
             }
@@ -743,6 +767,8 @@ private:
         }
     }
 
+    // The plan of the workers, which only the constructor writes (the plan).
+    WorkerPlan<MaxWorkers> const plan_;
     mutable SleepRoster<MaxWorkers> roster_;
     mutable Deque deques_[kMembers]{};
     mutable JobFrame frames_[kMembers * kDepth]{};
@@ -756,23 +782,22 @@ private:
     std::uint32_t const workers_ = 0;
 };
 
-// Runs body(caller) with a pool of one worker for each place, the caller as
+// Runs body(caller) with a pool of the workers of the plan, the caller as
 // worker 0, and gives the value of the body (the workers).  The workers start
-// one time with the options, and the call joins them before it returns.
-// Complexity: one start and one join for each worker after the first.  The
-// pool of the call holds no caller slot: the caller is worker 0.
+// one time with the options, and the call joins them before it returns (the
+// plan).  Complexity: one start and one join for each worker after the first.
+// The pool of the call holds no caller slot: the caller is worker 0.
 template <std::size_t MaxWorkers, class Ctx, class Body>
     requires CtxRunsWorkerPool<Ctx> && std::is_nothrow_invocable_v<Body&, PoolWorker<MaxWorkers, 0>&>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-                                   ::foundation::core::View<WorkerPlace const> places, Body&& body) noexcept {
-    CRUCIBLE_PRE(places.size() >= 1 && places.size() <= MaxWorkers);
+                                   WorkerPlan<MaxWorkers> const& plan, Body&& body) noexcept {
     ::foundation::linear::lend_kept(body);
-    WorkerPool<MaxWorkers, 0> const pool{ctx, places};
+    WorkerPool<MaxWorkers, 0> const pool{ctx, plan};
     auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
     auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
     return ::fixy::thread::run_beside_each(
         ctx, options,
-        ::fixy::thread::BesideCount<MaxWorkers>::check(places.size() - 1).expect("a pool has at most MaxWorkers"),
+        ::fixy::thread::BesideCount<MaxWorkers>::check(plan.count() - 1).expect("a plan holds at most MaxWorkers"),
         worker, caller);
 }
 

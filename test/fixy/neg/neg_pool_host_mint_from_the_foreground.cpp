@@ -9,12 +9,13 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <foundation/effects/Ctx.h>
 
 int main() {
-    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
+    auto const plan = ::fixy::concurrent::WorkerPlan<1>::flat(::fixy::concurrent::WorkerCount{1});
     auto host = ::fixy::concurrent::mint_pool_host<1, 1>(::foundation::effects::testing::foreground(),
-                                                         ::fixy::thread::ThreadOptions{}, places.view());
+                                                         ::fixy::thread::ThreadOptions{}, plan);
     static_cast<void>(host);
     return 0;
 }

@@ -4,13 +4,17 @@
 // The join test counts the leaves of a tree of joins and the steals of the
 // workers.  The grain tests mark each grain, cancel a loop, and reduce the
 // sums of the grains of one Philox stream with 1 to 64 workers: the bits of
-// the result are the same for each count.
+// the result are the same for each count.  A pool on the plan of a planted
+// host of two packages searches by the rings of its steal order, and its
+// reduce gives the same bits.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Topology.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/Reduce.h>
@@ -32,25 +36,21 @@ using PoolCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
+// The context of a probe of a planted tree: Test, Alloc for the storage of the
+// groups and the nodes, and IO and Block for the reads of the files of the
+// tree.
+using TreeCtx =
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+
 constexpr std::size_t kMostWorkers = 64;
 using Worker = cc::PoolWorker<kMostWorkers, 0>;
 
-// The places of count workers: eight in each group, one node.
-[[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places{};
-    for (::fixy::Index<kMostWorkers> const at : ::foundation::core::IndexRange<kMostWorkers>{}) {
-        std::uint16_t const group = ::fixy::narrow<std::uint16_t>(at.raw() / 8).expect("a group of 64 workers");
-        places.set(at, cc::WorkerPlace{.group = cc::PlaceGroup{group}, .node = cc::PlaceNode{0}});
-    }
-    return places;
-}
-
-// Runs body with a pool of count workers.
+// Runs body with a pool of count workers of a flat plan.
 template <class Body>
 [[nodiscard]] auto run_pool(std::size_t count, Body&& body) {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
-    return cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                             places.view().window(0, count).expect("a count of at most 64"),
+    cc::WorkerPlan<kMostWorkers> const plan = cc::WorkerPlan<kMostWorkers>::flat(
+        cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most 64")});
+    return cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan,
                                              static_cast<Body&&>(body))
         .expect("the test starts the workers of the pool");
 }
@@ -113,25 +113,74 @@ void test_each_grain_runs_one_time() {
     return sum;
 }
 
+constexpr std::size_t kSumGrains = 1500;
+
+// The reduce of the sums of the grains through the caller.
+[[nodiscard]] double reduce_grain_sums(Worker& caller) noexcept {
+    cc::TaskScope scope{};
+    return caller
+        .reduce_grains<kSumGrains>(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSumGrains}}, grain_sum,
+                                   [](double left, double right) noexcept { return left + right; })
+        .expect("a loop with no cancel ends")
+        .expect("a plan of grains gives a sum");
+}
+
+// The bits of the reduce of the sums of the grains on a pool of count workers
+// of a flat plan.
+[[nodiscard]] std::uint64_t reduce_bits_of_flat_pool(std::size_t count) noexcept {
+    return ::fixy::bit_cast<std::uint64_t>(
+        run_pool(count, [](Worker& caller) noexcept { return reduce_grain_sums(caller); }));
+}
+
 void test_a_reduce_gives_the_same_bits_for_each_worker_count() {
-    constexpr std::size_t kGrains = 1500;
-    auto const reduce = [](Worker& caller) noexcept {
-        cc::TaskScope scope{};
-        return caller
-            .reduce_grains<kGrains>(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain_sum,
-                                    [](double left, double right) noexcept { return left + right; })
-            .expect("a loop with no cancel ends")
-            .expect("a plan of grains gives a sum");
-    };
-    std::uint64_t const reference = ::fixy::bit_cast<std::uint64_t>(run_pool(1, reduce));
+    std::uint64_t const reference = reduce_bits_of_flat_pool(1);
     std::uint64_t mismatches = 0;
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 6>{1u, 2u, 4u, 8u, 16u, 64u}) {
         for (std::uint32_t run = 0; run < 3; ++run) {
-            if (::fixy::bit_cast<std::uint64_t>(run_pool(count, reduce)) != reference) ++mismatches;
+            if (reduce_bits_of_flat_pool(count) != reference) ++mismatches;
         }
     }
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
-    ::fixy::check::pass(kTestRunner, "  a reduce of {} grains gives the same bits for 1 to 64 workers\n", kGrains);
+    ::fixy::check::pass(kTestRunner, "  a reduce of {} grains gives the same bits for 1 to 64 workers\n", kSumGrains);
+}
+
+// The plan of the planted host of two packages, with the caller as worker 0:
+// one worker on each of the four cores, in more than one group.
+[[nodiscard]] cc::WorkerPlan<kMostWorkers> plan_of_two_packages() noexcept {
+    TreeCtx const ctx{eff::testing::test()};
+    ::fixy::topology::Topology const topology = ::fixy::topology::Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
+    return cc::WorkerPlan<kMostWorkers>::of_host(eff::testing::test().alloc, topology,
+                                                 ::fixy::topology::AffinityMask::range(0, 7),
+                                                 cc::WorkerCount{kMostWorkers}, cc::CallerPlace::first_worker)
+        .expect("the planted host has four cores");
+}
+
+// A pool on the plan of the planted host searches by the rings of its steal
+// order.  The joins count each leaf, and a reduce gives the bits of a pool of
+// one worker of a flat plan.  The pool does not pin its threads, so the CPUs
+// of the planted host need not exist.
+void test_a_pool_on_a_plan_of_two_packages() {
+    constexpr std::uint64_t kLeaves = 10946;  // fib(21): the leaves of the tree of 20
+    cc::WorkerPlan<kMostWorkers> const plan = plan_of_two_packages();
+    ::fixy::View<cc::WorkerPlace const> const places = plan.places();
+    bool const has_groups =
+        places.size() == 4 && (*places.get(3).expect("the last worker of the plan")).group != cc::PlaceGroup{0};
+    CRUCIBLE_FATAL_INVARIANT(has_groups);
+    std::uint64_t const reference = reduce_bits_of_flat_pool(1);
+    std::uint64_t mismatches = 0;
+    for (std::uint32_t run = 0; run < 3; ++run) {
+        Atomic<std::uint64_t> leaves{0};
+        double const sum =
+            cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan,
+                                              [&leaves](Worker& caller) noexcept {
+                                                  count_fib_leaves(caller, 20, leaves);
+                                                  return reduce_grain_sums(caller);
+                                              })
+                .expect("the test starts the workers of the pool");
+        if (leaves.load_acquire() != kLeaves || ::fixy::bit_cast<std::uint64_t>(sum) != reference) ++mismatches;
+    }
+    CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
+    ::fixy::check::pass(kTestRunner, "  a pool on the plan of two packages counts each leaf and gives the bits\n");
 }
 
 void test_a_cancel_stops_the_grains_that_did_not_start() {
@@ -274,6 +323,7 @@ int main() {
     test_joins_count_each_leaf();
     test_each_grain_runs_one_time();
     test_a_reduce_gives_the_same_bits_for_each_worker_count();
+    test_a_pool_on_a_plan_of_two_packages();
     test_a_cancel_stops_the_grains_that_did_not_start();
     test_joins_deeper_than_the_deque_end();
     ::fixy::check::pass(kTestRunner, "test_worker_pool: ALL PASSED\n");

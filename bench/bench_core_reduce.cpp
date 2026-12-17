@@ -46,6 +46,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelTree.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Simd.h>
 #include <foundation/core/Product.h>
@@ -630,10 +631,10 @@ void bench_parallel_segments(View<float const> all) {
     HeapArray<float> serial_sums =
         ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kSegments}, 0.0f);
     BgCtx const ctx{::foundation::effects::testing::bg()};
-    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, kSegmentSeats> const places{};
     ::fixy::Box<SegmentHost> const host =
-        ::fixy::concurrent::mint_pool_host<kSegmentSeats, 1>(HostCtx{::foundation::effects::testing::bg()},
-                                                             ::fixy::thread::ThreadOptions{}, places.view())
+        ::fixy::concurrent::mint_pool_host<kSegmentSeats, 1>(
+            HostCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+            ::fixy::concurrent::WorkerPlan<kSegmentSeats>::flat(::fixy::concurrent::WorkerCount{kSegmentSeats}))
             .expect("the bench starts each seat of the host of the cost row");
     auto const parts = ::fixy::spawn::independent_parts(*host);
     auto const sum_in_parallel = [&] {

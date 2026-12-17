@@ -43,8 +43,9 @@
 // Cores
 //   The main thread is worker 0 on the CPU of slot 0 of the spread of the run.
 //   The other workers start with the placement OneCpuEach over the CPUs of
-//   slots 1 to N - 1, so each worker has a core of its own.  A seat of a host
-//   takes the CPU of its index in that mask (seat_options of PoolHost.h), so
+//   slots 1 to N - 1, so each worker has a core of its own.  The pools and the
+//   hosts take flat plans, whose workers have no CPU, so a seat of a host
+//   takes the CPU of its index in that mask (seat_options of PoolHost.h), and
 //   seat k runs on slot k + 1.  With no claim, the workers keep the affinity
 //   of the process, and the bench marks its rows as noisy.
 //
@@ -54,6 +55,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -162,9 +164,11 @@ void print_row(::fixy::TextView name, std::uint64_t workers, Samples const& samp
     return ::fixy::thread::ThreadOptions{.affinity = mask, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
-// The places of count workers in one group of one node.
-[[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
-    return ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers>{};
+// The flat plan of count workers: one group of one node, with the CPUs of the
+// options.
+[[nodiscard]] cc::WorkerPlan<kMostWorkers> flat_plan(std::size_t count) noexcept {
+    return cc::WorkerPlan<kMostWorkers>::flat(
+        cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most kMostWorkers")});
 }
 
 // The rows of one count of workers.
@@ -176,10 +180,8 @@ struct PoolRows {
 
 [[nodiscard]] PoolRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
                                 ::fixy::View<float const> right) noexcept {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
     return cc::run_worker_pool<kMostWorkers>(
-               PoolCtx{eff::testing::bg()}, options_of(spread, count),
-               places.view().window(0, count).expect("a count of at most kMostWorkers"),
+               PoolCtx{eff::testing::bg()}, options_of(spread, count), flat_plan(count),
                [left, right](Worker& caller) noexcept {
                    PoolRows rows{};
                    cc::TaskScope scope{};
@@ -217,11 +219,12 @@ struct PoolRows {
 // count): each sample is one run of the caller.
 [[nodiscard]] PoolRows run_host_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
                                      ::fixy::View<float const> right) noexcept {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
     PoolCtx const ctx{eff::testing::bg()};
     ::fixy::Box<Host> const host =
-        cc::mint_pool_host<kHostSeats, 1>(ctx, options_of(spread, count),
-                                          places.view().window(0, count - 1).expect("a count of at most kHostSeats"))
+        cc::mint_pool_host<kHostSeats, 1>(
+            ctx, options_of(spread, count),
+            cc::WorkerPlan<kHostSeats>::flat(
+                cc::WorkerCount{::fixy::narrow<std::uint32_t>(count - 1).expect("a count of at most kHostSeats")}))
             .expect("the bench starts each seat of the host");
     PoolRows rows{};
     auto const empty = [](Visitor& /*worker*/, std::size_t /*grain*/) noexcept {};

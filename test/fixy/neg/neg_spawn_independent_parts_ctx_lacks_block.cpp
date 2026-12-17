@@ -28,10 +28,9 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 }  // namespace
 
 int main() {
-    ::fixy::FixedArray<fixy::concurrent::WorkerPlace, 1> const places{};
     ::fixy::Box<fixy::concurrent::PoolHost<1, 1>> const host =
         fixy::concurrent::mint_pool_host<1, 1>(HostCtx{eff::testing::bg()}, fixy::thread::ThreadOptions{},
-                                               places.view())
+                                               fixy::concurrent::WorkerPlan<1>::flat(fixy::concurrent::WorkerCount{1}))
             .expect("a host of one seat");
     const BgCtx ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};

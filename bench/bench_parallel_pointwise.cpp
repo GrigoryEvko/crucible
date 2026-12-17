@@ -79,6 +79,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelPointwise.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
@@ -244,11 +245,12 @@ template <std::size_t Shards, class Out>
 }
 
 // The host of the row of the rule: a seat on each core of the row of 8 shards
-// (the row of the rule).  The places of the seats are one group of one node.
+// (the row of the rule).  The seats are a flat plan: one group of one node,
+// with the CPUs of the options.
 [[nodiscard]] ::fixy::Box<Host> mint_rule_host(Placement const& placement) noexcept {
-    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, kShardThreads> const places{};
-    return ::fixy::concurrent::mint_pool_host<kShardThreads, 1>(HostCtx{eff::testing::bg()},
-                                                                options_of<kShardThreads>(placement), places.view())
+    return ::fixy::concurrent::mint_pool_host<kShardThreads, 1>(
+               HostCtx{eff::testing::bg()}, options_of<kShardThreads>(placement),
+               ::fixy::concurrent::WorkerPlan<kShardThreads>::flat(::fixy::concurrent::WorkerCount{kShardThreads}))
         .expect("the bench starts each seat of the host of the rule");
 }
 

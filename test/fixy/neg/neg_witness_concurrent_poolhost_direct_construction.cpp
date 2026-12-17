@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::PoolHost<8, 2>{forge::lvalue<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet>> const>(), forge::lvalue<fixy::thread::ThreadOptions const>(), forge::lvalue<foundation::core::View<fixy::concurrent::WorkerPlace const> const>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::PoolHost<8, 2>{forge::lvalue<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet>> const>(), forge::lvalue<fixy::thread::ThreadOptions const>(), forge::lvalue<fixy::concurrent::WorkerPlan<8> const>()};
     return 0;
 }

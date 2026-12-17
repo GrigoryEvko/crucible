@@ -7,6 +7,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <foundation/effects/Ctx.h>
 
 namespace eff = ::foundation::effects;
@@ -17,9 +18,9 @@ using PoolCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 int main() {
-    ::fixy::FixedArray<cc::WorkerPlace, 1> const places{};
     ::fixy::Box<cc::PoolHost<1, 1>> const host =
-        cc::mint_pool_host<1, 1>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, places.view())
+        cc::mint_pool_host<1, 1>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                 cc::WorkerPlan<1>::flat(cc::WorkerCount{1}))
             .expect("a host of one seat");
     int const value =
         host->run(eff::testing::foreground(), [](cc::PoolWorker<1, 1>& /*worker*/) noexcept { return 1; });

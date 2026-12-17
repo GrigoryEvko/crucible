@@ -17,6 +17,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/PoolHost.h>
 #include <fixy/concurrent/Spawn.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/Topology.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Region.h>
@@ -328,14 +329,16 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
 
 // The host of the rule arm of a workload: one seat for each worker of the
 // factor of the decision, at least one, with the options of
-// rule_thread_options.  The places of the seats are one group of one node.
-// The seats start one time for each workload, before its rows.
+// rule_thread_options.  The seats are a flat plan: one group of one node,
+// with the CPUs of the options.  The seats start one time for each workload,
+// before its rows.
 [[nodiscard]] ::fixy::Box<Host> mint_rule_host(bench::Cores const& cores, fc::WorkBudget budget) noexcept {
-    ::fixy::FixedArray<fc::WorkerPlace, kPieces> const places{};
     std::size_t const seats =
         ::fixy::max(std::size_t{1}, ::fixy::min(fc::ParallelismRule::recommend(budget).factor, kPieces));
-    return fc::mint_pool_host<kPieces, 1>(HostCtx{eff::testing::bg()}, rule_thread_options(cores, budget),
-                                          places.view().window(0, seats).expect("a count of at most kPieces"))
+    return fc::mint_pool_host<kPieces, 1>(
+               HostCtx{eff::testing::bg()}, rule_thread_options(cores, budget),
+               fc::WorkerPlan<kPieces>::flat(
+                   fc::WorkerCount{::fixy::narrow<std::uint32_t>(seats).expect("a count of at most kPieces")}))
         .expect("the bench starts each seat of the host of the rule arm");
 }
 

@@ -7,19 +7,27 @@
 // holds runs alone, where a wait for a free slot would never end.  A reduce
 // through the host gives the bits of the reduce of a scoped pool.  A host that
 // ends right after its last run stops and joins its seats, a host whose seats
-// cannot start gives the refusal, and seat k takes the CPU k of a mask.
+// cannot start gives the refusal, and seat k of a flat plan takes the CPU k
+// of a mask.  Each seat of a host on the plan of this host runs on its CPU of
+// the plan.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Topology.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/effects/Ctx.h>
+
+#include "../door_keys.h"
 
 #include <cstdint>
 
@@ -46,21 +54,16 @@ using Host = cc::PoolHost<kMostWorkers, kSlots>;
 using Worker = cc::PoolWorker<kMostWorkers, kSlots>;
 using ScopedWorker = cc::PoolWorker<kMostWorkers, 0>;
 
-// The places of the workers: eight in each group, one node.
-[[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places{};
-    for (::fixy::Index<kMostWorkers> const at : ::foundation::core::IndexRange<kMostWorkers>{}) {
-        std::uint16_t const group = ::fixy::narrow<std::uint16_t>(at.raw() / 8).expect("a group of 16 workers");
-        places.set(at, cc::WorkerPlace{.group = cc::PlaceGroup{group}, .node = cc::PlaceNode{0}});
-    }
-    return places;
+// The flat plan of count workers.
+[[nodiscard]] cc::WorkerPlan<kMostWorkers> flat_plan(std::size_t count) noexcept {
+    return cc::WorkerPlan<kMostWorkers>::flat(
+        cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most 16")});
 }
 
-// The Box of a host of count workers.
+// The Box of a host of count workers of a flat plan.
 [[nodiscard]] ::fixy::Box<Host> mint_host(std::size_t count) noexcept {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
     return cc::mint_pool_host<kMostWorkers, kSlots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                                    places.view().window(0, count).expect("a count of at most 16"))
+                                                    flat_plan(count))
         .expect("the test starts each seat of the host");
 }
 
@@ -148,10 +151,9 @@ template <std::size_t Slots>
     using NestedWorker = cc::PoolWorker<kMostWorkers, Slots>;
     constexpr std::size_t kGrains = 16;
     constexpr std::uint64_t kLeaves = 987;  // fib(16): the leaves of the tree of 15
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
     ::fixy::Box<NestedHost> const host =
         cc::mint_pool_host<kMostWorkers, Slots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                                places.view().window(0, workers).expect("a count of at most 16"))
+                                                flat_plan(workers))
             .expect("the test starts each seat of the host");
     NestedHost const& shared = *host;
     Atomic<std::uint64_t> mismatches{0};
@@ -188,8 +190,9 @@ void test_a_nested_run_on_a_full_host_runs_alone() {
     ::fixy::check::pass(kTestRunner, "  8 runs on a host of one slot each make 16 nested runs that run alone\n");
 }
 
-// Seat k takes the CPU k of the mask under OneCpuEach, modulo the count of the
-// CPUs, and the options of each other placement stay as they are.
+// Seat k of a flat plan takes the CPU k of the mask under OneCpuEach, modulo
+// the count of the CPUs, and the options of each other placement stay as they
+// are.
 void test_each_seat_takes_one_cpu_of_the_mask() {
     namespace lattices = ::foundation::algebra::lattices;
     using lattices::CpuIndex;
@@ -199,17 +202,19 @@ void test_each_seat_takes_one_cpu_of_the_mask() {
     }
     ::fixy::thread::ThreadOptions const each{.affinity = mask,
                                              .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+    cc::WorkerPlan<kMostWorkers> const plan = flat_plan(4);
     std::uint32_t mismatches = 0;
     ::fixy::FixedArray<std::uint32_t, 4> const expected{2u, 5u, 9u, 2u};
     for (::fixy::Index<4> const seat : ::foundation::core::IndexRange<4>{}) {
         ::fixy::thread::ThreadOptions const one =
-            cc::seat_options(each, ::fixy::narrow<std::uint32_t>(seat.raw()).expect("a seat of the test"));
+            cc::seat_options(plan, each, ::fixy::narrow<std::uint32_t>(seat.raw()).expect("a seat of the test"));
         bool const is_one_cpu = one.placement == ::fixy::thread::ThreadPlacement::SharedMask
                              && one.affinity.popcount() == 1 && one.affinity.holds(CpuIndex{expected.at(seat)});
         if (!is_one_cpu) ++mismatches;
     }
     ::fixy::thread::ThreadOptions const shared{.affinity = mask};
-    if (!(cc::seat_options(shared, 1).affinity == mask)) ++mismatches;
+    ::fixy::thread::ThreadOptions const kept = cc::seat_options(plan, shared, 1);
+    if (!(kept.affinity == mask) || kept.placement != ::fixy::thread::ThreadPlacement::SharedMask) ++mismatches;
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
     ::fixy::check::pass(kTestRunner, "  seat k takes the CPU k of a mask of three CPUs under OneCpuEach\n");
 }
@@ -238,14 +243,17 @@ template <class W>
         .expect("a plan of grains gives a sum");
 }
 
-void test_a_reduce_gives_the_bits_of_the_scoped_pool() {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
+// The bits of the reduce through a scoped pool of one worker.
+[[nodiscard]] std::uint64_t reduce_bits_of_scoped_pool() noexcept {
     double const scoped =
-        cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                          places.view().window(0, 1).expect("one worker"),
+        cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, flat_plan(1),
                                           [](ScopedWorker& caller) noexcept { return reduce_grains(caller); })
             .expect("the test starts the scoped pool");
-    std::uint64_t const reference = ::fixy::bit_cast<std::uint64_t>(scoped);
+    return ::fixy::bit_cast<std::uint64_t>(scoped);
+}
+
+void test_a_reduce_gives_the_bits_of_the_scoped_pool() {
+    std::uint64_t const reference = reduce_bits_of_scoped_pool();
     std::uint64_t mismatches = 0;
     RunCtx const ctx{eff::testing::bg()};
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 4>{1u, 2u, 8u, 16u}) {
@@ -257,6 +265,66 @@ void test_a_reduce_gives_the_bits_of_the_scoped_pool() {
     }
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
     ::fixy::check::pass(kTestRunner, "  a reduce through hosts of 1 to 16 seats gives the bits of the scoped pool\n");
+}
+
+// A context that reads the affinity mask of its thread.
+using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+
+// The plan of at most eight workers on the cores of the CPUs of this process,
+// with no worker for the caller.
+[[nodiscard]] cc::WorkerPlan<kMostWorkers> plan_of_this_host() noexcept {
+    MaskCtx const ctx{eff::testing::bg()};
+    ::fixy::topology::AffinityMask const allowed =
+        ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("the kernel gives the mask of the thread");
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    ::fixy::topology::Topology const& topology = *::fixy::concurrent::ParallelismRule::load_host_topology(startup);
+    return cc::WorkerPlan<kMostWorkers>::of_host(eff::testing::test().alloc, topology, allowed, cc::WorkerCount{8},
+                                                 cc::CallerPlace::none)
+        .expect("the process has a CPU that the probe saw online");
+}
+
+// Each seat of a host on the plan of this host runs on its CPU of the plan,
+// and a reduce through the host gives the bits of the scoped pool.  Each grain
+// joins a tree, so the seats steal, and a grain that a seat runs reads the
+// mask of its thread.  The schedule decides which seats run grains, so the
+// test reads the mask of each grain on a seat, and each one must hold only the
+// CPU of the seat.
+void test_each_seat_runs_on_its_cpu_of_the_plan() {
+    constexpr std::size_t kGrains = 64;
+    cc::WorkerPlan<kMostWorkers> const plan = plan_of_this_host();
+    ::fixy::Box<Host> const host =
+        cc::mint_pool_host<kMostWorkers, kSlots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan)
+            .expect("the test starts each seat on its CPU of the plan");
+    Atomic<std::uint64_t> on_seats{0};
+    Atomic<std::uint64_t> mismatches{0};
+    RunCtx const ctx{eff::testing::bg()};
+    bool const is_complete = host->run(ctx, [&plan, &on_seats, &mismatches](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        auto const grain = [&plan, &on_seats, &mismatches](Worker& worker, std::size_t /*grain*/) noexcept {
+            Atomic<std::uint64_t> leaves{0};
+            count_fib_leaves(worker, 12, leaves);
+            if (worker.index() >= plan.count()) return;
+            MaskCtx const reader{eff::testing::bg()};
+            ::fixy::topology::AffinityMask const mask =
+                ::fixy::sched::read_affinity(reader,
+                                             crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+                    .expect("a seat reads the mask of its thread");
+            bool const is_own_cpu = plan.cpu_of(cc::RosterWorker{worker.index()})
+                                        .is_some_and([&mask](::fixy::topology::CpuIndex cpu) noexcept {
+                                            return mask.popcount() == 1 && mask.holds(cpu);
+                                        });
+            static_cast<void>(on_seats.fetch_add_acq_rel(1));
+            if (!is_own_cpu) static_cast<void>(mismatches.fetch_add_acq_rel(1));
+        };
+        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
+            .is_ok();
+    });
+    double const sum = host->run(ctx, [](Worker& caller) noexcept { return reduce_grains(caller); });
+    bool const has_the_bits = ::fixy::bit_cast<std::uint64_t>(sum) == reduce_bits_of_scoped_pool();
+    CRUCIBLE_FATAL_INVARIANT(is_complete && has_the_bits && mismatches.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner, "  {} grains of {} ran on the seats of a plan of {} workers, each on its CPU\n",
+                        on_seats.load_acquire(), kGrains, plan.count());
 }
 
 // A host ends right after a run, while its seats search or park, 64 times.
@@ -279,10 +347,8 @@ void test_a_host_ends_after_its_last_run() {
 // A host whose seats the thread door refuses gives the error of the first
 // seat, and no seat started.
 void test_a_refused_seat_gives_the_refusal() {
-    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
-    auto refused = cc::mint_pool_host<kMostWorkers, kSlots>(PoolCtx{eff::testing::bg()},
-                                                            ::fixy::thread::ThreadOptions{.guard_bytes = 0},
-                                                            places.view().window(0, 4).expect("four workers"));
+    auto refused = cc::mint_pool_host<kMostWorkers, kSlots>(
+        PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{.guard_bytes = 0}, flat_plan(4));
     bool const is_refused =
         std::move(refused).match([](::fixy::Box<Host> /*host*/) noexcept { return false; },
                                  [](cc::RefusedSeats seats) noexcept { return seats.started == 0; });
@@ -301,6 +367,7 @@ int main() {
     test_a_nested_run_on_a_full_host_runs_alone();
     test_each_seat_takes_one_cpu_of_the_mask();
     test_a_reduce_gives_the_bits_of_the_scoped_pool();
+    test_each_seat_runs_on_its_cpu_of_the_plan();
     test_a_host_ends_after_its_last_run();
     test_a_refused_seat_gives_the_refusal();
     ::fixy::check::pass(kTestRunner, "test_pool_host: ALL PASSED\n");

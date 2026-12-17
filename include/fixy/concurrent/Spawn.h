@@ -96,8 +96,8 @@
 //     the process.  waiting_parts_with_options is the door of a test: it
 //     gives the threads of waiting parts options of a test, such as the
 //     options that the thread door refuses, with no global state.  The
-//     threads of independent parts are the seats of the host, whose options
-//     the caller gives to mint_pool_host.
+//     threads of independent parts are the seats of the host, whose plan and
+//     options the caller gives to mint_pool_host.
 //
 //  6. The shards of mint_parallel_for write their runs at the same time, so
 //     a body that reads an element of the region through a borrow of its own

@@ -6554,10 +6554,12 @@ fixy_neg_compile_test(neg_erased_job_body_throws
   "ErasableJobBody")
 
 # test_worker_pool runs the pool: joins over a fib tree, a loop that runs each
-# grain one time, a reduce with the same bits for 1 to 64 workers, a cancel,
-# joins deeper than the deque, and a pool of the caller alone.
+# grain one time, a reduce with the same bits for 1 to 64 workers, a pool on
+# the plan of the planted host of two packages, a cancel, joins deeper than
+# the deque, and a pool of the caller alone.
 fixy_test(test_worker_pool)
 set_tests_properties(test_worker_pool PROPERTIES PROCESSORS 8)
+target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}")
 
 # test_pool_host runs the long-lived pool: runs from the main thread, eight
 # callers on four caller slots, joins on the worker of a grain, nested runs on

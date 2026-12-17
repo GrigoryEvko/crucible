@@ -9,6 +9,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <foundation/effects/Ctx.h>
 
 namespace eff = ::foundation::effects;
@@ -17,9 +18,9 @@ using NoAllocCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 int main() {
-    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
-    auto host = ::fixy::concurrent::mint_pool_host<1, 1>(NoAllocCtx{eff::testing::bg()},
-                                                         ::fixy::thread::ThreadOptions{}, places.view());
+    auto const plan = ::fixy::concurrent::WorkerPlan<1>::flat(::fixy::concurrent::WorkerCount{1});
+    auto host =
+        ::fixy::concurrent::mint_pool_host<1, 1>(NoAllocCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan);
     static_cast<void>(host);
     return 0;
 }

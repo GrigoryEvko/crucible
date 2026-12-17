@@ -9,6 +9,7 @@
 #include <fixy/Core.h>
 #include <fixy/concurrent/PoolHost.h>
 #include <fixy/concurrent/Spawn.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -30,11 +31,12 @@ using HostCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
-// A host of the test.  The places of the seats are one group of one node.
+// A host of the test on a flat plan: the seats are one group of one node, with
+// no CPU of their own.
 [[nodiscard]] inline ::fixy::Box<Host> mint_host() noexcept {
-    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, kSeats> const places{};
-    return ::fixy::concurrent::mint_pool_host<kSeats, kSlots>(HostCtx{eff::testing::bg()},
-                                                              ::fixy::thread::ThreadOptions{}, places.view())
+    return ::fixy::concurrent::mint_pool_host<kSeats, kSlots>(
+               HostCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+               ::fixy::concurrent::WorkerPlan<kSeats>::flat(::fixy::concurrent::WorkerCount{kSeats}))
         .expect("the test starts each seat of its host");
 }
 
