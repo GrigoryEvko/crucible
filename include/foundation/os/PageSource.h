@@ -167,12 +167,8 @@ namespace foundation::os {
 
 using core::ByteCount;
 
-// The bytes of one huge page of the page source: 2 MiB on x86_64, and on
-// aarch64 with pages of 4 KiB.
-inline constexpr std::size_t kPageSourceHugePageBytes = std::size_t{2} << 20;
-
 // The first byte of a reservation: at the alignment of a page, or of a huge
-// page of kPageSourceHugePageBytes.
+// page of core::kHugePageBytes.
 enum class ReserveAlignment : std::uint8_t {
     page,
     huge_page,

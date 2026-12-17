@@ -55,6 +55,7 @@ namespace fp = ::fixy::process;
 namespace pages = ::fixy::pages;
 
 using ::fixy::ByteCount;
+using ::foundation::core::kHugePageBytes;
 
 constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 
@@ -123,7 +124,7 @@ void test_reserve_rounds_to_whole_pages(::fixy::TestRunnerCtx const& test) {
 
 void test_reserve_at_a_huge_page(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{6 * kMebibyte}, os::ReserveAlignment::huge_page);
-    CRUCIBLE_TEST_ASSERT(test, reservation.address_of(reservation.whole()) % os::kPageSourceHugePageBytes == 0);
+    CRUCIBLE_TEST_ASSERT(test, reservation.address_of(reservation.whole()) % kHugePageBytes.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, reservation.size() == ByteCount{6 * kMebibyte});
     ::fixy::check::pass(test, "a reserve of the alignment of a huge page starts at a huge page\n");
 }
@@ -547,7 +548,7 @@ void test_grow_keeps_each_byte(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, reservation.grow(ByteCount{16 * kMebibyte}).is_ok());
         CRUCIBLE_TEST_ASSERT(test, reservation.size() == ByteCount{16 * kMebibyte});
         if (alignment == os::ReserveAlignment::huge_page) {
-            CRUCIBLE_TEST_ASSERT(test, reservation.address_of(reservation.whole()) % os::kPageSourceHugePageBytes == 0);
+            CRUCIBLE_TEST_ASSERT(test, reservation.address_of(reservation.whole()) % kHugePageBytes.raw() == 0);
         }
         os::CommittedRange const after = commit_whole(reservation);
         ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(after);
@@ -617,7 +618,7 @@ void test_read_write_reserve(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = os::reserve_read_write(ByteCount{6 * kMebibyte}, os::ReserveAlignment::huge_page)
                                       .expect("the host maps a read-write reservation");
     std::uintptr_t const first = reservation.address_of(reservation.whole());
-    CRUCIBLE_TEST_ASSERT(test, first % os::kPageSourceHugePageBytes == 0);
+    CRUCIBLE_TEST_ASSERT(test, first % kHugePageBytes.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, read_reserved_byte(first) == 0 && read_reserved_byte(first + 6 * kMebibyte - 1) == 0);
     os::CommittedRange const committed = commit_whole(reservation);
     ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
@@ -736,9 +737,6 @@ void test_end_of_a_large_reservation_writes_no_shadow(::fixy::TestRunnerCtx cons
     ::fixy::check::pass(test, "the end of a reservation of 2 GiB writes no shadow\n");
 }
 
-// The 2 MiB of one unit of a span.
-constexpr std::size_t kUnitBytes = std::size_t{2} << 20;
-
 // True when the kernel has PAGEMAP_SCAN, so a census gives an answer.
 [[nodiscard]] bool has_census() noexcept {
     return os::judge_flag(os::KernelFlag::pagemap_scan, os::running_kernel()) == os::FlagVerdict::admitted;
@@ -761,7 +759,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
                        "[skipped] the census: the kernel is older than 6.7 and has no PAGEMAP_SCAN\n");
         return;
     }
-    os::Reservation reservation = reserve_or_end(ByteCount{4 * kUnitBytes}, os::ReserveAlignment::huge_page);
+    os::Reservation reservation = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
     static_cast<void>(reservation.advise_no_huge(reservation.whole()));
     os::CommittedRange const committed = commit_whole(reservation);
     CRUCIBLE_TEST_ASSERT(test, reservation.populate(committed).is_ok());
@@ -775,13 +773,14 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     // The census names the range that it measured, and no other range.
     CRUCIBLE_TEST_ASSERT(test, census.is_census_of(committed));
     os::CommittedRange const first_unit =
-        reservation.part_of(committed, start_at(0), ByteCount{kUnitBytes}).expect("the first unit of the span");
-    os::CommittedRange const last_unit = reservation.part_of(committed, start_at(3 * kUnitBytes), ByteCount{kUnitBytes})
-                                             .expect("the last unit of the span");
+        reservation.part_of(committed, start_at(0), kHugePageBytes).expect("the first unit of the span");
+    os::CommittedRange const last_unit =
+        reservation.part_of(committed, start_at(3 * kHugePageBytes.raw()), kHugePageBytes)
+            .expect("the last unit of the span");
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(first_unit) && !census.is_census_of(last_unit));
     os::SpanCensus const last_census = reservation.census(test.cap().io, last_unit).expect("the census reads one unit");
     CRUCIBLE_TEST_ASSERT(test, last_census.is_census_of(last_unit) && !last_census.is_census_of(first_unit));
-    os::Reservation other = reserve_or_end(ByteCount{4 * kUnitBytes}, os::ReserveAlignment::huge_page);
+    os::Reservation other = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(commit_whole(other)));
 
     CRUCIBLE_TEST_ASSERT(test,
@@ -817,7 +816,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
 // no exact count of the record.
 void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::MappingRecord;
-    constexpr std::size_t kSpanBytes = 4 * kUnitBytes;
+    constexpr std::size_t kSpanBytes = 4 * kHugePageBytes.raw();
     os::BookedSpan span = book_or_end(test, os::SpanUnits::constant<4>(), os::Placement::unknown());
     CRUCIBLE_TEST_ASSERT(test, span.range().size().raw() == kSpanBytes);
     CRUCIBLE_TEST_ASSERT(test, span.placement() == os::Placement::unknown());
@@ -844,7 +843,7 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
         os::booking_arm_of(os::running_kernel(), span.reservation().page_size()) == os::BookingArm::base_pages;
     CRUCIBLE_TEST_ASSERT(test, !is_base_arm || census.huge_units() == 0);
     if (is_own_record) {
-        CRUCIBLE_TEST_ASSERT(test, record.anonymous_huge_bytes == census.huge_units() * kUnitBytes);
+        CRUCIBLE_TEST_ASSERT(test, record.anonymous_huge_bytes == census.huge_units() * kHugePageBytes.raw());
     } else {
         ::fixy::report(::fixy::Sink::Err, "[skipped] the census against AnonHugePages: the span shares its record\n");
     }
@@ -889,7 +888,7 @@ void test_booking_arm_of_each_floor(::fixy::TestRunnerCtx const& test) {
 void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::advice_of_mapping;
     using ::crucible::test::MappingAdvice;
-    os::Reservation plain = reserve_or_end(ByteCount{kUnitBytes}, os::ReserveAlignment::huge_page);
+    os::Reservation plain = reserve_or_end(kHugePageBytes, os::ReserveAlignment::huge_page);
     os::ReservedRange const whole = plain.whole();
     static_cast<void>(commit_whole(plain));
     std::uint64_t const plain_first = plain.address_of(whole);

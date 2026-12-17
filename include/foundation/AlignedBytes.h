@@ -119,10 +119,6 @@
 
 namespace foundation {
 
-// The size of one huge page on the supported targets: x86-64, and aarch64
-// with 4 KiB base pages.
-inline constexpr std::size_t huge_page_bytes = std::size_t{2} << 20;
-
 namespace detail {
 
 // The fatal exit of a size that wraps.  The text names the entry of the

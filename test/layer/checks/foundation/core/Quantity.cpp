@@ -303,4 +303,9 @@ static_assert(bytes_of(ElementCount{0}, ByteCount{~std::uint64_t{0}}).expect("0 
 static_assert(bytes_of(ElementCount{std::uint64_t{1} << 33}, ByteCount{std::uint64_t{1} << 31}).is_none());
 static_assert(std::is_same_v<decltype(bytes_of(ElementCount{1}, ByteCount{1})), Option<ByteCount>>);
 
+// One huge page is 2 MiB, a whole count of each base page of the two
+// architectures: 4 KiB, 16 KiB and 64 KiB.
+static_assert(kHugePageBytes.raw() == std::size_t{1} << 21);
+static_assert(kHugePageBytes.raw() % (std::size_t{64} << 10) == 0);
+
 }  // namespace foundation::core::detail::quantity_checks

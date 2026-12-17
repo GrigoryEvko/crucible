@@ -24,6 +24,7 @@
 //                                Quantity<unit::Element, std::size_t>
 //   ByteCount                    a count of bytes of memory:
 //                                Quantity<unit::Byte, std::size_t>
+//   kHugePageBytes               the ByteCount of one huge page: 2 MiB
 //   bytes_of(count, per_element) the bytes of count elements of per_element
 //                                bytes each, or no value on an overflow
 //
@@ -383,6 +384,13 @@ using ElementCount = Quantity<unit::Element, std::size_t>;
 // A count of bytes of memory, such as the bytes of a reservation of the page
 // source (foundation/os/PageSource.h) or of a request of an allocator.
 using ByteCount = Quantity<unit::Byte, std::size_t>;
+
+// The bytes of one huge page of THP: 2 MiB on x86_64, and on aarch64 with base
+// pages of 4 KiB.  A base page of 16 KiB or 64 KiB gives a huge page of 32 MiB
+// or 512 MiB, and the page source asks for no huge page there (booking_arm_of
+// of foundation/os/PageSource.h).  The units of a span and the alignment of a
+// huge allocation are this size.
+inline constexpr ByteCount kHugePageBytes{std::size_t{2} << 20};
 
 namespace detail {
 

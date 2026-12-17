@@ -57,10 +57,6 @@ namespace fixy::pages {
 namespace eff = ::foundation::effects;
 namespace sc = ::fixy::atom::syscall;
 
-// The size of a huge page of THP on x86_64, and on aarch64 with pages of
-// 4 KiB.
-inline constexpr std::size_t huge_page_bytes = std::size_t{2} * 1024 * 1024;
-
 // The THP setting of the process: the word of PR_GET_THP_DISABLE.  Zero lets
 // the kernel give huge pages to the process.  Bit 0 refuses them, and the
 // bits above bit 0 are the flags of the refusal.  A word with flags is a
@@ -115,7 +111,7 @@ munlock_sys(::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange range) noexc
 
 // Gives the given advice for each whole huge page of range, and gives the
 // count of the bytes of those huge pages.  The range is rounded inward to
-// huge_page_bytes, because the kernel refuses an address that is not aligned
+// ::foundation::core::kHugePageBytes, because the kernel refuses an address that is not aligned
 // to a huge page.  A range with no whole huge page gives zero and makes no
 // system call.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>

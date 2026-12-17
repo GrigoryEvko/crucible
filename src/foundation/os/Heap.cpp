@@ -28,10 +28,6 @@ namespace {
 // aligned_alloc.
 constexpr std::size_t kMallocAlignment = 16;
 
-// The size of one huge page on the two targets.  A request at that
-// alignment that gets no storage names the catalog entry of the remediation.
-constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
-
 [[noreturn, gnu::cold, gnu::noinline]] void refuse_zeroed_alignment_(std::size_t bytes,
                                                                      std::size_t alignment) noexcept {
     fatal("the zeroed allocation door got a request of {} bytes at the alignment {}: calloc gives at most the "
@@ -39,8 +35,10 @@ constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
           bytes, alignment, kMallocAlignment);
 }
 
+// A request at the alignment of a huge page that gets no storage names the
+// catalog entry of the remediation.
 [[noreturn, gnu::cold, gnu::noinline]] void no_storage_(std::size_t bytes, std::size_t alignment) noexcept {
-    if (alignment >= kHugePageBytes) {
+    if (alignment >= kHugePageBytes.raw()) {
         fatal("the allocator gave no storage for {} bytes at the alignment {}.  The catalog entry "
               "foundation::diag::HugePageAllocationFailed gives the remediation",
               bytes, alignment);

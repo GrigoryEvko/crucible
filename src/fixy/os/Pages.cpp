@@ -53,10 +53,10 @@ UnitResult munlock_sys(::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange r
 // page.
 core::Result<std::size_t, os::Errno> madvise_sys(::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range,
                                                  int advice) noexcept {
-    constexpr std::uintptr_t kMask = huge_page_bytes - 1;
+    constexpr std::uintptr_t kMask = core::kHugePageBytes.raw() - 1;
     std::uintptr_t const start = std::to_underlying(range.first_);
     std::size_t const bytes = range.bytes_;
-    CRUCIBLE_LET_ELSE(aligned, core::align_up(start, std::uintptr_t{huge_page_bytes}), std::size_t{0});
+    CRUCIBLE_LET_ELSE(aligned, core::align_up(start, std::uintptr_t{core::kHugePageBytes.raw()}), std::size_t{0});
     std::size_t const head = aligned - start;
     if (head >= bytes) {
         return std::size_t{0};

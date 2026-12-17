@@ -53,8 +53,4 @@ static_assert(Placement::on_node(NumaNodeId{5}) != Placement::on_node(NumaNodeId
 static_assert(Placement::interleaved(NumaNodeSet{}.with(core::index<1>())).kind() == PlacementKind::interleaved);
 static_assert(Placement{} == Placement::unknown());
 
-// The huge page of the door is a whole count of pages of each size that the
-// two architectures use: 4 KiB, 16 KiB and 64 KiB.
-static_assert(kPageSourceHugePageBytes % (std::size_t{64} << 10) == 0);
-
 }  // namespace foundation::os

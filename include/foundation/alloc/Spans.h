@@ -4,7 +4,6 @@
 // alignment of 2 MiB, each one mapping of its own outside the window, and a
 // stack of free spans for each class on each NUMA node (the node stacks).
 //
-//   kSpanUnitBytes                 the unit of a span: 2 MiB
 //   SpanClass                      the class of a span that the stacks hold:
 //                                  2 MiB times 2^k for k of 0 to 9, so 2 MiB
 //                                  to 1 GiB
@@ -37,8 +36,9 @@
 //                                  process
 //
 // Spans
-//   A span holds whole units of 2 MiB at an address that is a whole count of
-//   2 MiB, so a huge page can map each unit.  A request of b bytes takes the
+//   A span holds whole units of 2 MiB (core::kHugePageBytes) at an address
+//   that is a whole count of 2 MiB, so a huge page can map each unit.  A
+//   request of b bytes takes the
 //   class of ceil(b / 2 MiB) units, rounded up to a power of two.  A span of
 //   a class is one mapping of the bytes of the class, and the request sees
 //   only its own bytes.  A span past 1 GiB, a span of an interleaved
@@ -119,16 +119,13 @@
 
 namespace foundation::alloc {
 
-// The unit of a span: 2 MiB at an address that is a whole count of 2 MiB.
-inline constexpr std::uint32_t kSpanUnitShift = 21;
-inline constexpr std::size_t kSpanUnitBytes = std::size_t{1} << kSpanUnitShift;
-
 // The classes of the node stacks: 2 MiB times 2^k, for k of 0 to 9.
 inline constexpr std::size_t kSpanClassCount = 10;
 using SpanClass = ::foundation::core::Index<kSpanClassCount>;
 
 // The bytes of the largest class: 1 GiB.
-inline constexpr std::size_t kLargestClassedSpanBytes = kSpanUnitBytes << (kSpanClassCount - 1);
+inline constexpr std::size_t kLargestClassedSpanBytes = ::foundation::core::kHugePageBytes.raw()
+                                                     << (kSpanClassCount - 1);
 
 // The class whose span holds units units, which are above zero: the power
 // of two at or above units, or none past 1 GiB.  Complexity: O(1).
@@ -142,7 +139,7 @@ inline constexpr std::size_t kLargestClassedSpanBytes = kSpanUnitBytes << (kSpan
 
 // The bytes of a span of the class.
 [[nodiscard]] constexpr ::foundation::core::ByteCount span_class_bytes(SpanClass span_class) noexcept {
-    return ::foundation::core::ByteCount{kSpanUnitBytes << span_class.raw()};
+    return ::foundation::core::ByteCount{::foundation::core::kHugePageBytes.raw() << span_class.raw()};
 }
 
 // The bytes of a span and its placement.  The bytes are above zero.

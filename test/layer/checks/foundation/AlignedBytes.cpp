@@ -23,7 +23,6 @@ namespace detail::aligned_bytes_self_test {
 static_assert(aligned_allocation_bytes<64>(16, 16, 8) == 192, "16 prefix bytes and 16 slots of 8 bytes round to 192");
 static_assert(aligned_allocation_bytes<16>(0, 0, 8) == 0);
 static_assert(aligned_allocation_bytes<16>(0, 3, 4) == 16);
-static_assert(huge_page_bytes == std::size_t{1} << 21);
 
 // A size that wraps is not a constant expression: the abort is not constexpr.
 template <std::size_t Prefix, std::size_t Count, std::size_t ElementBytes>

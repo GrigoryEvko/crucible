@@ -41,6 +41,7 @@ using ::foundation::UnwrittenBytes;
 using ::foundation::alloc::Alignment;
 using ::foundation::alloc::Layout;
 using ::foundation::core::ByteCount;
+using ::foundation::core::kHugePageBytes;
 
 // The layout of bytes bytes at the alignment, which the test gives as a
 // layout.
@@ -104,9 +105,9 @@ void test_alignments() {
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<256>(line));
 
     AlignedBytes huge = mint_aligned_bytes_zeroed(
-        alloc, layout_of(ByteCount{::foundation::huge_page_bytes + 1}, Alignment{::foundation::huge_page_bytes}));
-    CRUCIBLE_FATAL_INVARIANT(huge.size() == ::foundation::huge_page_bytes + 1);
-    CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<::foundation::huge_page_bytes>(huge));
+        alloc, layout_of(ByteCount{kHugePageBytes.raw() + 1}, Alignment{kHugePageBytes.raw()}));
+    CRUCIBLE_FATAL_INVARIANT(huge.size() == kHugePageBytes.raw() + 1);
+    CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<kHugePageBytes.raw()>(huge));
 
     AlignedBytes written = mint_aligned_bytes(alloc, layout_of(ByteCount{5}, Alignment{4096})).fill(std::uint8_t{1});
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<4096>(written));
@@ -126,8 +127,8 @@ void test_zeroed_mint_reads_zero() {
     CRUCIBLE_FATAL_INVARIANT(sum_of(small) == 0);
     AlignedBytes const odd = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{17}, Alignment{8}));
     CRUCIBLE_FATAL_INVARIANT(sum_of(odd) == 0 && odd.view().size() == 17);
-    AlignedBytes const large = mint_aligned_bytes_zeroed(
-        alloc, layout_of(ByteCount{std::size_t{33} << 20}, Alignment{::foundation::huge_page_bytes}));
+    AlignedBytes const large =
+        mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{std::size_t{33} << 20}, Alignment{kHugePageBytes.raw()}));
     CRUCIBLE_FATAL_INVARIANT(sum_of(large) == 0);
 }
 
@@ -172,7 +173,7 @@ template <class Taken>
 void test_try_mints_refuse_layouts(::fixy::TestRunnerCtx const& test) {
     using ::foundation::alloc::AllocError;
     using ::foundation::alloc::kMaxBlockBytes;
-    Layout const pool = layout_of(ByteCount{std::size_t{256} << 30}, Alignment{::foundation::huge_page_bytes});
+    Layout const pool = layout_of(ByteCount{std::size_t{256} << 30}, Alignment{kHugePageBytes.raw()});
     Layout const largest = layout_of(ByteCount{kMaxBlockBytes}, Alignment{1});
     Layout const past_largest = layout_of(ByteCount{kMaxBlockBytes + 1}, Alignment{1});
     Layout const past_storage = layout_of(ByteCount{kMaxBlockBytes}, Alignment{4096});

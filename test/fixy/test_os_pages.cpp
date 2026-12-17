@@ -168,9 +168,9 @@ void lock_and_unlock_reach_the_kernel() {
 // refuses the advice with einval.
 void huge_page_advice_covers_the_whole_huge_pages() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    core::HeapArray<std::byte, pages::huge_page_bytes> region =
-        core::mint_heap_array<std::byte, pages::huge_page_bytes>(alloc, core::ElementCount{2 * pages::huge_page_bytes},
-                                                                 std::byte{0});
+    core::HeapArray<std::byte, core::kHugePageBytes.raw()> region =
+        core::mint_heap_array<std::byte, core::kHugePageBytes.raw()>(
+            alloc, core::ElementCount{2 * core::kHugePageBytes.raw()}, std::byte{0});
     core::View<std::byte const> const bytes = region.view();
 
     core::Result<std::size_t, os::Errno> const advised =
@@ -183,15 +183,15 @@ void huge_page_advice_covers_the_whole_huge_pages() {
     }
     std::size_t const advised_bytes = advised.match([](std::size_t count) noexcept { return count; },
                                                     [](os::Errno) noexcept { return std::size_t{0}; });
-    CRUCIBLE_FATAL_INVARIANT(advised_bytes == 2 * pages::huge_page_bytes);
+    CRUCIBLE_FATAL_INVARIANT(advised_bytes == 2 * core::kHugePageBytes.raw());
 
     pages::PageRange const shifted =
-        pages::storage_of(bytes.window(1, 2 * pages::huge_page_bytes - 1).expect("the window fits in the range"));
+        pages::storage_of(bytes.window(1, 2 * core::kHugePageBytes.raw() - 1).expect("the window fits in the range"));
     CRUCIBLE_FATAL_INVARIANT(pages::advise_huge_pages(kStartup, kMadvise, shifted).value_or(0)
-                             == pages::huge_page_bytes);
+                             == core::kHugePageBytes.raw());
 
     pages::PageRange const short_range =
-        pages::storage_of(bytes.window(kPageBytes, pages::huge_page_bytes).expect("the window fits in the range"));
+        pages::storage_of(bytes.window(kPageBytes, core::kHugePageBytes.raw()).expect("the window fits in the range"));
     CRUCIBLE_FATAL_INVARIANT(pages::advise_huge_pages(kStartup, kMadvise, short_range).expect("no call, no error")
                              == 0);
     CRUCIBLE_FATAL_INVARIANT(pages::collapse_huge_pages(kStartup, kMadvise, short_range).expect("no call, no error")
@@ -203,9 +203,10 @@ void huge_page_advice_covers_the_whole_huge_pages() {
     // the case asserts only that a collapse that works covers the whole range.
     core::Result<std::size_t, os::Errno> const collapsed =
         pages::collapse_huge_pages(kStartup, kMadvise, pages::storage_of(bytes));
-    std::size_t const collapsed_bytes = collapsed.match([](std::size_t count) noexcept { return count; },
-                                                        [](os::Errno) noexcept { return 2 * pages::huge_page_bytes; });
-    CRUCIBLE_FATAL_INVARIANT(collapsed_bytes == 2 * pages::huge_page_bytes);
+    std::size_t const collapsed_bytes =
+        collapsed.match([](std::size_t count) noexcept { return count; },
+                        [](os::Errno) noexcept { return 2 * core::kHugePageBytes.raw(); });
+    CRUCIBLE_FATAL_INVARIANT(collapsed_bytes == 2 * core::kHugePageBytes.raw());
 }
 
 // The populate door faults in each page that holds a byte of its range, and

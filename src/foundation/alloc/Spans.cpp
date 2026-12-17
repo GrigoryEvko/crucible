@@ -193,12 +193,13 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
     std::size_t const bytes = request.bytes.raw();
     CRUCIBLE_FATAL_INVARIANT(bytes != 0);
     if (bytes > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
-    std::size_t const units = (bytes + (kSpanUnitBytes - 1)) >> kSpanUnitShift;
+    std::size_t const unit_bytes = core::kHugePageBytes.raw();
+    std::size_t const units = (bytes + (unit_bytes - 1)) / unit_bytes;
     core::Option<SpanClass> span_class = span_class_of(units);
     NodeOfRequest node = node_of(request.placement);
     SpanRequest const placed{request.bytes, node.placement};
     bool const is_classed = span_class.is_some() && node.slot.is_some();
-    if (!is_classed) return map_fresh_(placed, units * kSpanUnitBytes, SpanRecord::kNoClass, 0);
+    if (!is_classed) return map_fresh_(placed, units * unit_bytes, SpanRecord::kNoClass, 0);
     SpanClass const chosen = std::move(span_class).expect("a classed request has a class");
     os::NumaNodeSlot const slot = std::move(node.slot).expect("a classed request has a node");
     core::Option<SpanBuilt> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);

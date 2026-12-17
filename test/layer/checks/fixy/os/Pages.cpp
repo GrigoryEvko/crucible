@@ -24,7 +24,6 @@ static_assert(!CtxFitsThpCall<::fixy::BgLoadCtx>,
               "a background context must not change the THP setting of the whole process.");
 static_assert(!CtxFitsThpCall<::fixy::HotFgCtx>);
 
-static_assert(huge_page_bytes == std::size_t{1} << 21);
 static_assert(static_cast<std::uint32_t>(ThpSetting::allowed) == 0
                   && static_cast<std::uint32_t>(ThpSetting::refused) == 1,
               "the enumerators are the words of PR_GET_THP_DISABLE.");

@@ -49,7 +49,7 @@ struct PageSourceDoor {
     [[nodiscard]] static bool is_census_of(SpanCensus const& census, CommittedRange const& range) noexcept {
         RangeStart const start = range.start();
         bool const is_same_start = census.start_.value().raw() == start.value().raw();
-        bool const is_same_size = census.units_.raw() * kPageSourceHugePageBytes == range.size().raw();
+        bool const is_same_size = census.units_.raw() * core::kHugePageBytes.raw() == range.size().raw();
         return census.owner_ == range.reserved_.owner_ && is_same_start && is_same_size;
     }
 };
@@ -109,7 +109,7 @@ constexpr std::uint64_t kLargestPageBytes = std::uint64_t{64} << 10;
 // The bytes of the alignment of a reservation.  A huge page of 2 MiB is a
 // whole count of pages of each size that the two architectures use.
 [[nodiscard]] std::size_t alignment_bytes(ReserveAlignment alignment, std::size_t page_bytes) noexcept {
-    return alignment == ReserveAlignment::huge_page ? kPageSourceHugePageBytes : page_bytes;
+    return alignment == ReserveAlignment::huge_page ? core::kHugePageBytes.raw() : page_bytes;
 }
 
 // A count of bytes rounded up to a whole count of pages, or none when the
@@ -333,9 +333,9 @@ core::Result<SpanCensus, Errno> Reservation::census(core::IO, CommittedRange con
     std::uint8_t* const first = first_of_(range);
     std::uintptr_t const start = word_of(first);
     std::size_t const bytes = range.size().raw();
-    bool const is_whole_units = start % kPageSourceHugePageBytes == 0 && bytes % kPageSourceHugePageBytes == 0;
+    bool const is_whole_units = start % core::kHugePageBytes.raw() == 0 && bytes % core::kHugePageBytes.raw() == 0;
     if (!is_whole_units) return core::err(Errno::einval);
-    CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / kPageSourceHugePageBytes), core::err(Errno::einval));
+    CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / core::kHugePageBytes.raw()), core::err(Errno::einval));
     if (judge_flag(KernelFlag::pagemap_scan, running_kernel()) != FlagVerdict::admitted) {
         return core::err(Errno::enosys);
     }
@@ -358,8 +358,8 @@ core::Result<SpanCensus, Errno> Reservation::census(core::IO, CommittedRange con
     SpanUnitSet huge{};
     for (std::uint64_t run = 0; run < count && run < kMaxSpanUnits; ++run) {
         std::uint64_t const run_first =
-            (runs[run].start - start + kPageSourceHugePageBytes - 1) / kPageSourceHugePageBytes;
-        std::uint64_t const run_end = (runs[run].end - start) / kPageSourceHugePageBytes;
+            (runs[run].start - start + core::kHugePageBytes.raw() - 1) / core::kHugePageBytes.raw();
+        std::uint64_t const run_end = (runs[run].end - start) / core::kHugePageBytes.raw();
         for (std::uint64_t unit = run_first; unit < run_end && unit < units.raw(); ++unit) {
             CRUCIBLE_LET_ELSE(index, SpanUnitIndex::check(unit), core::err(Errno::einval));
             huge.set(index);
@@ -382,11 +382,11 @@ HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
 PageKind Reservation::collapse(CommittedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     std::uintptr_t const start = word_of(first);
-    CRUCIBLE_LET_ELSE(aligned, core::align_up(start, std::uintptr_t{kPageSourceHugePageBytes}), PageKind::base);
+    CRUCIBLE_LET_ELSE(aligned, core::align_up(start, std::uintptr_t{core::kHugePageBytes.raw()}), PageKind::base);
     std::size_t const head = aligned - start;
     std::size_t const bytes = range.size().raw();
     if (head >= bytes) return PageKind::base;
-    std::size_t const whole = (bytes - head) & ~(kPageSourceHugePageBytes - 1);
+    std::size_t const whole = (bytes - head) & ~(core::kHugePageBytes.raw() - 1);
     if (whole == 0) return PageKind::base;
     return unit_of(raw_syscall(key_of<Syscall::madvise>(), aligned, whole, kAdviseCollapse)).is_ok() ? PageKind::huge
                                                                                                      : PageKind::base;
@@ -510,7 +510,7 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // the mmap lock for one fault on an older kernel.
 core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO io, core::Block, SpanUnits units,
                                           Placement placement) noexcept {
-    std::size_t const bytes = units.raw() * kPageSourceHugePageBytes;
+    std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
     ReservedRange const whole = reservation.whole();
     Placement const placed =
@@ -519,7 +519,7 @@ core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO io, core::Block,
     bool const is_huge_arm = booking_arm_of(running_kernel(), reservation.page_size()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
     if (is_huge_arm && reservation.advise_huge(whole) == HugePageAdvice::advised) {
-        store_zero_each(span, kPageSourceHugePageBytes);
+        store_zero_each(span, core::kHugePageBytes.raw());
     }
     // Each store of a base page comes after this advice, so no store compacts
     // and khugepaged does not collapse the span, also where the host gave no
