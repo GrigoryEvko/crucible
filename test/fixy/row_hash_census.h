@@ -1574,6 +1574,12 @@ inline constexpr StatedZero kZeros[] = {
      "an inline set of the indexes below a count: it holds bits and makes no claim about what the indexes name"},
     {^^::foundation::core::HeapBitSet,
      "a set of the ids of one domain on the heap: it holds bits and makes no claim about what the ids name"},
+    {^^::foundation::core::AtomicBitSet,
+     "a set of the keys below a count that many threads change at once: an owner that its threads hold in place, "
+     "and it makes no claim about what the keys name"},
+    {^^::foundation::core::SharedRow,
+     "a row of objects that many threads share by design: an owner that its holder keeps in place, never a value in "
+     "a kernel signature"},
     {^^::foundation::core::IndexOrder,
      "an inline set of the indexes below a count in the order of their inserts: it holds bits and indexes and makes "
      "no claim about what the indexes name"},

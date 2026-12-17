@@ -165,6 +165,7 @@ foundation/core/Region.cpp | 2.2 | ::foundation::transfer::door_probe_contexts, 
 foundation/core/RingCells.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/SharedRow.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeParts.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

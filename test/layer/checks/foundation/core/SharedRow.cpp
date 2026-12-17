@@ -5,6 +5,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Verbs.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -32,15 +33,17 @@ static_assert(sizeof(SharedRow<Counter, 4>) == 4 * sizeof(Counter));
 static_assert(!std::is_copy_constructible_v<SharedRow<Counter, 4>>);
 static_assert(!std::is_move_constructible_v<SharedRow<Counter, 4>>);
 
+// True when a row of the type gives an object at a key of the type.
+template <class Row, class Key>
+concept GivesAt = requires(Row&& row, Key key) { static_cast<Row&&>(row).at(key); };
+
 // A row gives a reference only at an Index of its count, and only of a named
 // row.
-static_assert(std::is_same_v<decltype(std::declval<SharedRow<Counter, 4>&>().at(Index<4>::check(0).expect("an index"))),
-                             Counter&>);
-static_assert(
-    std::is_same_v<decltype(std::declval<SharedRow<Counter, 4> const&>().at(Index<4>::check(0).expect("an index"))),
-                   Counter const&>);
-static_assert(!requires(SharedRow<Counter, 4>& row) { row.at(Index<5>::check(0).expect("an index")); });
-static_assert(!requires(SharedRow<Counter, 4>& row) { row.at(std::size_t{0}); });
+static_assert(std::is_same_v<decltype(std::declval<SharedRow<Counter, 4>&>().at(std::declval<Index<4>>())), Counter&>);
+static_assert(std::is_same_v<decltype(std::declval<SharedRow<Counter, 4> const&>().at(std::declval<Index<4>>())),
+                             Counter const&>);
+static_assert(GivesAt<SharedRow<Counter, 4>&, Index<4>> && GivesAt<SharedRow<Counter, 4> const&, Index<4>>);
+static_assert(!GivesAt<SharedRow<Counter, 4>&, Index<5>> && !GivesAt<SharedRow<Counter, 4>&, std::size_t>);
 
 inline constexpr TextView shared_row_names{""};
 CRUCIBLE_CLOSED_SURFACE(shared_row_names, SharedRow<Counter, 4>);

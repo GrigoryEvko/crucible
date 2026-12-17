@@ -4,6 +4,7 @@
 
 #include <foundation/core/Verbs.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -31,12 +32,15 @@ static_assert(sizeof(AtomicBitSet<1023, LaneId>) == 128);
 static_assert(!std::is_copy_constructible_v<AtomicBitSet<8>> && !std::is_move_constructible_v<AtomicBitSet<8>>);
 static_assert(!std::is_copy_assignable_v<AtomicBitSet<8>> && !std::is_move_assignable_v<AtomicBitSet<8>>);
 
-// The keys of a set are the keys of a BitSet: an Index of a larger count and a
-// raw number take no verb.
-static_assert(requires(AtomicBitSet<8>& set) { set.set(Index<8>::check(0).expect("a key")); });
-static_assert(!requires(AtomicBitSet<8>& set) { set.set(Index<9>::check(0).expect("a key")); });
-static_assert(!requires(AtomicBitSet<8>& set) { set.set(std::size_t{0}); });
-static_assert(!requires(AtomicBitSet<3, Hand>& set) { set.set(Index<3>::check(0).expect("a key")); });
+// True when a set of the type takes a key of the type.
+template <class Set, class Key>
+concept TakesKey = requires(Set& set, Key key) { set.set(key); };
+
+// The keys of a set are the keys of a BitSet: an Index of a larger count, a
+// raw number and an Index for an enum key take no verb.
+static_assert(TakesKey<AtomicBitSet<8>, Index<8>> && TakesKey<AtomicBitSet<8>, Index<7>>);
+static_assert(!TakesKey<AtomicBitSet<8>, Index<9>> && !TakesKey<AtomicBitSet<8>, std::size_t>);
+static_assert(TakesKey<AtomicBitSet<3, Hand>, Hand> && !TakesKey<AtomicBitSet<3, Hand>, Index<3>>);
 
 // The surface of a set is closed over the shared verbs and the names of the
 // family.
