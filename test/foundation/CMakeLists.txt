@@ -6490,6 +6490,14 @@ target_link_libraries(test_core_shared_row PRIVATE fixy)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
+# Two counts of two domains do not add, and convert takes no step from one
+# domain to another.
+foundation_neg_compile_test(neg_core_count_of_two_domains_added
+  "no matching function for call to .checked_add\\(foundation::core::CountOf<.anonymous.::SlotDomain, short unsigned int>&, foundation::core::CountOf<.anonymous.::WordDomain, short unsigned int>&\\)."
+  "deduced conflicting types for parameter .T.")
+foundation_neg_compile_test(neg_core_count_converted_to_another_domain
+  "no matching function for call to .convert<foundation::core::unit::Count<.anonymous.::WordDomain> >"
+  "required for the satisfaction of .ConvertibleUnits<FromUnit, ToUnit>. \\[with FromUnit = foundation::core::unit::Count<<unnamed>::SlotDomain>; ToUnit = foundation::core::unit::Count<<unnamed>::WordDomain>\\]")
 # The distance of two stamps of a clock is their difference or no value, the
 # order of stamps is the order of their words, and a step past the top of the
 # word ends a child.

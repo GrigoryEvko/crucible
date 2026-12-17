@@ -22,6 +22,9 @@
 //   round_to_float<F>(quantity)  the quantity with the Float Rep F
 //   ElementCount                 a count of elements:
 //                                Quantity<unit::Element, std::size_t>
+//   CountOf<Domain, Rep>         a count of the things of one domain, such as
+//                                the slots of a slab:
+//                                Quantity<unit::Count<Domain>, Rep>
 //   ByteCount                    a count of bytes of memory:
 //                                Quantity<unit::Byte, std::size_t>
 //   kHugePageBytes               the ByteCount of one huge page: 2 MiB
@@ -70,6 +73,17 @@
 // scale is no unit.  A later change adds a named unit with the caller that
 // needs it.  When an exponent or the power of a product does not fit in 8
 // bits, the product has no unit, and the operation does not compile.
+//
+// Counts of a domain.  unit::Count<Domain> is the count of the things of one
+// domain, such as the slots of a slab or the words of an envelope, with the
+// dimension and the scale of unit::Element.  The gate admits it for each
+// class Domain, beside the table.  Two domains are two units, so a sum, a
+// difference or a compare of two counts of two domains does not compile.
+// convert gives a count of a domain as a count of elements and a count of
+// elements as a count of a domain, and it refuses the step from one domain
+// to another.  A product or a quotient goes through the table, so the
+// domain ends there: the product of a count of a domain and a count of
+// bytes has the Derived unit of memory and count, with no domain.
 //
 // A Quantity has no operator other than the compare, and no default
 // constructor, so each Quantity states its number.  Two quantities compare
@@ -209,6 +223,16 @@ struct FlopPerByte final {
     static constexpr Scale scale{};
 };
 
+// The count of the things of one domain, with the dimension and the scale of
+// Element (counts of a domain).
+template <class Domain>
+    requires std::is_class_v<Domain>
+struct Count final {
+    using domain_type = Domain;
+    static constexpr Dimension dimension{.count = 1};
+    static constexpr Scale scale{};
+};
+
 }  // namespace unit
 
 namespace detail {
@@ -291,9 +315,21 @@ concept IsTabledUnit = std::same_as<named_unit_t<U::dimension, U::scale>, U>;
 
 }  // namespace detail
 
-// A unit of namespace unit: a named unit, or a Derived unit with no name.
+namespace detail {
+
+// True for unit::Count<Domain> of each class Domain (counts of a domain).
 template <class U>
-concept QuantityUnit = detail::HasUnitShape<U> && detail::IsTabledUnit<U>;
+inline constexpr bool is_domain_count = false;
+
+template <class Domain>
+inline constexpr bool is_domain_count<unit::Count<Domain>> = true;
+
+}  // namespace detail
+
+// A unit of namespace unit: a named unit, a Derived unit with no name, or the
+// count of a domain.
+template <class U>
+concept QuantityUnit = detail::HasUnitShape<U> && (detail::IsTabledUnit<U> || detail::is_domain_count<U>);
 
 namespace detail {
 
@@ -381,6 +417,11 @@ public:
 // walk (foundation/core/Walk.h).
 using ElementCount = Quantity<unit::Element, std::size_t>;
 
+// A count of the things of one domain, such as the slots of a slab: two
+// domains are two types (counts of a domain).
+template <class Domain, Integer Rep = std::size_t>
+using CountOf = Quantity<unit::Count<Domain>, Rep>;
+
 // A count of bytes of memory, such as the bytes of a reservation of the page
 // source (foundation/os/PageSource.h) or of a request of an allocator.
 using ByteCount = Quantity<unit::Byte, std::size_t>;
@@ -430,9 +471,12 @@ template <Float Rep>
     return dividend / divisor;
 }
 
-// Two units of one dimension.  Their scales differ by a power of 1000.
+// Two units of one dimension.  Their scales differ by a power of 1000.  A
+// count of one domain does not become a count of another domain (counts of
+// a domain).
 template <class From, class To>
-concept ConvertibleUnits = QuantityUnit<From> && QuantityUnit<To> && (From::dimension == To::dimension);
+concept ConvertibleUnits = QuantityUnit<From> && QuantityUnit<To> && (From::dimension == To::dimension)
+                        && !(is_domain_count<From> && is_domain_count<To> && !std::is_same_v<From, To>);
 
 // The steps of 1000 from the scale of From to the scale of To: positive when
 // To is the finer unit.

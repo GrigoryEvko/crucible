@@ -308,4 +308,27 @@ static_assert(std::is_same_v<decltype(bytes_of(ElementCount{1}, ByteCount{1})), 
 static_assert(kHugePageBytes.raw() == std::size_t{1} << 21);
 static_assert(kHugePageBytes.raw() % (std::size_t{64} << 10) == 0);
 
+// Counts of a domain.  Two domains are two units: no compare, no sum and no
+// convert between them.  A count of a domain converts to and from a count of
+// elements, and it keeps the checked set of its Rep.
+struct SlotDomain final {};
+struct WordDomain final {};
+using Slots = CountOf<SlotDomain, std::uint16_t>;
+using Words = CountOf<WordDomain, std::uint16_t>;
+template <class Domain>
+inline constexpr bool names_count = requires { typename unit::Count<Domain>; };
+static_assert(QuantityUnit<unit::Count<SlotDomain>> && names_count<SlotDomain> && !names_count<int>);
+static_assert(sizeof(Slots) == sizeof(std::uint16_t) && std::is_trivially_copyable_v<Slots>);
+static_assert(!std::equality_comparable_with<Slots, Words> && !orders<Slots, Words>);
+static_assert(!std::equality_comparable_with<Slots, Quantity<unit::Element, std::uint16_t>>);
+static_assert(adds_checked<Slots, Slots> && !adds_checked<Slots, Words>);
+static_assert(!converts<unit::Count<WordDomain>, Slots> && !converts<unit::Byte, Slots>);
+static_assert(converts<unit::Element, Slots>
+              && converts<unit::Count<SlotDomain>, Quantity<unit::Element, std::uint16_t>>);
+static_assert(holds_quantity(checked_add(Slots{std::uint16_t{40}}, Slots{std::uint16_t{2}}), std::uint16_t{42}));
+static_assert(checked_sub(Slots{std::uint16_t{1}}, Slots{std::uint16_t{2}}).is_none());
+static_assert(holds_quantity(convert<unit::Element>(Slots{std::uint16_t{7}}), std::uint16_t{7}));
+static_assert(std::is_same_v<unit::Product<unit::Count<SlotDomain>, unit::Byte>,
+                             unit::Derived<unit::Dimension{.memory = 1, .count = 1}, unit::Scale{}>>);
+
 }  // namespace foundation::core::detail::quantity_checks
