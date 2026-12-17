@@ -693,6 +693,9 @@ witness <foundation/os/PageSource.h> private | foundation::os::ReservedRange | f
 witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | foundation::os::CommittedRange{forge::lvalue<foundation::os::ReservedRange const>()}
 # A census of a span comes only from the census of the kernel.
 witness <foundation/os/PageSource.h> private | foundation::os::SpanCensus | foundation::os::SpanCensus{forge::rvalue<foundation::core::Identity>(), forge::rvalue<foundation::os::RangeStart>(), forge::rvalue<foundation::os::SpanUnits>(), forge::rvalue<foundation::os::SpanUnitSet>()}
+# A booked span comes only from a booking, which populated the span and
+# advised MADV_NOHUGEPAGE.
+witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foundation::os::BookedSpan{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange const>(), forge::rvalue<foundation::os::Placement>(), forge::rvalue<foundation::core::Result<foundation::os::SpanCensus, foundation::os::Errno>>()}
 # The key of a system call has a private constructor.  Its friends are the
 # grant of fixy/os/GrantKey.h and the key sources of the foundation door files.
 witness <foundation/os/Syscall.h> private | foundation::os::SyscallKey<foundation::os::Syscall::getpid> | foundation::os::SyscallKey<foundation::os::Syscall::getpid>{}

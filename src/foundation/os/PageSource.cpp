@@ -41,6 +41,11 @@ struct PageSourceDoor {
         return SpanCensus{range.reserved_.owner_, range.start(), units, huge};
     }
 
+    [[nodiscard]] static BookedSpan booked(Reservation&& reservation, CommittedRange const& range, Placement placement,
+                                           core::Result<SpanCensus, Errno>&& census) noexcept {
+        return BookedSpan{std::move(reservation), range, placement, std::move(census)};
+    }
+
     [[nodiscard]] static bool is_census_of(SpanCensus const& census, CommittedRange const& range) noexcept {
         RangeStart const start = range.start();
         bool const is_same_start = census.start_.value().raw() == start.value().raw();
@@ -324,7 +329,7 @@ HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept 
 // The scan gives at most one run for each unit, because a run is a stretch of
 // units of one category.  The runs of huge pages start and end at a unit,
 // because a huge page maps one whole unit.
-core::Result<SpanCensus, Errno> Reservation::census(CommittedRange const& range) noexcept {
+core::Result<SpanCensus, Errno> Reservation::census(core::IO, CommittedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     std::uintptr_t const start = word_of(first);
     std::size_t const bytes = range.size().raw();
@@ -503,11 +508,13 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // so each thread that maps or unmaps waits for the whole populate.  A store
 // faults under the lock of its own mapping on Linux 6.10 or later, and under
 // the mmap lock for one fault on an older kernel.
-core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept {
+core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO io, core::Block, SpanUnits units,
+                                          Placement placement) noexcept {
     std::size_t const bytes = units.raw() * kPageSourceHugePageBytes;
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
     ReservedRange const whole = reservation.whole();
-    if (placement.kind() != PlacementKind::unknown) static_cast<void>(reservation.bind(whole, placement));
+    Placement const placed =
+        placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const is_huge_arm = booking_arm_of(running_kernel(), reservation.page_size()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
@@ -519,8 +526,8 @@ core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) 
     // huge page advice.
     static_cast<void>(reservation.advise_no_huge(whole));
     store_zero_each(span, reservation.page_size().raw());
-    core::Option<SpanCensus> census = reservation.census(range).ok();
-    return BookedSpan{.reservation = std::move(reservation), .range = range, .census = std::move(census)};
+    core::Result<SpanCensus, Errno> census = reservation.census(io, range);
+    return detail::PageSourceDoor::booked(std::move(reservation), range, placed, std::move(census));
 }
 
 }  // namespace foundation::os

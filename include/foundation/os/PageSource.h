@@ -120,12 +120,14 @@
 // is src/foundation/os/PageSource.cpp, which issues raw_syscall.
 
 #include <foundation/NoObject.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
@@ -568,8 +570,9 @@ public:
     // row pagemap_scan of foundation/os/KernelFloor.h).  The census reads no
     // smaps there: the smaps file holds a record of each mapping of the
     // process, so its size has no bound, and a read of one record would take
-    // a buffer of no bound.  Complexity: one open, one ioctl and one close.
-    [[nodiscard]] core::Result<SpanCensus, Errno> census(CommittedRange const& range) noexcept;
+    // a buffer of no bound.  The census reads a file of /proc, so it takes the
+    // tag IO.  Complexity: one open, one ioctl and one close.
+    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO, CommittedRange const& range) noexcept;
 
     // Makes huge pages of each whole huge page of the range before the call
     // returns.  A range with no whole huge page gets the base pages and
@@ -685,12 +688,49 @@ inline constexpr std::size_t kHugeUnitPageBytes = std::size_t{4} << 10;
 }
 
 // A span that a booking made (book_span): its reservation, the committed
-// range of the whole reservation, and the census of the range.  The census
-// has no value on a kernel below 6.7, which has no PAGEMAP_SCAN.
-struct BookedSpan {
-    Reservation reservation;
-    CommittedRange range;
-    core::Option<SpanCensus> census{};
+// range of the whole reservation, the placement that the bind gave, and the
+// census of the range.  Only the door makes one, so each BookedSpan holds a
+// span that a booking populated and advised MADV_NOHUGEPAGE.  The census is
+// the error of the census where it failed, such as enosys on a kernel below
+// 6.7, which has no PAGEMAP_SCAN.  The bind gives the unknown placement where
+// the kernel refused it (the fallbacks).
+class [[nodiscard]] BookedSpan final {
+public:
+    BookedSpan(BookedSpan&&) noexcept = default;
+    BookedSpan(BookedSpan const&) = delete("a span has one owner, because its reservation unmaps it");
+    BookedSpan& operator=(BookedSpan const&) = delete("a span has one owner, because its reservation unmaps it");
+    BookedSpan& operator=(BookedSpan&&) = delete("a booked span owns one span for its life and takes no other span");
+    ~BookedSpan() = default;
+
+    // The reservation of the span, for its bytes and its address.
+    [[nodiscard]] Reservation& reservation() & noexcept { return reservation_; }
+    [[nodiscard]] Reservation const& reservation() const& noexcept { return reservation_; }
+    void reservation() const&& = delete("a reference into a temporary booked span dangles at its end");
+
+    // The committed range of the whole reservation.
+    [[nodiscard]] CommittedRange range() const noexcept { return range_; }
+
+    // The placement that the bind gave.
+    [[nodiscard]] Placement placement() const noexcept { return placement_; }
+
+    // The census of the range, or the error of the census.
+    [[nodiscard]] core::Result<SpanCensus, Errno> const& census() const& noexcept { return census_; }
+    void census() const&& = delete("a reference into a temporary booked span dangles at its end");
+
+private:
+    friend struct detail::PageSourceDoor;
+
+    BookedSpan(Reservation&& reservation, CommittedRange const& range, Placement placement,
+               core::Result<SpanCensus, Errno>&& census) noexcept
+        : reservation_{static_cast<Reservation&&>(reservation)},
+          range_{range},
+          placement_{placement},
+          census_{static_cast<core::Result<SpanCensus, Errno>&&>(census)} {}
+
+    Reservation reservation_;
+    CommittedRange range_;
+    Placement placement_{};
+    core::Result<SpanCensus, Errno> census_;
 };
 
 // Books a span of units whole 2 MiB units at the alignment of a unit, with
@@ -718,9 +758,12 @@ struct BookedSpan {
 // OOM killer of the cgroup, for a store and for a populate alike, so only a
 // booking inside the headroom of the cgroup is safe from it.  The calling
 // thread pays each compaction, so a thread that records or replays never calls
-// it.  A refused reserve or commit gives its error.  Complexity: one write for
-// each page of the base size, and one census.
-[[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
+// it.  A refused reserve or commit gives its error.  The booking maps memory,
+// can wait in a fault, and reads a file of /proc for the census, so it takes
+// the tags Alloc, IO and Block.  Complexity: one write for each page of the
+// base size, and one census.
+[[nodiscard]] core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO, core::Block, SpanUnits units,
+                                                        Placement placement) noexcept;
 
 // The time of CLOCK_MONOTONIC in nanoseconds, for the age of a released span
 // of foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
