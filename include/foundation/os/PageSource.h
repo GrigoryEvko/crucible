@@ -698,10 +698,16 @@ public:
     BookedSpan& operator=(BookedSpan&&) = delete("a booked span owns one span for its life and takes no other span");
     ~BookedSpan() = default;
 
-    // The reservation of the span, for its bytes and its address.
-    [[nodiscard]] Reservation& reservation() & noexcept { return reservation_; }
-    [[nodiscard]] Reservation const& reservation() const& noexcept { return reservation_; }
-    void reservation() const&& = delete("a reference into a temporary booked span dangles at its end");
+    // The bytes of the span.  The View borrows this booked span.
+    [[nodiscard]] core::View<std::uint8_t> bytes() & noexcept { return reservation_.bytes_of(range_); }
+    void bytes() && = delete("a View of a temporary booked span points into an unmapped range");
+
+    // The address of the first byte of the span, as a number, for a probe of
+    // the kernel.
+    [[nodiscard]] std::uintptr_t address() const noexcept { return reservation_.address_of(range_.reserved()); }
+
+    // The bytes of one page of the host, as the reservation gives them.
+    [[nodiscard]] ByteCount page_size() const noexcept { return reservation_.page_size(); }
 
     // The committed range of the whole reservation.
     [[nodiscard]] CommittedRange range() const noexcept { return range_; }
@@ -710,8 +716,7 @@ public:
     [[nodiscard]] Placement placement() const noexcept { return placement_; }
 
     // The census of the range, or the error of the census.
-    [[nodiscard]] core::Result<SpanCensus, Errno> const& census() const& noexcept { return census_; }
-    void census() const&& = delete("a reference into a temporary booked span dangles at its end");
+    [[nodiscard]] core::Result<SpanCensus, Errno> census() const noexcept { return census_; }
 
 private:
     friend struct detail::PageSourceDoor;
