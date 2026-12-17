@@ -478,6 +478,11 @@ public:
     }
 
 private:
+    // The borrow of the host, as a reference member.  The rule view-escape
+    // reads a reference member as a borrow at each depth of a class, so a
+    // value of the parts that outlives its host is a finding.  The deleted
+    // constructor from an rvalue refuses a temporary host, and no door gives
+    // the reference out.
     Host const& host_;
 };
 
