@@ -6540,6 +6540,22 @@ fixy_neg_compile_test(neg_erased_job_moves_out_of_its_slot
 fixy_neg_compile_test(neg_pool_join_one_half_two_times
   "neg_pool_join_one_half_two_times\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void fixy::concurrent::PoolWorker<MaxWorkers, MaxCallers>::join"
   "join takes each half by move, so that two halves are two objects")
+# The door checks of the pool: a half of a join runs beside the other half,
+# and the workers call the one object of a body of a grain and of a map of a
+# reduce at the same time.  A body that writes a plain int of its caller, and
+# a grain that owns a cache with a mutable count, fail the check.
+fixy_neg_compile_test(neg_pool_join_half_writes_a_plain_int
+  "static assertion failed: join: the body captures .written."
+  "a write through this reference that is not const races")
+fixy_neg_compile_test(neg_pool_grain_writes_a_plain_int
+  "static assertion failed: for_each_grain: the body captures .written."
+  "a write through this reference that is not const races")
+fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
+  "static assertion failed: reduce_grains: the body captures .written."
+  "a write through this reference that is not const races")
+fixy_neg_compile_test(neg_pool_grain_owns_a_mutable_cache
+  "static assertion failed: for_each_grain: the body captures .cache."
+  "Shareable")
 # The member that runs a worker and the cancel of a scope are values of the
 # schedule, so each read takes the bare tag of Nondet.
 fixy_neg_compile_test(neg_pool_worker_index_needs_nondet

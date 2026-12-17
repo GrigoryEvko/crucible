@@ -155,10 +155,14 @@
 //   and a caller of a loop carries no Nondet for it.  Only a door whose
 //   value depends on the schedule takes Nondet from its caller, such as
 //   count_steals.  A body of a join, of a grain and of a map runs on other
-//   threads while its caller waits inside the call, so it passes the closure
-//   check of a body of run_joined among others (joined_concurrent_policy of
-//   fixy/os/ThreadTasks.h): each borrow is Synchronized, or const and
-//   Shareable, such as a View of the inputs of a loop.
+//   threads while its caller waits inside the call, so it passes a closure
+//   check of foundation/Closure.h: each borrow is Synchronized, or const and
+//   Shareable, such as a View of the inputs of a loop.  A half of a join
+//   passes the check of a body of run_joined among others
+//   (joined_concurrent_policy of fixy/os/ThreadTasks.h).  The workers call
+//   the one object of a body of a grain and of a map at the same time, many
+//   times each, so such a body passes pool_grain_policy, and each value that
+//   it owns is Shareable too.
 //
 //   The claim holds for the doors of the pool and not for each body.  The
 //   closure check admits a body that borrows a shared Atomic, so a grain can
@@ -373,6 +377,17 @@ concept PoolRunBody =
 template <class Body, class Worker>
 concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, std::size_t>;
 
+// The policy of a body of a grain and of a map of a reduce (the gate): the
+// workers call the one object of the body at the same time, many times each
+// (calls_one_object_concurrently of foundation/Closure.h).  So a value that
+// the body owns is read by many threads at the same time, and it must be
+// Shareable as well as Sendable.
+inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
+    .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
+    .calls = ::foundation::closure::QttGrade::Omega,
+    .calls_one_object_concurrently = true,
+};
+
 // A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
 // whose bits cross threads in an Atomic of the base.
 template <class Value>
@@ -432,7 +447,7 @@ public:
     for_each_grain(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "for_each_grain");
+            ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_grain");
         static_assert(verdict.is_admitted(), verdict);
         run_grains_(scope, 0, plan.grain_count(), body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
@@ -455,7 +470,7 @@ public:
         using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
         ::foundation::linear::lend_kept(map);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Map, ::fixy::thread::joined_concurrent_policy, "reduce_grains");
+            ::foundation::closure::check_closure(^^Map, pool_grain_policy, "reduce_grains");
         static_assert(verdict.is_admitted(), verdict);
         std::size_t const grains = plan.grain_count();
         CRUCIBLE_PRE(grains <= MaxGrains);
