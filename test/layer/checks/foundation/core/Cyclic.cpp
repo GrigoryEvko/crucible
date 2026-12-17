@@ -1,8 +1,8 @@
-// The compile-time checks of fixy/Cyclic.h.
+// The compile-time checks of foundation/core/Cyclic.h.
 
-#include <fixy/Cyclic.h>
+#include <foundation/core/Cyclic.h>
 
-namespace fixy {
+namespace foundation::core {
 
 static_assert(sizeof(Cyclic<uint32_t, 8>) == sizeof(uint32_t));
 static_assert(sizeof(Cyclic<uint32_t, 16>) == sizeof(uint32_t));
@@ -85,4 +85,4 @@ static_assert(C8::wrapper_kind() == "structural::Cyclic");
 
 }  // namespace detail::cyclic_self_test
 
-}  // namespace fixy
+}  // namespace foundation::core

@@ -15,7 +15,6 @@
 #include <crucible/HeldRegions.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
-#include <fixy/Cyclic.h>
 #include <fixy/Mutation.h>
 #include <foundation/Platform.h>
 

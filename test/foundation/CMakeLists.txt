@@ -6457,6 +6457,9 @@ foundation_neg_compile_test(neg_core_live_list_of_linear_element
 # set ends the process.
 foundation_test(test_core_bit_set)
 crucible_property_test(test_core_bit_set)
+# The counter of a Cyclic is free-running, its slot is the masked low bits,
+# and the wrap at the ceiling of its type keeps the slot exact.
+foundation_test(test_core_cyclic)
 
 # A BitSet takes an Index of its own count or of a smaller one, and no number.
 # A HeapBitSet takes the id of its own domain, does not copy, and its mint

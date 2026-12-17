@@ -1,4 +1,4 @@
-// Sentinel TU for fixy/Cyclic.h: the counter is free-running, the slot
+// Sentinel TU for foundation/core/Cyclic.h: the counter is free-running, the slot
 // is the masked low bits, and the wrap at the type ceiling stays slot
 // exact.
 //
@@ -7,7 +7,7 @@
 // type ceiling, index() always equals raw() mod N, which is what makes
 // the unmasked counter safe.
 
-#include <fixy/Cyclic.h>
+#include <foundation/core/Cyclic.h>
 
 #include <concepts>
 #include <cstdint>
@@ -15,7 +15,7 @@
 
 namespace {
 
-using ::fixy::Cyclic;
+using ::foundation::core::Cyclic;
 
 using C8 = Cyclic<std::uint32_t, 8>;
 using C4x8 = Cyclic<std::uint8_t, 4>;

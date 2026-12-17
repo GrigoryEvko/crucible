@@ -2579,7 +2579,6 @@ fixy_neg_compile_test(neg_ct_eq_length_mismatch_at_consteval
 fixy_neg_compile_test(neg_ct_eq_static_view_extent_mismatch
   "use of deleted function .bool fixy::ct::eq\\(foundation::core::View<[A-Za-z]+, [A-Za-z]+>, foundation::core::View<[A-Za-z]+, [A-Za-z]+>\\) .with A = const std::byte. B = const std::byte. long unsigned int N = 3. long unsigned int M = 5."
   "fixy::ct::eq: the two views have static extents that differ, so they cannot hold one tag")
-fixy_test(test_cyclic)
 fixy_test(test_cyclic_buffer)
 
 # The ring rejects a capacity that is not a power of two.  Its cursor

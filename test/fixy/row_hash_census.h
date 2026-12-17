@@ -64,8 +64,8 @@
 #include <fixy/ConstantTime.h>
 #include <fixy/Corpus.h>
 #include <fixy/Ctx.h>
-#include <fixy/Cyclic.h>
 #include <fixy/CyclicBuffer.h>
+#include <foundation/core/Cyclic.h>
 #include <fixy/Elementwise.h>
 #include <fixy/Reductions.h>
 #include <fixy/EpochVersioned.h>
@@ -1791,7 +1791,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::BoundedBelow, kVocabulary},
     {^^::fixy::DivisibleBy, kVocabulary},
     {^^::fixy::retag_policy, kMetafunction},
-    {^^::fixy::Cyclic, kPayload},
+    {^^::foundation::core::Cyclic, kPayload},
     {^^::fixy::CyclicBuffer, kPayload},
     {^^::fixy::CyclicBufferOwner,
      "the maker of a keyed CyclicBuffer: it is empty and is only an argument of the mint of a keyed owner"},

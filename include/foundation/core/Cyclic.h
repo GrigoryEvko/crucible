@@ -16,15 +16,14 @@
 // reads — are unaffected by the high-bit wrap.
 
 #include <foundation/Platform.h>
+#include <foundation/core/Text.h>
 
-#include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 #include <type_traits>
 
-namespace fixy {
+namespace foundation::core {
 
 template <std::unsigned_integral T, T N>
     requires(N > T{0} && (N & (N - T{1})) == T{0})
@@ -35,7 +34,7 @@ public:
     static constexpr T capacity = N;
     static constexpr T mask = N - T{1};
 
-    static constexpr std::string_view wrapper_kind() noexcept { return "structural::Cyclic"; }
+    static constexpr TextView wrapper_kind() noexcept { return TextView{"structural::Cyclic"}; }
 
 private:
     T counter_ = T{0};
@@ -75,4 +74,4 @@ public:
     [[nodiscard]] friend constexpr bool operator==(Cyclic const& a, Cyclic const& b) noexcept = default;
 };
 
-}  // namespace fixy
+}  // namespace foundation::core

@@ -32,6 +32,7 @@
 #include <foundation/core/Columns.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Cyclic.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/EnumMatch.h>
 #include <foundation/core/FixedHeapArray.h>
@@ -510,6 +511,9 @@ using ::foundation::core::FieldTag;
 using ::foundation::core::NamesOneField;
 using ::foundation::core::PackedLayout;
 using ::foundation::core::PackedWord;
+
+// The counter of a ring of a power-of-two capacity (foundation/core/Cyclic.h).
+using ::foundation::core::Cyclic;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;

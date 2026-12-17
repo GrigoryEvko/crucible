@@ -64,7 +64,6 @@
 //   through push and pass_slot too, and no body is open while they write.
 
 #include <fixy/Core.h>
-#include <fixy/Cyclic.h>
 #include <fixy/Mutation.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
