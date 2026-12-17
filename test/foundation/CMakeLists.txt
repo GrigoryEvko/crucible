@@ -2872,6 +2872,12 @@ foundation_neg_compile_test(neg_os_numa_node_from_raw_integer
 foundation_neg_compile_test(neg_os_placement_on_any_node
   "cannot convert .foundation::algebra::lattices::NumaNodeClaim. to .foundation::os::NumaNodeId."
   "initializing argument 1 of .static constexpr foundation::os::Placement foundation::os::Placement::on_node")
+foundation_neg_compile_test(neg_os_flag_admitted_from_bool
+  "no matching function for call to .foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>::FlagAdmitted\\(<brace-enclosed initializer list>\\)."
+  "candidate")
+foundation_neg_compile_test(neg_os_flag_admitted_mint_of_no_row
+  "no matching function for call to .mint_flag_admitted<flag>"
+  "required for the satisfaction of .FloorFlag<Flag>.")
 foundation_neg_compile_test(neg_os_booked_span_copied
   "use of deleted function .foundation::os::BookedSpan::BookedSpan\\(const foundation::os::BookedSpan&\\)"
   "a span has one owner, because its reservation unmaps it")

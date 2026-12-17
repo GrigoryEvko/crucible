@@ -697,6 +697,9 @@ witness <foundation/os/PageSource.h> private | foundation::os::SpanCensus | foun
 # A booked span comes only from a booking, which populated the span and
 # advised MADV_NOHUGEPAGE.
 witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foundation::os::BookedSpan{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange const>(), forge::rvalue<foundation::os::Placement>(), forge::rvalue<foundation::core::Result<foundation::os::SpanCensus, foundation::os::Errno>>()}
+# A proof that the kernel admits a flag comes only from its mint, after the
+# judge of the row of the flag.
+witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}
 # The key of a system call has a private constructor.  Its friends are the
 # grant of fixy/os/GrantKey.h and the key sources of the foundation door files.
 witness <foundation/os/Syscall.h> private | foundation::os::SyscallKey<foundation::os::Syscall::getpid> | foundation::os::SyscallKey<foundation::os::Syscall::getpid>{}

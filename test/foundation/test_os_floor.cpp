@@ -10,6 +10,7 @@
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
+#include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFallbacks.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/PathText.h>
@@ -423,6 +424,20 @@ void test_keeps_the_running_release() {
     CRUCIBLE_FATAL_INVARIANT(count_lines(report) == count_fallback_rows(running));
 }
 
+// A proof of a flag comes from the mint only where the release admits the
+// row of the flag.  The release of a test is a fake floor: a release that
+// lacks the row gives no proof, and the door that takes the proof is then
+// out of reach.  The running release of each host of the tree admits the
+// floor of each call, so it gives the proof of resolve_beneath.
+void test_mints_a_proof_only_for_an_admitted_flag() {
+    using os::KernelFlag;
+    using os::KernelVersion;
+    CRUCIBLE_FATAL_INVARIANT(os::mint_flag_admitted<KernelFlag::pagemap_scan>(KernelVersion{6, 6, 30}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(os::mint_flag_admitted<KernelFlag::pagemap_scan>(KernelVersion{6, 7, 0}).is_some());
+    CRUCIBLE_FATAL_INVARIANT(os::mint_flag_admitted<KernelFlag::resolve_beneath>(KernelVersion{5, 5, 19}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(os::mint_flag_admitted<KernelFlag::resolve_beneath>(os::running_kernel()).is_some());
+}
+
 }  // namespace
 
 int main() {
@@ -446,5 +461,6 @@ int main() {
     test_refuses_a_flag_of_each_call();
     test_reports_each_fallback_row_of_a_release();
     test_keeps_the_running_release();
+    test_mints_a_proof_only_for_an_admitted_flag();
     return 0;
 }

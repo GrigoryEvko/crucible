@@ -1732,6 +1732,11 @@
       "constructor": "(?<!~)\\bDuplicateDoor\\("
     },
     {
+      "name": "neg_witness_os_flagadmitted_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFlagAdmitted\\("
+    },
+    {
       "name": "neg_witness_os_fpcontrolword_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bFpControlWord\\("
@@ -2409,6 +2414,10 @@
     {
       "type": "foundation::os::BookedSpan",
       "header": "foundation/os/PageSource.h"
+    },
+    {
+      "type": "foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>",
+      "header": "foundation/os/FlagAdmitted.h"
     },
     {
       "type": "foundation::os::SyscallKey<foundation::os::Syscall::getpid>",
