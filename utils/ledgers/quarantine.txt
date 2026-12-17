@@ -192,17 +192,17 @@ include/crucible/perf/detail/ | opted-out | 44 | ABI[libbpf-objects-maps] | the 
 include/crucible/perf/detail/ | region | 1 | ABI[bpf-map] | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 1 | ABI[libbpf-objects-maps] | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 1 | ABI[libbpf-opened-descriptor] | libbpf gives the descriptor of a BPF map as a raw int, and map_foreign_region is the door that maps a descriptor that a C library opened
-include/fixy/ | base-std-entity | 189 | - | -
-include/fixy/ | base-std-object | 75 | - | -
+include/fixy/ | base-std-entity | 185 | - | -
+include/fixy/ | base-std-object | 72 | - | -
 include/fixy/ | replace-pending:<array> | 4 | - | -
-include/fixy/ | replace-pending:<bit> | 2 | - | -
+include/fixy/ | replace-pending:<bit> | 1 | - | -
 include/fixy/ | replace-pending:<expected> | 2 | - | -
 include/fixy/ | replace-pending:<functional> | 1 | - | -
 include/fixy/ | replace-pending:<limits> | 2 | - | -
 include/fixy/ | replace-pending:<optional> | 3 | - | -
 include/fixy/ | replace-pending:<span> | 2 | - | -
 include/fixy/ | replace-pending:<string> | 4 | - | -
-include/fixy/ | replace-pending:<string_view> | 9 | - | -
+include/fixy/ | replace-pending:<string_view> | 6 | - | -
 include/fixy/ | replace-pending:<tuple> | 3 | - | -
 include/fixy/ | replace-pending:<vector> | 5 | - | -
 include/fixy/atoms/ | base-std-entity | 45 | - | -
@@ -832,7 +832,7 @@ test/fixy/neg/ | region | 1 | PROBE[undisposed-door] | a PROBE region holds a de
 test/fixy/neg/ | region | 1 | PROBE[user-emit] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/fixy/neg/ | region | 1 | PROBE[verdict-cell-binding] | each forged specialization of an attack test or a fixture stands in a PROBE: region, because the rule specialization-home makes it a compile error
 test/fixy/neg/ | region | 1 | PROBE[wrong-atom-samples] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
-test/fixy/neg/ | replace-pending:<limits> | 4 | - | -
+test/fixy/neg/ | replace-pending:<limits> | 2 | - | -
 test/fixy/neg/ | replace-pending:std::source_location | 2 | - | -
 test/fixy/neg/ | std-entity | 46 | - | -
 test/fixy/neg/ | std-object | 18 | - | -

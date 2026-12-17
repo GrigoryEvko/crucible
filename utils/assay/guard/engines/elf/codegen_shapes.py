@@ -2582,7 +2582,13 @@ def wrapper_source(cases: Mapping[str, tuple[tuple[str, bool, str], ...]]) -> tu
         f"{RULE} does not wrap.  Add its wrappers and its name to COVERED_NAMES.  Then the rule reads the compiled "
         f'code of the new primitive.");'
     )
-    lines = ["#include <foundation/core/ConstantTime.h>", "#include <cstddef>", "#include <cstdint>", census_prelude(), coverage]
+    lines = [
+        "#include <foundation/core/ConstantTime.h>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        census_prelude(),
+        coverage,
+    ]
     for width, spelled in WIDTHS:
         specifications = (
             ("mask_from_bit", f"{spelled} b", f"return {ns}::mask_from_bit<{spelled}>(b);", spelled),
