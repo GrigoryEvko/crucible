@@ -17,6 +17,14 @@
 //                                 only build gives one
 //   RecordLink<T, Tag>            a Built or none in one word of 32 bits, for a
 //                                 record that links another record
+//   TaggedLink<T, Tag>            a link and a tag of 32 bits in one word of 64
+//                                 bits: the head of a lock-free stack
+//
+// Atomic links
+//   An Atomic holds a RecordLink by its own bits.  A TaggedLink states the
+//   word protocol of foundation/core/Atomic.h: the cell alone holds the key
+//   that turns a word back into a head, and each word of a cell came from a
+//   head, so a link that a cell gives names a built record.
 //
 // Records
 //   An allocator keeps its records in large ranges of address space, and a
@@ -34,9 +42,11 @@
 //   (neg_record_table_built_from_number, neg_record_table_read_by_index).  A
 //   Built is a number with a private constructor, so a record of a table can
 //   hold the Built of another record, and the Tag keeps a Built of one table
-//   out of another table.  A Built is trivially copyable, so it passes in a
-//   register.  A RecordLink holds a Built or none in 32 bits, the index plus
-//   one, so a record of zero bytes holds none.
+//   out of another table.  A Built has trivial copy constructors, so it
+//   passes in a register, and a byte_seal of foundation/ByteSeal.h keeps
+//   std::bit_cast from building one out of bytes.  A RecordLink holds a Built
+//   or none in 32 bits, the index plus one, so a record of zero bytes holds
+//   none.
 //
 // Commit
 //   The table commits its section from the front that it read up to the end
@@ -64,6 +74,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -122,6 +133,9 @@ struct RecordPlace final {
 template <class T, class Tag>
 class RecordLink;
 
+template <class T, class Tag>
+class TaggedLink;
+
 // The index of a record that its table built (Built).  Only the build of the
 // table gives one, and a RecordLink gives back the Built that it holds.
 template <class T, class Tag>
@@ -151,7 +165,11 @@ private:
 };
 
 // A Built or none in one word of 32 bits: the index plus one, or zero for
-// none (Built).  A record of zero bytes holds none.
+// none (Built).  A record of zero bytes holds none.  Only a Built or the
+// empty link makes one, so its word is the word of a built record.  A link is
+// trivially copyable, so the state of an owner on OwnerCore holds one, and an
+// Atomic holds one by its own bits.  A std::bit_cast of a number to a link is
+// a deliberate route, which the rule proof-routes reads at its site.
 template <class T, class Tag>
 class RecordLink final {
 public:
@@ -179,6 +197,53 @@ public:
     }
 
 private:
+    template <class, class>
+    friend class TaggedLink;
+
+    constexpr explicit RecordLink(std::uint32_t word) noexcept : word_{word} {}
+
+    std::uint32_t word_ = 0;
+};
+
+// The head of a lock-free stack of records: a link and a tag of 32 bits,
+// which each move of the head raises (the atomic links).  An Atomic holds it
+// in one word of 64 bits, so one compare-and-swap moves the link and the tag
+// together.  A pop that read a head before a pop and a push of the same
+// record finds the tag changed.
+template <class T, class Tag>
+class TaggedLink final {
+public:
+    // The head of an empty stack, with the tag zero.
+    constexpr TaggedLink() noexcept = default;
+
+    [[nodiscard]] constexpr RecordLink<T, Tag> link() const noexcept { return RecordLink<T, Tag>{word_}; }
+    [[nodiscard]] constexpr std::uint32_t tag() const noexcept { return tag_; }
+
+    // The head after one move: the link, and the tag plus one.
+    [[nodiscard]] constexpr TaggedLink moved_to(RecordLink<T, Tag> link) const noexcept {
+        return TaggedLink{tag_ + 1, link.word_};
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(TaggedLink left, TaggedLink right) noexcept {
+        return left.tag_ == right.tag_ && left.word_ == right.word_;
+    }
+
+    // The word protocol of foundation/core/Atomic.h: the tag in the high 32
+    // bits and the word of the link in the low 32 bits.
+    using atomic_word_type = std::uint64_t;
+    [[nodiscard]] constexpr std::uint64_t to_atomic_word() const noexcept {
+        return (std::uint64_t{tag_} << 32) | word_;
+    }
+    [[nodiscard]] static constexpr TaggedLink
+    from_atomic_word(::foundation::core::atomic_word_key<TaggedLink> const& /*key*/, std::uint64_t word) noexcept {
+        return TaggedLink{::foundation::core::wrapping_narrow<std::uint32_t>(word >> 32),
+                          ::foundation::core::wrapping_narrow<std::uint32_t>(word)};
+    }
+
+private:
+    constexpr TaggedLink(std::uint32_t tag, std::uint32_t word) noexcept : tag_{tag}, word_{word} {}
+
+    std::uint32_t tag_ = 0;
     std::uint32_t word_ = 0;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };

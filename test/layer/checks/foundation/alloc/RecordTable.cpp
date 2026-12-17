@@ -18,11 +18,22 @@ using SampleLink = RecordLink<Sample, SampleTag>;
 using SampleTable = RecordTable<Sample, SampleTag>;
 }  // namespace record_table_check
 
-// A Built and a link are one word, they copy as bytes, and they pass in a
-// register.
+// A Built and a link are one word, and each passes in a register.  The seal
+// of a Built makes its assignment user-provided, so std::bit_cast builds no
+// Built from bytes.  A link is trivially copyable, so an owner state and an
+// Atomic hold one.
 static_assert(sizeof(record_table_check::SampleBuilt) == 4 && sizeof(record_table_check::SampleLink) == 4);
-static_assert(std::is_trivially_copyable_v<record_table_check::SampleBuilt>);
+static_assert(std::is_trivially_copy_constructible_v<record_table_check::SampleBuilt>);
+static_assert(!std::is_trivially_copyable_v<record_table_check::SampleBuilt>);
 static_assert(std::is_trivially_copyable_v<record_table_check::SampleLink>);
+
+// A link and a tagged head have the word protocol of an Atomic, and a tagged
+// head is one word of 64 bits.
+static_assert(core::AtomicValue<record_table_check::SampleLink>);
+static_assert(core::AtomicValue<TaggedLink<record_table_check::Sample, record_table_check::SampleTag>>);
+static_assert(sizeof(TaggedLink<record_table_check::Sample, record_table_check::SampleTag>) == 8);
+static_assert(
+    !std::is_constructible_v<TaggedLink<record_table_check::Sample, record_table_check::SampleTag>, std::uint64_t>);
 
 // A Built comes only from a build, and no number converts to one.
 static_assert(!std::is_constructible_v<record_table_check::SampleBuilt, std::uint32_t>);

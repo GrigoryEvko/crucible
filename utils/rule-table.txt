@@ -824,9 +824,10 @@ witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayou
 # A Built names a record that its table built.  Only the build of the table
 # makes one, and a RecordLink gives back the Built that it holds.
 witness <foundation/alloc/RecordTable.h> private | foundation::alloc::Built<int, int> | foundation::alloc::Built<int, int>{forge::rvalue<std::uint32_t>()}
+witness <foundation/alloc/RecordTable.h> private | foundation::alloc::RecordLink<int, int> | foundation::alloc::RecordLink<int, int>{forge::rvalue<std::uint32_t>()}
 # A node span owns one span of a span source.  Only the take of a source
 # builds one, from the record of a span that it mapped or popped.
-witness <foundation/alloc/Spans.h> private | foundation::alloc::NodeSpan | foundation::alloc::NodeSpan{forge::rvalue<foundation::alloc::SpanSource*>(), forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::alloc::SpanRecordIndex>()}
+witness <foundation/alloc/Spans.h> private | foundation::alloc::NodeSpan | foundation::alloc::NodeSpan{forge::rvalue<foundation::alloc::SpanSource*>(), forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::alloc::SpanBuilt>()}
 # The chunk records of a window name the first record of the chunk records of
 # the window door.  Only ChunkRecords::of builds them, from the address that
 # the window door gives.

@@ -7,6 +7,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordTable.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -17,7 +18,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <new>
 #include <utility>
 
 namespace foundation::alloc {
@@ -27,28 +27,20 @@ namespace detail {
 // The one builder of a NodeSpan, and the one caller of the give of a source.
 struct NodeSpanDoor {
     [[nodiscard]] static NodeSpan make(SpanSource& source, std::uint8_t* first, core::ByteCount bytes,
-                                       SpanRecordIndex record) noexcept {
+                                       SpanBuilt record) noexcept {
         return NodeSpan{&source, first, bytes.raw(), record};
     }
 
-    static void give(SpanSource& source, SpanRecordIndex record) noexcept { source.give_(record); }
+    static void give(SpanSource& source, SpanBuilt record) noexcept { source.give_(record); }
 };
 
 }  // namespace detail
 
 namespace {
 
-// The low word of a head: the index of the top record plus one.
-constexpr std::uint64_t kLinkMask = 0xFFFFFFFFULL;
-
-[[nodiscard]] constexpr std::uint32_t link_of_head(std::uint64_t head) noexcept {
-    return core::wrapping_narrow<std::uint32_t>(head & kLinkMask);
-}
-
-// The head after one move: the tag plus one, and the link of the new top.
-[[nodiscard]] constexpr std::uint64_t next_head(std::uint64_t head, std::uint32_t link) noexcept {
-    return (((head >> 32) + 1) << 32) | link;
-}
+// The most records of a registry: the links of a head hold the index plus one
+// in 32 bits.
+constexpr std::size_t kMostRecords = 0xFFFFFFFEULL;
 
 // The node of the stacks of a placement, and the placement of a fresh span
 // (the node stacks).  An interleaved placement has no node.  An unknown
@@ -73,36 +65,31 @@ struct NodeOfRequest final {
     return __builtin_bit_cast(std::uint8_t*, address);
 }
 
+// The place of the records of a registry of its size.
+[[nodiscard]] RecordPlace place_of_registry(core::ByteCount registry_bytes) noexcept {
+    return RecordPlace{core::ByteCount{std::size_t{0}}, core::ByteCount{kSpanRecordBytes},
+                       core::ElementCount{registry_bytes.raw() / kSpanRecordBytes},
+                       core::ByteCount{kSpanRegistryStepBytes}};
+}
+
 }  // namespace
 
 core::Result<os::Reservation, os::Errno> reserve_span_registry(core::ElementCount records) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(records.raw() != 0 && records.raw() < kLinkMask);
-    CRUCIBLE_TRY(registry, os::reserve(core::ByteCount{records.raw() * kSpanRecordBytes}, os::ReserveAlignment::page));
-    CRUCIBLE_TRY(committed, registry.commit(registry.whole()));
-    static_cast<void>(committed);
-    return registry;
+    CRUCIBLE_FATAL_INVARIANT(records.raw() != 0 && records.raw() <= kMostRecords);
+    return os::reserve(core::ByteCount{records.raw() * kSpanRecordBytes}, os::ReserveAlignment::page);
 }
 
 SpanSource::SpanSource(os::Reservation&& registry) noexcept
-    : registry_{std::move(registry)},
-      records_at_{registry_.address_of(registry_.whole())},
-      record_capacity_{core::wrapping_narrow<std::uint32_t>(registry_.size().raw() / kSpanRecordBytes)} {
-    CRUCIBLE_FATAL_INVARIANT(registry_.size().raw() / kSpanRecordBytes < kLinkMask);
-}
+    : registry_{std::move(registry)}, records_{registry_, place_of_registry(registry_.size())} {}
 
-SpanRecord& SpanSource::record_(SpanRecordIndex record) const noexcept {
-    CRUCIBLE_FATAL_INVARIANT(record.raw() < record_capacity_);
-    return *__builtin_bit_cast(SpanRecord*, records_at_ + std::uint64_t{record.raw()} * kSpanRecordBytes);
-}
-
-void SpanSource::push_(core::Atomic<std::uint64_t>& head, SpanRecordIndex record) noexcept {
-    SpanRecord& pushed = record_(record);
-    std::uint64_t seen = head.load_acquire();
+void SpanSource::push_(core::Atomic<StackHead>& head, SpanBuilt record) noexcept {
+    auto pushed = records_.at(record);
+    StackHead seen = head.load_acquire();
     for (;;) {
-        pushed.link_.store_release(link_of_head(seen));
-        bool const is_pushed = head.cas_acq_rel(seen, next_head(seen, record.raw() + 1))
+        pushed->link_.store_release(seen.link());
+        bool const is_pushed = head.cas_acq_rel(seen, seen.moved_to(SpanLink{record}))
                                    .match([](core::Unit) noexcept { return true; },
-                                          [&seen](core::CasRefusal<std::uint64_t> refusal) noexcept {
+                                          [&seen](core::CasRefusal<StackHead> refusal) noexcept {
                                               seen = refusal.observed;
                                               return false;
                                           });
@@ -110,45 +97,47 @@ void SpanSource::push_(core::Atomic<std::uint64_t>& head, SpanRecordIndex record
     }
 }
 
-core::Option<SpanRecordIndex> SpanSource::pop_from_(core::Atomic<std::uint64_t>& head, StackHead observed) noexcept {
-    auto const word = static_cast<std::uint64_t>(observed);
-    std::uint32_t const link = link_of_head(word);
-    if (link == 0) return core::none;
-    SpanRecordIndex const top{link - 1};
+core::Option<SpanBuilt> SpanSource::pop_from_(core::Atomic<StackHead>& head, StackHead observed) noexcept {
+    core::Option<SpanBuilt> top = observed.link().built();
+    if (top.is_none()) return core::none;
+    SpanBuilt const record = std::move(top).expect("the test above found a record");
     // The record can be popped and pushed again by another thread before the
     // swap.  The tag of the head then changed, and the swap fails.
-    std::uint32_t const next = record_(top).link_.load_acquire();
-    if (head.cas_acq_rel(word, next_head(word, next)).is_err()) return core::none;
-    return core::Option<SpanRecordIndex>::some(top);
+    SpanLink const next = records_.at(record)->link_.load_acquire();
+    if (head.cas_acq_rel(observed, observed.moved_to(next)).is_err()) return core::none;
+    return core::Option<SpanBuilt>::some(record);
 }
 
-core::Option<SpanRecordIndex> SpanSource::pop_(core::Atomic<std::uint64_t>& head) noexcept {
+core::Option<SpanBuilt> SpanSource::pop_(core::Atomic<StackHead>& head) noexcept {
     for (;;) {
-        std::uint64_t const word = head.load_acquire();
-        if (link_of_head(word) == 0) return core::none;
-        core::Option<SpanRecordIndex> popped = pop_from_(head, StackHead{word});
+        StackHead const observed = head.load_acquire();
+        if (observed.link().is_none()) return core::none;
+        core::Option<SpanBuilt> popped = pop_from_(head, observed);
         if (popped.is_some()) return popped;
     }
 }
 
-core::Result<SpanRecordIndex, AllocError> SpanSource::fresh_record_() noexcept {
-    core::Option<SpanRecordIndex> reused = pop_(free_records_);
+core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
+    core::Option<SpanBuilt> reused = pop_(free_records_);
     if (reused.is_some()) return std::move(reused).expect("a popped record");
     std::uint32_t const index = next_record_.fetch_add_acq_rel(1U);
-    if (index >= record_capacity_) return core::err(AllocError::out_of_memory);
-    // A record that the bump gives was never on a stack, so no pop reads it.
-    void* const place = bytes_at(records_at_ + std::uint64_t{index} * kSpanRecordBytes);
-    static_cast<void>(::new(place) SpanRecord{});
-    return SpanRecordIndex{index};
+    if (index >= records_.count().raw()) return core::err(AllocError::out_of_memory);
+    // A record that the bump gives was never on a stack, so no pop reads it
+    // during its build.
+    return records_.build(RecordIndex{index})
+        .match([](SpanBuilt built) noexcept -> core::Result<SpanBuilt, AllocError> { return built; },
+               [](os::Errno) noexcept -> core::Result<SpanBuilt, AllocError> {
+                   return core::err(AllocError::out_of_memory);
+               });
 }
 
-NodeSpan SpanSource::span_of_(SpanRecordIndex record, core::ByteCount bytes, SpanOrigin origin) noexcept {
-    SpanRecord& taken = record_(record);
-    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= taken.mapped_bytes_);
-    taken.state_ = SpanState::live;
-    std::uint8_t* const first = bytes_at(taken.first_);
+NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
+    auto taken = records_.at(record);
+    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= taken->mapped_bytes_);
+    taken->state_ = SpanState::live;
+    std::uint8_t* const first = bytes_at(taken->first_);
     if (origin == SpanOrigin::stack) {
-        os::unpoison_bytes(first, taken.mapped_bytes_);
+        os::unpoison_bytes(first, taken->mapped_bytes_);
         __builtin_memset(first, 0, bytes.raw());
     }
     return detail::NodeSpanDoor::make(*this, first, bytes, record);
@@ -174,12 +163,12 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, s
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
-    SpanRecord& filled = record_(record);
-    filled.node_ = node;
-    filled.span_class_ = span_class;
-    filled.first_ = reservation.address_of(whole);
-    filled.mapped_bytes_ = mapped_bytes;
-    filled.reservation_.fill(std::move(reservation));
+    auto filled = records_.at(record);
+    filled->node_ = node;
+    filled->span_class_ = span_class;
+    filled->first_ = reservation.address_of(whole);
+    filled->mapped_bytes_ = mapped_bytes;
+    filled->reservation_.fill(std::move(reservation));
     static_cast<void>(fresh_maps_.fetch_add_acq_rel(1U));
     return span_of_(record, request.bytes, SpanOrigin::fresh);
 }
@@ -196,7 +185,7 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
     if (!is_classed) return map_fresh_(placed, units * kSpanUnitBytes, SpanRecord::kNoClass, 0);
     SpanClass const chosen = std::move(span_class).expect("a classed request has a class");
     os::NumaNodeSlot const slot = std::move(node.slot).expect("a classed request has a node");
-    core::Option<SpanRecordIndex> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);
+    core::Option<SpanBuilt> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);
     if (popped.is_some()) {
         static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
         return span_of_(std::move(popped).expect("a popped record"), request.bytes, SpanOrigin::stack);
@@ -205,25 +194,25 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
                       core::wrapping_narrow<std::uint16_t>(slot.raw()));
 }
 
-void SpanSource::give_(SpanRecordIndex record) noexcept {
-    SpanRecord& given = record_(record);
-    CRUCIBLE_FATAL_INVARIANT(given.state_ == SpanState::live);
-    if (given.span_class_ != SpanRecord::kNoClass) {
-        os::poison_bytes(bytes_at(given.first_), given.mapped_bytes_);
-        given.state_ = SpanState::held;
-        push_(nodes_[given.node_].heads[given.span_class_], record);
+void SpanSource::give_(SpanBuilt record) noexcept {
+    auto given = records_.at(record);
+    CRUCIBLE_FATAL_INVARIANT(given->state_ == SpanState::live);
+    if (given->span_class_ != SpanRecord::kNoClass) {
+        os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_);
+        given->state_ = SpanState::held;
+        push_(nodes_[given->node_].heads[given->span_class_], record);
         static_cast<void>(stack_gives_.fetch_add_acq_rel(1U));
         return;
     }
     {
         // The end of the taken reservation unmaps the span, before the record
         // goes to the stack of free records.
-        core::Option<os::Reservation> const unmapped = given.reservation_.take();
+        core::Option<os::Reservation> const unmapped = given->reservation_.take();
         static_cast<void>(unmapped);
     }
-    given.state_ = SpanState::unused;
-    given.first_ = 0;
-    given.mapped_bytes_ = 0;
+    given->state_ = SpanState::unused;
+    given->first_ = 0;
+    given->mapped_bytes_ = 0;
     push_(free_records_, record);
     static_cast<void>(unmaps_.fetch_add_acq_rel(1U));
 }
@@ -235,22 +224,22 @@ SpanCounts SpanSource::counts() const noexcept {
 
 std::size_t SpanSource::held_on(os::NumaNodeSlot node, SpanClass span_class) const noexcept {
     std::size_t count = 0;
-    std::uint32_t link = link_of_head(nodes_[node.raw()].heads[span_class.raw()].load_acquire());
-    while (link != 0) {
+    core::Option<SpanBuilt> next = nodes_[node.raw()].heads[span_class.raw()].load_acquire().link().built();
+    while (next.is_some()) {
         ++count;
-        link = record_(SpanRecordIndex{link - 1}).link_.load_acquire();
+        next = records_.at(std::move(next).expect("the test above found a record"))->link_.load_acquire().built();
     }
     return count;
 }
 
 StackHead SpanSource::stack_head(os::NumaNodeSlot node, SpanClass span_class) const noexcept {
-    return StackHead{nodes_[node.raw()].heads[span_class.raw()].load_acquire()};
+    return nodes_[node.raw()].heads[span_class.raw()].load_acquire();
 }
 
 core::Option<NodeSpan> SpanSource::try_take_from(os::NumaNodeSlot node, SpanClass span_class, StackHead observed,
                                                  core::ByteCount bytes) noexcept {
     CRUCIBLE_FATAL_INVARIANT(bytes.raw() != 0 && bytes.raw() <= span_class_bytes(span_class).raw());
-    core::Option<SpanRecordIndex> popped = pop_from_(nodes_[node.raw()].heads[span_class.raw()], observed);
+    core::Option<SpanBuilt> popped = pop_from_(nodes_[node.raw()].heads[span_class.raw()], observed);
     if (popped.is_none()) return core::none;
     static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
     return core::Option<NodeSpan>::some(
@@ -262,7 +251,12 @@ core::Option<NodeSpan> SpanSource::try_take_from(os::NumaNodeSlot node, SpanClas
 namespace foundation::core::detail::owner {
 
 void NodeSpanState::release(NodeSpanState const& state) noexcept {
-    if (state.source != nullptr) ::foundation::alloc::detail::NodeSpanDoor::give(*state.source, state.record);
+    if (state.source == nullptr) return;
+    state.record.built().match(
+        [&state](::foundation::alloc::SpanBuilt record) noexcept {
+            ::foundation::alloc::detail::NodeSpanDoor::give(*state.source, record);
+        },
+        [] noexcept {});
 }
 
 }  // namespace foundation::core::detail::owner

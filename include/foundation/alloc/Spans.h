@@ -11,10 +11,11 @@
 //   span_class_of(units)           the class of a span of units units, or none
 //                                  past 1 GiB
 //   SpanRequest                    the bytes of a span and its placement
-//   SpanRecordIndex                the index of the record of a span in the
-//                                  registry of its source
-//   StackHead                      the word of the head of a node stack: a tag
-//                                  and a record
+//   SpanBuilt, SpanLink            the Built of the record of a span in the
+//                                  registry of its source, and a link to one
+//                                  (foundation/alloc/RecordTable.h)
+//   StackHead                      the head of a node stack: a link to the
+//                                  top record and a tag
 //   SpanSource                     the registry of the records, the node
 //                                  stacks and the counts of one source
 //     source.take(request)         a NodeSpan of the request: a free span of
@@ -76,14 +77,16 @@
 // Registry
 //   A source holds one record of 128 bytes for each span that it mapped: the
 //   link, the node, the class, the state, the first byte, the mapped bytes
-//   and the reservation of the span.  A
-//   record lives for the life of its source, so a pop can read the link of
-//   each record that a stack ever held.  A span that the give unmaps gives
-//   its record to the stack of free records, and the next fresh span takes
-//   it.  The registry of the process holds kProcessSpanRecords records, a
-//   reservation of 32 MiB committed whole, whose pages commit at their first
-//   write.  So the process holds at most 2^18 spans at a time, at least
-//   512 GiB of spans.
+//   and the reservation of the span.  The record table of the source builds
+//   each record, and each read goes through the Built of a record, so the
+//   source casts no address.  A stack holds links, so a pop gives the Built
+//   of a record with no check.  A record lives for the life of its source,
+//   so a pop can read the link of each record that a stack ever held.  A
+//   span that the give unmaps gives its record to the stack of free records,
+//   and the next fresh span takes it.  The registry of the process holds
+//   kProcessSpanRecords records in a reservation of 32 MiB, which the table
+//   commits in steps of kSpanRegistryStepBytes.  So the process holds at
+//   most 2^18 spans at a time, at least 512 GiB of spans.
 //
 // Threads
 //   Each thread takes and gives spans of each source.  A stack and the free
@@ -98,6 +101,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordTable.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
@@ -148,16 +152,15 @@ struct SpanRequest final {
 // The records of the registry of the process (the registry).
 inline constexpr std::size_t kProcessSpanRecords = std::size_t{1} << 18;
 
-// The index of the record of a span: below the 2^32 - 1 records that the
-// index word of a head holds.
-struct SpanRecordTag final {};
-using SpanRecordIndex = ::foundation::core::Id<SpanRecordTag, std::uint32_t>;
+class SpanRecord;
 
-// The word of the head of a node stack: the tag in the high 32 bits, and the
-// index of the top record plus one in the low 32 bits, or zero for an empty
-// stack (the node stacks).
-enum class StackHead : std::uint64_t {
-};
+// The tag of the record table of a registry, and the tokens of its records:
+// the Built of a record, a link to one, and the head of a node stack, a link
+// with a tag (foundation/alloc/RecordTable.h, the node stacks).
+struct SpanRegistryTag final {};
+using SpanBuilt = Built<SpanRecord, SpanRegistryTag>;
+using SpanLink = RecordLink<SpanRecord, SpanRegistryTag>;
+using StackHead = TaggedLink<SpanRecord, SpanRegistryTag>;
 
 // Where the span of a take came from.
 enum class SpanOrigin : std::uint8_t {
@@ -212,9 +215,9 @@ private:
     // The class of a span that no stack holds.
     static constexpr std::uint8_t kNoClass = 0xFF;
 
-    // The index of the next record of its stack plus one, or zero.  A pop
-    // reads it while another thread can push the record, so it is atomic.
-    ::foundation::core::Atomic<std::uint32_t> link_{0U};
+    // The next record of its stack, or none.  A pop reads it while another
+    // thread can push the record, so it is atomic.
+    ::foundation::core::Atomic<SpanLink> link_{};
     std::uint16_t node_ = 0;
     std::uint8_t span_class_ = kNoClass;
     SpanState state_ = SpanState::unused;
@@ -228,9 +231,12 @@ private:
 // The bytes of one record.
 inline constexpr std::size_t kSpanRecordBytes = 128;
 
-// The registry of a source of records records: one reservation, committed
-// whole, whose pages commit at their first write.  The kernel can refuse the
-// reserve or the commit.
+// The step of a commit of a registry: 512 records.
+inline constexpr std::size_t kSpanRegistryStepBytes = std::size_t{64} << 10;
+
+// The registry of a source of records records: one reservation, which the
+// record table of the source commits in steps as it builds records.  The
+// kernel can refuse the reserve.
 [[nodiscard]] ::foundation::core::Result<::foundation::os::Reservation, ::foundation::os::Errno>
 reserve_span_registry(::foundation::core::ElementCount records) noexcept;
 
@@ -257,7 +263,8 @@ struct NodeSpanState {
     ::foundation::alloc::SpanSource* source = nullptr;
     std::uint8_t* first = nullptr;
     std::size_t bytes = 0;
-    ::foundation::alloc::SpanRecordIndex record{0U};
+    // The record of the span, which an emptied state does not hold.
+    ::foundation::alloc::SpanLink record{};
 
     [[nodiscard]] static constexpr NodeSpanState emptied(NodeSpanState const& /*state*/) noexcept {
         return NodeSpanState{};
@@ -312,8 +319,8 @@ public:
 private:
     friend struct detail::NodeSpanDoor;
 
-    NodeSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanRecordIndex record) noexcept
-        : Core{State{source, first, bytes, record}} {}
+    NodeSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanBuilt record) noexcept
+        : Core{State{source, first, bytes, SpanLink{record}}} {}
 };
 
 // The registry, the node stacks and the counts of one source (the node
@@ -321,8 +328,9 @@ private:
 // address, so it does not move.
 class SpanSource final {
 public:
-    // A source over a registry that the caller reserved and committed whole.
-    // The registry holds its size over 64 records, at most 2^32 - 2.
+    // A source over a registry that the caller reserved
+    // (reserve_span_registry).  The registry holds its size over
+    // kSpanRecordBytes records, at most 2^32 - 2.
     explicit SpanSource(::foundation::os::Reservation&& registry) noexcept;
 
     SpanSource(SpanSource const&) = delete("a source holds the one registry of its spans");
@@ -367,34 +375,30 @@ private:
     // The heads of the stacks of one node, on lines of their own, and the
     // bytes to the end of the second line.
     struct alignas(64) NodeStacks final {
-        ::foundation::core::Atomic<std::uint64_t> heads[kSpanClassCount]{};
+        ::foundation::core::Atomic<StackHead> heads[kSpanClassCount]{};
         std::uint8_t spare[128 - 8 * kSpanClassCount]{};
     };
 
     // The span of a record back onto the stack of its class on its node, or
     // its unmap.  The end of a NodeSpan calls it.
-    void give_(SpanRecordIndex record) noexcept;
+    void give_(SpanBuilt record) noexcept;
 
     // The pieces of a take (src/foundation/alloc/Spans.cpp).
-    [[nodiscard]] SpanRecord& record_(SpanRecordIndex record) const noexcept;
-    [[nodiscard]] ::foundation::core::Option<SpanRecordIndex>
-    pop_(::foundation::core::Atomic<std::uint64_t>& head) noexcept;
-    [[nodiscard]] ::foundation::core::Option<SpanRecordIndex> pop_from_(::foundation::core::Atomic<std::uint64_t>& head,
-                                                                        StackHead observed) noexcept;
-    void push_(::foundation::core::Atomic<std::uint64_t>& head, SpanRecordIndex record) noexcept;
-    [[nodiscard]] ::foundation::core::Result<SpanRecordIndex, AllocError> fresh_record_() noexcept;
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_(::foundation::core::Atomic<StackHead>& head) noexcept;
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_from_(::foundation::core::Atomic<StackHead>& head,
+                                                                  StackHead observed) noexcept;
+    void push_(::foundation::core::Atomic<StackHead>& head, SpanBuilt record) noexcept;
+    [[nodiscard]] ::foundation::core::Result<SpanBuilt, AllocError> fresh_record_() noexcept;
     [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError>
     map_fresh_(SpanRequest request, std::size_t mapped_bytes, std::uint8_t span_class, std::uint16_t node) noexcept;
-    [[nodiscard]] NodeSpan span_of_(SpanRecordIndex record, ::foundation::core::ByteCount bytes,
-                                    SpanOrigin origin) noexcept;
+    [[nodiscard]] NodeSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes, SpanOrigin origin) noexcept;
 
-    // The registry and its facts do not change after the construction, and
-    // each other field is atomic, so many threads share one source.
-    ::foundation::os::Reservation const registry_;
-    std::uint64_t const records_at_ = 0;
-    std::uint32_t const record_capacity_ = 0;
+    // The registry and its table, which do not move, and the stacks, the free
+    // records and the counts, each one atomic.
+    ::foundation::os::Reservation registry_;
+    RecordTable<SpanRecord, SpanRegistryTag> const records_;
     NodeStacks nodes_[::foundation::os::kNumaNodeSetBits]{};
-    alignas(64)::foundation::core::Atomic<std::uint64_t> free_records_{0U};
+    alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
     alignas(64)::foundation::core::Atomic<std::uint64_t> fresh_maps_{0U};
     ::foundation::core::Atomic<std::uint64_t> stack_takes_{0U};

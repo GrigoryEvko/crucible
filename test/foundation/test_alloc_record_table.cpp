@@ -36,7 +36,7 @@ using ::fixy::check::pass;
 // the build.
 struct Sample final {
     std::uint64_t value = 0;
-    std::uint8_t spare[120]{};
+    core::FixedArray<std::uint8_t, 120> spare{};
 };
 
 struct SampleTag final {};
