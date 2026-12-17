@@ -937,8 +937,11 @@ private:
     // topology of the host, the candidates are one CPU of each core that holds
     // no CPU of avoided (one_cpu_of_each_free_core of fixy/os/Topology.h).  So
     // no two stages, and no stage and a thread of avoided, spin on the two SMT
-    // siblings of one core.  The run gives its CPUs back after the join.  The threads start and join
-    // in src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
+    // siblings of one core.  The cluster of each CPU of avoided comes first, so
+    // the stages share the last-level cache of the thread that feeds them, such
+    // as the foreground thread, where that cluster has room.  The run gives its
+    // CPUs back after the join.  The threads start and join in
+    // src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
     // stages wait on each other, so the run gives the error of a stage thread
     // that did not start, and then no stage ran.  The CPUs go back in each
     // case.
@@ -956,12 +959,12 @@ private:
             [&allowed, &avoided](::fixy::topology::Topology const& host) noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(
                     *process_stage_cpu_claims(), ::fixy::topology::one_cpu_of_each_free_core(host, allowed, avoided),
-                    host.cache_clusters());
+                    host.cache_clusters(), avoided);
             },
-            [&allowed]() noexcept {
+            [&allowed, &avoided]() noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(
                     *process_stage_cpu_claims(), allowed,
-                    ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{});
+                    ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{}, avoided);
             });
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
         ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{

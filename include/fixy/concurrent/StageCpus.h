@@ -8,8 +8,11 @@
 //
 // Order of the candidates
 //     The candidates of a run are the CPUs of the mask, in the order of the
-//     cache clusters of the host.  The cluster with the most CPUs of the mask
-//     comes first, so the stages of a small run share one last-level cache.
+//     cache clusters of the host.  Each cluster that holds a CPU of a thread
+//     near the run, such as the producer that feeds it, comes first, so the
+//     stages and that thread share one last-level cache.  Then the cluster
+//     with the most CPUs of the mask comes first, so the stages of a small
+//     run share one last-level cache.
 //     The other clusters come next, by the same count, and a tie keeps the
 //     order of the topology.  Each CPU of the mask that no cluster names comes
 //     last, in increasing order.  A CPU id past AffinityMask::kMaxCore is no
@@ -186,9 +189,9 @@ template <std::size_t Count>
 class StageCpuClaim;
 
 template <std::size_t Count, class Clusters>
-[[nodiscard]] StageCpuClaim<Count> claim_stage_cpus(StageCpuClaims& claims,
-                                                    ::foundation::algebra::lattices::AffinityMask const& allowed,
-                                                    Clusters const& clusters) noexcept;
+[[nodiscard]] StageCpuClaim<Count>
+claim_stage_cpus(StageCpuClaims& claims, ::foundation::algebra::lattices::AffinityMask const& allowed,
+                 Clusters const& clusters, ::foundation::algebra::lattices::AffinityMask const& near) noexcept;
 
 // The CPUs that one run of Count stages claimed in a table (the claims): the
 // CPU of each stage, in the order of the stages, or no value for a stage with
@@ -232,9 +235,9 @@ private:
         : table_{&table}, cpus_{cpus} {}
 
     template <std::size_t FriendCount, class Clusters>
-    friend StageCpuClaim<FriendCount> claim_stage_cpus(StageCpuClaims& claims,
-                                                       ::foundation::algebra::lattices::AffinityMask const& allowed,
-                                                       Clusters const& clusters) noexcept;
+    friend StageCpuClaim<FriendCount>
+    claim_stage_cpus(StageCpuClaims& claims, ::foundation::algebra::lattices::AffinityMask const& allowed,
+                     Clusters const& clusters, ::foundation::algebra::lattices::AffinityMask const& near) noexcept;
 
     // The table of the CPUs, or null after a move.
     StageCpuClaims* table_ = nullptr;
@@ -246,13 +249,24 @@ private:
 // claims).  allowed is the mask of the caller, and an empty mask gives no CPU
 // to each stage.  clusters lists the cache clusters, each one a set of CPUs
 // that a walk gives in increasing order, as Topology::cache_clusters() gives
-// them.  Complexity: O(K * (W + E)) for K clusters of W words and E CPUs in
-// all, one time for each run, next to the start of one thread for each stage.
+// them.  near holds the CPUs of the threads that the run talks to, such as
+// the thread that feeds it: each cluster that holds a CPU of near comes
+// first, in the order of the clusters, so the stages share a cache with that
+// thread where the cluster has room.  Complexity: O(K * (W + E)) for K
+// clusters of W words and E CPUs in all, one time for each run, next to the
+// start of one thread for each stage.
 template <std::size_t Count, class Clusters>
-[[nodiscard]] StageCpuClaim<Count> claim_stage_cpus(StageCpuClaims& claims,
-                                                    ::foundation::algebra::lattices::AffinityMask const& allowed,
-                                                    Clusters const& clusters) noexcept {
+[[nodiscard]] StageCpuClaim<Count>
+claim_stage_cpus(StageCpuClaims& claims, ::foundation::algebra::lattices::AffinityMask const& allowed,
+                 Clusters const& clusters, ::foundation::algebra::lattices::AffinityMask const& near) noexcept {
     detail::StageCpuOrder order{allowed};
+
+    for (auto const& cluster : clusters) {
+        if (::foundation::algebra::lattices::AffinityLattice::meet(cluster, near).is_empty()) continue;
+        for (::foundation::algebra::lattices::CpuIndex const cpu : cluster) {
+            order.add(cpu);
+        }
+    }
 
     // Each pass puts the cluster with the most open CPUs into the order.  A
     // cluster in the order has no open CPU, so the passes end.  A tie keeps
