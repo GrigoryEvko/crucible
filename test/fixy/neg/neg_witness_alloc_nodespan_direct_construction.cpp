@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::alloc::NodeSpan{forge::rvalue<foundation::core::detail::owner::NodeSpanState>()};
+    [[maybe_unused]] auto forged = foundation::alloc::NodeSpan{forge::rvalue<foundation::alloc::SpanSource*>(), forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::alloc::SpanRecordIndex>()};
     return 0;
 }

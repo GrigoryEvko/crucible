@@ -811,7 +811,7 @@ witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::WindowRecord 
 witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayout | foundation::alloc::MetadataLayout{}
 # A node span owns one span of a span source.  Only the take of a source
 # builds one, from the record of a span that it mapped or popped.
-witness <foundation/alloc/Spans.h> private | foundation::alloc::NodeSpan | foundation::alloc::NodeSpan{forge::rvalue<foundation::core::detail::owner::NodeSpanState>()}
+witness <foundation/alloc/Spans.h> private | foundation::alloc::NodeSpan | foundation::alloc::NodeSpan{forge::rvalue<foundation::alloc::SpanSource*>(), forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::alloc::SpanRecordIndex>()}
 # The chunk records of a window name the first record of the chunk records of
 # the window door.  Only ChunkRecords::of builds them, from the address that
 # the window door gives.

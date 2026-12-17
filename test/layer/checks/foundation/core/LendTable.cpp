@@ -559,11 +559,11 @@ static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
-                          KeyedHeapLine, List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique,
-                          Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption, PlainResult,
-                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span,
-                          NodeSpanOwner>;
+using Roster =
+    LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
+               List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Line,
+               Table, PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel,
+               Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

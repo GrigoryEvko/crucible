@@ -312,7 +312,8 @@ public:
 private:
     friend struct detail::NodeSpanDoor;
 
-    explicit NodeSpan(State const& state) noexcept : Core{state} {}
+    NodeSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanRecordIndex record) noexcept
+        : Core{State{source, first, bytes, record}} {}
 };
 
 // The registry, the node stacks and the counts of one source (the node

@@ -26,8 +26,9 @@ namespace detail {
 
 // The one builder of a NodeSpan, and the one caller of the give of a source.
 struct NodeSpanDoor {
-    [[nodiscard]] static NodeSpan make(core::detail::owner::NodeSpanState const& state) noexcept {
-        return NodeSpan{state};
+    [[nodiscard]] static NodeSpan make(SpanSource& source, std::uint8_t* first, core::ByteCount bytes,
+                                       SpanRecordIndex record) noexcept {
+        return NodeSpan{&source, first, bytes.raw(), record};
     }
 
     static void give(SpanSource& source, SpanRecordIndex record) noexcept { source.give_(record); }
@@ -150,7 +151,7 @@ NodeSpan SpanSource::span_of_(SpanRecordIndex record, core::ByteCount bytes, Spa
         os::unpoison_bytes(first, taken.mapped_bytes_);
         __builtin_memset(first, 0, bytes.raw());
     }
-    return detail::NodeSpanDoor::make(core::detail::owner::NodeSpanState{this, first, bytes.raw(), record});
+    return detail::NodeSpanDoor::make(*this, first, bytes, record);
 }
 
 core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, std::size_t mapped_bytes,
