@@ -13,7 +13,7 @@
 namespace {
 
 struct WideCell {
-    std::uint64_t words[::foundation::kMaxSlotCellBytes / sizeof(std::uint64_t) + 1]{};
+    ::foundation::core::FixedArray<std::uint64_t, ::foundation::kMaxSlotCellBytes / sizeof(std::uint64_t) + 1> words{};
 };
 
 }  // namespace

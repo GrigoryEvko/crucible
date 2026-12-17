@@ -94,7 +94,6 @@ using SlotGenerationWord = std::uint32_t;
 
 namespace detail {
 class ThreadSlotDoor;
-class SlotCellDoor;
 }  // namespace detail
 
 // The slot of one thread.  Only the doors of this header make one, so a slot
@@ -128,11 +127,6 @@ private:
     ThreadSlot slot_;
     core::LiveGeneration<SlotGenerationWord> generation_;
 };
-
-// The door that reads the thread storage.  The door class names it and the
-// door class of the cells (foundation/SlotCell.h) as its friends, so only
-// they reach the block of the calling thread.
-[[nodiscard, gnu::always_inline]] inline ThreadSlot current_thread_slot() noexcept;
 
 // The refusal of bind_thread_slot.
 enum class SlotBindRefusal : std::uint8_t {
@@ -204,22 +198,20 @@ public:
     // Claims the slot at index for the calling thread.
     [[nodiscard]] static core::Result<ThreadSlot, SlotBindRefusal> bind(core::Index<kMaxThreadSlots> index) noexcept;
 
-private:
-    friend auto ::foundation::current_thread_slot() noexcept -> ThreadSlot;
-    friend class SlotCellDoor;
-
-    // Claims the lowest free slot for the calling thread, and gives its
-    // block.  Cold.
-    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] static SlotBlock* claim() noexcept;
-
-    // The block of the calling thread.  The first call of a thread claims
-    // its slot.
-    [[nodiscard, gnu::always_inline]] static SlotBlock* own_block() noexcept {
+    // The block of the calling thread, for current_thread_slot and for the
+    // cell door of foundation/SlotCell.h.  The first call of a thread claims
+    // its slot.  The calling thread owns the block until its end.
+    [[nodiscard, gnu::always_inline, gnu::returns_nonnull]] static SlotBlock* own_block() noexcept {
         SlotBlock* block = thread_slot_block;
         if (block == nullptr) [[unlikely]]
             block = claim();
         return block;
     }
+
+private:
+    // Claims the lowest free slot for the calling thread, and gives its
+    // block.  Cold.
+    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] static SlotBlock* claim() noexcept;
 };
 
 }  // namespace detail

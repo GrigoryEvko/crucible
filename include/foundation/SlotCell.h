@@ -66,6 +66,10 @@ inline constexpr std::size_t kMaxSlotCellAlign = 64;
 // The words of the map of the offsets.
 inline constexpr std::uint32_t kSlotOffsetWords = kSlotBlockBytes / kMaxSlotCellBytes;
 
+namespace detail {
+class SlotCellDoor;
+}  // namespace detail
+
 // A type of a cell of the blocks: its lifetime starts over the zero bytes of a
 // free run with the value T{} (the zero bytes), and it fits one word of the
 // map.
@@ -95,11 +99,6 @@ private:
     // A copy of bytes builds no offset (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
-
-// The one door that hands out a cell.  The door class names it as its
-// friend, so only it reaches the block of the calling thread.
-template <SlotCell T>
-[[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept;
 
 namespace detail {
 
@@ -134,14 +133,6 @@ public:
     [[nodiscard]] static SlotOffset<T> mint() noexcept {
         return SlotOffset<T>{take_run(units_of<T>, align_units_of<T>)};
     }
-
-private:
-    template <SlotCell T>
-    friend auto ::foundation::own_slot_cell(SlotOffset<T> const& offset) noexcept -> T&;
-
-    // The block of the calling thread.  The first call of a thread claims
-    // its slot.
-    [[nodiscard, gnu::always_inline]] static SlotBlock* own_block() noexcept { return ThreadSlotDoor::own_block(); }
 };
 
 }  // namespace detail
@@ -162,7 +153,7 @@ template <SlotCell T>
 // Complexity: one load of the thread storage and one add after the claim.
 template <SlotCell T>
 [[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept {
-    detail::SlotBlock* const block = detail::SlotCellDoor::own_block();
+    detail::SlotBlock* const block = detail::ThreadSlotDoor::own_block();
     // The mint gives a run at the alignment of T in a block that holds the
     // run, so the checks of the start fold.
     void* const cell = __builtin_assume_aligned(&block->bytes[offset.byte_offset()], alignof(T));
