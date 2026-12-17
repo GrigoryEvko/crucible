@@ -474,8 +474,10 @@ public:
     // in the blocks of the bins.
     [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
 
-    // True when each field is at the offset of its design, and the spare
-    // bytes fill the last line.  The check file of this header holds it.
+    // True when each field is at the offset of its design, each field starts
+    // where the field before it ends, and the tail spare bytes end at the end
+    // of the state, so no byte of the state is padding.  The check file of
+    // this header holds it.
     [[nodiscard]] static consteval bool has_probe_shape() noexcept {
         return offsetof(HeapState, chunk_map_) == 0 && offsetof(HeapState, self_) == 8
             && offsetof(HeapState, self_padding_) == 10 && offsetof(HeapState, small_units_) == 12
@@ -494,7 +496,10 @@ public:
             && offsetof(HeapState, inbox_) == offsetof(HeapState, outbox_) + 32 * kOutboxSlots
             && offsetof(HeapState, spare_envelopes_) == offsetof(HeapState, inbox_) + sizeof(inbox_)
             && offsetof(HeapState, envelope_refills_) == offsetof(HeapState, spare_envelopes_) + 8
-            && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8;
+            && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8
+            && offsetof(HeapState, spare_count_padding_) == offsetof(HeapState, spare_count_) + 4
+            && offsetof(HeapState, tail_spare_) == offsetof(HeapState, spare_count_padding_) + 4
+            && offsetof(HeapState, tail_spare_) + sizeof(tail_spare_) == sizeof(HeapState);
     }
 
 private:
@@ -665,6 +670,9 @@ private:
     // The envelopes in the spare list.
     std::uint32_t spare_count_ = 0;
     std::uint32_t spare_count_padding_ = 0;
+    // The bytes to the end of the last cache line, so each byte of the state
+    // is a named member.
+    std::uint8_t tail_spare_[40]{};
 };
 
 // The address of the bin stacks of the heap whose slot of the heap table

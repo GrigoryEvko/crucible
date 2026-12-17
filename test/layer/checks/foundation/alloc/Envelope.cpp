@@ -37,6 +37,17 @@ static_assert(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{0}) != Env
 // of the device design.
 static_assert(envelope_key_of(ChunkOwner{std::uint16_t{0xFFFE}}, SizeClass{64}) < EnvelopeKey{std::uint32_t{1} << 31});
 
+// A drain reads the words of a key of the host kind and of a class of the
+// heap only: the classes 1 to 64 pass, and the class 0, the classes 65 to 255
+// and the kind bit fail.
+static_assert(is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{1})));
+static_assert(is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{0xFFFE}}, SizeClass{64})));
+static_assert(!is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{0})));
+static_assert(!is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{65})));
+static_assert(!is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{255})));
+// The key of the entry 1 and the class 1, with the kind bit.
+static_assert(!is_host_key(EnvelopeKey{kEnvelopeKindBit | (std::uint32_t{1} << 8) | std::uint32_t{1}}));
+
 // The slot of (owner, class) is (owner + class) & 63, so the next owner of a
 // class takes the next slot.
 static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass{1}) == 2);

@@ -15,7 +15,8 @@ namespace foundation::alloc {
 // facts of the window, the bins with their erased marks in bit 0 of head,
 // the slab heaps, the slab heaps of the large runs, the spare bytes to the
 // end of line 32, the outbox of 64 slots, the inbox with its stub envelope,
-// and the spare envelopes.
+// the spare envelopes, and the 40 tail spare bytes to the end of line 75.
+// has_probe_shape names each byte from offset 0 to the end.
 static_assert(sizeof(HeapState) == 4800 && alignof(HeapState) == 64);
 static_assert(HeapState::has_probe_shape());
 

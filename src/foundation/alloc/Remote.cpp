@@ -172,6 +172,10 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
             detail::RemoteDoor::keep_spare(*this, envelope);
             return;
         }
+        // Each envelope with words is a host envelope of a class of the heap
+        // with at most kEnvelopeBlocks words, so its class indexes the
+        // tables of the classes and its count stays in its words.
+        CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
         SizeClass const size_class = class_of_key(envelope.key);
         std::size_t const count = envelope.count;
         auto* const words =

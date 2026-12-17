@@ -14,6 +14,7 @@
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/NonZeroCount.h>
@@ -56,7 +57,8 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
         if (bits != 0) summary |= std::uint64_t{1} << word.raw();
     }
     meta.set_size_class(size_class);
-    meta.set_free_count(SlabSlotCount{static_cast<std::uint16_t>(slots)});
+    meta.set_free_count(
+        SlabSlotCount{core::narrow<std::uint16_t>(slots).expect("the slots of a slab fit the free count")});
     meta.set_summary(SummaryBits{summary});
 }
 
@@ -251,7 +253,8 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, A
     }
     std::uint16_t const free_before = meta.free_count().raw();
     CRUCIBLE_FATAL_INVARIANT(taken <= free_before);
-    auto const free_after = static_cast<std::uint16_t>(free_before - taken);
+    std::uint16_t const free_after =
+        core::narrow<std::uint16_t>(std::size_t{free_before} - taken).expect("a take leaves at most the free slots");
     meta.set_summary(SummaryBits{summary});
     meta.set_free_count(SlabSlotCount{free_after});
     if (free_after == 0) partial_[static_cast<std::uint8_t>(size_class)].remove(slab_records_, slab);

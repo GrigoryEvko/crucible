@@ -82,6 +82,18 @@ enum class EnvelopeKey : std::uint32_t {
     return SizeClass{static_cast<std::uint8_t>(static_cast<std::uint32_t>(key) & 0xFFU)};
 }
 
+// The kind bit of a key: bit 31, which a device envelope of 31 pairs of an
+// address and a mark sets.  No host post sets it.
+inline constexpr std::uint32_t kEnvelopeKindBit = std::uint32_t{1} << 31;
+
+// True when the key is a key of a host envelope with words: the kind bit is
+// clear, and the class is a class of the heap.  A drain reads the words of
+// an envelope only under this test, so a key with another class or kind
+// never indexes a table of the classes.
+[[nodiscard]] constexpr bool is_host_key(EnvelopeKey key) noexcept {
+    return (static_cast<std::uint32_t>(key) & kEnvelopeKindBit) == 0 && is_size_class(class_of_key(key));
+}
+
 // The slot of the outbox of (owner, class) (the outbox slot).
 [[nodiscard]] constexpr std::uint32_t outbox_slot_of(ChunkOwner owner, SizeClass size_class) noexcept {
     return (std::uint32_t{static_cast<std::uint16_t>(owner)} + std::uint32_t{static_cast<std::uint8_t>(size_class)})

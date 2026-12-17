@@ -286,7 +286,13 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         summary |= std::uint64_t{1} << open.raw();
         meta.set_summary(SummaryBits{summary});
         std::uint16_t const free_before = meta.free_count().raw();
-        auto const free_after = static_cast<std::uint16_t>(free_before + given);
+        // The free slots of a slab are at most its slots: a pass that gives
+        // back more blocks than the slab has taken slots holds a second
+        // release that the checks of the pass did not see.
+        std::uint64_t const free_sum = std::uint64_t{free_before} + given;
+        CRUCIBLE_FATAL_INVARIANT(free_sum <= slab_slots);
+        std::uint16_t const free_after =
+            core::narrow<std::uint16_t>(free_sum).expect("the slots of a slab fit the free count");
         meta.set_free_count(SlabSlotCount{free_after});
         SlabHeap& partial = heap.partial_[class_value];
         if (free_after == slab_slots) {
