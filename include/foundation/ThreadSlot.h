@@ -1,0 +1,204 @@
+#pragma once
+
+// The dense slot of a thread: one index of [0, kMaxThreadSlots) for each
+// live thread of the process, and one block of memory that the thread of a
+// slot owns.  A sharded structure indexes its shards by the slot, as a
+// variable of each CPU of Linux is one offset into the area of each CPU.
+//
+//   ThreadSlot                 the slot of one thread: a strong index below
+//                              kMaxThreadSlots
+//   current_thread_slot()      the slot of the calling thread.  The first
+//                              call of a thread claims its slot
+//   current_thread_slot_key()  the slot of the calling thread and the live
+//                              generation of the slot, the key of a value
+//                              that outlives the thread
+//   bind_thread_slot(index)    claims the slot at index for the calling
+//                              thread before its first use, so the workers of
+//                              a pool take slots in the order of their NUMA
+//                              nodes
+//   slot_generation(slot)      the generation of a slot as the table holds it
+//   live_thread_slots()        the count of the slots that a thread holds
+//
+// Table
+//   The table is process-wide (CRUCIBLE_PROCESS_WIDE), so two shared
+//   libraries that hold the base see one slot for one thread.  It holds one
+//   generation word for each slot (foundation/core/Generation.h), each on its
+//   own cache line: an even word is a free slot, an odd word a held slot.  A
+//   claim takes the lowest free slot with one compare-and-swap of its word
+//   from the free generation to its live generation.  The end of the thread
+//   gives the next free generation back, so a key of an ended thread never
+//   matches its slot again.  A slot retires after 2^31 owners and takes no
+//   thread again.
+//
+// Thread storage
+//   One initial-exec thread_local of 8 bytes holds the address of the block
+//   of the slot of the thread, or null before its claim.  So the steady path
+//   of current_thread_slot() is one load relative to the thread pointer, its
+//   test, and the index of the block.  The claim is a cold call.
+//
+// Blocks
+//   Each slot owns one SlotBlock of kSlotBlockBytes in one array of the
+//   process, of zero pages until a thread writes them.  The first write is
+//   by the owner thread, so the pages are on the NUMA node of that thread.
+//   The end of a thread leaves its block as it is: a sum of a sharded counter
+//   keeps the adds of each ended thread, and the next owner of the slot adds
+//   to the same cell.
+//
+// End of a thread
+//   The claim registers one hook of the end of the thread
+//   (foundation/os/ThreadExit.h).  The hook frees the slot and clears the
+//   thread storage, so a later use in the same thread, such as a destructor
+//   of the thread storage of C++, claims again and registers again.  The hook
+//   calls no allocator, so it runs in either order with the hook of the heap
+//   of the thread.  A thread that ends through a fatal end of the process
+//   frees nothing.
+//
+// Fork
+//   A child after a fork holds only the thread that called fork.  The first
+//   claim of the process registers one child hook (foundation/os/Fork.h),
+//   which runs on that thread: it frees each held slot but its own, and
+//   bumps the generation of each, so the child keeps no slot of a thread that
+//   it does not have.
+//
+// A full table ends the process with the reason.  A refusal of the C library
+// to register a hook ends it too, because a slot that no hook frees is lost
+// for good.
+
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Generation.h>
+#include <foundation/core/Index.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace foundation {
+
+// The slots of the process.  A power of two, so an index of a block is one
+// mask (the thread storage).
+inline constexpr std::uint32_t kMaxThreadSlots = 1024;
+
+// The bytes of the block of one slot.
+inline constexpr std::size_t kSlotBlockBytes = std::size_t{16} * 1024;
+
+// The generation word of a slot.
+using SlotGenerationWord = std::uint32_t;
+
+namespace detail {
+struct ThreadSlotDoor;
+}  // namespace detail
+
+// The slot of one thread.  Only the doors of this header make one, so a slot
+// is always the slot of a thread at the time of its door.
+class ThreadSlot {
+public:
+    [[nodiscard]] constexpr core::Index<kMaxThreadSlots> index() const noexcept { return index_; }
+    [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return static_cast<std::uint32_t>(index_.raw()); }
+    [[nodiscard]] constexpr bool operator==(ThreadSlot const& other) const noexcept = default;
+
+private:
+    friend struct detail::ThreadSlotDoor;
+    constexpr explicit ThreadSlot(core::Index<kMaxThreadSlots> index) noexcept : index_{index} {}
+    core::Index<kMaxThreadSlots> index_;
+};
+
+// The slot of the calling thread with the live generation of the slot: the
+// key of a value that outlives the thread, which a later owner of the slot
+// does not match.
+struct ThreadSlotKey {
+    ThreadSlot slot;
+    core::LiveGeneration<SlotGenerationWord> generation;
+};
+
+// The refusal of bind_thread_slot.
+enum class SlotBindRefusal : std::uint8_t {
+    // The calling thread already holds a slot.
+    already_bound,
+    // Another thread holds the slot, or the slot retired.
+    taken,
+};
+
+namespace detail {
+
+// The block of one slot.  The alignment of a page keeps each block on pages
+// of its own.
+struct alignas(4096) SlotBlock {
+    unsigned char bytes[kSlotBlockBytes]{};
+};
+
+// The generation word of one slot, on its own cache line.
+struct alignas(64) ThreadSlotCell {
+    core::Atomic<SlotGenerationWord> generation{SlotGenerationWord{0}};
+};
+
+// The table of the process (the table).
+struct ThreadSlotTable {
+    ThreadSlotCell cells[kMaxThreadSlots]{};
+    // The count of the held slots, for a reader of the table.
+    alignas(64) core::Atomic<std::uint32_t> live_slots{std::uint32_t{0}};
+    // Set by the first claim, which registers the child hook of a fork.
+    alignas(64) core::Atomic<std::uint32_t> has_fork_hook{std::uint32_t{0}};
+};
+
+CRUCIBLE_PROCESS_WIDE inline constinit ThreadSlotTable thread_slot_table{};
+CRUCIBLE_PROCESS_WIDE inline constinit SlotBlock thread_slot_blocks[kMaxThreadSlots]{};
+// The block of the slot of the calling thread, or null before its claim (the
+// thread storage).
+CRUCIBLE_PROCESS_WIDE
+[[gnu::tls_model("initial-exec")]] inline constinit thread_local SlotBlock* thread_slot_block = nullptr;
+
+// The doors of the table.  The bodies are in src/foundation/ThreadSlot.cpp.
+struct ThreadSlotDoor {
+    // The slot of a block of the array.
+    [[nodiscard]] static ThreadSlot slot_of(SlotBlock const* block) noexcept {
+        return ThreadSlot{core::Index<kMaxThreadSlots>::mask(static_cast<std::size_t>(block - thread_slot_blocks))};
+    }
+    // Claims the lowest free slot for the calling thread, and gives its
+    // block.  Cold.
+    [[nodiscard, gnu::cold, gnu::noinline]] static SlotBlock* claim() noexcept;
+    // Claims the slot at index for the calling thread.
+    [[nodiscard]] static core::Result<ThreadSlot, SlotBindRefusal> bind(core::Index<kMaxThreadSlots> index) noexcept;
+};
+
+}  // namespace detail
+
+// The slot of the calling thread (the thread storage).  The first call of a
+// thread claims the lowest free slot.  Complexity: one load after the claim,
+// and linear in the slots at the claim.
+[[nodiscard, gnu::always_inline]] inline ThreadSlot current_thread_slot() noexcept {
+    detail::SlotBlock const* block = detail::thread_slot_block;
+    if (block == nullptr) [[unlikely]]
+        block = detail::ThreadSlotDoor::claim();
+    return detail::ThreadSlotDoor::slot_of(block);
+}
+
+// The generation of a slot as the table holds it: live while a thread holds
+// the slot, free or retired after its end.  One acquire load.
+[[nodiscard]] inline core::SlotGeneration<SlotGenerationWord> slot_generation(ThreadSlot slot) noexcept {
+    return core::SlotGeneration<SlotGenerationWord>::of_own_word(
+        detail::thread_slot_table.cells[slot.raw()].generation.load_acquire());
+}
+
+// The slot of the calling thread and its live generation.  The calling
+// thread holds its slot, so the generation of the slot is live.
+[[nodiscard]] inline ThreadSlotKey current_thread_slot_key() noexcept {
+    ThreadSlot const slot = current_thread_slot();
+    return ThreadSlotKey{.slot = slot, .generation = slot_generation(slot).live_of_own_slot()};
+}
+
+// Claims the slot at index for the calling thread, before its first use of
+// current_thread_slot().  A pool names the slots of its workers so, in the
+// order of their NUMA nodes.  The slot ends with the thread, as a claimed
+// slot does.
+[[nodiscard]] inline core::Result<ThreadSlot, SlotBindRefusal>
+bind_thread_slot(core::Index<kMaxThreadSlots> index) noexcept {
+    return detail::ThreadSlotDoor::bind(index);
+}
+
+// The count of the slots that a thread holds.  One acquire load.
+[[nodiscard]] inline std::uint32_t live_thread_slots() noexcept {
+    return detail::thread_slot_table.live_slots.load_acquire();
+}
+
+}  // namespace foundation

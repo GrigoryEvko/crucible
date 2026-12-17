@@ -8532,6 +8532,13 @@ target_link_libraries(test_os_thread_exit PRIVATE fixy)
 foundation_test(test_os_fork)
 target_link_libraries(test_os_fork PRIVATE fixy)
 
+# The dense slot of a thread: one slot for each live thread, the free of a
+# slot at the end of its thread with a later generation, the bind of a slot,
+# the sweep of the slots in the child of a fork, and the end of the process
+# at a full table.  The threads come from the thread door of fixy.
+foundation_test(test_thread_slot)
+target_link_libraries(test_thread_slot PRIVATE fixy)
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.
