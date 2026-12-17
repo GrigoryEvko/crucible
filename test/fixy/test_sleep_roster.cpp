@@ -53,6 +53,9 @@ struct Board {
     Atomic<std::uint32_t> taker{0};
     Atomic<bool> is_stopped{false};
     Atomic<bool> is_held{false};
+    // The pauses of worker 0 before it enters the roster, as a thread that
+    // the host starts late under load.
+    Atomic<std::uint64_t> late_start{0};
 
     // A search: a stop, a job of the count, or no value.  A worker that the
     // test holds spins in its search while it holds, so it stays a searcher.
@@ -90,6 +93,10 @@ template <std::size_t Count, class Poster>
     auto const worker = [&roster, &board](::fixy::thread::BesideIndex index) noexcept {
         RosterCtx const ctx{eff::testing::bg()};
         std::uint32_t const self = index.raw();
+        if (self == 0) {
+            for (std::uint64_t pause = 0; pause < board.late_start.load_acquire(); ++pause)
+                CRUCIBLE_SPIN_PAUSE;
+        }
         while (true) {
             Took const took =
                 roster.find_work(ctx, cc::RosterWorker{self}, [&board, self]() noexcept { return board.search(self); })
@@ -225,15 +232,22 @@ void test_a_post_wakes_one_sleeper_of_the_group_of_the_poster() {
 }
 
 // A post while a worker searches makes no futex call: the searcher takes the
-// job.
-void test_a_post_while_a_worker_searches_makes_no_wake() {
+// job.  late_start delays worker 0, as a loaded host starts a thread late.
+[[nodiscard]] bool post_while_worker_zero_searches(std::uint64_t late_start) {
     auto const places = one_group<4>();
     Roster roster{places.view()};
     Board board{};
     board.is_held.store_release(true);
+    board.late_start.store_release(late_start);
     auto const poster = [&roster, &board](RosterCtx const& ctx) noexcept {
-        bool const have_three_slept =
-            wait_until([&roster]() noexcept { return roster.counts(kSnapshot).sleeping == 3; });
+        // Three workers sleep and one searches.  Worker 0 cannot sleep while
+        // the test holds it in its search, so the searcher is worker 0.  A
+        // wait for the sleepers alone can post before worker 0 entered the
+        // roster, and the post then wakes a sleeper, as the protocol asks.
+        bool const have_three_slept = wait_until([&roster]() noexcept {
+            cc::RosterCounts const counts = roster.counts(kSnapshot);
+            return counts.sleeping == 3 && counts.searching == 1;
+        });
         static_cast<void>(board.available.fetch_add_acq_rel(1));
         roster.post(ctx, ::fixy::none);
         std::uint64_t const wakes_at_post = roster.count_wakes(kSnapshot);
@@ -242,9 +256,14 @@ void test_a_post_while_a_worker_searches_makes_no_wake() {
         return have_three_slept && was_taken && wakes_at_post == 0 && roster.count_wakes(kSnapshot) == 0
             && board.taker.load_acquire() == 0;
     };
-    bool const is_quiet = run_workers<4>(roster, board, poster);
-    CRUCIBLE_FATAL_INVARIANT(is_quiet);
-    ::fixy::check::pass(kTestRunner, "  a post while a worker searches makes no futex wake\n");
+    return run_workers<4>(roster, board, poster);
+}
+
+void test_a_post_while_a_worker_searches_makes_no_wake() {
+    CRUCIBLE_FATAL_INVARIANT(post_while_worker_zero_searches(0));
+    CRUCIBLE_FATAL_INVARIANT(post_while_worker_zero_searches(std::uint64_t{1} << 22));
+    ::fixy::check::pass(kTestRunner,
+                        "  a post while a worker searches makes no futex wake, also when it starts late\n");
 }
 
 }  // namespace
