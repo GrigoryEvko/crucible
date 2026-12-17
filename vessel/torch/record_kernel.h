@@ -146,73 +146,23 @@ enum class TensorDescription : unsigned char {
     return false;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor through the API of PyTorch")
 // The body of fill_meta, for a meta that holds zero in each byte: it writes
 // the fields of a tensor of a supported kind, and gives false for a tensor
-// that a meta cannot describe.  Each read goes through SupportedTensor, so no
-// read throws, calls Python or changes the tensor.
-[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept {
-    if (!tensor.is_defined()) return true;
+// that a meta cannot describe.  It reads the tensor through the functions of
+// the region below, so it names no type of PyTorch, and its body follows the
+// region.  Linear in the rank.
+[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept;
 
-    // -- Core fields --------------------------------------------------
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor through the API of PyTorch")
+// The reads of fill_zeroed_meta that name a type of PyTorch, each into an
+// own value.  Each read goes through SupportedTensor, so no read throws,
+// calls Python or changes the tensor.
 
-    // The bound is the lane count of the array being written, named rather than
-    // spelled 8, because every other reader of that array derives its bound
-    // from the same constant and a literal here could drift from it. The
-    // unboxed path does not check ndim at run time, so the assert below makes
-    // the rank check of the trust ladder accept each rank that this function
-    // keeps.  TensorRank holds no rank above the bound, so no meta holds the
-    // first rank that this function refuses.
-    constexpr uint8_t kNDimCeiling = ::crucible::kMaxTensorNDim;
-    static_assert(
-        [] {
-            const ::fixy::FixedArray<crucible::TensorDim, kNDimCeiling> lanes = crucible::zero_tensor_dims();
-            crucible::TensorMeta ceiling{};
-            ceiling.set_shape(
-                crucible::mint_tensor_shape(crucible::TensorSizes{lanes.view()}, crucible::TensorStrides{lanes.view()})
-                    .expect("two counts of the rank bound make a shape"));
-            const ::fixy::FixedArray<crucible::TensorMeta, 1> ceiling_records{ceiling};
-            return crucible::vessel::metas_are_well_formed(ceiling_records.view());
-        }(),
-        "the trust ladder takes each rank that fill_meta keeps, and the unboxed path relies on it");
-    // The mint refuses a rank past kMaxTensorNDim (TensorKind::RankPastLimit),
-    // so the rank is a lane count from 0 to 8, and each lane index below it is
-    // below 8.
-    const uint8_t ndim = tensor.rank();
-
-    // The lanes of the shape, each zero until the loops below write it.  A
-    // supported tensor is strided, so each lane below the rank has a size and
-    // a stride.
-    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> size_lanes = ::crucible::zero_tensor_dims();
-    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> stride_lanes = ::crucible::zero_tensor_dims();
-    uint8_t lane = 0;
-    for (const int64_t size : tensor.sizes()) {
-        if (size > ::crucible::kMaxTensorDimExtent) [[unlikely]]
-            return refuse_tensor_meta(meta);
-        size_lanes.set(::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
-                       ::crucible::tensor_dim(size));
-        ++lane;
-    }
-    lane = 0;
-    for (const int64_t stride : tensor.strides()) {
-        if (stride > ::crucible::kMaxTensorDimExtent) [[unlikely]]
-            return refuse_tensor_meta(meta);
-        stride_lanes.set(
-            ::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
-            ::crucible::tensor_dim(stride));
-        ++lane;
-    }
-    // The storage address crosses the ATen boundary here, so it enters as
-    // source::External: hashed and compared as an opaque cookie, never
-    // dereferenced, until some later validator retags it.  The read never
-    // materializes the storage.
-    meta.data_ptr = ::crucible::external_data_ptr(tensor.data_address());
-    meta.set_shape(
-        ::crucible::mint_tensor_shape(
-            ::crucible::TensorSizes{size_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")},
-            ::crucible::TensorStrides{stride_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")})
-            .expect("the two counts are the rank, which is at most kMaxTensorNDim"));
-
+// The element type of the tensor, or none for an element type that crucible
+// does not name, such as a narrow integer width or a newer FP8 variant.
+// Undefined is the one deliberate divergence of the element types, and it
+// maps by name.
+[[nodiscard]] inline ::fixy::Option<crucible::ScalarType> dtype_of(SupportedTensor const& tensor) noexcept {
     // A c10 enumeration enters the meta only through its decoder in
     // vessel_api_typed.h, which takes the c10 ordinal as an int8_t.  The
     // decoder compares the ordinal with the enumerators that crucible names,
@@ -251,11 +201,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor th
     CRUCIBLE_MIRROR_SCALAR(Float4_e2m1fn_x2);
 #undef CRUCIBLE_MIRROR_SCALAR
 
-    // Undefined is the one deliberate divergence of the element types. c10
-    // appends it after the last scalar type, at a large positive ordinal;
-    // Crucible uses -1 so that "no dtype" sorts outside the value range. The
-    // asserts below pin the divergence and the property that makes the
-    // explicit map total: every c10 ordinal is non-negative, so -1 cannot
+    // c10 appends Undefined after the last scalar type, at a large positive
+    // ordinal; Crucible uses -1 so that "no dtype" sorts outside the value
+    // range. The asserts below pin the divergence and the property that makes
+    // the explicit map total: every c10 ordinal is non-negative, so -1 cannot
     // collide with one.
     static_assert(static_cast<int8_t>(crucible::ScalarType::Undefined) < 0,
                   "the crucible Undefined sentinel must stay negative so it cannot alias a c10 ordinal");
@@ -293,80 +242,86 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor th
     CRUCIBLE_MIRROR_LAYOUT(Jagged);
 #undef CRUCIBLE_MIRROR_LAYOUT
 
-    // A dtype c10 names and Crucible does not, such as a narrow integer width
-    // or a newer FP8 variant, gives no value, and so does a device that
-    // crucible does not name.  Widening a mirror is a Types.h change.  A
-    // supported tensor is strided, so its layout is Strided.
-    const auto scalar_type = tensor.scalar_type();
-    ::fixy::Option<crucible::ScalarType> dtype =
-        scalar_type == c10::ScalarType::Undefined
-            ? ::fixy::Option<crucible::ScalarType>::some(crucible::ScalarType::Undefined)
-            : decode_c10_scalar_type(std::to_underlying(scalar_type));
-    const c10::Device device = tensor.device();
-    ::fixy::Option<crucible::DeviceType> device_type = decode_c10_device_type(std::to_underlying(device.type()));
-    const bool is_each_enumeration_named = dtype.is_some() && device_type.is_some();
-    meta.dtype = std::move(dtype).value_or(crucible::ScalarType::Undefined);
-    meta.device_type = std::move(device_type).value_or(crucible::DeviceType::CPU);
-    // c10::DeviceIndex is already int8_t (c10/core/Device.h).  The record
-    // keeps one index for the host, so each stored device is the device that
-    // device_of gives.
-    meta.device_idx =
-        crucible::normalize_device_index(meta.device_type, device.has_index() ? device.index() : int8_t{-1});
-    meta.layout = crucible::Layout::Strided;
+    return tensor.scalar_type() == c10::ScalarType::Undefined
+             ? ::fixy::Option<crucible::ScalarType>::some(crucible::ScalarType::Undefined)
+             : decode_c10_scalar_type(std::to_underlying(tensor.scalar_type()));
+}
 
-    // -- Extended fields (autograd + storage) --------------------------
+// The device type of the tensor, or none for a device that crucible does not
+// name.
+[[nodiscard]] inline ::fixy::Option<crucible::DeviceType> device_type_of(SupportedTensor const& tensor) noexcept {
+    return decode_c10_device_type(std::to_underlying(tensor.device().type()));
+}
 
-    meta.requires_grad = tensor.requires_grad();
+// The index of the device of the tensor, or -1 for a device with no index.
+// c10::DeviceIndex is already int8_t (c10/core/Device.h).
+[[nodiscard]] inline int8_t device_index_of(SupportedTensor const& tensor) noexcept {
+    return tensor.device().has_index() ? tensor.device().index() : int8_t{-1};
+}
 
-    uint8_t flags = 0;
-    if (tensor.is_leaf()) flags |= crucible::meta_flags::IS_LEAF;
-    if (tensor.is_contiguous()) flags |= crucible::meta_flags::IS_CONTIGUOUS;
-    if (tensor.is_neg()) flags |= crucible::meta_flags::IS_NEG;
-    if (tensor.is_conj()) flags |= crucible::meta_flags::IS_CONJ;
+// The storage address of the tensor.  It crosses the ATen boundary here, so
+// it enters as source::External: hashed and compared as an opaque cookie,
+// never dereferenced, until some later validator retags it.  The read never
+// materializes the storage.
+[[nodiscard]] inline auto data_ptr_of(SupportedTensor const& tensor) noexcept {
+    return ::crucible::external_data_ptr(tensor.data_address());
+}
 
-    if (torch::autograd::AutogradMeta const* const autograd = tensor.autograd_meta()) {
-        if (torch::autograd::Node* const node = tensor.grad_fn()) {
-            flags |= crucible::meta_flags::HAS_GRAD_FN;
-            const auto& grad_fn_name = node->name();
-            // Derived from an autograd node name, which is local to one
-            // process, so it carries hash_family::FamilyB and must never key
-            // anything that outlives the run.
-            meta.grad_fn_hash = ::crucible::grad_fn_hash(
-                fnv1a_text(::fixy::mint_foreign_text(grad_fn_name.data(), ::fixy::ElementCount{grad_fn_name.size()})
-                               .characters()));
-        }
-        meta.output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF);
-        // The autograd is_view_ flag catches expand, as_strided and narrow,
-        // which share a storage base at offset zero.
-        if (autograd->is_view_) flags |= crucible::meta_flags::IS_VIEW;
-    }
+// True when the data of the tensor starts past the base of its storage: a
+// view with no autograd metadata.  A supported tensor has a storage.
+[[nodiscard]] inline bool is_past_storage_base(SupportedTensor const& tensor) noexcept {
+    return tensor.storage_base() != nullptr && tensor.data_address() != tensor.storage_base();
+}
 
-    // The two checks that follow catch a view with no autograd metadata.  A
-    // supported tensor has a storage.
-    void* const storage_base = tensor.storage_base();
-    if (storage_base != nullptr && tensor.data_address() != storage_base) flags |= crucible::meta_flags::IS_VIEW;
-    meta.storage_nbytes = tensor.storage_nbytes();
-    // The generation of the data block of the storage (storage_generation.h),
-    // on each device and from each allocator.
-    meta.storage_generation = generation_of(tensor.storage_impl());
-    if (tensor.storage_offset() != 0) {
-        flags |= crucible::meta_flags::IS_VIEW;
-        meta.storage_offset = tensor.storage_offset();
-    }
+// The generation of the data block of the storage of the tensor
+// (storage_generation.h), on each device and from each allocator.
+[[nodiscard]] inline crucible::StorageGeneration storage_generation_of(SupportedTensor const& tensor) noexcept {
+    return generation_of(tensor.storage_impl());
+}
 
-    meta.set_flags(flags);
-
-    // c10's version counter is already uint32_t (TensorImpl.h), so a
-    // mask-and-narrow would be a useless cast. Assert the width instead: a
-    // future c10 that widens it fails the build rather than truncating a
-    // version into a false match.
+// The version counter of the tensor.  c10's version counter is already
+// uint32_t (TensorImpl.h), so a mask-and-narrow would be a useless cast.  The
+// assert pins the width: a future c10 that widens it fails the build rather
+// than truncating a version into a false match.
+[[nodiscard]] inline uint32_t version_of(SupportedTensor const& tensor) noexcept {
     static_assert(std::is_same_v<decltype(std::declval<c10::VariableVersion const&>().current_version()), uint32_t>,
                   "c10 version counter width drifted — re-check the TensorMeta.version narrowing");
-    // An inference tensor (torch.inference_mode) tracks no version, so its
-    // meta keeps the version zero.  No guard, hash or replay reads the version
-    // (TensorMeta::version).
-    meta.version = tensor.version();
-    return is_each_enumeration_named;
+    return tensor.version();
+}
+
+// What the autograd metadata of a tensor tells its meta.
+struct AutogradFacts {
+    // The tensor has autograd metadata, so the three fields below hold.
+    bool has_autograd = false;
+    bool has_grad_fn = false;
+    bool is_view = false;
+    uint8_t output_nr = 0;
+    crucible::GradFnHash grad_fn_hash{};
+};
+
+// The autograd facts of the tensor.  The hash of the name of the autograd
+// node is local to one process, so it carries hash_family::FamilyB and must
+// never key anything that outlives the run.  The autograd is_view_ flag
+// catches expand, as_strided and narrow, which share a storage base at
+// offset zero.
+[[nodiscard]] inline AutogradFacts autograd_facts_of(SupportedTensor const& tensor) noexcept {
+    torch::autograd::AutogradMeta const* const autograd = tensor.autograd_meta();
+    if (autograd == nullptr) return AutogradFacts{};
+    torch::autograd::Node* const node = tensor.grad_fn();
+    if (node == nullptr)
+        return AutogradFacts{.has_autograd = true,
+                             .has_grad_fn = false,
+                             .is_view = autograd->is_view_,
+                             .output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF),
+                             .grad_fn_hash = {}};
+    const auto& grad_fn_name = node->name();
+    return AutogradFacts{
+        .has_autograd = true,
+        .has_grad_fn = true,
+        .is_view = autograd->is_view_,
+        .output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF),
+        .grad_fn_hash = ::crucible::grad_fn_hash(fnv1a_text(
+            ::fixy::mint_foreign_text(grad_fn_name.data(), ::fixy::ElementCount{grad_fn_name.size()}).characters()))};
 }
 
 // True for a wrapped number of a tag of the scalar slots: a Python number
@@ -480,6 +435,114 @@ CRUCIBLE_COLD void push_wrapped_number(ScalarArgs<MayOverflow>& scalars, TensorD
     return meta;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept {
+    if (!tensor.is_defined()) return true;
+
+    // -- Core fields --------------------------------------------------
+
+    // The bound is the lane count of the array being written, named rather than
+    // spelled 8, because every other reader of that array derives its bound
+    // from the same constant and a literal here could drift from it. The
+    // unboxed path does not check ndim at run time, so the assert below makes
+    // the rank check of the trust ladder accept each rank that this function
+    // keeps.  TensorRank holds no rank above the bound, so no meta holds the
+    // first rank that this function refuses.
+    constexpr uint8_t kNDimCeiling = ::crucible::kMaxTensorNDim;
+    static_assert(
+        [] {
+            const ::fixy::FixedArray<crucible::TensorDim, kNDimCeiling> lanes = crucible::zero_tensor_dims();
+            crucible::TensorMeta ceiling{};
+            ceiling.set_shape(
+                crucible::mint_tensor_shape(crucible::TensorSizes{lanes.view()}, crucible::TensorStrides{lanes.view()})
+                    .expect("two counts of the rank bound make a shape"));
+            const ::fixy::FixedArray<crucible::TensorMeta, 1> ceiling_records{ceiling};
+            return crucible::vessel::metas_are_well_formed(ceiling_records.view());
+        }(),
+        "the trust ladder takes each rank that fill_meta keeps, and the unboxed path relies on it");
+    // The mint refuses a rank past kMaxTensorNDim (TensorKind::RankPastLimit),
+    // so the rank is a lane count from 0 to 8, and each lane index below it is
+    // below 8.
+    const uint8_t ndim = tensor.rank();
+
+    // The lanes of the shape, each zero until the loops below write it.  A
+    // supported tensor is strided, so each lane below the rank has a size and
+    // a stride.
+    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> size_lanes = ::crucible::zero_tensor_dims();
+    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> stride_lanes = ::crucible::zero_tensor_dims();
+    uint8_t lane = 0;
+    for (const int64_t size : tensor.sizes()) {
+        if (size > ::crucible::kMaxTensorDimExtent) [[unlikely]]
+            return refuse_tensor_meta(meta);
+        size_lanes.set(::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
+                       ::crucible::tensor_dim(size));
+        ++lane;
+    }
+    lane = 0;
+    for (const int64_t stride : tensor.strides()) {
+        if (stride > ::crucible::kMaxTensorDimExtent) [[unlikely]]
+            return refuse_tensor_meta(meta);
+        stride_lanes.set(
+            ::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
+            ::crucible::tensor_dim(stride));
+        ++lane;
+    }
+    meta.data_ptr = data_ptr_of(tensor);
+    meta.set_shape(
+        ::crucible::mint_tensor_shape(
+            ::crucible::TensorSizes{size_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")},
+            ::crucible::TensorStrides{stride_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")})
+            .expect("the two counts are the rank, which is at most kMaxTensorNDim"));
+
+    // A dtype c10 names and Crucible does not, such as a narrow integer width
+    // or a newer FP8 variant, gives no value, and so does a device that
+    // crucible does not name.  Widening a mirror is a Types.h change.  A
+    // supported tensor is strided, so its layout is Strided.
+    ::fixy::Option<crucible::ScalarType> dtype = dtype_of(tensor);
+    ::fixy::Option<crucible::DeviceType> device_type = device_type_of(tensor);
+    const bool is_each_enumeration_named = dtype.is_some() && device_type.is_some();
+    meta.dtype = std::move(dtype).value_or(crucible::ScalarType::Undefined);
+    meta.device_type = std::move(device_type).value_or(crucible::DeviceType::CPU);
+    // The record keeps one index for the host, so each stored device is the
+    // device that device_of gives.
+    meta.device_idx = crucible::normalize_device_index(meta.device_type, device_index_of(tensor));
+    meta.layout = crucible::Layout::Strided;
+
+    // -- Extended fields (autograd + storage) --------------------------
+
+    meta.requires_grad = tensor.requires_grad();
+
+    uint8_t flags = 0;
+    if (tensor.is_leaf()) flags |= crucible::meta_flags::IS_LEAF;
+    if (tensor.is_contiguous()) flags |= crucible::meta_flags::IS_CONTIGUOUS;
+    if (tensor.is_neg()) flags |= crucible::meta_flags::IS_NEG;
+    if (tensor.is_conj()) flags |= crucible::meta_flags::IS_CONJ;
+
+    const AutogradFacts autograd = autograd_facts_of(tensor);
+    if (autograd.has_grad_fn) {
+        flags |= crucible::meta_flags::HAS_GRAD_FN;
+        meta.grad_fn_hash = autograd.grad_fn_hash;
+    }
+    if (autograd.has_autograd) meta.output_nr = autograd.output_nr;
+    if (autograd.is_view) flags |= crucible::meta_flags::IS_VIEW;
+
+    // The two checks that follow catch a view with no autograd metadata.
+    if (is_past_storage_base(tensor)) flags |= crucible::meta_flags::IS_VIEW;
+    meta.storage_nbytes = tensor.storage_nbytes();
+    meta.storage_generation = storage_generation_of(tensor);
+    if (tensor.storage_offset() != 0) {
+        flags |= crucible::meta_flags::IS_VIEW;
+        meta.storage_offset = tensor.storage_offset();
+    }
+
+    meta.set_flags(flags);
+
+    // An inference tensor (torch.inference_mode) tracks no version, so its
+    // meta keeps the version zero.  No guard, hash or replay reads the version
+    // (TensorMeta::version).
+    meta.version = version_of(tensor);
+    return is_each_enumeration_named;
+}
 
 // =====================================================================
 // The backward pass
