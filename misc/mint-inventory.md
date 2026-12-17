@@ -349,6 +349,7 @@ that the axis does not apply to the row.
 | `mint_aligned_bytes` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 10 |
 | `mint_shift_count` | `include/foundation/Simd.h` | Y | Y | Y | Y | token | · | HS14: 2 |
+| `mint_slot_offset` | `include/foundation/ThreadSlot.h` | Y | - | Y | Y | token | · | HS14: 2 |
 
 ## include/foundation/alloc/
 
@@ -476,4 +477,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 227 | 87 | 136 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 228 | 87 | 137 | 4 | 0 | 0 |

@@ -8538,6 +8538,14 @@ target_link_libraries(test_os_fork PRIVATE fixy)
 # at a full table.  The threads come from the thread door of fixy.
 foundation_test(test_thread_slot)
 target_link_libraries(test_thread_slot PRIVATE fixy)
+# The mint of a slot offset takes only a cell whose T{} is zero bytes and
+# whose run fits one word of the map of the offsets.
+foundation_neg_compile_test(neg_thread_slot_offset_of_a_nonzero_default
+  "no matching function for call to .mint_slot_offset<.anonymous.::CountFromSeven>"
+  "required for the satisfaction of .SlotCell<T>.")
+foundation_neg_compile_test(neg_thread_slot_offset_of_a_wide_cell
+  "no matching function for call to .mint_slot_offset<.anonymous.::WideCell>"
+  "required for the satisfaction of .SlotCell<T>.")
 
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.

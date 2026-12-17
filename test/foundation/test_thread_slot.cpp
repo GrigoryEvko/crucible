@@ -12,6 +12,11 @@
 //   - In the child of a fork, the slots of the threads that the child lacks
 //     are free, and the slot of the thread that forked stays held.
 //   - A full table ends the process in a child with the reason.
+//   - Offsets hold disjoint runs at the alignment of their cells, and a new
+//     cell holds T{}.  Each thread writes its own cell, and the next owner of
+//     a slot reads the value of the last owner.  A release zeroes the cell in
+//     each block, and the next mint takes the run again.  A full map ends the
+//     process in a child with the reason.
 
 #include <foundation/ThreadSlot.h>
 
@@ -158,6 +163,95 @@ void a_full_table_ends_the_process(TestRunnerCtx const& test) {
     pass(test, "  a_full_table_ends_the_process: PASSED\n");
 }
 
+// A cell of one cache line, at the largest alignment of a cell.
+struct alignas(64) LineCell {
+    std::uint64_t words[8]{};
+};
+
+// The offset of a counter of the tests of the cells, minted at its first use.
+[[nodiscard]] ::foundation::SlotOffset<std::uint64_t> const& counter_offset() noexcept {
+    static ::foundation::SlotOffset<std::uint64_t> const offset = ::foundation::mint_slot_offset<std::uint64_t>();
+    return offset;
+}
+
+void offsets_hold_disjoint_aligned_runs(TestRunnerCtx const& test) {
+    ::foundation::SlotOffset<std::uint64_t> const word = ::foundation::mint_slot_offset<std::uint64_t>();
+    ::foundation::SlotOffset<LineCell> const line = ::foundation::mint_slot_offset<LineCell>();
+    std::uint32_t const counter_at = counter_offset().byte_offset();
+    CRUCIBLE_TEST_ASSERT(test, word.byte_offset() % 8 == 0 && line.byte_offset() % 64 == 0);
+    CRUCIBLE_TEST_ASSERT(test, word.byte_offset() != counter_at);
+    CRUCIBLE_TEST_ASSERT(test, line.byte_offset() + 64 <= counter_at || counter_at + 8 <= line.byte_offset());
+    CRUCIBLE_TEST_ASSERT(test,
+                         line.byte_offset() + 64 <= word.byte_offset() || word.byte_offset() + 8 <= line.byte_offset());
+    // A new cell holds T{}, and a write of one cell leaves each other cell.
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(word) == 0);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words[7] == 0);
+    ::foundation::own_slot_cell(word) = 41;
+    ::foundation::own_slot_cell(line).words[7] = 43;
+    ::foundation::own_slot_cell(counter_offset()) = 47;
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(word) == 41);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words[7] == 43);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(counter_offset()) == 47);
+    pass(test, "  offsets_hold_disjoint_aligned_runs: PASSED\n");
+}
+
+// What a thread saw in its own cell of the counter, and its slot.
+struct SeenCell {
+    std::uint32_t slot = 0;
+    std::uint64_t value = 0;
+};
+
+void each_thread_writes_its_own_cell(TestRunnerCtx const& test) {
+    ::foundation::own_slot_cell(counter_offset()) = 5;
+    SeenCell const first = on_other_thread([] noexcept {
+        std::uint64_t& cell = ::foundation::own_slot_cell(counter_offset());
+        SeenCell const seen{.slot = ::foundation::current_thread_slot().raw(), .value = cell};
+        cell = 9;
+        return seen;
+    });
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(counter_offset()) == 5);
+    // The next thread takes the slot of the first one, and reads the value
+    // that the first one left in the cell.
+    SeenCell const second = on_other_thread([] noexcept {
+        return SeenCell{.slot = ::foundation::current_thread_slot().raw(),
+                        .value = ::foundation::own_slot_cell(counter_offset())};
+    });
+    CRUCIBLE_TEST_ASSERT(test, first.slot == second.slot);
+    CRUCIBLE_TEST_ASSERT(test, first.value == 0 && second.value == 9);
+    pass(test, "  each_thread_writes_its_own_cell: PASSED\n");
+}
+
+void a_release_zeroes_each_cell(TestRunnerCtx const& test) {
+    ::foundation::SlotOffset<std::uint64_t> released = ::foundation::mint_slot_offset<std::uint64_t>();
+    std::uint32_t const released_at = released.byte_offset();
+    ::foundation::own_slot_cell(released) = 6;
+    std::uint32_t const other_slot = on_other_thread([&released] noexcept {
+        ::foundation::own_slot_cell(released) = 8;
+        return ::foundation::current_thread_slot().raw();
+    });
+    ::foundation::release_slot_offset(std::move(released));
+    ::foundation::SlotOffset<std::uint64_t> const again = ::foundation::mint_slot_offset<std::uint64_t>();
+    CRUCIBLE_TEST_ASSERT(test, again.byte_offset() == released_at);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(again) == 0);
+    SeenCell const seen = on_other_thread([&again] noexcept {
+        return SeenCell{.slot = ::foundation::current_thread_slot().raw(), .value = ::foundation::own_slot_cell(again)};
+    });
+    CRUCIBLE_TEST_ASSERT(test, seen.slot == other_slot && seen.value == 0);
+    pass(test, "  a_release_zeroes_each_cell: PASSED\n");
+}
+
+void a_full_map_ends_the_process(TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            for (std::uint32_t mint = 0; mint <= ::foundation::kSlotBlockBytes / ::foundation::kSlotUnitBytes; ++mint) {
+                static_cast<void>(::foundation::mint_slot_offset<std::uint64_t>());
+            }
+        },
+        "the blocks of the thread slots have no free run of 8 bytes");
+    pass(test, "  a_full_map_ends_the_process: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +264,10 @@ int main() {
     a_bind_names_the_slot(test);
     a_child_keeps_only_its_own_slot(test);
     a_full_table_ends_the_process(test);
+    offsets_hold_disjoint_aligned_runs(test);
+    each_thread_writes_its_own_cell(test);
+    a_release_zeroes_each_cell(test);
+    a_full_map_ends_the_process(test);
     pass(test, "test_thread_slot: PASSED\n");
     return 0;
 }
