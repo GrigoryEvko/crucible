@@ -120,48 +120,9 @@
 
 #include "bench_harness.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[reference-allocator-raw]: a reference allocator gives a raw address, which no type of the base holds")
-#if defined(CRUCIBLE_BENCH_JEMALLOC)
-// The calls of the pinned jemalloc with the prefix je_.  Its generated header
-// is in the build directory, so the bench declares the calls itself, as
-// bench_alloc_scaling_rows.h does.
-extern "C" {
-void* je_malloc(std::size_t size);
-void je_free(void* ptr);
-}
-#endif
-#if defined(CRUCIBLE_BENCH_MIMALLOC)
-#include <mimalloc.h>
-#endif
-
-namespace {
-
-// The calls of one reference: allocate gives the first byte of a block of 16
-// bytes as an address word, and release gives the block back.  Only these
-// calls hold a raw address.
-#if defined(CRUCIBLE_BENCH_MIMALLOC)
-struct MimallocCalls {
-    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord allocate() noexcept {
-        return ::foundation::alloc::AddressWord{__builtin_bit_cast(std::uint64_t, mi_malloc(16))};
-    }
-    [[gnu::always_inline]] static void release(::foundation::alloc::AddressWord block) noexcept {
-        mi_free(__builtin_bit_cast(void*, static_cast<std::uint64_t>(block)));
-    }
-};
-#endif
-#if defined(CRUCIBLE_BENCH_JEMALLOC)
-struct JemallocCalls {
-    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord allocate() noexcept {
-        return ::foundation::alloc::AddressWord{__builtin_bit_cast(std::uint64_t, je_malloc(16))};
-    }
-    [[gnu::always_inline]] static void release(::foundation::alloc::AddressWord block) noexcept {
-        je_free(__builtin_bit_cast(void*, static_cast<std::uint64_t>(block)));
-    }
-};
-#endif
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+// After the harness: the C headers of a reference must not come before the
+// headers of the base that the harness includes.
+#include "bench_alloc_reference_calls.h"
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[chain-dependent-adds]: a chain of dependent adds gives the clock of the core")
 namespace {
@@ -661,13 +622,13 @@ int run_bench() {
     bench::do_not_optimize(scope_pair.sum);
     print_row("hearth pair, scope     ", hearth_scope);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
-    RowSet const mimalloc = run_rows_in("mimalloc", [] noexcept { return MimallocCalls{}; }, blocks);
+    RowSet const mimalloc = run_rows_in("mimalloc", [] noexcept { return bench::reference::MimallocCalls{}; }, blocks);
     print_rows("mimalloc 3.7.0", mimalloc);
 #else
     bench::print("  mimalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
-    RowSet const jemalloc = run_rows_in("jemalloc", [] noexcept { return JemallocCalls{}; }, blocks);
+    RowSet const jemalloc = run_rows_in("jemalloc", [] noexcept { return bench::reference::JemallocCalls{}; }, blocks);
     print_rows("jemalloc 5.4.0", jemalloc);
 #else
     bench::print("  jemalloc: the pin is not installed, so the bench has no row of it\n");
