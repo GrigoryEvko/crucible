@@ -163,10 +163,13 @@ protected:
     // The record of a Built through the read of the view of the table, as a
     // Ref of the brand.  The table lends it as a borrow of itself.
     template <::foundation::brand::IsBrand Brand, class T, class Tag>
-    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::Ref<T, Brand> lend_record_(RecordView<T, Tag> const& view,
-                                                                                        Built<T, Tag> built) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::Ref<T, Brand>
+    lend_record_(RecordView<T, Tag> const& view CRUCIBLE_LIFETIMEBOUND, Built<T, Tag> built) noexcept {
         return ::foundation::core::RecordTableRefDoor::lend_<Brand>(view.record_of_(built));
     }
+    template <::foundation::brand::IsBrand Brand, class T, class Tag>
+    static void lend_record_(RecordView<T, Tag> const&& view, Built<T, Tag> built) =
+        delete("a table lends a record as a borrow of its own view: a temporary view ends before the Ref");
 };
 
 }  // namespace detail
