@@ -983,6 +983,9 @@ template <typename Body>
 struct beside_each_frame_ {
     Body const* body = nullptr;
     BesideIndex index{0};
+    // The four bytes after the index, so the frame holds no padding byte, and
+    // the array of the frames takes each bound that a BesideCount allows.
+    std::uint32_t pad = 0;
 };
 
 template <typename Body>
@@ -1063,7 +1066,7 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
     for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
         if (slot.raw() >= count.raw()) break;
         BesideIndex const index{static_cast<std::uint32_t>(slot.raw())};
-        frame_run.at(slot) = detail::beside_each_frame_<Body>{&body, index};
+        frame_run.at(slot) = detail::beside_each_frame_<Body>{.body = &body, .index = index};
         task_run.at(slot) = detail::thread_task{::foundation::core::mint_erased_address(frame_run.at(slot)),
                                                 &detail::run_beside_each_body_<Body>};
     }

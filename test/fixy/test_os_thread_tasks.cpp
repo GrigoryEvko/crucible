@@ -306,6 +306,30 @@ void test_each_index_runs_beside_the_continuation() {
     CRUCIBLE_FATAL_INVARIANT(!has_refused_run.load_acquire() && arrived.load_acquire() == 3);
 }
 
+// A bound above padded_list_limit: the frame of an index holds no padding
+// byte, so the door holds 225 frames, and 224 threads each run their index.
+// A pool runs one worker for each CPU of a host, and a host has more than 63.
+void test_a_count_past_the_padded_list_limit_runs_each_index() {
+    constexpr std::uint32_t kThreads = 224;
+    WorkerCtx const ctx{eff::testing::bg()};
+    Atomic<std::uint32_t> arrived{0};
+    Atomic<std::uint64_t> index_sum{0};
+    auto body = [&arrived, &index_sum](::fixy::thread::BesideIndex index) noexcept {
+        static_cast<void>(index_sum.fetch_add_acq_rel(index.raw()));
+        static_cast<void>(arrived.fetch_add_acq_rel(1));
+    };
+    auto waits_for_each = [&arrived]() noexcept {
+        while (arrived.load_acquire() < kThreads)
+            CRUCIBLE_SPIN_PAUSE;
+    };
+    using Count = ::fixy::thread::BesideCount<kThreads>;
+    ::fixy::thread::run_beside_each(ctx, ThreadOptions{}, Count::check(kThreads).expect("224 is at most 224"), body,
+                                    waits_for_each)
+        .expect("the door starts 224 threads beside the caller");
+    CRUCIBLE_FATAL_INVARIANT(arrived.load_acquire() == kThreads);
+    CRUCIBLE_FATAL_INVARIANT(index_sum.load_acquire() == std::uint64_t{kThreads} * (kThreads - 1) / 2);
+}
+
 // The default options: a stack of 8 MiB, a guard of at least 4 KiB, the
 // name and the CPUs of the thread that starts the thread.
 void test_default_options() {
@@ -751,6 +775,7 @@ int main() {
     test_each_body_gives_its_value();
     test_a_body_runs_beside_the_continuation();
     test_each_index_runs_beside_the_continuation();
+    test_a_count_past_the_padded_list_limit_runs_each_index();
     test_default_options();
     test_each_option_reaches_each_thread();
     test_each_stage_takes_its_name();
