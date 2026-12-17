@@ -202,6 +202,7 @@
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/SharedRow.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
@@ -759,21 +760,17 @@ private:
     struct FrameOpened {};
 
     // The deque of a worker and the frame of a depth of a worker.  The rows
-    // are arrays of the pool, as EventCountRow of fixy/concurrent/EventCount.h
-    // holds its event counts: an element door lends an element only to a body
-    // that reaches no writer of the array, and the life of a worker reaches
-    // the pool.  The reference is as safe as the one that each end of a deque
-    // holds: the workers share a deque and a frame by design.  The index is
-    // checked, so no reference leaves the row.
+    // are shared rows of foundation/core/SharedRow.h: the workers share a
+    // deque and a frame by design, so a row gives a reference that the life
+    // of a worker keeps, such as the binding of the owner end of a deque.
+    // The index is checked, so no reference leaves the row.
     [[nodiscard]] Deque& deque_(std::uint32_t worker) const noexcept {
-        std::size_t const at =
-            ::foundation::core::Index<kMembers>::check(worker).expect("a worker of the pool has a deque").raw();
-        return deques_[at];
+        return deques_.at(
+            ::foundation::core::Index<kMembers>::check(worker).expect("a worker of the pool has a deque"));
     }
     [[nodiscard]] JobFrame& frame_(std::uint32_t worker, std::uint32_t depth) const noexcept {
-        return frames_[::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth)
-                           .expect("a frame of a worker of the pool has a slot")
-                           .raw()];
+        return frames_.at(::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth)
+                              .expect("a frame of a worker of the pool has a slot"));
     }
 
     // The stealer end of each deque of a worker and of a caller slot, before
@@ -1006,8 +1003,8 @@ private:
     // The plan of the workers, which only the constructor writes (the plan).
     WorkerPlan<MaxWorkers> const plan_;
     mutable SleepRoster<kMembers> roster_;
-    mutable Deque deques_[kMembers]{};
-    mutable JobFrame frames_[kMembers * kDepth]{};
+    mutable ::foundation::core::SharedRow<Deque, kMembers> deques_{};
+    mutable ::foundation::core::SharedRow<JobFrame, kMembers * kDepth> frames_{};
     ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> const stealers_;
     // The parts that only the constructor writes, before the lines of the
     // counters, so a write of a counter or of a claim moves no line that a
