@@ -164,11 +164,9 @@ constexpr std::size_t kDrainCells = std::size_t{1} << 20;
 // The runs of one row, and the rows of one run at most.
 constexpr std::size_t kDrainRuns = 11;
 constexpr std::size_t kDrainRows = 16;
-// The thieves of one row at most.  run_beside_each holds a frame for each of
-// its threads in a FixedArray, and a frame has a padding hole, so the array
-// holds at most padded_list_limit frames, 63.  A count of BesideCount<62> is
-// an Index<63>.
-constexpr std::size_t kMostThieves = 62;
+// The thieves of one row at most: more than the CPUs of each host of the
+// project, less the main thread.
+constexpr std::size_t kMostThieves = 511;
 
 using DrainDeque = ::fixy::concurrent::ChaseLevDeque<TaskIndex, kDrainCells>;
 
