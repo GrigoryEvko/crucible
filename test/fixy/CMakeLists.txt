@@ -6531,6 +6531,11 @@ set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_erased_job_body_writes_a_plain_int
   "no matching function for call to .mint_erased_job"
   "ErasableJobBody")
+# A join of a pool takes each half by move, so one mutable half named two
+# times does not compile.
+fixy_neg_compile_test(neg_pool_join_one_half_two_times
+  "neg_pool_join_one_half_two_times\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void fixy::concurrent::PoolWorker<MaxWorkers, MaxCallers>::join"
+  "join takes each half by move, so that two halves are two objects")
 # The member that runs a worker and the cancel of a scope are values of the
 # schedule, so each read takes the bare tag of Nondet.
 fixy_neg_compile_test(neg_pool_worker_index_needs_nondet

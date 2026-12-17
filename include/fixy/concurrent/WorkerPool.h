@@ -356,18 +356,30 @@ public:
     [[nodiscard]] std::uint32_t index(::foundation::effects::cap::Nondet /*nondet*/) const noexcept { return index_; }
 
     // Runs a and b, each with a worker, and returns when both ended (the
-    // join, the life of a published job).  Complexity: O(1) for a b that no
-    // thief takes.
+    // join, the life of a published job).  The halves come by move into the
+    // frame of the call, so they are two objects, and no two threads call one
+    // object (the bodies by move of fixy/os/ThreadTasks.h).  Complexity: O(1)
+    // for a b that no thief takes.
     template <class A, class B>
-        requires JoinBody<A, PoolWorker> && ErasableJobBody<std::remove_reference_t<B>, PoolWorker>
+        requires(!::fixy::thread::NamesABodyAsAnLvalue<A, B>)
+             && JoinBody<A, PoolWorker> && ErasableJobBody<std::remove_reference_t<B>, PoolWorker>
     void join(A&& a, B&& b) noexcept {
-        ::foundation::linear::lend_kept(a);
-        ::foundation::linear::lend_kept(b);
-        constexpr ::foundation::closure::ClosureVerdict verdict = ::foundation::closure::check_closure(
-            ^^std::remove_cvref_t<A>, ::fixy::thread::joined_concurrent_policy, "join");
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^A, ::fixy::thread::joined_concurrent_policy, "join");
         static_assert(verdict.is_admitted(), verdict);
-        join_(a, b);
+        A left{static_cast<A&&>(a)};
+        B right{static_cast<B&&>(b)};
+        ::foundation::linear::lend_kept(left);
+        ::foundation::linear::lend_kept(right);
+        join_(left, right);
     }
+
+    // A half that the caller names as an lvalue stays an object of the
+    // caller, so one object given two times would run on two threads.
+    template <class A, class B>
+        requires ::fixy::thread::NamesABodyAsAnLvalue<A, B>
+    void join(A&& a, B&& b) = delete("join takes each half by move, so that two halves are two objects: write the "
+                                     "lambda in the call, or pass std::move(half)");
 
     // Runs body(worker, grain) one time for each grain of the plan that
     // starts before a cancel of the scope, with the worker that runs the grain
