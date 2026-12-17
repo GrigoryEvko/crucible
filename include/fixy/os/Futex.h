@@ -27,6 +27,14 @@
 //   wake_one() wakes at most one waiter of the word, and wake_all() each
 //   waiter.  Each gives the number of the waiters that it woke.
 //
+// State word
+//   A protocol whose word holds a few states, such as closed, open and
+//   parked, keeps them in a StateWord<State>: the futex word of a scoped enum
+//   whose base is std::uint32_t.  Each door of the state word reads and
+//   writes a State, so no number that names no state reaches the word, and
+//   the wait and the wake of the namespace detail take the state word and a
+//   State.
+//
 // Deadline
 //   A deadline is an absolute time of CLOCK_MONOTONIC.  Deadline::after reads
 //   the monotonic clock through a reader of fixy/os/Time.h, whose mint holds
@@ -60,6 +68,7 @@
 
 #include <concepts>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace fixy::futex {
@@ -149,6 +158,87 @@ inline constexpr std::uint32_t kAllWaiters = 0x7FFFFFFFU;
 
 [[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, FutexWord const& word,
                                                                   std::uint32_t count) noexcept;
+
+}  // namespace detail
+
+// A state of a state word: a scoped enum whose base is the 32-bit word that
+// the kernel reads (the state word).
+template <class State>
+concept FutexState = std::is_scoped_enum_v<State> && std::same_as<std::underlying_type_t<State>, std::uint32_t>;
+
+template <FutexState State>
+class StateWord;
+
+namespace detail {
+
+// The wait and the wake of a state word, as wait_on and wake_waiters of its
+// futex word.
+template <FutexState State>
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State> const& word, State expected,
+                                                       core::Option<Deadline> deadline) noexcept;
+
+template <FutexState State>
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, StateWord<State> const& word,
+                                                                  std::uint32_t count) noexcept;
+
+}  // namespace detail
+
+// The futex word of the states of a protocol (the state word).  Only a State
+// reaches the word, so each read gives a State back with no check.  The word
+// does not copy and does not move, because the kernel keys its waiters by its
+// address.
+template <FutexState State>
+class StateWord final {
+public:
+    constexpr explicit StateWord(State initial) noexcept : word_{raw_(initial)} {}
+
+    StateWord(StateWord const&) = delete("the kernel keys the waiters of a state word by its address");
+    StateWord& operator=(StateWord const&) = delete("the kernel keys the waiters of a state word by its address");
+    ~StateWord() = default;
+
+    [[nodiscard]] State load_acquire() const noexcept { return state_(word_.load_acquire()); }
+
+    void store_release(State state) noexcept { word_.store_release(raw_(state)); }
+
+    // Stores state, and gives the state before it.
+    [[nodiscard]] State exchange_acq_rel(State state) noexcept { return state_(word_.exchange_acq_rel(raw_(state))); }
+
+    // Moves the word from one state to another, and gives true when the word
+    // held from.  A failure reads the word with acquire order.
+    [[nodiscard]] bool try_move_acq_rel(State from, State to) noexcept {
+        return word_.cas_acq_rel(raw_(from), raw_(to)).is_ok();
+    }
+
+private:
+    [[nodiscard]] static constexpr std::uint32_t raw_(State state) noexcept {
+        return static_cast<std::uint32_t>(state);
+    }
+    // Each value of the word came from raw_ of a State.
+    [[nodiscard]] static constexpr State state_(std::uint32_t raw) noexcept { return static_cast<State>(raw); }
+
+    template <FutexState Of>
+    friend auto detail::wait_on(FutexKey key, StateWord<Of> const& word, Of expected,
+                                core::Option<Deadline> deadline) noexcept -> core::Result<WaitEnd, os::Errno>;
+    template <FutexState Of>
+    friend auto detail::wake_waiters(FutexKey key, StateWord<Of> const& word, std::uint32_t count) noexcept
+        -> core::Result<std::uint32_t, os::Errno>;
+
+    FutexWord word_;
+};
+
+namespace detail {
+
+template <FutexState State>
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State> const& word, State expected,
+                                                       core::Option<Deadline> deadline) noexcept {
+    return wait_on(key, word.word_, StateWord<State>::raw_(expected), std::move(deadline));
+}
+
+template <FutexState State>
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, StateWord<State> const& word,
+                                                                  std::uint32_t count) noexcept {
+    return wake_waiters(key, word.word_, count);
+}
 
 }  // namespace detail
 

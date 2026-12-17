@@ -77,7 +77,7 @@ public:
     // The opener: opens the latch and wakes a parked waiter.  Complexity: one
     // exchange, and one futex wake only when the waiter parks.
     void open(::fixy::futex::FutexKey key) noexcept {
-        if (word_.exchange_acq_rel(kOpen) == kParked) [[unlikely]]
+        if (word_.exchange_acq_rel(LatchState::open) == LatchState::parked) [[unlikely]]
             wake_(key);
     }
     template <class Ctx>
@@ -89,22 +89,26 @@ public:
     // The opener of a waiter that parks elsewhere (park elsewhere): opens the
     // latch with no futex wake, and gives true when the waiter marked the
     // latch parked.  Complexity: one exchange.
-    [[nodiscard]] bool open_and_test_parked() noexcept { return word_.exchange_acq_rel(kOpen) == kParked; }
+    [[nodiscard]] bool open_and_test_parked() noexcept {
+        return word_.exchange_acq_rel(LatchState::open) == LatchState::parked;
+    }
 
     // The test of the waiter, with acquire order.
-    [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == kOpen; }
+    [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == LatchState::open; }
 
     // The waiter that parks elsewhere (park elsewhere): moves the latch from
     // closed to parked, and gives false when the latch is open.  A failure
     // reads the word with acquire order, so the writes of the opener reach
     // the waiter.  Complexity: one CAS.
-    [[nodiscard]] bool try_mark_parked() noexcept { return word_.cas_acq_rel(kClosed, kParked).is_ok(); }
+    [[nodiscard]] bool try_mark_parked() noexcept {
+        return word_.try_move_acq_rel(LatchState::closed, LatchState::parked);
+    }
 
     // Closes an open latch for its next use (one shot).  Only the waiter
     // calls it, after its wait ended.  Complexity: one load and one store.
     void rearm() noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_open());
-        word_.store_release(kClosed);
+        word_.store_release(LatchState::closed);
     }
 
     // The waiter: polls and tests until the latch opens (the protocol).
@@ -127,10 +131,11 @@ public:
                                          has_opened)) {
                 return;
             }
-            if (word_.cas_acq_rel(kClosed, kParked).is_err()) return;
-            while (word_.load_acquire() == kParked) {
-                static_cast<void>(::fixy::futex::detail::wait_on(key, word_, kParked, ::foundation::core::none)
-                                      .expect("the kernel refused the futex wait of a latch on its own word"));
+            if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) return;
+            while (word_.load_acquire() == LatchState::parked) {
+                static_cast<void>(
+                    ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
+                        .expect("the kernel refused the futex wait of a latch on its own word"));
             }
         }
     }
@@ -144,16 +149,19 @@ public:
     }
 
 private:
-    static constexpr std::uint32_t kClosed = 0;
-    static constexpr std::uint32_t kOpen = 1;
-    static constexpr std::uint32_t kParked = 2;
+    // The state of the latch (the protocol).
+    enum class LatchState : std::uint32_t {
+        closed = 0,
+        open = 1,
+        parked = 2,
+    };
 
     void wake_(::fixy::futex::FutexKey key) noexcept {
         static_cast<void>(::fixy::futex::detail::wake_waiters(key, word_, 1)
                               .expect("the kernel refused the futex wake of a latch on its own word"));
     }
 
-    ::fixy::futex::FutexWord word_{kClosed};
+    ::fixy::futex::StateWord<LatchState> word_{LatchState::closed};
     // The bytes after the word, so the latch holds no padding byte.
     ::foundation::core::FixedArray<std::uint8_t, 60> const pad_{};
 };

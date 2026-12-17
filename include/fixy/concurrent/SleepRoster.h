@@ -302,16 +302,18 @@ private:
     static constexpr std::uint64_t kEventsOne = std::uint64_t{1} << 20;
     static constexpr std::uint64_t kCountMask = 0x3FF;
 
-    // The word of a slot: the worker runs, parks, or a waker marked it.
-    static constexpr std::uint32_t kAwake = 0;
-    static constexpr std::uint32_t kSleeping = 1;
-    static constexpr std::uint32_t kNotified = 2;
+    // The state of a slot: the worker runs, parks, or a waker marked it.
+    enum class SlotState : std::uint32_t {
+        awake = 0,
+        sleeping = 1,
+        notified = 2,
+    };
 
-    // The slot of one worker, on a cache line of its own: the futex word on
+    // The slot of one worker, on a cache line of its own: the state word on
     // which the worker parks, and the claim of the seat of the worker (the
     // seats).
     struct alignas(64) ParkSlot {
-        ::fixy::futex::FutexWord word{kAwake};
+        ::fixy::futex::StateWord<SlotState> word{SlotState::awake};
         ::foundation::EndpointClaim seat_claim{};
         // The bytes after the claim, so the slot holds no padding byte.
         ::foundation::core::FixedArray<std::uint8_t, 59> const pad{};
@@ -463,7 +465,8 @@ private:
     // and false when a post moved the counter since step 2.
     [[nodiscard]] bool try_mark_sleeping_(RosterWorker worker, std::uint64_t sleepy) noexcept {
         std::uint32_t const index = worker.raw();
-        slots_.with_element(slot_of_(index), [](ParkSlot& slot) noexcept { slot.word.store_release(kSleeping); });
+        slots_.with_element(slot_of_(index),
+                            [](ParkSlot& slot) noexcept { slot.word.store_release(SlotState::sleeping); });
         sleepers_.set(worker);
         std::uint64_t state = state_.load_acquire();
         while (events_of_(state) == sleepy) {
@@ -471,7 +474,8 @@ private:
             state = state_.load_acquire();
         }
         sleepers_.reset(worker);
-        slots_.with_element(slot_of_(index), [](ParkSlot& slot) noexcept { slot.word.store_release(kAwake); });
+        slots_.with_element(slot_of_(index),
+                            [](ParkSlot& slot) noexcept { slot.word.store_release(SlotState::awake); });
         return false;
     }
 
@@ -479,11 +483,13 @@ private:
     void park_(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
         std::uint32_t const index = worker.raw();
         ParkSlot const& slot = slots_.at(slot_of_(index));
-        while (slot.word.load_acquire() == kSleeping) {
-            static_cast<void>(::fixy::futex::detail::wait_on(key, slot.word, kSleeping, ::foundation::core::none)
-                                  .expect("the kernel refused the futex wait of a worker on its own slot"));
+        while (slot.word.load_acquire() == SlotState::sleeping) {
+            static_cast<void>(
+                ::fixy::futex::detail::wait_on(key, slot.word, SlotState::sleeping, ::foundation::core::none)
+                    .expect("the kernel refused the futex wait of a worker on its own slot"));
         }
-        slots_.with_element(slot_of_(index), [](ParkSlot& owned) noexcept { owned.word.store_release(kAwake); });
+        slots_.with_element(slot_of_(index),
+                            [](ParkSlot& owned) noexcept { owned.word.store_release(SlotState::awake); });
         sleepers_.reset(worker);
         static_cast<void>(state_.fetch_sub_acq_rel(kSleepingOne - kSearchingOne));
     }
@@ -520,9 +526,9 @@ private:
 
     // Marks a claimed slot and wakes its worker when it parks.
     void wake_slot_(::fixy::futex::FutexKey key, std::uint32_t index) noexcept {
-        std::uint32_t const before = slots_.with_element(
-            slot_of_(index), [](ParkSlot& slot) noexcept { return slot.word.exchange_acq_rel(kNotified); });
-        if (before != kSleeping) return;
+        SlotState const before = slots_.with_element(
+            slot_of_(index), [](ParkSlot& slot) noexcept { return slot.word.exchange_acq_rel(SlotState::notified); });
+        if (before != SlotState::sleeping) return;
         static_cast<void>(wakes_.fetch_add_acq_rel(1));
         static_cast<void>(::fixy::futex::detail::wake_waiters(key, slots_.at(slot_of_(index)).word, 1)
                               .expect("the kernel refused the futex wake of the slot of a worker"));

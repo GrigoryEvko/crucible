@@ -10029,6 +10029,14 @@ fixy_neg_compile_test(neg_fn_spin_pause_row_under_nondet_ctx
 fixy_neg_compile_test(neg_futex_wake_from_the_foreground
   "no matching function for call to .wake_all"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")
+# A state word holds only the states of a scoped enum of 32 bits, so a raw
+# number and a narrow enum do not compile.
+fixy_neg_compile_test(neg_futex_state_word_takes_no_number
+  "cannot convert .*uint32_t.* to .DoorState."
+  "neg_futex_state_word_takes_no_number\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_futex_state_word_of_a_narrow_enum
+  "template constraint failure for .template<class State> +requires +FutexState<State> class fixy::futex::StateWord."
+  "required for the satisfaction of .FutexState<State>. \\[with State = NarrowState\\]")
 fixy_neg_compile_test(neg_futex_deadline_of_another_clock
   "no matching function for call to .fixy::futex::Deadline::after"
   "required for the satisfaction of .MonotonicClockReader<Clock>.")
