@@ -37,8 +37,18 @@ namespace {
     return core::some(row.hooks);
 }
 
+// True for the first handler of its kind in one fork (the one registration).
+// The prepare handler marks the fork pending, and the parent or the child
+// handler clears the mark.  The C library runs the handlers of one fork
+// under its lock, so the mark races with no other fork.
+[[nodiscard]] bool is_first_handler(std::uint32_t pending_before) noexcept {
+    std::uint32_t const pending_after = pending_before == 0 ? 1 : 0;
+    return detail::fork_door.is_fork_pending.cas_acq_rel(pending_before, pending_after).is_ok();
+}
+
 // The prepare hooks, in the reverse order of their registration.
 void run_prepare_hooks() noexcept {
+    if (!is_first_handler(0)) return;
     for (std::uint32_t index = taken_rows(); index > 0; --index) {
         published_hooks(index - 1).match(
             [](ForkHooks hooks) noexcept {
@@ -50,6 +60,7 @@ void run_prepare_hooks() noexcept {
 
 // The parent hooks, in the order of their registration.
 void run_parent_hooks() noexcept {
+    if (!is_first_handler(1)) return;
     for (std::uint32_t index = 0; index < taken_rows(); ++index) {
         published_hooks(index).match(
             [](ForkHooks hooks) noexcept {
@@ -64,6 +75,7 @@ void run_parent_hooks() noexcept {
 // their registration.  The child holds one thread, so the raise races with
 // no other writer.
 void run_child_hooks() noexcept {
+    if (!is_first_handler(1)) return;
     static_cast<void>(detail::fork_door.epoch.fetch_add_acq_rel(std::uint64_t{1}));
     for (std::uint32_t index = 0; index < taken_rows(); ++index) {
         published_hooks(index).match(
@@ -88,16 +100,10 @@ core::Result<core::Unit, Errno> register_fork_handlers() noexcept {
 
 core::Result<core::Unit, Errno> arm_fork_epoch() noexcept {
     core::Atomic<std::uint32_t>& state = detail::fork_door.arm_state;
-    for (;;) {
-        std::uint32_t const seen = state.load_acquire();
-        if (seen == detail::fork_armed) return core::Unit{};
-        if (seen == detail::fork_unarmed && state.cas_acq_rel(detail::fork_unarmed, detail::fork_arming).is_ok()) {
-            core::Result<core::Unit, Errno> registered = detail::register_fork_handlers();
-            state.store_release(registered.is_ok() ? detail::fork_armed : detail::fork_unarmed);
-            return registered;
-        }
-        CRUCIBLE_SPIN_PAUSE;
-    }
+    if (state.load_acquire() == detail::fork_armed) return core::Unit{};
+    CRUCIBLE_TRY(registered, detail::register_fork_handlers());
+    state.store_release(detail::fork_armed);
+    return registered;
 }
 
 core::Result<core::Unit, Errno> register_fork_hooks(ForkHooks hooks) noexcept {

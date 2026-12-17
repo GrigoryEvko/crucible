@@ -308,6 +308,7 @@ test/foundation/test_lattices_core.cpp | detail-use | 2 | (anonymous namespace):
 test/foundation/test_lattices_core.cpp | detail-use | 1 | (anonymous namespace)::seq_prefix_lattice_runs_at_run_time(fixy::check::Tally&): foundation::algebra::lattices::detail | runs the fixtures of the core lattice headers
 test/foundation/test_lattices_core.cpp | detail-use | 1 | (anonymous namespace)::staleness_semiring_runs_at_run_time(fixy::check::Tally&): foundation::algebra::lattices::detail | runs the fixtures of the core lattice headers
 test/foundation/test_lattices_core.cpp | detail-use | 1 | (anonymous namespace)::trust_lattice_runs_at_run_time(fixy::check::Tally&): foundation::algebra::lattices::detail | runs the fixtures of the core lattice headers
+test/foundation/test_os_fork.cpp | detail-use | 1 | (anonymous namespace)::a_second_registration_runs_the_hooks_once(const fixy::TestRunnerCtx&): foundation::os::detail | a test registers the handlers of the fork door a second time, as two arms at the same time do, and reads one run of each hook at a fork
 test/foundation/test_permissions_compile.cpp | detail-use | 1 | (anonymous namespace)::test_perm_set_compile(): foundation::permissions::detail | runs the permission-set smoke namespace
 test/foundation/test_platform.cpp | detail-use | 2 | main(): foundation::detail | asks the layer whether a debugger is attached
 test/foundation/test_row_hash.cpp | detail-use | 16 | namespace-scope: foundation::diag::detail | tests the sort helper of the row hash

@@ -7,6 +7,7 @@
 //     order of their registration.  The child hooks run in the child, and the
 //     parent hooks in the parent, each in the order of their registration.
 //     The child sees the epoch of the child in its hooks.
+//   - Handlers that the C library holds twice run the hooks one time.
 //
 // Each check in the child ends the child through fatal with a text that
 // holds the facts of the child, and the parent reads that text
@@ -86,6 +87,24 @@ void hooks_run_in_their_order(TestRunnerCtx const& test) {
     pass(test, "  hooks_run_in_their_order: PASSED\n");
 }
 
+// Two arms at the same time each register the handlers, so the C library
+// holds them twice.  The hooks still run one time at a fork, and the child
+// raises its epoch by one.
+void a_second_registration_runs_the_hooks_once(TestRunnerCtx const& test) {
+    os::detail::register_fork_handlers().expect("the C library registers the handlers a second time");
+    prepare_order.store_release(0);
+    parent_order.store_release(0);
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            core::fatal("the child saw prepare {} child {} epoch {}", prepare_order.load_acquire(),
+                        child_order.load_acquire(), os::current_fork_epoch().raw());
+        },
+        "the child saw prepare 21 child 12 epoch 1");
+    CRUCIBLE_TEST_ASSERT(test, prepare_order.load_acquire() == 21 && parent_order.load_acquire() == 12);
+    pass(test, "  a_second_registration_runs_the_hooks_once: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -93,6 +112,7 @@ int main() {
     epoch_starts_at_zero(test);
     fork_raises_the_epoch_of_the_child(test);
     hooks_run_in_their_order(test);
+    a_second_registration_runs_the_hooks_once(test);
     pass(test, "test_os_fork: PASSED\n");
     return 0;
 }

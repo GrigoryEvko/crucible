@@ -27,15 +27,21 @@
 //   takes, registers hooks.
 //
 // One registration
-//   The base registers with the C library one time for the process, at the
-//   first arm.  The state of the door is process-wide (CRUCIBLE_PROCESS_WIDE),
-//   so two shared libraries that hold the base make one registration and see
-//   one epoch.  The child hook of the registration raises the epoch first,
-//   then runs the child hooks of the table in the order of their
-//   registration.  The parent hooks run in that order too, and the prepare
-//   hooks run in the reverse order, as pthread_atfork runs its handlers.  The
-//   table holds kForkHookRows rows, with no allocation and no lock, so a child
-//   runs its hooks with no wait.
+//   The base registers with the C library at the first arm.  The state of the
+//   door is process-wide (CRUCIBLE_PROCESS_WIDE), so two shared libraries
+//   that hold the base see one registration and one epoch.  Threads that arm
+//   at the same time each register, so no arm waits for a thread that a fork
+//   left out of the child.  The C library holds such handlers more than one
+//   time.  It runs the handlers of one fork under one lock, so the first
+//   prepare handler marks the fork pending, and only the first parent or
+//   child handler of a pending fork runs the hooks.  Thus the hooks run one
+//   time at each fork.
+//
+//   The child handler raises the epoch first, then runs the child hooks of
+//   the table in the order of their registration.  The parent hooks run in
+//   that order too, and the prepare hooks run in the reverse order, as
+//   pthread_atfork runs its handlers.  The table holds kForkHookRows rows,
+//   with no allocation and no lock, so a child runs its hooks with no wait.
 //
 // Order of a fork
 //   A fork that the base did not arm, before the first arm, raises no epoch.
@@ -81,10 +87,9 @@ inline constexpr std::uint32_t kForkHookRows = 16;
 
 namespace detail {
 
-// The states of the one registration (the one registration).
+// The states of the registration (the one registration).
 inline constexpr std::uint32_t fork_unarmed = 0;
-inline constexpr std::uint32_t fork_arming = 1;
-inline constexpr std::uint32_t fork_armed = 2;
+inline constexpr std::uint32_t fork_armed = 1;
 
 // One row of the table: the hooks of one owner, which a reader reads after
 // it sees the row published with acquire.
@@ -97,6 +102,10 @@ struct ForkHookRow {
 struct ForkDoor {
     core::Atomic<std::uint64_t> epoch{std::uint64_t{0}};
     core::Atomic<std::uint32_t> arm_state{fork_unarmed};
+    // Set by the first prepare handler of a fork and cleared by the first
+    // parent or child handler, so a handler that the C library holds twice
+    // runs the hooks one time (the one registration).
+    core::Atomic<std::uint32_t> is_fork_pending{std::uint32_t{0}};
     core::Atomic<std::uint32_t> rows_taken{std::uint32_t{0}};
     ForkHookRow rows[kForkHookRows]{};
 };
@@ -115,12 +124,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit ForkDoor fork_door{};
     return ForkEpoch{detail::fork_door.epoch.load_acquire()};
 }
 
-// Makes the one registration of the base with the C library, so each later
-// fork raises the epoch in its child.  A later arm returns at once.  A thread
-// that finds the registration in the middle of another arm waits for it, a
-// few stores away.  The error is the error number of pthread_atfork, and the
-// door then stays unarmed, so a later arm tries again.  Complexity: one load
-// after the first arm.
+// Makes the registration of the base with the C library, so each later fork
+// raises the epoch in its child.  The call returns when the handlers are
+// registered.  A later arm returns at once.  No arm waits for another arm:
+// threads that arm at the same time each register (the one registration).
+// The error is the error number of pthread_atfork, and the door then stays
+// unarmed, so a later arm tries again.  Complexity: one load after the first
+// arm.
 [[nodiscard]] core::Result<core::Unit, Errno> arm_fork_epoch() noexcept;
 
 // Adds the hooks of one owner to the table, and arms the epoch.  The hooks
