@@ -1,9 +1,12 @@
 // The rows of the base (the units of bench_alloc_scaling_rows.h), with the
-// box channel rows, which only the base has.
+// box channel rows and the span rows of the node stacks, which only the base
+// has.
 
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
+#include <foundation/alloc/Spans.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/permissions/Permission.h>
 
 #include "bench_alloc_scaling_rows.h"
@@ -228,6 +231,159 @@ void run_box_channel_rows(bench::Spread const& spread, RunRecord& record) {
         for (auto const index : row.latency.indices())
             bench::add_report(record.reports, row.latency.exchange(index, bench::Report{}));
     });
+}
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace os = ::foundation::os;
+
+// The node of the CPU of the calling thread, or node 0 on a host that tells
+// no node.
+[[nodiscard]] os::NumaNodeId node_of_thread() noexcept {
+    return os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
+                                    [](os::Errno) noexcept { return os::NumaNodeId{0U}; });
+}
+
+// The set of one node, or the empty set for a node past a NumaNodeSet.
+[[nodiscard]] os::NumaNodeSet set_of(os::NumaNodeId node) noexcept {
+    return os::numa_node_slot(node)
+        .map([](os::NumaNodeSlot slot) noexcept { return os::NumaNodeSet{}.with(slot); })
+        .value_or(os::NumaNodeSet{});
+}
+
+// The request of a span of the bytes on the node of the calling thread.
+[[nodiscard]] alloc::SpanRequest span_request_of(std::uint64_t bytes) noexcept {
+    return alloc::SpanRequest{::fixy::ByteCount{bytes}, os::Placement::unknown()};
+}
+
+// Writes the stamp into each byte of a span, and ends the process when its
+// first or its last byte then holds another stamp: the span had another
+// owner at the same time.
+void write_span(alloc::NodeSpan& span, Stamp stamp) noexcept {
+    ::fixy::View<std::uint8_t> const bytes = span.view();
+    for (std::uint8_t& byte : bytes)
+        byte = byte_of(stamp);
+    bench::clobber_memory();
+    std::uint8_t const first = *bytes.get(0).expect("a span holds its first byte");
+    std::uint8_t const last = *bytes.get(bytes.size() - 1).expect("a span holds its last byte");
+    if (first != byte_of(stamp) || last != byte_of(stamp)) [[unlikely]]
+        refuse_lost_stamp(AllocatorKind::base, ByteCount{bytes.size()});
+}
+
+// span-threads of the base: each thread takes a NodeSpan of the bytes on the
+// node of its CPU, writes each byte with its stamp, and ends the span (the
+// node stacks of foundation/alloc/Spans.h).
+template <std::size_t Mebibytes>
+struct NodeSpanThreads {
+    static constexpr RowKind kRow = RowKind::span_threads;
+    static constexpr std::uint64_t kRowBytes = Mebibytes * kMebibyte;
+    static constexpr std::uint64_t kItemsPerOp = kRowBytes / kSpanItemBytes;
+
+    struct Shared {};
+    // The tally counts the spans that the thread took and ended, as the
+    // tally of a reference counts its blocks.
+    struct Local {
+        Tally tally{};
+        Stamp stamp{};
+    };
+
+    [[nodiscard]] static Shared mint_shared(ThreadCount /*threads*/) noexcept { return Shared{}; }
+
+    [[nodiscard]] static Local start(Shared& /*shared*/, bench::ThreadSlot slot, ThreadCount /*threads*/) noexcept {
+        return Local{.stamp = stamp_of(slot)};
+    }
+
+    [[nodiscard]] static Role role_of(bench::ThreadSlot /*slot*/) noexcept { return Role::producer; }
+
+    [[gnu::always_inline]] static void op(Shared& /*shared*/, Local& local, RowControl const& /*control*/) noexcept {
+        alloc::NodeSpan span =
+            alloc::mint_node_span(bench_alloc(), span_request_of(kRowBytes)).expect("the host gives a span of a row");
+        count_take(local.tally, ByteCount{kRowBytes});
+        write_span(span, local.stamp);
+        count_give(local.tally, ByteCount{kRowBytes});
+    }
+
+    static void finish(Shared& /*shared*/, Local& /*local*/) noexcept {}
+};
+
+// The rows of one size, and the counts of the span source of the process
+// over them: the fresh mappings, the takes from a stack and the unmaps.
+template <std::size_t Mebibytes>
+void run_node_span_size(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    run_workload_rows<BaseAdapter, NodeSpanThreads<Mebibytes>>(spread, counts, record);
+    alloc::SpanCounts const after = alloc::process_span_counts();
+    ::fixy::report(::fixy::Sink::Out,
+                   "  node stacks over the rows of {} MiB: {} fresh mappings, {} takes from a stack, {} unmaps\n",
+                   Mebibytes, after.fresh_maps - before.fresh_maps, after.stack_takes - before.stack_takes,
+                   after.unmaps - before.unmaps);
+}
+
+// What a span-reuse row does after the take.
+enum class AfterTake : std::uint8_t {
+    nothing,
+    write_each_byte,
+};
+
+// One report of the span-reuse rows: the take of a span of the request from
+// the source, and a write of each byte when the row writes.
+void run_reuse_report(::fixy::CpuIndex cpu, RunRecord& record, alloc::SpanSource& source, alloc::SpanRequest request,
+                      ::fixy::TextView detail, AfterTake after) {
+    Stamp const stamp = stamp_of(bench::kMeasuringSlot);
+    bench::Report report = run_of(AllocatorKind::base, RowKind::span_reuse, detail)
+                               .core(cpu)
+                               .batch(1)
+                               .samples(kRoundSamples)
+                               .warmup(1)
+                               .max_wall_ms(kRoundMs)
+                               .measure([&source, request, stamp, after] {
+                                   alloc::NodeSpan span = source.take(request).expect("the host gives a span");
+                                   if (after == AfterTake::write_each_byte) write_span(span, stamp);
+                                   bench::clobber_memory();
+                               });
+    report.print_text();
+    add_summary(record, Summary{.allocator = AllocatorKind::base,
+                                .row = RowKind::span_reuse,
+                                .size = request.bytes.raw(),
+                                .item_ns = report.pct.p50});
+    bench::add_report(record.reports, std::move(report));
+}
+
+}  // namespace
+
+void run_node_span_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
+    run_node_span_size<2>(spread, counts, record);
+    run_node_span_size<8>(spread, counts, record);
+    run_node_span_size<64>(spread, counts, record);
+    run_node_span_size<256>(spread, counts, record);
+}
+
+// The span-reuse rows: a span of 256 MiB from a stack of a source of the row,
+// whose take writes zero over each byte, against a fresh mapping of 256 MiB:
+// an interleaved span, which the source maps at each take and unmaps at each
+// end.  Each pair runs with and without a write of each byte after the take,
+// so a row tells the cost of the zero on the thread of the take, and the cost
+// of the first touch of fresh pages against the memset of resident ones.
+void run_span_reuse_rows(::fixy::CpuIndex cpu, RunRecord& record) {
+    bench::print("\n=== base span-reuse: the take of a span of 256 MiB from a stack against a fresh mapping ===\n");
+    constexpr std::uint64_t kReuseBytes = std::uint64_t{256} * kMebibyte;
+    alloc::SpanSource source{
+        alloc::reserve_span_registry(::fixy::ElementCount{64}).expect("the host reserves a registry")};
+    os::NumaNodeId const node = node_of_thread();
+    alloc::SpanRequest const stacked{::fixy::ByteCount{kReuseBytes}, os::Placement::on_node(node)};
+    alloc::SpanRequest const fresh{::fixy::ByteCount{kReuseBytes}, os::Placement::interleaved(set_of(node))};
+    run_reuse_report(cpu, record, source, stacked, ::fixy::TextView{"take of 256 MiB from a stack, with its memset"},
+                     AfterTake::nothing);
+    run_reuse_report(cpu, record, source, fresh, ::fixy::TextView{"take of a fresh mapping of 256 MiB"},
+                     AfterTake::nothing);
+    run_reuse_report(cpu, record, source, stacked, ::fixy::TextView{"take from a stack and a write of each byte"},
+                     AfterTake::write_each_byte);
+    run_reuse_report(cpu, record, source, fresh, ::fixy::TextView{"take of a fresh mapping and a write of each byte"},
+                     AfterTake::write_each_byte);
+    alloc::SpanCounts const counts = source.counts();
+    ::fixy::report(::fixy::Sink::Out, "  span-reuse source: {} fresh mappings, {} takes from a stack, {} unmaps\n",
+                   counts.fresh_maps, counts.stack_takes, counts.unmaps);
 }
 
 void run_base_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {

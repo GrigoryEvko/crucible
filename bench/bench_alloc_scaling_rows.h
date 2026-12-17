@@ -120,6 +120,20 @@
 //                  first places
 //   span           one thread takes a Written of 2, 8, 64 and 256 MiB at the
 //                  alignment of a huge page, writes each byte, and releases it
+//   span-threads   each thread of a row takes a span of 2, 8, 64 or 256 MiB at
+//                  the alignment of a huge page, writes each byte, and
+//                  releases it.  The base takes a NodeSpan of the node stacks
+//                  of foundation/alloc/Spans.h on the node of the CPU of the
+//                  thread, and prints the fresh mappings, the takes from a
+//                  stack and the unmaps of the rows of each size.  A reference
+//                  takes a Written.  A row of threads on the CPUs of two
+//                  sockets takes spans on two nodes.  An item is a page of
+//                  4 KiB that an op writes
+//   span-reuse     the base alone: one thread takes a span of 256 MiB from a
+//                  stack, which writes zero over its bytes with one memset,
+//                  against a fresh mapping of 256 MiB, each with and without a
+//                  write of each byte after the take.  So the cost of the zero
+//                  on the thread of the take is a number
 //
 // Hand-off
 //   A row that moves blocks between threads moves them through a Mailbox: a
@@ -352,9 +366,11 @@ enum class RowKind : std::uint8_t {
     pair,
     box_channel,
     span,
+    span_threads,
+    span_reuse,
 };
 
-constexpr std::size_t kRowKinds = 12;
+constexpr std::size_t kRowKinds = 14;
 
 [[nodiscard]] constexpr ::fixy::TextView name_of(RowKind kind) noexcept {
     switch (kind) {
@@ -382,6 +398,10 @@ constexpr std::size_t kRowKinds = 12;
             return ::fixy::TextView{"box-channel"};
         case RowKind::span:
             return ::fixy::TextView{"span"};
+        case RowKind::span_threads:
+            return ::fixy::TextView{"span-threads"};
+        case RowKind::span_reuse:
+            return ::fixy::TextView{"span-reuse"};
         default:
             break;
     }
@@ -1536,6 +1556,44 @@ struct CacheScratch {
     static void finish(Shared& /*shared*/, Local& /*local*/) noexcept {}
 };
 
+// The item of a span-threads row: one page of 4 KiB that the op writes.  One
+// op of a span writes many pages, so a row counts pages, and its items in one
+// second read as a number for each size.
+constexpr std::uint64_t kSpanItemBytes = 4096;
+
+// span-threads of a reference: each thread takes a Written of the bytes at
+// the alignment of a huge page, which writes each byte, and releases it (the
+// rows).
+template <AllocatorAdapter A, std::size_t Mebibytes>
+struct SpanThreads {
+    using Written = WrittenOf<A, BlockAlignment::huge_page>;
+    static constexpr RowKind kRow = RowKind::span_threads;
+    static constexpr std::uint64_t kRowBytes = Mebibytes * kMebibyte;
+    static constexpr std::uint64_t kItemsPerOp = kRowBytes / kSpanItemBytes;
+
+    struct Shared {};
+    struct Local {
+        Tally tally{};
+        Stamp stamp{};
+    };
+
+    [[nodiscard]] static Shared mint_shared(ThreadCount /*threads*/) noexcept { return Shared{}; }
+
+    [[nodiscard]] static Local start(Shared& /*shared*/, bench::ThreadSlot slot, ThreadCount /*threads*/) noexcept {
+        return Local{.stamp = stamp_of(slot)};
+    }
+
+    [[nodiscard]] static Role role_of(bench::ThreadSlot /*slot*/) noexcept { return Role::producer; }
+
+    [[gnu::always_inline]] static void op(Shared& /*shared*/, Local& local, RowControl const& /*control*/) noexcept {
+        give_written<A, BlockAlignment::huge_page>(
+            local.tally, take_written<A, BlockAlignment::huge_page>(local.tally, ByteCount{kRowBytes}, local.stamp),
+            local.stamp);
+    }
+
+    static void finish(Shared& /*shared*/, Local& /*local*/) noexcept {}
+};
+
 // xmalloc and pair: the even slot writes blocks and gives each to the odd
 // slot after it, which releases it.
 template <AllocatorAdapter A, RowKind Kind>
@@ -2264,11 +2322,27 @@ template <class W>
     }
 }
 
+// The bytes of each op of a workload of one size, such as a span row, or
+// zero for a workload of many sizes.
+template <class W>
+[[nodiscard]] constexpr std::uint64_t row_bytes_of() noexcept {
+    if constexpr (requires { W::kRowBytes; }) {
+        return W::kRowBytes;
+    } else {
+        return 0;
+    }
+}
+
 // The rows of one workload with a window: one row for each count, or the
 // three places of a pair row.  Then the line of each row.
 template <AllocatorAdapter A, class W>
 void run_workload_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
-    ::fixy::report(::fixy::Sink::Out, "\n=== {} {} ===\n", name_of(A::kind), name_of(W::kRow));
+    if constexpr (row_bytes_of<W>() != 0) {
+        ::fixy::report(::fixy::Sink::Out, "\n=== {} {} of {} MiB ===\n", name_of(A::kind), name_of(W::kRow),
+                       row_bytes_of<W>() / kMebibyte);
+    } else {
+        ::fixy::report(::fixy::Sink::Out, "\n=== {} {} ===\n", name_of(A::kind), name_of(W::kRow));
+    }
     ::fixy::FixedList<RowResult, kMaxRows> rows{};
     if constexpr (W::kRow == RowKind::pair) {
         ::fixy::FixedArray<Placement, 3> const placements{Placement::same_l3, Placement::other_l3,
@@ -2302,6 +2376,7 @@ void run_workload_rows(bench::Spread const& spread, ::fixy::View<ThreadCount con
                                     .row = W::kRow,
                                     .threads = row.threads,
                                     .placement = row.placement,
+                                    .size = row_bytes_of<W>(),
                                     .item_ns = item_ns});
         for (auto const index : row.latency.indices())
             bench::add_report(record.reports, row.latency.exchange(index, bench::Report{}));
@@ -2703,6 +2778,25 @@ void run_span_rows(::fixy::CpuIndex cpu, RunRecord& record) {
 // has.  bench_alloc_scaling_base.cpp holds them.
 void run_box_channel_rows(bench::Spread const& spread, RunRecord& record);
 
+// The span-threads rows of the base over the node stacks, and the span-reuse
+// rows, which only the base has.  bench_alloc_scaling_base.cpp holds them.
+void run_node_span_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record);
+void run_span_reuse_rows(::fixy::CpuIndex cpu, RunRecord& record);
+
+// The span-threads rows of one allocator: the node stacks for the base, and
+// a Written of each size for a reference.
+template <AllocatorAdapter A>
+void run_span_thread_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
+    if constexpr (A::kind == AllocatorKind::base) {
+        run_node_span_rows(spread, counts, record);
+    } else {
+        run_workload_rows<A, SpanThreads<A, 2>>(spread, counts, record);
+        run_workload_rows<A, SpanThreads<A, 8>>(spread, counts, record);
+        run_workload_rows<A, SpanThreads<A, 64>>(spread, counts, record);
+        run_workload_rows<A, SpanThreads<A, 256>>(spread, counts, record);
+    }
+}
+
 // ── The run ────────────────────────────────────────────────────────────
 
 // The allocators and the rows that the arguments select (the arguments).
@@ -2743,8 +2837,10 @@ void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunR
     if (rows.has(RowKind::mstress)) run_round_rows<A, RowKind::mstress>(spread, counts, record);
     if (rows.has(RowKind::mleak)) run_round_rows<A, RowKind::mleak>(spread, counts, record);
     if (rows.has(RowKind::span)) run_span_rows<A>(main_cpu, record);
+    if (rows.has(RowKind::span_threads)) run_span_thread_rows<A>(spread, counts, record);
     if constexpr (A::kind == AllocatorKind::base) {
         if (rows.has(RowKind::box_channel)) run_box_channel_rows(spread, record);
+        if (rows.has(RowKind::span_reuse)) run_span_reuse_rows(main_cpu, record);
     }
 }
 
