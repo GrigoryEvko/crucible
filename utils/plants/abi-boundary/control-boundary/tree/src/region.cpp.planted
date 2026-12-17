@@ -3,8 +3,8 @@
 // gives a value of the C library crosses the boundary, a branch on such a
 // value crosses it too, a call that names a struct of the C library only as a
 // template argument crosses it too, a declaration with no initializer, a
-// return and a cast to void of a pure call that the front end folds compute
-// nothing, and the rule reads no statement outside an ABI region.
+// return, also of an own call, and a cast to void of a folded pure call
+// compute nothing, and the rule reads no statement outside an ABI region.
 #include <foundation/Quarantine.h>
 
 #include <cstdlib>
@@ -49,6 +49,10 @@ void copy_into(const char* text, char* copy) {
 
 void note_size(int* size) {
     *size = size_of<std::div_t>();
+}
+
+int doubled_sum(int first, int second) {
+    return sum(first, second) * 2;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

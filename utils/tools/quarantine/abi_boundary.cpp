@@ -221,6 +221,13 @@ bool computes_nothing(tree node) {
             return true;
         case RETURN_EXPR:
             return true;
+        case CLEANUP_POINT_EXPR:
+            // The front end wraps a return whose value has a side effect,
+            // such as `return f(x);`, in a CLEANUP_POINT_EXPR.
+            if (TREE_CODE(TREE_OPERAND(node, 0)) == RETURN_EXPR) {
+                return true;
+            }
+            return !TREE_SIDE_EFFECTS(node);
         case DECL_EXPR: {
             tree decl = DECL_EXPR_DECL(node);
             return !VAR_P(decl) || DECL_INITIAL(decl) == NULL_TREE;

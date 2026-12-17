@@ -1,6 +1,7 @@
 # Each statement of the ABI region names a foreign entity or computes
 # nothing, and the own code stands outside each region.  The rule gives no
-# line, also for the call that names std::div_t only as a template argument.
+# line, also for the call that names std::div_t only as a template argument,
+# and for the return of the value of the own call sum in doubled_sum.
 # The lines of the report are the region and the findings of the rule
 # quarantine that it opts out.
 
