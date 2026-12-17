@@ -16,6 +16,7 @@
 #include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -282,9 +283,8 @@ void join_thread_task(std::uint64_t handle) noexcept {
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 run_in_fork_child_(void (*hook)() noexcept) noexcept {
-    int const code = ::pthread_atfork(nullptr, nullptr, hook);
-    if (code != 0) return ::foundation::core::err(error_of(code));
-    return ::foundation::core::Unit{};
+    return ::foundation::os::register_fork_hooks(
+        ::foundation::os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = hook});
 }
 
 }  // namespace fixy::thread::detail

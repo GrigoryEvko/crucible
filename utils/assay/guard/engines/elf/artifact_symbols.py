@@ -496,8 +496,11 @@ TSAN_WORD = "tsan"
 #     foundation/os/ChildProcess.h.  The C library runs the fork hooks and keeps the state of its threads, and the
 #     deny rows of the rule table refuse a raw clone, fork, exit and exit_group.  The door reads errno through
 #     __errno_location after a fork, a wait or a route.
-#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, names it, joins
-#     it, and registers the fork hook of a caller.  The C library starts the thread and holds its TLS.
+#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, names it, and
+#     joins it.  The C library starts the thread and holds its TLS.
+#   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
+#     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
+#     list of the fork handlers of the process, and runs them under its own lock around fork.
 #   * The read of the current CPU of fixy/os/Sched.h, in the member of the thread door, calls sched_getcpu.  The C
 #     library reads the CPU from the area of restartable sequences that it registers for each thread, with no system
 #     call, and it owns that area.
@@ -523,6 +526,7 @@ DOOR_CALLS = (
     DoorCall("munmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("__errno_location", FOUNDATION, "Intercepted.cpp.o"),
     *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o") for symbol in ("fork", "waitpid", "_exit")),
+    DoorCall("pthread_atfork", FOUNDATION, "Fork.cpp.o"),
     *(
         DoorCall(symbol, FIXY, "ThreadTasks.cpp.o")
         for symbol in (
@@ -538,7 +542,6 @@ DOOR_CALLS = (
             "pthread_attr_setschedparam",
             "pthread_self",
             "pthread_setname_np",
-            "pthread_atfork",
             "sched_getcpu",
         )
     ),

@@ -105,9 +105,9 @@
 //
 // Fork hook
 //     run_in_fork_child registers a function that the child of a fork runs
-//     before fork returns in the child, through pthread_atfork.  A child has
-//     only the thread that called fork, so a hook can drop the state of the
-//     other threads of the parent.
+//     before fork returns in the child, as a child hook of the fork door of
+//     foundation/os/Fork.h.  A child has only the thread that called fork, so
+//     a hook can drop the state of the other threads of the parent.
 //
 // Context of a body
 //     A body of run_joined takes no argument, or the context of its thread as
@@ -647,9 +647,11 @@ template <typename Ctx, typename BodyCtx, typename Body>
             *static_cast<Ctx const*>(joined.ctx)));
 }
 
-// Registers hook for the child of each fork (the fork hook).  The error is
-// the error number of pthread_atfork: enomem when the C library has no room
-// for one more hook.
+// Registers hook for the child of each fork (the fork hook), as one row of
+// the fork door of foundation/os/Fork.h, which makes the one registration of
+// the base with the C library.  The error is the error number of
+// pthread_atfork: enomem when the C library has no room for the handlers.
+// A full table of the door ends the process with the reason.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 run_in_fork_child_(void (*hook)() noexcept) noexcept;
 
