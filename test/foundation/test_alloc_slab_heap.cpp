@@ -4,7 +4,7 @@
 //   - A Philox sequence of kSteps steps inserts, pops and removes the slabs of
 //     kChunks chunks, the slab 0 among them.  After each step the lowest slab
 //     of the heap is the lowest slab of the oracle.  Every kWalkEvery steps a
-//     walk of the tree checks each link: each child has a higher number than
+//     walk of the tree checks each link: each child has a higher index than
 //     its parent, the last link of each slab names its parent or its last
 //     sibling, the root has no sibling, the tree holds each slab of the
 //     oracle one time, and the count of the heap is the count of the oracle.
@@ -15,6 +15,7 @@
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/alloc/Window.h>
 
@@ -49,6 +50,7 @@ constexpr std::uint64_t kSequenceKey = 0x534c41425f484541ULL;
 constexpr std::size_t kWindowBytes = std::size_t{1} << 30;
 
 using SlabSlot = core::Index<kSlabs>;
+using ChunkSlot = core::Index<kChunks>;
 
 // The word of draw INDEX of the stream of the sequence.
 [[nodiscard]] std::uint32_t draw_of(std::size_t index) noexcept {
@@ -60,26 +62,52 @@ using SlabSlot = core::Index<kSlabs>;
     return SlabSlot::check(raw).expect("a slab of the test lies below kSlabs");
 }
 
-[[nodiscard]] alloc::SlabLink link_at(std::size_t raw) noexcept {
-    return alloc::link_of(alloc::SlabNumber{static_cast<std::uint32_t>(raw)});
+// The Built of a link that names a slab.
+[[nodiscard]] alloc::SlabBuilt built_of(alloc::SlabLink link) noexcept {
+    return link.built().expect("a link of the test names a slab");
 }
 
-[[nodiscard]] std::size_t raw_of(alloc::SlabLink link) noexcept { return static_cast<std::uint32_t>(link) - 1; }
+// The index of the record of a linked slab: the chunks of the test are the
+// first chunks of the window, so it lies below kSlabs.
+[[nodiscard]] std::size_t raw_of(alloc::SlabLink link) noexcept { return built_of(link).index().raw(); }
 
-// The chunk source of the test with each record of its first kChunks chunks
-// started, and the records of its slabs.
+// The chunk source of the test with the first kChunks chunks of its window
+// started, so each record of their units is built, and the link of the unit 0
+// of each chunk.
 struct Records {
     alloc::ChunkSource source;
-    alloc::SlabRecords records{};
+    alloc::SlabView records{};
+    core::FixedArray<alloc::SlabLink, kChunks> chunks{};
 
     explicit Records(alloc::Window&& window) noexcept : source{std::move(window)} {
-        for (std::uint32_t chunk = 0; chunk < kChunks; ++chunk) {
-            for (alloc::UnitIndex const unit : core::IndexRange<alloc::kUnitsPerChunk>{}) {
-                static_cast<void>(source.start_slab_meta(alloc::ChunkIndex{chunk}, unit)
-                                      .expect("the kernel commits the records of the test"));
-            }
+        alloc::UnitIndex const first_unit{core::StaticIndex<0>{}};
+        for (ChunkSlot const slot : core::IndexRange<kChunks>{}) {
+            alloc::ChunkIndex const chunk = source.claim_chunk().expect("a window of 1 GiB holds 16 chunks");
+            alloc::OwnedChunk const owned = source.start_chunk(chunk, alloc::owner_entry_of(alloc::HeapId{1}))
+                                                .expect("the kernel commits the records of the test");
+            chunks.set(slot, alloc::SlabLink{alloc::ChunkVoucher::slab_of(owned, first_unit)});
         }
-        records = alloc::SlabRecords::of(source.slab_records_at());
+        records = source.slab_view();
+    }
+
+    // The slab of the record index RAW: unit RAW % 32 of chunk RAW / 32.
+    [[nodiscard]] alloc::SlabBuilt built_at(std::size_t raw) const noexcept {
+        ChunkSlot const chunk = ChunkSlot::check(raw / alloc::kUnitsPerChunk).expect("a slab lies in a test chunk");
+        alloc::UnitIndex const unit = alloc::UnitIndex::mask(raw);
+        return alloc::ChunkVoucher::slab_of(built_of(chunks.at(chunk)), unit);
+    }
+
+    [[nodiscard]] alloc::SlabLink link_at(std::size_t raw) const noexcept { return alloc::SlabLink{built_at(raw)}; }
+
+    // The three links of a linked slab, by value.
+    [[nodiscard]] alloc::SlabLink child_of(alloc::SlabLink slab) const noexcept {
+        return records.at(built_of(slab))->heap_child();
+    }
+    [[nodiscard]] alloc::SlabLink next_of(alloc::SlabLink slab) const noexcept {
+        return records.at(built_of(slab))->heap_next();
+    }
+    [[nodiscard]] alloc::SlabLink prev_of(alloc::SlabLink slab) const noexcept {
+        return records.at(built_of(slab))->heap_prev();
     }
 };
 
@@ -105,12 +133,12 @@ struct Oracle {
     // Sets the slab at SLOT to the state STATE.
     void mark(SlabSlot slot, Holding state) noexcept { held.set(slot, state == Holding::held); }
 
-    // The lowest held slab, or none.
-    [[nodiscard]] alloc::SlabLink lowest() const noexcept {
+    // The link of the lowest held slab, or none.
+    [[nodiscard]] alloc::SlabLink lowest(Records const& state) const noexcept {
         for (SlabSlot const slot : core::IndexRange<kSlabs>{}) {
-            if (held.at(slot)) return link_at(slot.raw());
+            if (held.at(slot)) return state.link_at(slot.raw());
         }
-        return alloc::SlabLink::none;
+        return alloc::SlabLink{};
     }
 
     // The first slab at or after START, in a cycle, in the state WANT.  The
@@ -128,11 +156,10 @@ struct Oracle {
 // True when each link of the tree is consistent and the tree holds each slab
 // of the oracle one time (the walk of the header).  Complexity: linear in the
 // slabs of the heap.
-[[nodiscard]] bool is_tree_sound(alloc::SlabHeap const& heap, alloc::SlabRecords records,
-                                 Oracle const& oracle) noexcept {
+[[nodiscard]] bool is_tree_sound(alloc::SlabHeap const& heap, Records const& state, Oracle const& oracle) noexcept {
     alloc::SlabLink const root = heap.min();
-    if (root == alloc::SlabLink::none) return oracle.count == 0;
-    if (records.next_of(root) != alloc::SlabLink::none || records.prev_of(root) != alloc::SlabLink::none) return false;
+    if (root.is_none()) return oracle.count == 0;
+    if (!state.next_of(root).is_none() || !state.prev_of(root).is_none()) return false;
     core::FixedArray<alloc::SlabLink, kSlabs> pending{};
     core::FixedArray<bool, kSlabs> seen{};
     std::size_t depth = 0;
@@ -145,9 +172,8 @@ struct Oracle {
         seen.set(node_slot, true);
         ++visited;
         alloc::SlabLink expected_prev = node;
-        for (alloc::SlabLink child = records.child_of(node); child != alloc::SlabLink::none;
-             child = records.next_of(child)) {
-            if (!(node < child) || records.prev_of(child) != expected_prev) return false;
+        for (alloc::SlabLink child = state.child_of(node); !child.is_none(); child = state.next_of(child)) {
+            if (!(node < child) || state.prev_of(child) != expected_prev) return false;
             if (depth == kSlabs) return false;
             pending.set(slot_of(depth++), child);
             expected_prev = child;
@@ -167,42 +193,42 @@ void sequence_follows_the_oracle(TestRunnerCtx const& test, Records const& state
         std::uint32_t const kind = word & 7;
         if (kind < 4 && oracle.count < kSlabs) {
             std::size_t const raw = oracle.find_from(slot_of(pick), Holding::not_held);
-            heap.insert(state.records, link_at(raw));
+            heap.insert(state.records, state.built_at(raw));
             oracle.mark(slot_of(raw), Holding::held);
             ++oracle.count;
         } else if (kind < 6) {
-            alloc::SlabLink const expected = oracle.lowest();
+            alloc::SlabLink const expected = oracle.lowest(state);
             alloc::SlabLink const popped = heap.pop_min(state.records);
             is_min_right = is_min_right && popped == expected;
-            if (popped != alloc::SlabLink::none) {
+            if (!popped.is_none()) {
                 oracle.mark(slot_of(raw_of(popped)), Holding::not_held);
                 --oracle.count;
             }
         } else if (oracle.count != 0) {
             std::size_t const raw = oracle.find_from(slot_of(pick), Holding::held);
-            heap.remove(state.records, link_at(raw));
+            heap.remove(state.records, state.built_at(raw));
             oracle.mark(slot_of(raw), Holding::not_held);
             --oracle.count;
         }
-        is_min_right = is_min_right && heap.min() == oracle.lowest();
+        is_min_right = is_min_right && heap.min() == oracle.lowest(state);
         if (step % kWalkEvery == 0) {
-            is_sound = is_sound && is_tree_sound(heap, state.records, oracle)
-                    && heap.count(state.records).raw() == oracle.count;
+            is_sound =
+                is_sound && is_tree_sound(heap, state, oracle) && heap.count(state.records).raw() == oracle.count;
         }
     }
     CRUCIBLE_TEST_ASSERT(test, is_min_right);
-    CRUCIBLE_TEST_ASSERT(test, is_sound && is_tree_sound(heap, state.records, oracle));
+    CRUCIBLE_TEST_ASSERT(test, is_sound && is_tree_sound(heap, state, oracle));
     // The drain gives the held slabs in ascending order.
     bool is_ascending = true;
     std::size_t drained = 0;
     for (std::size_t raw = 0; raw < kSlabs; ++raw) {
         if (!oracle.held.at(slot_of(raw))) continue;
         alloc::SlabLink const popped = heap.pop_min(state.records);
-        is_ascending = is_ascending && popped == link_at(raw);
+        is_ascending = is_ascending && popped == state.link_at(raw);
         ++drained;
     }
     CRUCIBLE_TEST_ASSERT(test, is_ascending && drained == oracle.count);
-    CRUCIBLE_TEST_ASSERT(test, heap.is_empty() && heap.pop_min(state.records) == alloc::SlabLink::none);
+    CRUCIBLE_TEST_ASSERT(test, heap.is_empty() && heap.pop_min(state.records).is_none());
     pass(test, "  sequence_follows_the_oracle: PASSED\n");
 }
 
@@ -214,33 +240,32 @@ void removal_of_each_place(TestRunnerCtx const& test, Records const& state) {
     alloc::SlabHeap heap{};
     Oracle oracle{};
     for (std::size_t raw = 0; raw < 6; ++raw) {
-        heap.insert(state.records, link_at(raw));
+        heap.insert(state.records, state.built_at(raw));
         oracle.mark(slot_of(raw), Holding::held);
         ++oracle.count;
     }
-    CRUCIBLE_TEST_ASSERT(test, state.records.child_of(link_at(0)) == link_at(5));
-    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state.records, oracle));
-    heap.remove(state.records, link_at(5));
-    heap.remove(state.records, link_at(3));
-    heap.remove(state.records, link_at(0));
+    CRUCIBLE_TEST_ASSERT(test, state.child_of(state.link_at(0)) == state.link_at(5));
+    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle));
+    heap.remove(state.records, state.built_at(5));
+    heap.remove(state.records, state.built_at(3));
+    heap.remove(state.records, state.built_at(0));
     oracle.mark(slot_of(5), Holding::not_held);
     oracle.mark(slot_of(3), Holding::not_held);
     oracle.mark(slot_of(0), Holding::not_held);
     oracle.count -= 3;
-    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state.records, oracle));
+    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle));
     CRUCIBLE_TEST_ASSERT(test, heap.count(state.records).raw() == 3);
     alloc::SlabLink const first = heap.pop_min(state.records);
     alloc::SlabLink const second = heap.pop_min(state.records);
     alloc::SlabLink const third = heap.pop_min(state.records);
-    CRUCIBLE_TEST_ASSERT(test, first == link_at(1) && second == link_at(2) && third == link_at(4));
+    CRUCIBLE_TEST_ASSERT(test, first == state.link_at(1) && second == state.link_at(2) && third == state.link_at(4));
     CRUCIBLE_TEST_ASSERT(test, heap.is_empty());
     // Each slab leaves the heap with no link.
     bool is_unlinked = true;
     for (std::size_t raw = 0; raw < 6; ++raw) {
-        alloc::SlabLink const slab = link_at(raw);
-        is_unlinked = is_unlinked && state.records.child_of(slab) == alloc::SlabLink::none
-                   && state.records.next_of(slab) == alloc::SlabLink::none
-                   && state.records.prev_of(slab) == alloc::SlabLink::none;
+        alloc::SlabLink const slab = state.link_at(raw);
+        is_unlinked = is_unlinked && state.child_of(slab).is_none() && state.next_of(slab).is_none()
+                   && state.prev_of(slab).is_none();
     }
     CRUCIBLE_TEST_ASSERT(test, is_unlinked);
     pass(test, "  removal_of_each_place: PASSED\n");

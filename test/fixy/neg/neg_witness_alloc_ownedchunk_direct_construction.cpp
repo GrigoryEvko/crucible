@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// foundation::alloc::SlabRecords in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::alloc::OwnedChunk in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// foundation::alloc::SlabRecords attests to a fact that it cannot see.  The expression below is
+// foundation::alloc::OwnedChunk attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <foundation/alloc/SlabHeap.h>
+#include <foundation/alloc/ChunkMap.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::alloc::SlabRecords{forge::rvalue<std::uint64_t>()};
+    [[maybe_unused]] auto forged = foundation::alloc::OwnedChunk{forge::rvalue<foundation::alloc::ChunkIndex>()};
     return 0;
 }

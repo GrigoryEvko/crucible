@@ -41,8 +41,8 @@ struct HeapStateDoor {
         heap->self_ = owner_entry_of(id);
         heap->window_base_ = record.base();
         heap->window_bytes_ = record.length().raw();
-        heap->slab_records_ = SlabRecords::of(source.slab_records_at());
-        heap->chunk_records_ = ChunkRecords::of(source.chunk_records_at());
+        heap->slab_records_ = source.slab_view();
+        heap->chunk_records_ = source.chunk_view();
         auto* const stacks = __builtin_bit_cast(AddressWord*, static_cast<std::uint64_t>(bin_stacks_at(slot)));
         for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
             HeapState::Bin& bin = heap->bins_[value];
@@ -180,7 +180,7 @@ struct RootDoor {
 
     // The take of a chunk of the host window for the heap of the entry (the
     // doors of the window of foundation/alloc/HeapState.h).
-    [[nodiscard]] static ChunkIndex claim_chunk(AllocRoot& root, ChunkOwner owner) noexcept {
+    [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ChunkOwner owner) noexcept {
         ChunkSource& source = *root.host_source_.get();
         core::Option<ChunkIndex> const claimed = source.claim_chunk();
         if (claimed.is_none()) {
@@ -192,28 +192,13 @@ struct RootDoor {
         }
         ChunkIndex const chunk = core::Option<ChunkIndex>{claimed}.value_or(ChunkIndex{0});
         require_commit(source.commit_extent_of(chunk));
-        require_commit(source.commit_slab_records_of(chunk));
-        auto const started = source.start_chunk_meta(chunk);
-        started.match(
-            [owner](auto const& record) noexcept {
-                record->set_owner(owner);
-                record->set_state(ChunkState::owned);
-            },
-            [](os::Errno error) noexcept {
-                core::fatal(
-                    "foundation: the kernel refused the memory of the record of a chunk of the allocator, with {}",
-                    core::enum_name_text(error));
-            });
-        source.set_owner(chunk, owner);
-        return chunk;
-    }
-
-    static void start_slab(AllocRoot& root, ChunkIndex chunk, UnitIndex unit) noexcept {
-        auto started = root.host_source_.get()->start_slab_meta(chunk, unit);
-        if (started.is_err()) {
-            core::fatal("foundation: the kernel refused the memory of the record of a slab of the allocator, with {}",
-                        core::enum_name_text(started.err().value_or(os::Errno::enomem)));
-        }
+        return source.start_chunk(chunk, owner)
+            .match([](OwnedChunk owned) noexcept { return owned; },
+                   [](os::Errno error) noexcept -> OwnedChunk {
+                       core::fatal("foundation: the kernel refused the memory of the records of a chunk of the "
+                                   "allocator, with {}",
+                                   core::enum_name_text(error));
+                   });
     }
 
     [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root) noexcept {
@@ -234,9 +219,7 @@ private:
     }
 };
 
-ChunkIndex claim_window_chunk_(ChunkOwner owner) noexcept { return RootDoor::claim_chunk(alloc_root_, owner); }
-
-void start_window_slab_(ChunkIndex chunk, UnitIndex unit) noexcept { RootDoor::start_slab(alloc_root_, chunk, unit); }
+OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept { return RootDoor::claim_chunk(alloc_root_, owner); }
 
 core::ElementCount claimed_window_chunks_() noexcept { return RootDoor::claimed_chunks(alloc_root_); }
 

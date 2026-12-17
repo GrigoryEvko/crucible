@@ -11,6 +11,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -23,20 +24,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace foundation::alloc {
 
 namespace {
 
-// The number of a linked slab.
-[[nodiscard]] SlabNumber number_of(SlabLink slab) noexcept { return SlabNumber{static_cast<std::uint32_t>(slab) - 1}; }
-
-// The first byte of a slab: its number times the bytes of a unit, after the
-// base of the window.  A medium slab holds the unit 0 of its chunk, so the
-// same product gives the first byte of its chunk.
-[[nodiscard]] std::uint64_t slab_first_byte(AddressWord window_base, SlabLink slab) noexcept {
-    return static_cast<std::uint64_t>(window_base) + (std::uint64_t{number_of(slab).raw()} << kUnitShift);
+// The first byte of a slab: the index of its record times the bytes of a
+// unit, after the base of the window (the records of
+// foundation/alloc/Metadata.h).  A medium slab holds the unit 0 of its chunk,
+// so the same product gives the first byte of its chunk.
+[[nodiscard]] std::uint64_t slab_first_byte(AddressWord window_base, SlabBuilt slab) noexcept {
+    return static_cast<std::uint64_t>(window_base) + (std::uint64_t{slab.index().raw()} << kUnitShift);
 }
+
+// The unit 0 of a chunk.
+constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 // Writes the bitmap of a slab of the class with each slot free: the first
 // slab_slots(class) bits set, and the summary bit of each word that holds
@@ -86,11 +89,6 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
     return is_sound && free == meta.free_count().raw();
 }
 
-// The chunk of the link of its unit 0.
-[[nodiscard]] ChunkIndex chunk_of_link(SlabLink chunk) noexcept {
-    return ChunkIndex{number_of(chunk).raw() / kUnitsPerChunk};
-}
-
 // The live runs of a chunk of large runs, and the fact of its unit map that
 // the census checks: the live runs lie in the chunk, cover each unit that the
 // map does not hold free, and cover no unit twice (the census).
@@ -101,11 +99,11 @@ struct RunCover final {
 
 // The live runs of a chunk of large runs, by the class at the first unit of
 // each run.  Complexity: kUnitsPerChunk records.
-[[nodiscard]] RunCover cover_of(SlabRecords records, ChunkIndex chunk, UnitMap map) noexcept {
+[[nodiscard]] RunCover cover_of(SlabView records, OwnedChunk chunk, UnitMap map) noexcept {
     RunCover cover{};
     std::uint32_t covered = 0;
     for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-        SizeClass const size_class = records.at(slab_number_of(chunk, unit)).size_class();
+        SizeClass const size_class = records.at(ChunkVoucher::slab_of(chunk, unit))->size_class();
         if (size_class == SizeClass{}) continue;
         if (!is_large_class(size_class)) {
             cover.is_sound = false;
@@ -159,8 +157,10 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
         while (true) {
             core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
             if (rest.is_none()) break;
-            SlabLink slab = partial_[static_cast<std::uint8_t>(size_class)].min();
-            if (slab == SlabLink::none) slab = start_slab_(size_class);
+            SlabLink const lowest = partial_[static_cast<std::uint8_t>(size_class)].min();
+            SlabBuilt const slab = lowest.is_none()
+                                     ? start_slab_(size_class)
+                                     : lowest.built().expect("a partial heap that is not empty names a built slab");
             core::NonZeroCount const wanted_now =
                 static_cast<core::Option<core::NonZeroCount>&&>(rest).expect("the rest is not zero");
             filled += take_slots_(size_class, slab, first + filled, wanted_now).raw();
@@ -176,42 +176,44 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
     std::uint32_t const units = large_run_units(size_class);
     // The lowest chunk whose longest free run holds the run.  A link keeps
     // the order of the addresses, so the lowest link is the lowest chunk.
-    SlabLink lowest = SlabLink::none;
+    SlabLink lowest{};
     for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
         SlabLink const candidate = large_chunks_[longest - 1].min();
-        if (candidate == SlabLink::none) continue;
-        if (lowest == SlabLink::none || candidate < lowest) lowest = candidate;
+        if (candidate.is_none()) continue;
+        if (lowest.is_none() || candidate < lowest) lowest = candidate;
     }
-    if (lowest == SlabLink::none) lowest = start_large_chunk_();
-    ChunkIndex const chunk = chunk_of_link(lowest);
-    UnitMap const before = chunk_records_.free_units_of(chunk);
+    SlabBuilt const first_unit =
+        lowest.is_none() ? start_large_chunk_()
+                         : lowest.built().expect("a slab heap of the large runs names the unit 0 of a built chunk");
+    // The record of a unit of a chunk is built, so the record of the chunk is
+    // built too (the voucher of foundation/alloc/Metadata.h).
+    auto const chunk = chunk_records_.at(ChunkVoucher::chunk_of(first_unit));
+    UnitMap const before = chunk->free_units();
     // The slab heap of the chunk holds its longest free run, so the run is in
     // the map.  The map is metadata in memory, so the check runs here.
     UnitIndex const start = first_free_run(before, units).expect("the slab heap of a chunk names a run that fits");
     UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
-    chunk_records_.set_free_units(chunk, after);
-    file_large_chunk_(lowest, before, after);
-    slab_records_.at(slab_number_of(chunk, start)).set_size_class(size_class);
-    return AddressWord{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{chunk.raw()} << kChunkShift)
-                       + (std::uint64_t{start.raw()} << kUnitShift)};
+    chunk->set_free_units(after);
+    file_large_chunk_(first_unit, before, after);
+    SlabBuilt const run = ChunkVoucher::slab_of(first_unit, start);
+    slab_records_.at(run)->set_size_class(size_class);
+    return AddressWord{slab_first_byte(window_base_, run)};
 }
 
-SlabLink HeapState::start_large_chunk_() noexcept {
-    ChunkIndex const chunk = detail::claim_window_chunk_(self_);
+SlabBuilt HeapState::start_large_chunk_() noexcept {
+    OwnedChunk const chunk = detail::claim_window_chunk_(self_);
     ++chunks_taken_;
-    // Each record of the units starts in zero bytes: the class zero at each
-    // unit, and no link at the unit 0.
-    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-        detail::start_window_slab_(chunk, unit);
-    }
-    chunk_records_.set_role(chunk, ChunkRole::large_runs);
-    chunk_records_.set_free_units(chunk, kAllUnitsFree);
-    SlabLink const link = link_of(slab_number_of(chunk, UnitIndex{core::StaticIndex<0>{}}));
-    large_chunks_[kUnitsPerChunk - 1].insert(slab_records_, link);
-    return link;
+    // The start of the chunk built each record of its units in zero bytes:
+    // the class zero at each unit, and no link at the unit 0.
+    auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+    record->set_role(ChunkRole::large_runs);
+    record->set_free_units(kAllUnitsFree);
+    SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk, kFirstUnit);
+    large_chunks_[kUnitsPerChunk - 1].insert(slab_records_, first_unit);
+    return first_unit;
 }
 
-void HeapState::file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after) noexcept {
+void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after) noexcept {
     std::uint32_t const longest_before = longest_free_run(before);
     std::uint32_t const longest_after = longest_free_run(after);
     if (longest_before == longest_after) return;
@@ -219,12 +221,12 @@ void HeapState::file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after)
     if (longest_after != 0) large_chunks_[longest_after - 1].insert(slab_records_, chunk);
 }
 
-core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, AddressWord* first,
+core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,
                                           core::NonZeroCount wanted) noexcept {
-    SlabMeta& meta = slab_records_.at(slab);
+    auto const meta = slab_records_.at(slab);
     std::uint64_t const base = slab_first_byte(window_base_, slab);
     std::uint64_t const slot = detail::kSlotFacts.rows[static_cast<std::uint8_t>(size_class)].slot_bytes;
-    std::uint64_t summary = static_cast<std::uint64_t>(meta.summary());
+    std::uint64_t summary = static_cast<std::uint64_t>(meta->summary());
     std::size_t const count = wanted.raw();
     std::size_t taken = 0;
     // Each loop has one compare for each branch, because -fharden-compares
@@ -234,7 +236,7 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, A
     while (summary != 0) {
         auto const word = static_cast<std::uint32_t>(core::countr_zero(summary));
         BitmapWordIndex const index = BitmapWordIndex::check(word).expect("a bit of a summary names a word below 64");
-        std::uint64_t bits = static_cast<std::uint64_t>(meta.bitmap_word(index));
+        std::uint64_t bits = static_cast<std::uint64_t>(meta->bitmap_word(index));
         // The summary and the words are metadata in memory, so no type holds
         // their agreement.  The check runs one time for each word.
         CRUCIBLE_FATAL_INVARIANT(bits != 0);
@@ -247,48 +249,48 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, A
             if (bits == 0) break;
             if (taken == count) break;
         }
-        meta.set_bitmap_word(index, SlotBits{bits});
+        meta->set_bitmap_word(index, SlotBits{bits});
         if (bits == 0) summary &= summary - 1;
         if (taken == count) break;
     }
-    std::uint16_t const free_before = meta.free_count().raw();
+    std::uint16_t const free_before = meta->free_count().raw();
     CRUCIBLE_FATAL_INVARIANT(taken <= free_before);
     std::uint16_t const free_after =
         core::narrow<std::uint16_t>(std::size_t{free_before} - taken).expect("a take leaves at most the free slots");
-    meta.set_summary(SummaryBits{summary});
-    meta.set_free_count(SlabSlotCount{free_after});
+    meta->set_summary(SummaryBits{summary});
+    meta->set_free_count(SlabSlotCount{free_after});
     if (free_after == 0) partial_[static_cast<std::uint8_t>(size_class)].remove(slab_records_, slab);
     return core::ElementCount{taken};
 }
 
-SlabLink HeapState::start_slab_(SizeClass size_class) noexcept {
+SlabBuilt HeapState::start_slab_(SizeClass size_class) noexcept {
     bool const is_small = static_cast<std::uint8_t>(size_class) <= kLastSmallClass;
     SlabHeap& empties = is_small ? empty_small_ : empty_medium_;
-    SlabLink slab = empties.pop_min(slab_records_);
-    if (slab == SlabLink::none) slab = is_small ? start_small_unit_() : start_medium_chunk_();
-    start_bitmap(slab_records_.at(slab), size_class);
+    SlabLink const empty = empties.pop_min(slab_records_);
+    SlabBuilt const slab = !empty.is_none() ? empty.built().expect("an empty heap gave a built slab")
+                         : is_small         ? start_small_unit_()
+                                            : start_medium_chunk_();
+    start_bitmap(*slab_records_.at(slab), size_class);
     partial_[static_cast<std::uint8_t>(size_class)].insert(slab_records_, slab);
     return slab;
 }
 
-SlabLink HeapState::start_small_unit_() noexcept {
+SlabBuilt HeapState::start_small_unit_() noexcept {
     if (small_units_ == kUnitsPerChunk) {
-        small_chunk_ = detail::claim_window_chunk_(self_);
+        small_chunk_ = SlabLink{ChunkVoucher::slab_of(detail::claim_window_chunk_(self_), kFirstUnit)};
         small_units_ = 0;
         ++chunks_taken_;
     }
     UnitIndex const unit = UnitIndex::check(small_units_).expect("the units of a chunk of small slabs lie below 32");
     ++small_units_;
-    detail::start_window_slab_(small_chunk_, unit);
-    return link_of(slab_number_of(small_chunk_, unit));
+    SlabBuilt const first_unit = small_chunk_.built().expect("a heap with a free small unit holds its chunk");
+    return ChunkVoucher::slab_of(first_unit, unit);
 }
 
-SlabLink HeapState::start_medium_chunk_() noexcept {
-    ChunkIndex const chunk = detail::claim_window_chunk_(self_);
+SlabBuilt HeapState::start_medium_chunk_() noexcept {
+    OwnedChunk const chunk = detail::claim_window_chunk_(self_);
     ++chunks_taken_;
-    UnitIndex const unit{core::StaticIndex<0>{}};
-    detail::start_window_slab_(chunk, unit);
-    return link_of(slab_number_of(chunk, unit));
+    return ChunkVoucher::slab_of(chunk, kFirstUnit);
 }
 
 HeapCensus HeapState::census() const noexcept {
@@ -308,12 +310,16 @@ HeapCensus HeapState::census() const noexcept {
     std::size_t large_with_free = 0;
     std::size_t wrong_maps = 0;
     for (std::size_t raw = 0; raw < claimed; ++raw) {
-        ChunkIndex const chunk{static_cast<std::uint32_t>(raw)};
+        ChunkIndex const index{static_cast<std::uint32_t>(raw)};
+        if (is_guard_chunk(index)) continue;
         AddressWord const first_byte{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{raw} << kChunkShift)};
-        if (is_guard_chunk(chunk) || chunk_map_.owner_of(first_byte) != self_) continue;
+        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(first_byte, window_base_, self_);
+        if (owned.is_none()) continue;
+        OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         ++chunks;
-        if (chunk_records_.role_of(chunk) == ChunkRole::large_runs) {
-            UnitMap const map = chunk_records_.free_units_of(chunk);
+        auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+        if (record->role() == ChunkRole::large_runs) {
+            UnitMap const map = record->free_units();
             RunCover const cover = cover_of(slab_records_, chunk, map);
             ++large_chunks;
             large_runs += cover.runs;
@@ -323,20 +329,20 @@ HeapCensus HeapState::census() const noexcept {
             if (!cover.is_sound) ++wrong_maps;
             continue;
         }
-        UnitIndex const first_unit{core::StaticIndex<0>{}};
-        SizeClass const first_class = slab_records_.at(slab_number_of(chunk, first_unit)).size_class();
+        SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk, kFirstUnit);
+        SizeClass const first_class = slab_records_.at(first_unit)->size_class();
         std::uint32_t units = kUnitsPerChunk;
         if (static_cast<std::uint8_t>(first_class) > kLastSmallClass) {
             units = 1;
-        } else if (chunk == small_chunk_) {
+        } else if (SlabLink{first_unit} == small_chunk_) {
             units = small_units_;
         }
         bool has_taken = false;
         for (std::uint32_t raw_unit = 0; raw_unit < units; ++raw_unit) {
             UnitIndex const unit = UnitIndex::check(raw_unit).expect("a unit of a chunk lies below 32");
-            SlabMeta const& meta = slab_records_.at(slab_number_of(chunk, unit));
-            std::size_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(meta.size_class())].slab_slots;
-            std::size_t const free = meta.free_count().raw();
+            auto const meta = slab_records_.at(ChunkVoucher::slab_of(chunk, unit));
+            std::size_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(meta->size_class())].slab_slots;
+            std::size_t const free = meta->free_count().raw();
             ++slabs;
             taken += slots - free;
             if (free == slots) {
@@ -347,7 +353,7 @@ HeapCensus HeapState::census() const noexcept {
                 ++partial;
             }
             has_taken = has_taken || free != slots;
-            if (!is_bitmap_sound(meta)) ++wrong_bitmaps;
+            if (!is_bitmap_sound(*meta)) ++wrong_bitmaps;
         }
         if (has_taken) ++chunks_with_taken;
     }

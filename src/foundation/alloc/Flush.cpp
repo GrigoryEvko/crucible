@@ -46,6 +46,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -56,6 +57,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace foundation::alloc {
 
@@ -76,6 +78,9 @@ struct BadRelease final {
 [[nodiscard]] std::uint32_t heap_of(BadRelease const& release) noexcept {
     return std::uint32_t{static_cast<std::uint16_t>(release.heap)};
 }
+
+// The unit 0 of a chunk: the record of a medium slab.
+constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 [[nodiscard]] std::uint32_t class_value_of(SizeClass size_class) noexcept {
     return std::uint32_t{static_cast<std::uint8_t>(size_class)};
@@ -208,30 +213,36 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
     std::uint64_t const slot_span = slab_slots * slot_bytes;
     auto const window_base = static_cast<std::uint64_t>(heap.window_base_);
     std::uint64_t const window_bytes = heap.window_bytes_;
-    SlabRecords const records = heap.slab_records_;
+    SlabView const records = heap.slab_records_;
     ChunkOwner const self = heap.self_;
     BiasedChunkMap const chunk_map = heap.chunk_map_;
     std::size_t remaining = count.raw();
     while (remaining != 0) {
         // The slab of the first block of the run is the slab of this pass.
-        // Its chunk and its class have one check each.
+        // Its chunk and its class have one check each.  The owner check of
+        // the chunk gives the OwnedChunk, which names the built records of
+        // the chunk (the owned chunk of foundation/alloc/ChunkMap.h).
         AddressWord const lead = first[0];
         std::uint64_t const lead_offset = static_cast<std::uint64_t>(lead) - window_base;
         if (lead_offset >= window_bytes) [[unlikely]] {
             die_outside_window(BadRelease{lead, self, size_class});
         }
-        ChunkOwner const owner = chunk_map.owner_of(lead);
-        if (owner != self) [[unlikely]] {
-            die_foreign_chunk(BadRelease{lead, self, size_class}, owner);
+        core::Option<OwnedChunk> owned = chunk_map.owned_chunk_of(lead, heap.window_base_, self);
+        if (owned.is_none()) [[unlikely]] {
+            die_foreign_chunk(BadRelease{lead, self, size_class}, chunk_map.owner_of(lead));
         }
-        auto const number = static_cast<std::uint32_t>(lead_offset >> kUnitShift) & unit_mask;
-        SlabLink const slab = link_of(SlabNumber{number});
-        SlabMeta& meta = records.at(slab);
-        if (meta.size_class() != size_class) [[unlikely]] {
-            die_other_class(BadRelease{lead, self, size_class}, meta.size_class());
+        OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
+        UnitIndex const unit = is_small ? UnitIndex::mask(lead_offset >> kUnitShift) : kFirstUnit;
+        SlabBuilt const slab = ChunkVoucher::slab_of(chunk, unit);
+        // The index of the record of the slab: the index of its chunk times
+        // kUnitsPerChunk plus its unit, the unit 0 for a medium slab.
+        std::uint32_t const number = slab.index().raw();
+        auto const meta = records.at(slab);
+        if (meta->size_class() != size_class) [[unlikely]] {
+            die_other_class(BadRelease{lead, self, size_class}, meta->size_class());
         }
         std::uint64_t const slab_address = window_base + (std::uint64_t{number} << kUnitShift);
-        auto summary = static_cast<std::uint64_t>(meta.summary());
+        auto summary = static_cast<std::uint64_t>(meta->summary());
         // The word of the lead block is open first.  An offset in a slab lies
         // below the 64 KiB of a unit or the 2 MiB of a chunk of a medium slab,
         // so its slot is below 4096 and its word below 64 also before the
@@ -239,7 +250,7 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         // each word of a slot below holds by the same bound.
         std::uint64_t const lead_in_slab = static_cast<std::uint64_t>(lead) - slab_address;
         BitmapWordIndex open = BitmapWordIndex::mask(slot_product(facts, core::ByteCount{lead_in_slab}).slot() >> 6);
-        auto bits = static_cast<std::uint64_t>(meta.bitmap_word(open));
+        auto bits = static_cast<std::uint64_t>(meta->bitmap_word(open));
         std::size_t kept = 0;
         for (std::size_t index = 0; index < remaining; ++index) {
             AddressWord const block = first[index];
@@ -267,10 +278,10 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
             // 64 blocks of a run in the order of their slots.
             std::uint64_t const word = slot >> 6;
             if (word != open.raw()) [[unlikely]] {
-                meta.set_bitmap_word(open, SlotBits{bits});
+                meta->set_bitmap_word(open, SlotBits{bits});
                 summary |= std::uint64_t{1} << open.raw();
                 open = BitmapWordIndex::mask(word);
-                bits = static_cast<std::uint64_t>(meta.bitmap_word(open));
+                bits = static_cast<std::uint64_t>(meta->bitmap_word(open));
             }
             std::uint64_t const position = slot & 63;
             if constexpr (Checks == BlockChecks::each_block) {
@@ -282,10 +293,10 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         }
         std::size_t const given = remaining - kept;
         // Each word that the pass wrote holds a bit that the pass set.
-        meta.set_bitmap_word(open, SlotBits{bits});
+        meta->set_bitmap_word(open, SlotBits{bits});
         summary |= std::uint64_t{1} << open.raw();
-        meta.set_summary(SummaryBits{summary});
-        std::uint16_t const free_before = meta.free_count().raw();
+        meta->set_summary(SummaryBits{summary});
+        std::uint16_t const free_before = meta->free_count().raw();
         // The free slots of a slab are at most its slots: a pass that gives
         // back more blocks than the slab has taken slots holds a second
         // release that the checks of the pass did not see.
@@ -293,7 +304,7 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         CRUCIBLE_FATAL_INVARIANT(free_sum <= slab_slots);
         std::uint16_t const free_after =
             core::narrow<std::uint16_t>(free_sum).expect("the slots of a slab fit the free count");
-        meta.set_free_count(SlabSlotCount{free_after});
+        meta->set_free_count(SlabSlotCount{free_after});
         SlabHeap& partial = heap.partial_[class_value];
         if (free_after == slab_slots) {
             if (free_before != 0) partial.remove(records, slab);
@@ -316,28 +327,27 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         if (offset >= window_bytes_) [[unlikely]] {
             die_outside_window(release);
         }
-        ChunkOwner const owner = chunk_map_.owner_of(block);
-        if (owner != self_) [[unlikely]] {
-            die_foreign_chunk(release, owner);
+        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(block, window_base_, self_);
+        if (owned.is_none()) [[unlikely]] {
+            die_foreign_chunk(release, chunk_map_.owner_of(block));
         }
+        OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         // A run starts at the first byte of a unit.
         if ((offset & ((std::uint64_t{1} << kUnitShift) - 1)) != 0) [[unlikely]] {
             die_inside_slot(release);
         }
-        // The offset lies in the window, below 2^40, so the index of its chunk
-        // keeps each bit in 32 bits.
-        ChunkIndex const chunk{core::wrapping_narrow<std::uint32_t>(offset >> kChunkShift)};
         UnitIndex const start = UnitIndex::mask(offset >> kUnitShift);
-        SlabMeta& run = slab_records_.at(slab_number_of(chunk, start));
-        ChunkRole const role = chunk_records_.role_of(chunk);
-        UnitMap const before = chunk_records_.free_units_of(chunk);
-        if (run.size_class() != size_class) [[unlikely]] {
+        auto const run = slab_records_.at(ChunkVoucher::slab_of(chunk, start));
+        auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+        ChunkRole const role = record->role();
+        UnitMap const before = record->free_units();
+        if (run->size_class() != size_class) [[unlikely]] {
             // The class zero at a free unit of a chunk of large runs names a run
             // that a release gave back already.
-            bool const is_free_run = run.size_class() == SizeClass{} && role == ChunkRole::large_runs
+            bool const is_free_run = run->size_class() == SizeClass{} && role == ChunkRole::large_runs
                                   && ((static_cast<std::uint32_t>(before) >> start.raw()) & 1U) != 0;
             if (is_free_run) die_second_release(release);
-            die_other_class(release, run.size_class());
+            die_other_class(release, run->size_class());
         }
         // The class of the run names a live run of this chunk of large runs,
         // so each of its units is taken.  The records are metadata in memory,
@@ -345,10 +355,10 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         std::uint32_t const bits = run_bits(start, units);
         CRUCIBLE_FATAL_INVARIANT(role == ChunkRole::large_runs);
         CRUCIBLE_FATAL_INVARIANT((static_cast<std::uint32_t>(before) & bits) == 0);
-        run.set_size_class(SizeClass{});
+        run->set_size_class(SizeClass{});
         UnitMap const after{static_cast<std::uint32_t>(before) | bits};
-        chunk_records_.set_free_units(chunk, after);
-        file_large_chunk_(link_of(slab_number_of(chunk, UnitIndex{core::StaticIndex<0>{}})), before, after);
+        record->set_free_units(after);
+        file_large_chunk_(ChunkVoucher::slab_of(chunk, kFirstUnit), before, after);
     }
 }
 

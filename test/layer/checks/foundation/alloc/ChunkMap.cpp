@@ -37,6 +37,12 @@ static_assert(heap_of(ChunkOwner::none).is_none());
 static_assert(heap_of(ChunkOwner::span).is_none());
 static_assert(heap_of(owner_entry_of(HeapId{7})).value_or(HeapId{1}) == HeapId{7});
 
+// An owned chunk is one word of 32 bits that no class makes from an index or
+// from bytes: only the start of a chunk and the owner check give one.
+static_assert(sizeof(OwnedChunk) == 4 && std::is_trivially_copy_constructible_v<OwnedChunk>);
+static_assert(!std::is_constructible_v<OwnedChunk, ChunkIndex> && !std::is_default_constructible_v<OwnedChunk>);
+static_assert(!std::is_trivially_copyable_v<OwnedChunk>);
+
 // The tag byte: on aarch64 strip_tag removes bits 56 to 63, so a tagged
 // address names the chunk of the same address with no tag.  On x86-64 it
 // keeps each bit.  An address with no tag stays the same on each target.

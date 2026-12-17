@@ -52,15 +52,16 @@ static_assert(first_free_run(UnitMap{}, 1).is_none());
 static_assert(longest_free_run(UnitMap{}) == 0 && longest_free_run(kAllUnitsFree) == kUnitsPerChunk);
 static_assert(longest_free_run(UnitMap{0x0000FF0FU}) == 8 && longest_free_run(UnitMap{0x80000001U}) == 1);
 static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == SummaryBits{});
-static_assert(SlabMeta{}.heap_child() == SlabLink::none && SlabMeta{}.heap_next() == SlabLink::none
-              && SlabMeta{}.heap_prev() == SlabLink::none);
+static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none()
+              && SlabMeta{}.heap_prev().is_none());
 
-// The link of the slab 0 is not the link none, and the number of a slab keeps
-// the order of the addresses: the last unit of a chunk comes before the first
-// unit of the next chunk.
-static_assert(link_of(SlabNumber{0}) != SlabLink::none);
-static_assert(slab_number_of(ChunkIndex{1}, UnitIndex{core::StaticIndex<0>{}}).raw()
-              == slab_number_of(ChunkIndex{0}, UnitIndex{core::StaticIndex<kUnitsPerChunk - 1>{}}).raw() + 1);
+// The voucher gives a Built only from an OwnedChunk or from the Built of a
+// slab record, and no class makes one from a number.  A view reads one
+// record with the stride of its record.
+static_assert(!std::is_constructible_v<ChunkBuilt, std::uint32_t>
+              && !std::is_constructible_v<SlabBuilt, std::uint32_t>);
+static_assert(!std::is_default_constructible_v<ChunkVoucher>);
+static_assert(ChunkView::kStride == kChunkMetaBytes && SlabView::kStride == kSlabMetaBytes);
 
 // The slot of an offset: the first byte of a slot gives its index, a byte
 // inside a slot and the first byte past the slots of a slab give none, and

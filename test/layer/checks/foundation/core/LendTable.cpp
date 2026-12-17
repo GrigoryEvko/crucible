@@ -62,9 +62,9 @@
 //                                              rvalue)
 //   KeyedBytes        nothing: with_view and   none (no move, no assignment)   none         capture_gate    agrees
 //                     the window doors
-//   ChunkSource       the Ref of a record that none (no move, no assignment)   owns         storage_stays   agrees
-//                     start_chunk_meta or
-//                     start_slab_meta starts
+//   ChunkSource       the views of the records none (no move, no assignment)   owns         storage_stays   agrees
+//                     that start_chunk
+//                     builds
 //   ResidentSpan      bytes(): the View of     none (a move takes the map,     owns         storage_stays   agrees
 //                     its map                  whose pages keep their address)
 //   NodeSpan          view                     none (the end and the moves     none         flow_kind       agrees
@@ -516,12 +516,15 @@ static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
 static_assert(holds_row<KeyedBlock>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
                                     LendRule::agrees));
 
-// A ChunkSource of the namespace foundation::alloc gives the Ref of a record
-// that it starts.  It does not move, and no member of it ends a record or
-// gives a page back, which its storage mark states.
+// A ChunkSource of the namespace foundation::alloc gives the views of its
+// record tables, which lend the Ref of a record that a start built.  It does
+// not move, and no member of it ends a record or gives a page back, which its
+// storage mark states.
 template <class Owner>
-concept StartsChunkRecord =
-    requires(Owner& owner, ::foundation::alloc::ChunkIndex chunk) { owner.start_chunk_meta(chunk); };
+concept StartsChunkRecord = requires(Owner& owner) {
+    owner.chunk_view();
+    owner.slab_view();
+};
 static_assert(!GivesBorrowOut<Chunks> && StartsChunkRecord<Chunks>);
 static_assert(!std::is_move_constructible_v<Chunks> && !std::is_move_assignable_v<Chunks>);
 static_assert(holds_row<Chunks>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,

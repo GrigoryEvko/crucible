@@ -20,6 +20,11 @@
 //   BiasedChunkMap                 the word that reads the owner of the
 //                                  chunk of an address with a shift and a
 //                                  load (the map read)
+//   OwnedChunk                     a chunk with built records whose entry
+//                                  names a heap (the owned chunk)
+//   map.owned_chunk_of(a, base, self)
+//                                  the OwnedChunk of the address a when its
+//                                  entry is self, or none
 //   WindowBase, RegionBase         the first byte of a window and of its
 //                                  metadata region, two roles of an
 //                                  AddressWord
@@ -97,6 +102,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
@@ -201,6 +207,7 @@ using UnitIndex = ::foundation::core::Index<kUnitsPerChunk>;
 }
 
 class WindowRecord;
+class OwnedChunk;
 
 namespace detail {
 
@@ -209,7 +216,41 @@ namespace detail {
 // only the window door makes a map or a record.
 struct WindowRecordDoor;
 
+// The door of the chunk source to the private constructor of an OwnedChunk
+// (the owned chunk).  Its one door is protected, and the chunk source of
+// foundation/alloc/Window.h derives from it.  A class outside the base cannot
+// name a class of detail, by the rule owners.
+class OwnedChunkMint {
+protected:
+    [[nodiscard]] static constexpr OwnedChunk mint_owned_(ChunkIndex chunk) noexcept;
+};
+
 }  // namespace detail
+
+// A chunk whose records are built and whose owner entry names a heap (the
+// owned chunk).  Two doors make one.  The start of a chunk in the chunk
+// source builds the records of the chunk, writes the entry, and gives the
+// OwnedChunk.  The owner check of a BiasedChunkMap gives one for a chunk
+// whose entry is the entry of the heap of the caller.  No other door writes
+// the entry of a heap into the map of a source, so each OwnedChunk names
+// built records.  The voucher of foundation/alloc/Metadata.h gives the Built
+// of each record of the chunk from it.  A byte_seal keeps std::bit_cast from
+// building one out of bytes.
+class OwnedChunk final {
+public:
+    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
+
+private:
+    friend class BiasedChunkMap;
+    friend class detail::OwnedChunkMint;
+
+    constexpr explicit OwnedChunk(ChunkIndex chunk) noexcept : chunk_{chunk.raw()} {}
+
+    std::uint32_t chunk_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+constexpr OwnedChunk detail::OwnedChunkMint::mint_owned_(ChunkIndex chunk) noexcept { return OwnedChunk{chunk}; }
 
 // The word of the chunk map of one window (the map read).  The empty map
 // holds the word zero, and it names no window: the sentinel heap holds it
@@ -237,6 +278,24 @@ public:
         // gives a lsr and a ubfiz there, one more instruction.
         std::uint64_t const chunk = (static_cast<std::uint64_t>(address) << kTagBits) >> (kTagBits + kChunkShift);
         return __builtin_bit_cast(::foundation::core::Atomic<ChunkOwner> const*, word_ + (chunk << 1))->load_acquire();
+    }
+
+    // The chunk of an address of the window of the map, as an OwnedChunk
+    // when its entry is the entry of the heap self, or none (the owned
+    // chunk).  The caller proves that the address is inside the window whose
+    // first byte is base, as for owner_of: a heap holds the map and the base
+    // of one record.  The entry none and the entry of a span name no heap, so
+    // they give none.  Complexity: O(1), the load of owner_of, three compares,
+    // one subtraction and one shift.
+    [[nodiscard]] ::foundation::core::Option<OwnedChunk> owned_chunk_of(AddressWord address, AddressWord base,
+                                                                        ChunkOwner self) const noexcept {
+        if (self == ChunkOwner::none || self == ChunkOwner::span) return ::foundation::core::none;
+        if (owner_of(address) != self) return ::foundation::core::none;
+        std::uint64_t const offset = static_cast<std::uint64_t>(strip_tag(address)) - static_cast<std::uint64_t>(base);
+        // The address lies in a window of at most 1 TiB, so the index of its
+        // chunk keeps each bit in 32 bits.
+        return ::foundation::core::Option<OwnedChunk>::some(
+            OwnedChunk{ChunkIndex{::foundation::core::wrapping_narrow<std::uint32_t>(offset >> kChunkShift)}});
     }
 
     [[nodiscard]] constexpr bool is_empty() const noexcept { return word_ == 0; }

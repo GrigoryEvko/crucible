@@ -8,16 +8,21 @@
 //                              page kind, the state, the role, the unit map,
 //                              the decay stamp, the source word and the mark
 //                              stamp of one chunk: one cache line
-//   ChunkRecords               the chunk records of one window, read by the
-//                              index of a chunk
+//   ChunkRecordTag, SlabRecordTag
+//                              the tags of the record tables of the chunk
+//                              records and of the slab records of a window
+//                              (foundation/alloc/Records.h)
+//   ChunkBuilt, SlabBuilt, SlabLink, ChunkView, SlabView
+//                              their tokens and their views
+//   ChunkVoucher               the Built of each record of a chunk, from an
+//                              OwnedChunk or from the Built of one of its
+//                              slab records (the voucher)
 //   run_bits, first_free_run, longest_free_run
 //                              the runs of free units of a unit map (the
 //                              large runs)
 //   SlabMeta                   the class, the free count, the summary word,
 //                              the three links of its slab heap and the
 //                              bitmap of one unit: 576 bytes
-//   SlabNumber, SlabLink       the number of a slab in its window, and a link
-//                              of a slab heap: that number plus one, or none
 //   MetadataLayout::of(chunks) the offset of each section of the region of
 //                              a window of that many chunks, and of each
 //                              record
@@ -47,6 +52,22 @@
 //   not copy or move, and each reader reads a field in place.  So no copy
 //   of a record moves fields of mixed widths through memory.
 //
+//   The chunk source of foundation/alloc/Window.h holds the chunk records and
+//   the slab records in two record tables of foundation/alloc/RecordTable.h.
+//   The index of the record of a chunk is the index of the chunk.  The index
+//   of the record of a unit is the index of its chunk times kUnitsPerChunk,
+//   plus the index of the unit, so the order of the indexes is the order of
+//   the addresses of the units.  A medium slab is the whole chunk, so its
+//   record is the one of the unit 0.
+//
+// Voucher
+//   The start of a chunk in the chunk source builds the record of the chunk
+//   and the records of its 32 units at one time, before it writes the owner
+//   entry of the chunk, and no other door builds one of them.  So an
+//   OwnedChunk, or the Built of the record of any unit of a chunk, proves
+//   that each record of the chunk is built.  ChunkVoucher gives their Builts
+//   with no check at run time.
+//
 //   One thread writes a record: the owner heap of the chunk, or the thread
 //   that takes or gives back the chunk.  A heap of a device reads and writes
 //   these host records too.  The page source of the chunk owns source_word,
@@ -69,9 +90,11 @@
 // headers of foundation/alloc.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -185,6 +208,29 @@ enum class SourceWord : std::uint64_t {
 enum class MarkStamp : std::uint64_t {
 };
 
+class ChunkMeta;
+class SlabMeta;
+class ChunkVoucher;
+
+// The tags of the two record tables of a window (the records).  ChunkVoucher
+// is the voucher of each (the voucher).
+struct ChunkRecordTag final {
+    using voucher = ChunkVoucher;
+};
+struct SlabRecordTag final {
+    using voucher = ChunkVoucher;
+};
+
+// The Built of a chunk record and of a slab record, a link of a slab heap
+// (foundation/alloc/SlabHeap.h), and the views of the two tables.  A link
+// holds the index of a slab record plus one, or none, so a record of zero
+// bytes is in no slab heap.
+using ChunkBuilt = Built<ChunkMeta, ChunkRecordTag>;
+using SlabBuilt = Built<SlabMeta, SlabRecordTag>;
+using SlabLink = RecordLink<SlabMeta, SlabRecordTag>;
+using ChunkView = RecordView<ChunkMeta, ChunkRecordTag>;
+using SlabView = RecordView<SlabMeta, SlabRecordTag>;
+
 // The record of one chunk (the records): one cache line.  Each read gives a
 // field by value, and each write sets one field, so no caller holds the
 // address of a field.
@@ -262,26 +308,6 @@ enum class SlotBits : std::uint64_t {
 enum class SummaryBits : std::uint64_t {
 };
 
-// The number of a slab in its window: the index of its chunk times
-// kUnitsPerChunk, plus the index of its unit.  A medium slab is the whole
-// chunk, so its number holds the unit 0.  The order of the numbers is the
-// order of the addresses of the slabs.
-struct SlabNumberTag final {};
-using SlabNumber = ::foundation::core::Id<SlabNumberTag, std::uint32_t>;
-
-[[nodiscard]] constexpr SlabNumber slab_number_of(ChunkIndex chunk, UnitIndex unit) noexcept {
-    return SlabNumber{chunk.raw() * kUnitsPerChunk + static_cast<std::uint32_t>(unit.raw())};
-}
-
-// A link of the slab heap of foundation/alloc/SlabHeap.h: the number of a
-// slab plus one, or none.  A record starts as zero bytes, and the slab 0 is a
-// real slab, so zero must mean no link.
-enum class SlabLink : std::uint32_t {
-    none = 0,
-};
-
-[[nodiscard]] constexpr SlabLink link_of(SlabNumber slab) noexcept { return SlabLink{slab.raw() + 1}; }
-
 // The record of one unit (the records): a header of one cache line and a
 // bitmap of 512 bytes.  A set bit is a free slot.  Bit k of the summary word
 // is set when word k of the bitmap holds a free slot.  The class of a unit
@@ -331,9 +357,9 @@ private:
     std::uint16_t free_count_{0};
     std::uint32_t count_padding_{0};
     SummaryBits summary_{};
-    SlabLink heap_child_{SlabLink::none};
-    SlabLink heap_next_{SlabLink::none};
-    SlabLink heap_prev_{SlabLink::none};
+    SlabLink heap_child_{};
+    SlabLink heap_next_{};
+    SlabLink heap_prev_{};
     std::uint8_t spare_[36]{};
     SlotBits bitmap_[kSlabBitmapWords]{};
 };
@@ -341,45 +367,29 @@ private:
 inline constexpr std::size_t kChunkMetaBytes = 64;
 inline constexpr std::size_t kSlabMetaBytes = 576;
 
-// The chunk records of one window: the address of the record of the chunk 0.
-// The empty records name no window: the sentinel heap holds them, and no path
-// of the sentinel reads a record.  A record lives at its place in the region,
-// so the engine reads and writes one field of a record at a time, by the
-// index of its chunk, and no door hands out the record.
-class ChunkRecords final {
+// The voucher of the chunk records and of the slab records of a window (the
+// voucher).  Each door gives the Built of a record of a chunk whose records
+// are built.  Complexity: O(1), at most one shift, one and, and one add.
+class ChunkVoucher final : ::foundation::NoObject<ChunkVoucher> {
 public:
-    constexpr ChunkRecords() noexcept = default;
-
-    // The records whose first record, the record of the chunk 0, is at the
-    // address.  The window door gives the address (Window::chunk_records_at).
-    [[nodiscard]] static constexpr ChunkRecords of(AddressWord first_record) noexcept {
-        return ChunkRecords{static_cast<std::uint64_t>(first_record)};
+    // The record of an owned chunk, and the record of one of its units.
+    [[nodiscard]] static constexpr ChunkBuilt chunk_of(OwnedChunk chunk) noexcept {
+        return ChunkBuilt{chunk.chunk().raw()};
+    }
+    [[nodiscard]] static constexpr SlabBuilt slab_of(OwnedChunk chunk, UnitIndex unit) noexcept {
+        return SlabBuilt{chunk.chunk().raw() * kUnitsPerChunk
+                         + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())};
     }
 
-    [[nodiscard]] constexpr bool is_empty() const noexcept { return first_ == 0; }
-
-    // The role and the unit map of a chunk that a heap took, and their
-    // writes.  Complexity: O(1), one shift, one add and one access.
-    [[nodiscard]] ChunkRole role_of(ChunkIndex chunk) const noexcept { return at_(chunk).role(); }
-    [[nodiscard]] UnitMap free_units_of(ChunkIndex chunk) const noexcept { return at_(chunk).free_units(); }
-    void set_role(ChunkIndex chunk, ChunkRole role) const noexcept { at_(chunk).set_role(role); }
-    void set_free_units(ChunkIndex chunk, UnitMap free_units) const noexcept { at_(chunk).set_free_units(free_units); }
-
-private:
-    constexpr explicit ChunkRecords(std::uint64_t first) noexcept : first_{first} {}
-
-    // The record of a chunk.  The cold bodies of the static library
-    // foundation call the doors above, so the check is a fatal invariant in
-    // each build.
-    [[nodiscard]] ChunkMeta& at_(ChunkIndex chunk) const noexcept {
-        CRUCIBLE_FATAL_INVARIANT(first_ != 0);
-        return *__builtin_bit_cast(ChunkMeta*, first_ + std::uint64_t{chunk.raw()} * kChunkMetaBytes);
+    // The record of the chunk of a slab, and the record of one unit of that
+    // chunk.
+    [[nodiscard]] static constexpr ChunkBuilt chunk_of(SlabBuilt slab) noexcept {
+        return ChunkBuilt{slab.index().raw() / kUnitsPerChunk};
     }
-
-    std::uint64_t first_ = 0;
-    // The assignments are user-provided, so std::bit_cast builds no records
-    // from bytes (foundation/ByteSeal.h), and a copy stays trivial.
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    [[nodiscard]] static constexpr SlabBuilt slab_of(SlabBuilt slab, UnitIndex unit) noexcept {
+        return SlabBuilt{(slab.index().raw() & ~(kUnitsPerChunk - 1))
+                         + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())};
+    }
 };
 
 // ── The slot of an offset ──────────────────────────────────────────────

@@ -13,33 +13,26 @@
 //                                    the ladder)
 //   window.record()                  the WindowRecord of the window
 //   window.layout()                  the MetadataLayout of its region
-//   window.slab_records_at()         the address of the record of the slab
-//                                    0, for a SlabRecords
-//   window.chunk_records_at()        the address of the record of the chunk
-//                                    0, for a ChunkRecords
 //   window.set_owner(chunk, owner)   writes the entry of the chunk in the
 //                                    chunk map
-//   ChunkSource                      a window and the words of its commits
-//                                    that many threads change: the bit of
-//                                    each committed extent, the front of
-//                                    each section of records, and the claim
-//                                    index of chunks (the chunk source)
-//   source.record(), source.layout(), source.slab_records_at(),
-//   source.chunk_records_at()
-//                                    the same of the window of the source
+//   ChunkSource                      a window, the record tables of its
+//                                    chunk records and slab records, and the
+//                                    words of its commits that many threads
+//                                    change: the bit of each committed extent
+//                                    and the claim index of chunks (the chunk
+//                                    source)
+//   source.record(), source.layout() the same of the window of the source
+//   source.chunk_view(), source.slab_view()
+//                                    the views of the two record tables
 //   source.claim_chunk()             the next chunk that no thread claimed,
 //                                    or none past the last chunk
 //   source.claimed_chunks()          the chunks below the claim index
-//   source.commit_slab_records_of(chunk)
-//                                    commits the records of the 32 units of
-//                                    the chunk, with no record started
 //   source.commit_extent_of(chunk)   commits the extent of the chunk, one
 //                                    time (the commits)
-//   source.start_chunk_meta(chunk)   the ChunkMeta of the chunk, in zero
-//                                    bytes, after the commit of its step
-//   source.start_slab_meta(chunk, unit)
-//                                    the SlabMeta of the unit, the same way
-//   source.set_owner(chunk, owner)   window.set_owner of the window
+//   source.start_chunk(chunk, owner) builds the record of a claimed chunk and
+//                                    the records of its 32 units, writes the
+//                                    owner into the record and the map, and
+//                                    gives the OwnedChunk
 //   publish_host_window(record, table)
 //                                    writes the record of the host window into
 //                                    the host slot of the table
@@ -80,11 +73,13 @@
 //                     their first touch
 //     A record        its section commits from its first byte up to the
 //                     record, in whole steps of kMetadataStepBytes, adjacent
-//                     to the last commit of the section
-//   A record starts in zero bytes: start_chunk_meta and start_slab_meta
-//   construct the record over those bytes and give a Ref to it.  Each call
-//   constructs it again, so only the thread that claimed the chunk calls it,
-//   one time for the chunk and one time for each unit.
+//                     to the last commit of the section (the commit of
+//                     foundation/alloc/RecordTable.h)
+//   A record starts in zero bytes: start_chunk builds the 33 records of a
+//   chunk over those bytes, and the views read them through their Builts.
+//   start_chunk ends the process for a chunk whose entry names an owner, so
+//   the records of a chunk are built one time, by the thread that claimed
+//   it.  The voucher of foundation/alloc/Metadata.h rests on that fact.
 //
 // Chunk source
 //   Many heaps take chunks of one window at the same time, so each word that
@@ -92,13 +87,13 @@
 //   lock.  A claim moves the claim index past the next chunk that is not a
 //   guard with one compare-and-swap, so each chunk has one claim, and a claim
 //   past the last chunk gives none.  An extent commits with one mprotect and
-//   then sets its bit with fetch_or.  A section of records commits from the
-//   front that it reads up to the end of a step, and then raises the front
-//   with fetch_max.  Two threads can commit one range at the same time: the
-//   kernel gives it the same access two times, and the mappings stay merged.
-//   Each bit and each front rises only after its commit, with release, and a
-//   reader reads it with acquire, so each byte below a front that a thread
-//   reads is committed.  The node lists of the NUMA extents and of the purge
+//   then sets its bit with fetch_or.  A record table commits its section
+//   from the front that it reads up to the end of a step, and then raises the
+//   front with fetch_max.  Two threads can commit one range at the same
+//   time: the kernel gives it the same access two times, and the mappings
+//   stay merged.  Each bit and each front rises only after its commit, with
+//   release, and a reader reads it with acquire, so each byte below a front
+//   that a thread reads is committed.  The node lists of the NUMA extents and of the purge
 //   replace the claim index: they give a chunk back to its node, and a later
 //   claim takes it again.
 //
@@ -116,10 +111,10 @@
 // utils/rule-table.txt, and src/foundation/alloc/Window.cpp holds the
 // bodies.
 
-#include <foundation/Brand.h>
-#include <foundation/NoObject.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -132,33 +127,6 @@
 
 #include <cstddef>
 #include <cstdint>
-
-namespace foundation::alloc {
-
-class ChunkSource;
-
-}  // namespace foundation::alloc
-
-namespace foundation::core {
-
-// The door of the window of the allocator to the door of a Ref (the doors of
-// the owners above foundation/core/Ref.h).  Its one member is private, and
-// ChunkSource is its one friend.  The invariant: the source lends the record
-// of a chunk or of a unit only after the commit of its step and the
-// construction of the record, the record lives as long as the window, and the
-// brand is the fresh brand of the call of the start.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
-class AllocWindowRefDoor final : ::foundation::NoObject<AllocWindowRefDoor> {
-    friend class ::foundation::alloc::ChunkSource;
-
-    // A record that the source started, as a Ref of the brand.
-    template <::foundation::brand::IsBrand Brand, RefTarget T>
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
-        return detail::RefDoor::lend<Brand>(object);
-    }
-};
-
-}  // namespace foundation::core
 
 namespace foundation::alloc {
 
@@ -220,20 +188,6 @@ public:
     [[nodiscard]] WindowRecord record() const noexcept { return record_; }
     [[nodiscard]] MetadataLayout layout() const noexcept { return layout_; }
 
-    // The address of the record of the slab 0 of the window: the first byte
-    // of its section of slab records.  A SlabRecords of
-    // foundation/alloc/SlabHeap.h holds it.  Complexity: O(1).
-    [[nodiscard]] AddressWord slab_records_at() const noexcept {
-        return AddressWord{static_cast<std::uint64_t>(record_.region_base()) + layout_.slab_records_offset().raw()};
-    }
-
-    // The address of the record of the chunk 0 of the window: the first byte
-    // of its section of chunk records.  A ChunkRecords of
-    // foundation/alloc/Metadata.h holds it.  Complexity: O(1).
-    [[nodiscard]] AddressWord chunk_records_at() const noexcept {
-        return AddressWord{static_cast<std::uint64_t>(record_.region_base()) + layout_.chunk_records_offset().raw()};
-    }
-
     // Writes the entry of a chunk in the chunk map.  Only the thread that
     // takes or gives back the chunk calls it (the map read of
     // foundation/alloc/ChunkMap.h).  Complexity: O(1), one store.
@@ -252,28 +206,28 @@ private:
     WindowRecord record_;
 };
 
-// One window and the words of its commits that many threads change (the chunk
-// source).  It takes the window that the reserve door gave, and no door gives
-// the window out again, so one window has one set of words.  The words start
-// at zero: no chunk claimed, no extent committed, and each section of records
-// at its first byte.  The end of the source ends the window.
+// One window, the record tables of its region, and the words of its commits
+// that many threads change (the chunk source).  It takes the window that the
+// reserve door gave, and no door gives the window out again, so one window
+// has one set of words.  The words start at zero: no chunk claimed, no extent
+// committed, and each section of records at its first byte.  The end of the
+// source ends the window.  The two tables point into the region of the
+// window of the source, and the source does not move.
 //
 // The source states owns_its_storage{} of foundation/core/Owner.h.  It takes
 // no pointer and no borrow of a caller, and each member keeps each page of
 // the window and each record until the end of the source:
 //   claim_chunk              moves the claim index, one word
 //   commit_extent_of         gives pages read and write access
-//   commit_slab_records_of   gives pages read and write access
-//   start_chunk_meta, start_slab_meta
-//                            give pages read and write access and construct
-//                            one record
-//   set_owner                writes one entry of the chunk map.  It moves and
-//                            ends nothing, so a read of the map can see a
-//                            different entry and never ended memory
+//   start_chunk              gives pages read and write access, builds the
+//                            records of one chunk, and writes one entry of
+//                            the chunk map.  It moves and ends nothing, so a
+//                            read of the map can see a different entry and
+//                            never ended memory
 // No member decommits, grows, moves or unmaps a page.
-class[[= ::foundation::core::owns_its_storage{}]] ChunkSource final {
+class[[= ::foundation::core::owns_its_storage{}]] ChunkSource final : private detail::OwnedChunkMint {
 public:
-    explicit ChunkSource(Window&& window) noexcept : window_{static_cast<Window&&>(window)} {}
+    explicit ChunkSource(Window&& window) noexcept;
     explicit ChunkSource(Window const&) = delete("a source takes its window by move, so one window has one set of "
                                                  "commit words: give the window that the reserve door gave");
 
@@ -283,12 +237,16 @@ public:
     ChunkSource& operator=(ChunkSource&&) = delete("a source holds one window for its life");
     ~ChunkSource() = default;
 
-    // The record, the layout, and the first slab record and chunk record of
-    // the window.
+    // The record and the layout of the window.
     [[nodiscard]] WindowRecord record() const noexcept { return window_.record(); }
     [[nodiscard]] MetadataLayout layout() const noexcept { return window_.layout(); }
-    [[nodiscard]] AddressWord slab_records_at() const noexcept { return window_.slab_records_at(); }
-    [[nodiscard]] AddressWord chunk_records_at() const noexcept { return window_.chunk_records_at(); }
+
+    // The views of the chunk records and of the slab records, which read a
+    // record of a Built (the voucher of foundation/alloc/Metadata.h).  A heap
+    // keeps a copy of each.  A source of a window that moved has the empty
+    // views.
+    [[nodiscard]] ChunkView chunk_view() const noexcept { return chunk_records_.view(); }
+    [[nodiscard]] SlabView slab_view() const noexcept { return slab_records_.view(); }
 
     // The next chunk that no claim took, past each guard chunk, or none when
     // each chunk of the window has a claim (the chunk source).  Complexity:
@@ -306,70 +264,31 @@ public:
     // True when the extent of the chunk is committed.  One acquire load.
     [[nodiscard]] bool is_extent_committed(ChunkIndex chunk) const noexcept;
 
-    // Commits the section of slab records up to the end of the records of
-    // the 32 units of the chunk, with no record started (the commits).  A
-    // heap calls it when it takes the chunk, so a read of the record of each
-    // unit of the chunk reads a committed page, and a record that no slab
-    // started reads zero.
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    commit_slab_records_of(ChunkIndex chunk) noexcept;
-
     // Commits the extent of the chunk, less its guard chunk, when it is not
     // committed (the commits).  The chunk is not a guard chunk.  The error is
     // the refusal of the kernel, such as enomem under strict overcommit.
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     commit_extent_of(ChunkIndex chunk) noexcept;
 
-    // The set_owner of the window of the source.
-    void set_owner(ChunkIndex chunk, ChunkOwner owner) noexcept { window_.set_owner(chunk, owner); }
-
-    // The record of a chunk, constructed in zero bytes after the commit of
-    // its step (the commits).  The Ref has the fresh brand of the call, and
-    // the pack refuses each explicit template argument.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] ::foundation::core::Result<
-        ::foundation::core::Ref<ChunkMeta, ::foundation::brand::undeducible_brand_t<Fresh>>, ::foundation::os::Errno>
-    start_chunk_meta(ChunkIndex chunk) noexcept {
-        CRUCIBLE_TRY(meta, start_chunk_meta_(chunk));
-        return ::foundation::core::AllocWindowRefDoor::lend_<::foundation::brand::undeducible_brand_t<Fresh>>(*meta);
-    }
-
-    // The record of a unit of a chunk, the same way.
-    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0)
-    [[nodiscard]] ::foundation::core::Result<
-        ::foundation::core::Ref<SlabMeta, ::foundation::brand::undeducible_brand_t<Fresh>>, ::foundation::os::Errno>
-    start_slab_meta(ChunkIndex chunk, UnitIndex unit) noexcept {
-        CRUCIBLE_TRY(meta, start_slab_meta_(chunk, unit));
-        return ::foundation::core::AllocWindowRefDoor::lend_<::foundation::brand::undeducible_brand_t<Fresh>>(*meta);
-    }
+    // Builds the record of a claimed chunk and the records of its 32 units in
+    // zero bytes, after the commit of their steps.  Then it writes the owner
+    // and the state owned into the record of the chunk, writes the owner into
+    // the entry of the chunk in the map, and gives the OwnedChunk (the
+    // commits).  The owner names a heap, and the thread that claimed the
+    // chunk calls it one time: an entry that names an owner already ends the
+    // process.  The error is the refusal of a commit, such as enomem under
+    // strict overcommit.  Complexity: 33 records and one mprotect for each
+    // step that a commit adds.
+    [[nodiscard]] ::foundation::core::Result<OwnedChunk, ::foundation::os::Errno>
+    start_chunk(ChunkIndex chunk, ChunkOwner owner) noexcept;
 
 private:
-    // The cold bodies of the two starts: the commit of the step and the
-    // construction of the record.  Each gives the address of the record.
-    [[nodiscard]] ::foundation::core::Result<ChunkMeta*, ::foundation::os::Errno>
-    start_chunk_meta_(ChunkIndex chunk) noexcept;
-    [[nodiscard]] ::foundation::core::Result<SlabMeta*, ::foundation::os::Errno>
-    start_slab_meta_(ChunkIndex chunk, UnitIndex unit) noexcept;
-
-    // The two sections of records, which grow at their own fronts.
-    enum class RecordSection : std::uint8_t {
-        chunk_records,
-        slab_records,
-    };
-
-    // Commits the bytes of a section from its front up to end, a count of
-    // bytes from the first byte of the section (the chunk source).
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    grow_section_(RecordSection section, ::foundation::core::ByteCount end) noexcept;
-
     Window window_;
     // One bit for each extent of a window of 1 TiB.
     ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> committed_extents_{};
-    // The committed bytes of each section of records, from its first byte.
-    ::foundation::core::Atomic<std::size_t> chunk_records_front_{0};
-    ::foundation::core::Atomic<std::size_t> slab_records_front_{0};
+    // The chunk records and the slab records of the region of the window.
+    RecordTable<ChunkMeta, ChunkRecordTag> const chunk_records_;
+    RecordTable<SlabMeta, SlabRecordTag> const slab_records_;
     // The index of the first chunk that no claim took.
     ::foundation::core::Atomic<std::uint32_t> next_chunk_{0};
 };

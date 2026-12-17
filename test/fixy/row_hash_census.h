@@ -1053,8 +1053,6 @@ inline constexpr StatedZero kZeros[] = {
      "a door of SlotMap to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::ImmortalRefDoor,
      "a door of Immortal to the door of a Ref: static members only, never a value"},
-    {^^::foundation::core::AllocWindowRefDoor,
-     "a door of the window of the allocator to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::ArenaRefDoor,
      "a door of BumpArena and Epoch to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::HeapScopeRefDoor,

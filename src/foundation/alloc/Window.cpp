@@ -8,6 +8,8 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
@@ -20,7 +22,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <new>
 #include <utility>
 
 namespace foundation::alloc {
@@ -111,6 +112,23 @@ using Rung = core::Index<kRungCount>;
     return detail::WindowRecordDoor::window_of(std::move(window), std::move(region), layout, record);
 }
 
+// The place of the chunk records and of the slab records of a window in its
+// region (the region of foundation/alloc/Metadata.h).  A window that moved
+// has the empty record and no region, so its two tables hold no record.
+[[nodiscard]] RecordPlace chunk_records_place(WindowRecord const& record, MetadataLayout const& layout) noexcept {
+    core::ByteCount const step{kMetadataStepBytes};
+    if (record.is_empty())
+        return RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{std::size_t{0}}, step};
+    return RecordPlace{layout.chunk_records_offset(), core::ElementCount{record.chunk_count()}, step};
+}
+
+[[nodiscard]] RecordPlace slab_records_place(WindowRecord const& record, MetadataLayout const& layout) noexcept {
+    core::ByteCount const step{kMetadataStepBytes};
+    if (record.is_empty())
+        return RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{std::size_t{0}}, step};
+    return RecordPlace{layout.slab_records_offset(), core::ElementCount{record.chunk_count() * kUnitsPerChunk}, step};
+}
+
 // Writes the remedy of a refusal of each rung into the diagnostic (the full
 // window).  A text past the capacity keeps its first characters.
 CRUCIBLE_COLD void write_full_window(WindowDiagnostic& diagnostic, os::Errno refusal) noexcept {
@@ -156,6 +174,11 @@ void Window::set_owner(ChunkIndex chunk, ChunkOwner owner) noexcept {
     __builtin_bit_cast(core::Atomic<ChunkOwner>*, entry)->store_release(owner);
 }
 
+ChunkSource::ChunkSource(Window&& window) noexcept
+    : window_{std::move(window)},
+      chunk_records_{window_.region_, chunk_records_place(window_.record_, window_.layout_)},
+      slab_records_{window_.region_, slab_records_place(window_.record_, window_.layout_)} {}
+
 core::Option<ChunkIndex> ChunkSource::claim_chunk() noexcept {
     std::uint64_t const count = window_.record_.chunk_count();
     std::uint32_t seen = next_chunk_.load_acquire();
@@ -197,45 +220,25 @@ core::Result<core::Unit, os::Errno> ChunkSource::commit_extent_of(ChunkIndex chu
     return core::Unit{};
 }
 
-core::Result<core::Unit, os::Errno> ChunkSource::grow_section_(RecordSection section, core::ByteCount end) noexcept {
-    bool const is_chunk_section = section == RecordSection::chunk_records;
-    core::Atomic<std::size_t>& front = is_chunk_section ? chunk_records_front_ : slab_records_front_;
-    std::size_t const seen = front.load_acquire();
-    if (end.raw() <= seen) return core::Unit{};
-    MetadataLayout const& layout = window_.layout_;
-    std::size_t const section_offset =
-        is_chunk_section ? layout.chunk_records_offset().raw() : layout.slab_records_offset().raw();
-    std::size_t const step_end = (end.raw() + (kMetadataStepBytes - 1)) & ~(kMetadataStepBytes - 1);
-    CRUCIBLE_TRY(committed, commit_part(window_.region_, start_at(core::ByteCount{section_offset + seen}),
-                                        core::ByteCount{step_end - seen}));
-    static_cast<void>(committed);
-    static_cast<void>(front.fetch_max_acq_rel(step_end));
-    return core::Unit{};
-}
-
-core::Result<core::Unit, os::Errno> ChunkSource::commit_slab_records_of(ChunkIndex chunk) noexcept {
-    UnitIndex const last{core::StaticIndex<kUnitsPerChunk - 1>{}};
-    std::size_t const offset = window_.layout_.slab_meta_offset(chunk, last).raw();
-    std::size_t const in_section = offset - window_.layout_.slab_records_offset().raw();
-    return grow_section_(RecordSection::slab_records, core::ByteCount{in_section + kSlabMetaBytes});
-}
-
-core::Result<ChunkMeta*, os::Errno> ChunkSource::start_chunk_meta_(ChunkIndex chunk) noexcept {
-    std::size_t const offset = window_.layout_.chunk_meta_offset(chunk).raw();
-    std::size_t const in_section = offset - window_.layout_.chunk_records_offset().raw();
-    CRUCIBLE_TRY(grown, grow_section_(RecordSection::chunk_records, core::ByteCount{in_section + kChunkMetaBytes}));
-    static_cast<void>(grown);
-    void* const place = __builtin_bit_cast(void*, static_cast<std::uint64_t>(window_.record_.region_base()) + offset);
-    return ::new(place) ChunkMeta{};
-}
-
-core::Result<SlabMeta*, os::Errno> ChunkSource::start_slab_meta_(ChunkIndex chunk, UnitIndex unit) noexcept {
-    std::size_t const offset = window_.layout_.slab_meta_offset(chunk, unit).raw();
-    std::size_t const in_section = offset - window_.layout_.slab_records_offset().raw();
-    CRUCIBLE_TRY(grown, grow_section_(RecordSection::slab_records, core::ByteCount{in_section + kSlabMetaBytes}));
-    static_cast<void>(grown);
-    void* const place = __builtin_bit_cast(void*, static_cast<std::uint64_t>(window_.record_.region_base()) + offset);
-    return ::new(place) SlabMeta{};
+core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ChunkIndex chunk, ChunkOwner owner) noexcept {
+    WindowRecord const& record = window_.record_;
+    CRUCIBLE_FATAL_INVARIANT(chunk.raw() < record.chunk_count());
+    CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
+    // The entry of a chunk names an owner only after its start, so a second
+    // start of one chunk ends the process here (the voucher of
+    // foundation/alloc/Metadata.h).
+    CRUCIBLE_FATAL_INVARIANT(record.chunk_map().owner_of(record.address_of(chunk)) == ChunkOwner::none);
+    CRUCIBLE_TRY(chunk_built, chunk_records_.build(RecordIndex{chunk.raw()}));
+    auto const meta = chunk_records_.view().at(chunk_built);
+    meta->set_owner(owner);
+    meta->set_state(ChunkState::owned);
+    std::uint32_t const first_unit = chunk.raw() * kUnitsPerChunk;
+    for (std::uint32_t unit = 0; unit < kUnitsPerChunk; ++unit) {
+        CRUCIBLE_TRY(slab_built, slab_records_.build(RecordIndex{first_unit + unit}));
+        static_cast<void>(slab_built);
+    }
+    window_.set_owner(chunk, owner);
+    return mint_owned_(chunk);
 }
 
 void publish_host_window(WindowRecord record, WindowTable& table) noexcept {

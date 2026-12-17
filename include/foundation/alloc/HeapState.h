@@ -160,7 +160,7 @@
 // includes nothing above foundation/alloc/SlabHeap.h, so the allocation door
 // of foundation/core/Heap.h can read the cell and the fast paths.  The door
 // layer foundation/alloc/Root.h holds the root, and
-// src/foundation/alloc/Root.cpp holds the claim and the three doors of the
+// src/foundation/alloc/Root.cpp holds the claim and the two doors of the
 // window.  src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp
 // hold the cold bodies.
 
@@ -234,17 +234,15 @@ struct RemoteDoor;
 // census.  src/foundation/alloc/Root.cpp holds each body, which reads the chunk
 // source of the host window in the root.  No fast path calls one.
 //   claim_window_chunk_(owner)       a chunk of the window for the heap of
-//                                    the entry: claimed, its extent and the
-//                                    records of its 32 units committed, its
-//                                    record started with the owner, and its
-//                                    owner entry written.  A full window or a
-//                                    refusal of the kernel ends the process
-//   start_window_slab_(chunk, unit)  the record of a unit of a chunk of the
-//                                    heap, in zero bytes
+//                                    the entry: claimed, its extent
+//                                    committed, and started, so its 33
+//                                    records are built and its record and
+//                                    its entry name the owner.  A full window
+//                                    or a refusal of the kernel ends the
+//                                    process
 //   claimed_window_chunks_()         the chunks below the claim index of the
 //                                    window
-[[nodiscard, gnu::cold]] ChunkIndex claim_window_chunk_(ChunkOwner owner) noexcept;
-[[gnu::cold]] void start_window_slab_(ChunkIndex chunk, UnitIndex unit) noexcept;
+[[nodiscard, gnu::cold]] OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept;
 [[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_() noexcept;
 
 // The first word of the stack of each class in the bin stacks, and the count
@@ -580,17 +578,17 @@ private:
     // type of wanted proves at least one, so each turn of its loops takes one
     // block before its tests.  A slab that has no free slot after it leaves
     // the partial heap (Refill.cpp).
-    [[nodiscard]] ::foundation::core::ElementCount take_slots_(SizeClass size_class, SlabLink slab, AddressWord* first,
+    [[nodiscard]] ::foundation::core::ElementCount take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,
                                                                ::foundation::core::NonZeroCount wanted) noexcept;
 
     // A slab of the class with each slot free, in the partial heap of the
     // class: an empty slab of its kind, or a fresh one (Refill.cpp).
-    [[nodiscard]] SlabLink start_slab_(SizeClass size_class) noexcept;
+    [[nodiscard]] SlabBuilt start_slab_(SizeClass size_class) noexcept;
 
     // The next unit of the chunk of small slabs as a fresh slab, and a fresh
     // medium slab of a whole chunk (Refill.cpp).
-    [[nodiscard]] SlabLink start_small_unit_() noexcept;
-    [[nodiscard]] SlabLink start_medium_chunk_() noexcept;
+    [[nodiscard]] SlabBuilt start_small_unit_() noexcept;
+    [[nodiscard]] SlabBuilt start_medium_chunk_() noexcept;
 
     // Gives the count blocks of the class from first back to their slabs or
     // to their chunks of large runs, with the checks that the erased mark of
@@ -612,13 +610,13 @@ private:
     [[nodiscard]] AddressWord take_run_(SizeClass size_class) noexcept;
 
     // A fresh chunk of large runs with each unit free, in the slab heap of
-    // the runs of 32 units, as the link of its unit 0 (Refill.cpp).
-    [[nodiscard]] SlabLink start_large_chunk_() noexcept;
+    // the runs of 32 units, as the record of its unit 0 (Refill.cpp).
+    [[nodiscard]] SlabBuilt start_large_chunk_() noexcept;
 
-    // Moves the chunk of the link of its unit 0 from the slab heap of the
+    // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A
     // map with no free unit is in no slab heap (Refill.cpp).
-    void file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after) noexcept;
+    void file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after) noexcept;
 
     // Gives the count blocks of a class of the large runs from first back to
     // their chunks, with the checks of a give-back (Flush.cpp).
@@ -627,17 +625,18 @@ private:
     BiasedChunkMap chunk_map_{};
     ChunkOwner self_{ChunkOwner::none};
     std::uint16_t self_padding_{0};
-    // The units of the chunk of small slabs that a slab took.  A new heap
-    // has no such chunk, so its count is full.
+    // The units of the chunk of small slabs that a slab took, and the link
+    // of the record of its unit 0.  A new heap has no such chunk, so its
+    // count is full and its link is none.
     std::uint32_t small_units_{kUnitsPerChunk};
-    ChunkIndex small_chunk_{0};
+    SlabLink small_chunk_{};
     std::uint32_t chunks_taken_{0};
-    // A copy of the base and of the bytes of the window, and the records of
-    // its slabs and of its chunks, so a flush reads no root.
+    // A copy of the base and of the bytes of the window, and the views of
+    // its slab records and of its chunk records, so a flush reads no root.
     AddressWord window_base_{};
     std::uint64_t window_bytes_{0};
-    SlabRecords slab_records_{};
-    ChunkRecords chunk_records_{};
+    SlabView slab_records_{};
+    ChunkView chunk_records_{};
     std::uint8_t header_spare_[8]{};
     // The bin of each class, at the index of the class.  Index 0 names no
     // class.
