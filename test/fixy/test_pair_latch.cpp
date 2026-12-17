@@ -90,6 +90,50 @@ void test_opens_race_waits() {
                         kRounds);
 }
 
+// One latch for 100 uses: each use opens it on the other thread, and the
+// waiter rearms it after its wait.
+void test_a_rearm_after_the_open_reuses_the_latch() {
+    cc::PairLatch latch{};
+    Atomic<std::uint64_t> uses{0};
+    auto opener = [&latch, &uses]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        for (std::uint64_t use = 0; use < 100; ++use) {
+            while (uses.load_acquire() != use)
+                CRUCIBLE_SPIN_PAUSE;
+            latch.open(ctx);
+        }
+    };
+    auto waiter = [&latch, &uses]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        for (std::uint64_t use = 0; use < 100; ++use) {
+            latch.wait<ShortSpin>(ctx, []() noexcept {});
+            latch.rearm();
+            static_cast<void>(uses.fetch_add_acq_rel(1));
+        }
+        return !latch.is_open();
+    };
+    auto [opened, is_closed] = ::fixy::thread::run_beside(LatchCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                                          std::move(opener), waiter)
+                                   .expect("the test starts the opener");
+    static_cast<void>(opened);
+    CRUCIBLE_FATAL_INVARIANT(is_closed);
+    ::fixy::check::pass(kTestRunner, "  one latch serves 100 uses, each rearmed after its open\n");
+}
+
+// A rearm of a latch that did not open: the opener of the earlier use could
+// open the later one.
+[[nodiscard]] int rearm_before_the_open() {
+    cc::PairLatch latch{};
+    latch.rearm();
+    return 0;
+}
+
+void test_a_rearm_before_the_open_ends_the_process() {
+    ::fixy::check::expect_dies(kTestRunner, rearm_before_the_open,
+                               ::fixy::TextView{"foundation: fatal invariant failed: is_open()"});
+    ::fixy::check::pass(kTestRunner, "  a rearm of a latch that did not open ends the process\n");
+}
+
 }  // namespace
 
 int main() {
@@ -97,6 +141,8 @@ int main() {
     test_an_open_latch_does_not_wait();
     test_a_late_open_wakes_a_parked_waiter();
     test_opens_race_waits();
+    test_a_rearm_after_the_open_reuses_the_latch();
+    test_a_rearm_before_the_open_ends_the_process();
     ::fixy::check::pass(kTestRunner, "test_pair_latch: ALL PASSED\n");
     return 0;
 }

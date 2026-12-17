@@ -18,9 +18,16 @@
 //   after it reads parked and wakes the waiter.  No wake is lost.
 //
 // One shot
-//   A latch opens one time, and it has no reset.  A JobFrame of a join holds
-//   one latch for its one wait.  A primitive of many phases keeps a sense or
-//   an epoch word of its own, so no late opener of one phase opens the next.
+//   A latch opens one time for each use.  rearm() closes an open latch for
+//   its next use, and the latch must be open: the waiter calls it after its
+//   wait ended, so the opener ended its exchange, and only a futex wake of
+//   the opener can still follow.  That late wake can end a later park early,
+//   and the park then tests its word again.  A rearm of a latch that is not
+//   open ends the process, because the opener of the earlier use could then
+//   open the later use.  A JobFrame in a slot of a pool rearms its latch
+//   before its slot takes the next job.  A primitive of many phases keeps a
+//   sense or an epoch word of its own, so no late opener of one phase opens
+//   the next.
 //
 // Gate
 //   The wait takes the policy types Spin and SpinThenPark of
@@ -69,6 +76,13 @@ public:
 
     // The test of the waiter, with acquire order.
     [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == kOpen; }
+
+    // Closes an open latch for its next use (one shot).  Only the waiter
+    // calls it, after its wait ended.  Complexity: one load and one store.
+    void rearm() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_open());
+        word_.store_release(kClosed);
+    }
 
     // The waiter: polls and tests until the latch opens (the protocol).
     template <class Policy, LatchPoll Poll>
