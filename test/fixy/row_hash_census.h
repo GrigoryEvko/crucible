@@ -1008,6 +1008,14 @@ inline constexpr StatedZero kZeros[] = {
      "the one allocation of an open-addressing table: it holds storage and makes no claim about the slots"},
     {^^::foundation::ThreadLocalRef,
      "a stateless handle onto a cell of the thread: it holds nothing, and the cell it names is process state, not a claim"},
+    {^^::foundation::ThreadSlot,
+     "the dense slot of a thread: a plain index that makes no claim, never a value in a kernel signature"},
+    {^^::foundation::ThreadSlotKey,
+     "the slot of a thread and its live generation: a plain key that makes no claim, never a value in a kernel "
+     "signature"},
+    {^^::foundation::SlotOffset,
+     "the offset of one cell in each slot block, which its owner holds in place: process state, never a value in a "
+     "kernel signature"},
     {^^::foundation::process_wide,
      "the mark of CRUCIBLE_PROCESS_WIDE: the value of an annotation, and never a value in a kernel signature"},
     {^^::foundation::lifetime_bound,
