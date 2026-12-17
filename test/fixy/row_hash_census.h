@@ -1482,6 +1482,12 @@ inline constexpr StatedZero kZeros[] = {
      "the error of a drop of a cyclic index with no live position: it holds nothing"},
     {^^::foundation::core::Ranged,
      "an integer whose range is its type: a number, which makes no claim that a grade carries"},
+    {^^::foundation::core::MpscLink,
+     "the link of a node of an intrusive queue: one address that a producer writes, and it makes no claim"},
+    {^^::foundation::core::IntrusiveMpscQueue,
+     "an intrusive queue of many producers and one consumer: it holds links and a stub, and makes no claim about "
+     "a node"},
+    {^^::foundation::core::NoMpscPause, "the pause of a push that runs nothing: it holds nothing"},
     {^^::foundation::core::NonZeroCount,
      "the proof that a count of elements is not zero: a number, which makes no claim that a grade carries"},
     {^^::foundation::core::FixedArray,

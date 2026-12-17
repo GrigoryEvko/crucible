@@ -5852,6 +5852,12 @@ foundation_neg_compile_test(neg_core_index_bit_road_is_private
   "of_bit_of_set_\\(std::size_t\\) \\[with long unsigned int Count = 8; std::size_t = long unsigned int\\]. is private within this context"
   "neg_core_index_bit_road_is_private\\.cpp:10:")
 
+# The intrusive queue of many producers and one consumer: the order on one
+# thread, a missing link, a stress run of two producers, and the control of
+# a planted drain that loses nodes.
+foundation_test(test_core_intrusive_mpsc_queue)
+target_link_libraries(test_core_intrusive_mpsc_queue PRIVATE fixy)
+
 # The proof that a count is not zero.  The constant door takes no zero, and
 # no number becomes a count with no check.
 foundation_test(test_core_non_zero_count)
