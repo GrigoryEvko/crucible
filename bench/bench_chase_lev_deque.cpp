@@ -199,9 +199,8 @@ struct alignas(64) ThiefLine {
 // The index of a task as a number.
 [[nodiscard]] std::uint64_t number_of(TaskIndex task) noexcept { return static_cast<std::uint32_t>(task); }
 
-// The deque of the owner of each drain.  The mint takes the claim of the
-// owner for the life of the deque, so the drains mint its ends one time and
-// keep them.
+// The deque of the owner of each drain.  The drains mint its ends one time
+// and keep them, so no mint of the ends falls in a measured run.
 DrainDeque& drain_deque() noexcept {
     static DrainDeque deque{};
     return deque;

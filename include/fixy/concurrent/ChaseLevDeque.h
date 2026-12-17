@@ -61,11 +61,17 @@
 //                     each deque mints its ends on its own thread
 //
 //   - The OwnerEnd is linear: it does not copy, and it ends through the drop
-//     door of foundation/Linear.h.  It moves to another thread, so it is
-//     Sendable, and it states not_shareable{}, so no two threads read one.
-//     The mint takes the claim of the owner of the deque for the life of
-//     the deque.  So a deque has one OwnerEnd, and a second mint of one
-//     deque ends the process.
+//     door of foundation/Linear.h or through release().  It moves to another
+//     thread, so it is Sendable, and it states not_shareable{}, so no two
+//     threads read one.
+//     The mint takes the claim of the owner of the deque.  An end that its
+//     holder drops keeps the claim for the life of the deque, so a second
+//     mint of one deque ends the process.  std::move(end).release() gives
+//     the claim back and ends the end, so a mint after it takes the role
+//     again.  Its exchange of the claim acquires each write of the last
+//     owner, so the new owner reads the bottom that the last one stored.  A
+//     pool thus gives one deque to one caller after another (the caller
+//     slots of fixy/concurrent/WorkerPool.h).
 //   - The OwnerEnd is the one writer of bottom.  The cell of bottom names its
 //     writer in its type (the cell of an owner of foundation/core/Atomic.h),
 //     and only the OwnerEnd makes that proof, so no other code stores bottom.
@@ -210,8 +216,8 @@ template <DequeValue T, std::size_t Capacity>
 struct DequeEnds;
 
 // The one door to the ends of a deque (the ends).  It takes the claim of the
-// owner for the life of the deque, so a second mint of one deque ends the
-// process.  Complexity: O(1).
+// owner until the release of the OwnerEnd, so a mint while the claim is taken
+// ends the process.  Complexity: O(1).
 template <DequeValue T, std::size_t Capacity>
 [[nodiscard]] DequeEnds<T, Capacity> mint_chase_lev_ends(ChaseLevDeque<T, Capacity>& deque) noexcept;
 
@@ -381,7 +387,8 @@ private:
     alignas(64)::fixy::AtomicMonotonic<std::int64_t> top_ = ::fixy::mint_atomic_monotonic<std::int64_t>(0);
     alignas(64)::foundation::core::Atomic<std::int64_t, bottom_proof> bottom_{0};
     alignas(64)::foundation::core::FixedArray<::foundation::core::Atomic<T>, Capacity> buffer_{};
-    // The claim of the owner, which the mint takes for the life of the deque.
+    // The claim of the owner, which the mint takes and the release of the
+    // OwnerEnd gives back.
     ::foundation::EndpointClaim owner_claim_{};
 };
 
@@ -396,10 +403,12 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfe
     // of an empty end ends the process (the ends).
     owner_binding deque_;
 
-    // Takes the claim of the owner for the life of the deque, so a second
-    // OwnerEnd of one deque ends the process here.
+    // Takes the claim of the owner until the release of this end, so a
+    // second OwnerEnd of one deque ends the process here.
     [[nodiscard]] explicit OwnerEnd(ChaseLevDeque& deque) noexcept : deque_{bind_(deque)} {
-        deque_->owner_claim_.take("a second OwnerEnd of one work-stealing deque.  Mint the ends of a deque one time.");
+        deque_->owner_claim_.take(
+            "a second OwnerEnd of one work-stealing deque.  Mint the ends of a deque one time, or release the "
+            "OwnerEnd before the next mint.");
     }
 
     friend DequeEnds<T, Capacity> mint_chase_lev_ends<T, Capacity>(ChaseLevDeque& deque) noexcept;
@@ -416,7 +425,16 @@ public:
     // door of the source ends the process and writes no bottom.
     [[nodiscard]] OwnerEnd(OwnerEnd&&) noexcept = default;
     OwnerEnd& operator=(OwnerEnd&&) = delete("an OwnerEnd names one deque for its life");
+
     ~OwnerEnd() = default;
+
+    // Gives the claim of the owner back and ends this end (the ends), so the
+    // next mint of the ends of the deque takes the role again.  The end is
+    // empty after the call.
+    void release() && noexcept {
+        deque_->owner_claim_.release();
+        deque_.unbind();
+    }
 
     // Pushes an item at the bottom, or gives the item back in a DequeFull
     // when the deque holds Capacity items, so the caller runs it (the full

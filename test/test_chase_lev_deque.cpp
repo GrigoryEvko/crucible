@@ -177,8 +177,9 @@ static void test_interleaved_single_thread() {
     ::fixy::check::pass(kTest, "  test_interleaved_single_thread: PASSED\n");
 }
 
-// The mint takes the claim of the owner for the life of the deque, so a
-// second mint of one deque ends the process.
+// The mint takes the claim of the owner, so a second mint while the first
+// OwnerEnd lives ends the process.  A drop keeps the claim for the life of
+// the deque, so a mint after a drop ends the process too.
 static void mint_the_ends_two_times() {
     ChaseLevDeque<uint64_t, 8> dq;
     auto first = mint_chase_lev_ends(dq);
@@ -187,10 +188,39 @@ static void mint_the_ends_two_times() {
     ::foundation::linear::drop(std::move(first.owner));
 }
 
+static void mint_the_ends_after_a_drop() {
+    ChaseLevDeque<uint64_t, 8> dq;
+    auto first = mint_chase_lev_ends(dq);
+    ::foundation::linear::drop(std::move(first.owner));
+    auto second = mint_chase_lev_ends(dq);
+    ::foundation::linear::drop(std::move(second.owner));
+}
+
 static void test_one_owner() {
     ::fixy::check::expect_dies(kTest, mint_the_ends_two_times,
                                ::fixy::TextView{"a second OwnerEnd of one work-stealing"});
+    ::fixy::check::expect_dies(kTest, mint_the_ends_after_a_drop,
+                               ::fixy::TextView{"a second OwnerEnd of one work-stealing"});
     ::fixy::check::pass(kTest, "  test_one_owner: PASSED\n");
+}
+
+// A mint after the release of the OwnerEnd takes the role again, and the new
+// owner reads the bottom that the last one stored: the item that the first
+// owner left is the next item of each end.
+static void test_owner_after_a_release() {
+    ChaseLevDeque<uint64_t, 8> dq;
+    auto first = mint_chase_lev_ends(dq);
+    CRUCIBLE_FATAL_INVARIANT(first.owner.push_bottom(7).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(first.owner.push_bottom(8).is_ok());
+    std::move(first.owner).release();
+    auto second = mint_chase_lev_ends(dq);
+    CRUCIBLE_FATAL_INVARIANT(item_or_none(second.owner.pop_bottom()) == 8);
+    CRUCIBLE_FATAL_INVARIANT(item_or_none(second.stealer.steal_top()) == 7);
+    std::move(second.owner).release();
+    auto third = mint_chase_lev_ends(dq);
+    CRUCIBLE_FATAL_INVARIANT(item_or_none(third.owner.pop_bottom()) == kNoItem);
+    ::foundation::linear::drop(std::move(third.owner));
+    ::fixy::check::pass(kTest, "  test_owner_after_a_release: PASSED\n");
 }
 
 // The owner both produces and consumes here, so the contended element
@@ -673,6 +703,7 @@ int main() {
     test_capacity_bound();
     test_interleaved_single_thread();
     test_one_owner();
+    test_owner_after_a_release();
     test_stress_one_owner_n_thieves();
     test_stress_high_contention();
     test_retry_never_from_empty();
