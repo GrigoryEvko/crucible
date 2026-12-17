@@ -42,6 +42,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -237,8 +238,20 @@ void records_inside_the_region(TestRunnerCtx const& test) {
     std::size_t const last_slab_end = layout.slab_meta_offset(last, last_unit).raw() + alloc::kSlabMetaBytes;
     CRUCIBLE_TEST_ASSERT(test, last_slab_end <= region - guard);
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{1});
-    alloc::OwnedChunk const first_owned = source.start_chunk(first, owner).expect("a commit of the step of the record");
-    alloc::OwnedChunk const last_owned = source.start_chunk(last, owner).expect("a commit of the step of the record");
+    // The claims give each chunk that is not a guard in order, so the first
+    // claim is the chunk 0, and the last is the chunk before the guard of the
+    // last extent.  Each claim goes to its start.
+    alloc::OwnedChunk const first_owned =
+        source.start_chunk(source.claim_chunk().expect("a new window holds a chunk"), owner)
+            .expect("a commit of the step of the record");
+    alloc::OwnedChunk last_owned = first_owned;
+    for (;;) {
+        ::foundation::core::Option<alloc::ClaimedChunk> claimed = source.claim_chunk();
+        if (claimed.is_none()) break;
+        last_owned = source.start_chunk(std::move(claimed).expect("the test above found a claim"), owner)
+                         .expect("a commit of the step of the record");
+    }
+    CRUCIBLE_TEST_ASSERT(test, first_owned.chunk() == first && last_owned.chunk().raw() + 1 == last.raw());
     auto const first_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(first_owned));
     auto const last_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(last_owned));
     auto const last_slab =
@@ -276,12 +289,13 @@ void mappings_follow_extents(TestRunnerCtx const& test) {
     std::size_t after_first = 0;
     std::size_t taken = 0;
     std::uint32_t extents = 0;
-    for (std::uint32_t index = 0; taken < kChunks; ++index) {
-        alloc::ChunkIndex const chunk{index};
-        if (alloc::is_guard_chunk(chunk)) continue;
+    while (taken < kChunks) {
+        // The claims skip each guard chunk.
+        alloc::ClaimedChunk claim = source.claim_chunk().expect("the window holds the chunks of the test");
+        alloc::ChunkIndex const chunk = claim.chunk();
         if (!source.is_extent_committed(chunk)) ++extents;
         CRUCIBLE_TEST_ASSERT(test, source.commit_extent_of(chunk).is_ok());
-        alloc::OwnedChunk const owned = source.start_chunk(chunk, alloc::owner_entry_of(alloc::HeapId{1}))
+        alloc::OwnedChunk const owned = source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}))
                                             .expect("the kernel commits the record of the chunk");
         CRUCIBLE_TEST_ASSERT(test, source.start_slab(owned, first_unit).is_ok());
         ++taken;

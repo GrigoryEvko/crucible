@@ -164,7 +164,7 @@ struct RootDoor {
     // doors of the window of foundation/alloc/HeapState.h).
     [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ChunkOwner owner) noexcept {
         ChunkSource& source = *root.host_source_.get();
-        core::Option<ChunkIndex> const claimed = source.claim_chunk();
+        core::Option<ClaimedChunk> claimed = source.claim_chunk();
         if (claimed.is_none()) {
             core::fatal(
                 "foundation: the window of the allocator holds no free chunk for the heap {}: a claim took each "
@@ -172,9 +172,9 @@ struct RootDoor {
                 "address-space limit of the process (ulimit -v), and start it again.",
                 std::uint32_t{static_cast<std::uint16_t>(owner)}, source.record().chunk_count());
         }
-        ChunkIndex const chunk = core::Option<ChunkIndex>{claimed}.value_or(ChunkIndex{0});
-        require_commit(source.commit_extent_of(chunk));
-        return source.start_chunk(chunk, owner)
+        ClaimedChunk claim = std::move(claimed).expect("the test above found a claim");
+        require_commit(source.commit_extent_of(claim.chunk()));
+        return source.start_chunk(std::move(claim), owner)
             .match([](OwnedChunk owned) noexcept { return owned; },
                    [](os::Errno error) noexcept -> OwnedChunk {
                        core::fatal("foundation: the kernel refused the memory of the record of a chunk of the "

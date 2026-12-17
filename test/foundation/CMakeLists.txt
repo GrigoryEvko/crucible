@@ -3843,6 +3843,12 @@ foundation_neg_compile_test(neg_alloc_chunk_source_copied
 foundation_neg_compile_test(neg_alloc_window_claims_without_its_source
   "class foundation::alloc::Window. has no member named .claim_chunk."
   "neg_alloc_window_claims_without_its_source\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_start_chunk_by_index
+  "cannot convert .foundation::alloc::ChunkIndex. .* to .foundation::alloc::ClaimedChunk."
+  "neg_alloc_start_chunk_by_index\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_claimed_chunk_copied
+  "use of deleted function .*foundation::alloc::ClaimedChunk::ClaimedChunk\\(const foundation::alloc::ClaimedChunk&\\)"
+  "a claim is for one start: a copy would start the chunk two times")
 # The slab heap of foundation/alloc/SlabHeap.h over the records of a window
 # of 1 GiB: a Philox sequence of inserts, pops and removals against an oracle,
 # with a walk of each link of the tree.

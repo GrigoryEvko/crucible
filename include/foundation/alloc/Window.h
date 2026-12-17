@@ -25,13 +25,15 @@
 //   source.chunk_view(), source.slab_view()
 //                                    the views of the two record tables
 //   source.claim_chunk()             the next chunk that no thread claimed,
-//                                    or none past the last chunk
+//                                    as a linear ClaimedChunk, or none past
+//                                    the last chunk
 //   source.claimed_chunks()          the chunks below the claim index
 //   source.commit_extent_of(chunk)   commits the extent of the chunk, one
 //                                    time (the commits)
-//   source.start_chunk(chunk, owner) builds the record of a claimed chunk,
-//                                    writes the owner into the record and the
-//                                    map, and gives the OwnedChunk
+//   source.start_chunk(claim, owner) takes the claim, builds the record of
+//                                    its chunk, writes the owner into the
+//                                    record and the map, and gives the
+//                                    OwnedChunk
 //   source.start_slab(owned, unit)   builds the record of a unit of an owned
 //                                    chunk, marks it built, and gives its
 //                                    SlabBuilt
@@ -79,10 +81,11 @@
 //                     foundation/alloc/RecordTable.h)
 //   A record starts in zero bytes: start_chunk builds the record of a chunk
 //   and start_slab the record of a unit over those bytes, and the views read
-//   them through their Builts.  start_chunk ends the process for a chunk
-//   whose entry names an owner, and start_slab for a unit whose record is
-//   built, so each record is built one time.  The voucher of
-//   foundation/alloc/Metadata.h rests on that fact.
+//   them through their Builts.  start_chunk takes the linear claim of its
+//   chunk, which only the claim index gives, one time for each chunk, and
+//   start_slab ends the process for a unit whose record is built.  So each
+//   record is built one time, and the voucher of foundation/alloc/Metadata.h
+//   rests on that fact.
 //
 // Chunk source
 //   Many heaps take chunks of one window at the same time, so each word that
@@ -254,11 +257,11 @@ public:
     [[nodiscard]] ChunkView chunk_view() const noexcept { return chunk_records_.view(); }
     [[nodiscard]] SlabView slab_view() const noexcept { return slab_records_.view(); }
 
-    // The next chunk that no claim took, past each guard chunk, or none when
-    // each chunk of the window has a claim (the chunk source).  Complexity:
-    // O(1) compare-and-swap steps for each thread that claims at the same
-    // time.
-    [[nodiscard]] ::foundation::core::Option<ChunkIndex> claim_chunk() noexcept;
+    // The next chunk that no claim took, past each guard chunk, as a linear
+    // ClaimedChunk for its start, or none when each chunk of the window has a
+    // claim (the chunk source).  Complexity: O(1) compare-and-swap steps for
+    // each thread that claims at the same time.
+    [[nodiscard]] ::foundation::core::Option<ClaimedChunk> claim_chunk() noexcept;
 
     // The count of the chunks below the claim index: each chunk that a claim
     // took is below it, with the guard chunks between them.  One acquire
@@ -276,16 +279,16 @@ public:
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     commit_extent_of(ChunkIndex chunk) noexcept;
 
-    // Builds the record of a claimed chunk in zero bytes, after the commit of
-    // its step.  Then it writes the owner and the state owned into the
-    // record, writes the owner into the entry of the chunk in the map, and
-    // gives the OwnedChunk (the commits).  The owner names a heap, and the
-    // thread that claimed the chunk calls it one time: an entry that names an
-    // owner already ends the process.  The error is the refusal of a commit,
-    // such as enomem under strict overcommit.  Complexity: one record and one
-    // mprotect for each step that the commit adds.
+    // Takes the claim of a chunk and builds the record of the chunk in zero
+    // bytes, after the commit of its step.  Then it writes the owner and the
+    // state owned into the record, writes the owner into the entry of the
+    // chunk in the map, and gives the OwnedChunk (the commits).  The owner
+    // names a heap.  The claim is linear and the door ends it, so each chunk
+    // has one start, also on a refused commit.  The error is the refusal of a
+    // commit, such as enomem under strict overcommit.  Complexity: one record
+    // and one mprotect for each step that the commit adds.
     [[nodiscard]] ::foundation::core::Result<OwnedChunk, ::foundation::os::Errno>
-    start_chunk(ChunkIndex chunk, ChunkOwner owner) noexcept;
+    start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept;
 
     // Builds the record of a unit of an owned chunk in zero bytes, after the
     // commit of its step, sets the bit of the unit in the built units of the

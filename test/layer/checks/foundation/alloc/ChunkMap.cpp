@@ -2,9 +2,12 @@
 
 #include <foundation/alloc/ChunkMap.h>
 
+#include <foundation/Linear.h>
+#include <foundation/Transfer.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Index.h>
+#include <foundation/reflect/Annotation.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -42,6 +45,15 @@ static_assert(heap_of(owner_entry_of(HeapId{7})).value_or(HeapId{1}) == HeapId{7
 static_assert(sizeof(OwnedChunk) == 4 && std::is_trivially_copy_constructible_v<OwnedChunk>);
 static_assert(!std::is_constructible_v<OwnedChunk, ChunkIndex> && !std::is_default_constructible_v<OwnedChunk>);
 static_assert(!std::is_trivially_copyable_v<OwnedChunk>);
+
+// A claimed chunk is linear: it moves to its start and no copy, index or
+// byte image makes one.  Neither token crosses to another thread.
+static_assert(::foundation::linear::is_linear_type(^^ClaimedChunk));
+static_assert(!std::is_copy_constructible_v<ClaimedChunk> && std::is_nothrow_move_constructible_v<ClaimedChunk>);
+static_assert(!std::is_constructible_v<ClaimedChunk, ChunkIndex> && !std::is_default_constructible_v<ClaimedChunk>);
+static_assert(!std::is_trivially_copyable_v<ClaimedChunk>);
+static_assert(::foundation::reflect::carries_annotation(^^ClaimedChunk, ^^::foundation::transfer::not_sendable)
+              && ::foundation::reflect::carries_annotation(^^OwnedChunk, ^^::foundation::transfer::not_sendable));
 
 // The owner check takes a HeapId, which names no entry none and no span, so
 // no chunk with no heap gives an OwnedChunk.

@@ -72,6 +72,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -186,9 +187,11 @@ struct record_voucher<Tag> {
     using type = typename Tag::voucher;
 };
 
-// The index of a record that its table built (Built).
+// The index of a record that its table built (Built).  A proof that one
+// thread holds does not cross to another thread: a link of 32 bits carries a
+// record between threads, through the cell of its owner.
 template <class T, class Tag>
-class Built final {
+class[[= ::foundation::transfer::not_sendable{}]] Built final {
 public:
     [[nodiscard]] constexpr RecordIndex index() const noexcept { return RecordIndex{index_}; }
 

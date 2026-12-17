@@ -821,6 +821,9 @@ witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::WindowRecord 
 # entry names a heap.  Only the start of a chunk in the chunk source and the
 # owner check of a biased chunk map build one.
 witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::OwnedChunk | foundation::alloc::OwnedChunk{forge::rvalue<foundation::alloc::ChunkIndex>()}
+# A claimed chunk claims that one claim of the chunk source took the chunk
+# and that no start built it.  Only the claim of the source builds one.
+witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::ClaimedChunk | foundation::alloc::ClaimedChunk{forge::rvalue<foundation::alloc::ChunkIndex>()}
 # A metadata layout claims the offsets of the sections of a region for its
 # count of chunks.  Only MetadataLayout::of builds one.
 witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayout | foundation::alloc::MetadataLayout{}

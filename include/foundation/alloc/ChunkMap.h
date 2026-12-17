@@ -20,6 +20,8 @@
 //   BiasedChunkMap                 the word that reads the owner of the
 //                                  chunk of an address with a shift and a
 //                                  load (the map read)
+//   ClaimedChunk                   a chunk that one claim took, linear until
+//                                  its start (the owned chunk)
 //   OwnedChunk                     a chunk with built records whose entry
 //                                  names a heap (the owned chunk)
 //   map.owned_chunk_of(a, base, self)
@@ -98,7 +100,9 @@
 // window door foundation/alloc/Window.h builds each record and each map.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -208,6 +212,7 @@ using UnitIndex = ::foundation::core::Index<kUnitsPerChunk>;
 
 class WindowRecord;
 class OwnedChunk;
+class ClaimedChunk;
 
 namespace detail {
 
@@ -216,16 +221,42 @@ namespace detail {
 // only the window door makes a map or a record.
 struct WindowRecordDoor;
 
-// The door of the chunk source to the private constructor of an OwnedChunk
-// (the owned chunk).  Its one door is protected, and the chunk source of
-// foundation/alloc/Window.h derives from it.  A class outside the base cannot
-// name a class of detail, by the rule owners.
+// The door of the chunk source to the private constructors of a ClaimedChunk
+// and of an OwnedChunk (the owned chunk).  Its two doors are protected, and
+// the chunk source of foundation/alloc/Window.h derives from it.  A class
+// outside the base cannot name a class of detail, by the rule owners.
 class OwnedChunkMint {
 protected:
+    [[nodiscard]] static constexpr ClaimedChunk mint_claimed_(ChunkIndex chunk) noexcept;
     [[nodiscard]] static constexpr OwnedChunk mint_owned_(ChunkIndex chunk) noexcept;
 };
 
 }  // namespace detail
+
+// A chunk that one claim of the chunk source took and that no start built
+// yet (the owned chunk).  The claim gives it, and the start of the chunk
+// takes it by move, so each chunk has one claim and one start, and a start
+// with no claim does not compile.  It is a linear value: each path gives it
+// to a start.  A byte_seal keeps std::bit_cast from building one out of
+// bytes.
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfer::not_sendable{}]] ClaimedChunk final {
+public:
+    ClaimedChunk(ClaimedChunk const&) = delete("a claim is for one start: a copy would start the chunk two times");
+    ClaimedChunk& operator=(ClaimedChunk const&) = delete("a claim is for one start");
+    constexpr ClaimedChunk(ClaimedChunk&&) noexcept = default;
+    ClaimedChunk& operator=(ClaimedChunk&&) = delete("a claim names one chunk for its life");
+    ~ClaimedChunk() = default;
+
+    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
+
+private:
+    friend class detail::OwnedChunkMint;
+
+    constexpr explicit ClaimedChunk(ChunkIndex chunk) noexcept : chunk_{chunk.raw()} {}
+
+    std::uint32_t chunk_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
 
 // A chunk whose records are built and whose owner entry names a heap (the
 // owned chunk).  Two doors make one.  The start of a chunk in the chunk
@@ -235,8 +266,9 @@ protected:
 // the entry of a heap into the map of a source, so each OwnedChunk names
 // built records.  The voucher of foundation/alloc/Metadata.h gives the Built
 // of each record of the chunk from it.  A byte_seal keeps std::bit_cast from
-// building one out of bytes.
-class OwnedChunk final {
+// building one out of bytes.  A proof that one heap made on its thread does
+// not cross to another thread.
+class[[= ::foundation::transfer::not_sendable{}]] OwnedChunk final {
 public:
     [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
 
@@ -250,6 +282,7 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+constexpr ClaimedChunk detail::OwnedChunkMint::mint_claimed_(ChunkIndex chunk) noexcept { return ClaimedChunk{chunk}; }
 constexpr OwnedChunk detail::OwnedChunkMint::mint_owned_(ChunkIndex chunk) noexcept { return OwnedChunk{chunk}; }
 
 // The word of the chunk map of one window (the map read).  The empty map

@@ -16,11 +16,11 @@
 //     source that takes the old name claims no chunk and has the empty views,
 //     and a set_owner of the old name ends the process, while the window
 //     lives and after its end.
-//   - A second start of one chunk ends the process, so the record of a chunk
-//     is built one time.  The OwnedChunk of a start and the one of the owner
-//     check of the map name the same chunk, and the owner check of another
-//     heap gives none.  The check file of foundation/alloc/ChunkMap.h holds
-//     that the owner check takes no entry that names no heap.
+//   - The OwnedChunk of a start and the one of the owner check of the map
+//     name the same chunk, and the owner check of another heap gives none.
+//     The check file of foundation/alloc/ChunkMap.h holds that the owner
+//     check takes no entry that names no heap, and that a start takes only
+//     the linear claim of a chunk, so no chunk has a second start.
 //   - A start of a chunk builds no record of a unit, and a start of a slab
 //     builds the record of its unit alone and marks it built, so the voucher
 //     gives the Built of that unit and none for another.  A second start of
@@ -75,6 +75,18 @@ constinit core::Atomic<std::uint32_t> shared_refusals{0};
 // lives in an Immortal of the root of the allocator, and each thread takes a
 // Ref of it, with the brand of the fill of the test.  The window stays mapped
 // to the end of the process.
+// True when the source gives no claim.  A claim that it gives goes to its
+// start, so no path of the test ends a claim with no start.
+[[nodiscard]] bool is_claim_refused(alloc::ChunkSource& source) noexcept {
+    core::Option<alloc::ClaimedChunk> claimed = source.claim_chunk();
+    if (claimed.is_none()) return true;
+    static_cast<void>(source
+                          .start_chunk(std::move(claimed).expect("the test above found a claim"),
+                                       alloc::owner_entry_of(alloc::HeapId{1}))
+                          .expect("the kernel commits the record of the chunk"));
+    return false;
+}
+
 template <::foundation::brand::IsBrand Brand>
 struct Claimer {
     alloc::HeapId heap;
@@ -84,11 +96,11 @@ struct Claimer {
         alloc::ChunkSource& source = *shared_source;
         std::uint32_t taken = 0;
         for (;;) {
-            core::Option<alloc::ChunkIndex> const claimed = source.claim_chunk();
+            core::Option<alloc::ClaimedChunk> claimed = source.claim_chunk();
             if (claimed.is_none()) break;
-            alloc::ChunkIndex const chunk = core::Option<alloc::ChunkIndex>{claimed}.value_or(alloc::ChunkIndex{0});
-            bool const is_committed = source.commit_extent_of(chunk).is_ok();
-            bool const is_started = source.start_chunk(chunk, alloc::owner_entry_of(heap)).is_ok();
+            alloc::ClaimedChunk claim = std::move(claimed).expect("the test above found a claim");
+            bool const is_committed = source.commit_extent_of(claim.chunk()).is_ok();
+            bool const is_started = source.start_chunk(std::move(claim), alloc::owner_entry_of(heap)).is_ok();
             if (!is_committed || !is_started) {
                 static_cast<void>(shared_refusals.fetch_add_acq_rel(1));
                 continue;
@@ -148,7 +160,7 @@ void eight_threads_claim_each_chunk_once(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, owned == kOwnableChunks);
     CRUCIBLE_TEST_ASSERT(test, is_each_record_owned);
     CRUCIBLE_TEST_ASSERT(test, is_each_guard_free);
-    CRUCIBLE_TEST_ASSERT(test, source.claim_chunk().is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_claim_refused(source));
     pass(test, "  eight_threads_claim_each_chunk_once: PASSED\n");
 }
 
@@ -158,17 +170,21 @@ void one_thread_claims_in_order(TestRunnerCtx const& test) {
     std::uint32_t claims = 0;
     bool is_in_order = true;
     for (;;) {
-        core::Option<alloc::ChunkIndex> const claimed = source.claim_chunk();
+        core::Option<alloc::ClaimedChunk> claimed = source.claim_chunk();
         if (claimed.is_none()) break;
         if (alloc::is_guard_chunk(alloc::ChunkIndex{expected})) ++expected;
-        alloc::ChunkIndex const chunk = core::Option<alloc::ChunkIndex>{claimed}.value_or(alloc::ChunkIndex{0});
-        is_in_order = is_in_order && chunk == alloc::ChunkIndex{expected};
+        alloc::ClaimedChunk claim = std::move(claimed).expect("the test above found a claim");
+        is_in_order = is_in_order && claim.chunk() == alloc::ChunkIndex{expected};
+        // Each claim goes to its start, with no commit of its extent: the
+        // start builds the record of the chunk in the metadata region.
+        static_cast<void>(source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}))
+                              .expect("the kernel commits the record of the chunk"));
         ++expected;
         ++claims;
     }
     CRUCIBLE_TEST_ASSERT(test, is_in_order);
     CRUCIBLE_TEST_ASSERT(test, claims == kOwnableChunks);
-    CRUCIBLE_TEST_ASSERT(test, source.claim_chunk().is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_claim_refused(source));
     pass(test, "  one_thread_claims_in_order: PASSED\n");
 }
 
@@ -178,8 +194,10 @@ void one_thread_claims_in_order(TestRunnerCtx const& test) {
 void claim_under_two_names(TestRunnerCtx const& test, alloc::Window& window, alloc::Window& old_name) {
     alloc::ChunkSource first{std::move(window)};
     alloc::ChunkSource second{std::move(old_name)};
-    CRUCIBLE_TEST_ASSERT(test, first.claim_chunk().is_some());
-    CRUCIBLE_TEST_ASSERT(test, second.claim_chunk().is_none());
+    alloc::ClaimedChunk claim = first.claim_chunk().expect("the window that moved in holds a chunk");
+    static_cast<void>(first.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}))
+                          .expect("the kernel commits the record of the chunk"));
+    CRUCIBLE_TEST_ASSERT(test, is_claim_refused(second));
     CRUCIBLE_TEST_ASSERT(test, second.record().is_empty());
     CRUCIBLE_TEST_ASSERT(test, second.chunk_view().is_empty() && second.slab_view().is_empty());
     CRUCIBLE_TEST_ASSERT(test, !first.chunk_view().is_empty() && !first.slab_view().is_empty());
@@ -218,10 +236,7 @@ void old_name_of_a_window_names_no_chunk(TestRunnerCtx const& test) {
     pass(test, "  old_name_of_a_window_names_no_chunk: PASSED\n");
 }
 
-// The texts of the fatal invariants that a second start of one chunk and of
-// one slab break.
-constexpr ::fixy::TextView kStartedTwice{
-    "fatal invariant failed: record.chunk_map().owner_of(record.address_of(chunk)) == ChunkOwner::none"};
+// The text of the fatal invariant that a second start of one slab breaks.
 constexpr ::fixy::TextView kSlabStartedTwice{
     "fatal invariant failed: ((static_cast<std::uint32_t>(meta->built_units()) >> unit.raw()) & 1U) == 0"};
 
@@ -229,9 +244,10 @@ void chunk_starts_one_time(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
     alloc::HeapId const heap{3};
     alloc::HeapId const other{4};
-    alloc::ChunkIndex const chunk = source.claim_chunk().expect("a new window holds a chunk");
-    alloc::OwnedChunk const started =
-        source.start_chunk(chunk, alloc::owner_entry_of(heap)).expect("the kernel commits the records of the test");
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
+    alloc::ChunkIndex const chunk = claim.chunk();
+    alloc::OwnedChunk const started = source.start_chunk(std::move(claim), alloc::owner_entry_of(heap))
+                                          .expect("the kernel commits the records of the test");
     alloc::WindowRecord const record = source.record();
     alloc::AddressWord const inside{static_cast<std::uint64_t>(record.address_of(chunk)) + 4096};
     alloc::OwnedChunk const checked =
@@ -257,24 +273,14 @@ void chunk_starts_one_time(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             alloc::ChunkSource twice{reserve_test_window()};
-            alloc::ChunkIndex const first = twice.claim_chunk().expect("a new window holds a chunk");
-            alloc::OwnedChunk const owned = twice.start_chunk(first, alloc::owner_entry_of(alloc::HeapId{6}))
+            alloc::ClaimedChunk first = twice.claim_chunk().expect("a new window holds a chunk");
+            alloc::OwnedChunk const owned = twice.start_chunk(std::move(first), alloc::owner_entry_of(alloc::HeapId{6}))
                                                 .expect("the start builds the record of the chunk");
             alloc::UnitIndex const unit{core::StaticIndex<0>{}};
             static_cast<void>(twice.start_slab(owned, unit).expect("the first start builds the record"));
             static_cast<void>(twice.start_slab(owned, unit).expect("the second start ends the process first"));
         },
         kSlabStartedTwice);
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            alloc::ChunkSource twice{reserve_test_window()};
-            alloc::ChunkIndex const first = twice.claim_chunk().expect("a new window holds a chunk");
-            alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{5});
-            static_cast<void>(twice.start_chunk(first, owner).expect("the first start builds the records"));
-            static_cast<void>(twice.start_chunk(first, owner).expect("the second start ends the process first"));
-        },
-        kStartedTwice);
     pass(test, "  chunk_starts_one_time: PASSED\n");
 }
 

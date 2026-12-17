@@ -180,7 +180,7 @@ ChunkSource::ChunkSource(Window&& window) noexcept
       chunk_records_{window_.region_, chunk_records_place(window_.record_, window_.layout_)},
       slab_records_{window_.region_, slab_records_place(window_.record_, window_.layout_)} {}
 
-core::Option<ChunkIndex> ChunkSource::claim_chunk() noexcept {
+core::Option<ClaimedChunk> ChunkSource::claim_chunk() noexcept {
     std::uint64_t const count = window_.record_.chunk_count();
     std::uint32_t seen = next_chunk_.load_acquire();
     for (;;) {
@@ -189,7 +189,7 @@ core::Option<ChunkIndex> ChunkSource::claim_chunk() noexcept {
         if (chunk >= count) return core::none;
         core::Result<core::Unit, core::CasRefusal<std::uint32_t>> const moved =
             next_chunk_.cas_acq_rel(seen, chunk + 1);
-        if (moved.is_ok()) return core::Option<ChunkIndex>::some(ChunkIndex{chunk});
+        if (moved.is_ok()) return core::Option<ClaimedChunk>::some(mint_claimed_(ChunkIndex{chunk}));
         seen = moved.err().expect("a refused compare-and-swap holds the word that it read").observed;
     }
 }
@@ -221,14 +221,13 @@ core::Result<core::Unit, os::Errno> ChunkSource::commit_extent_of(ChunkIndex chu
     return core::Unit{};
 }
 
-core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ChunkIndex chunk, ChunkOwner owner) noexcept {
-    WindowRecord const& record = window_.record_;
-    CRUCIBLE_FATAL_INVARIANT(chunk.raw() < record.chunk_count());
-    CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
-    // The entry of a chunk names an owner only after its start, so a second
-    // start of one chunk ends the process here (the voucher of
+core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept {
+    // The claim is linear and this door ends it, so each chunk has one start,
+    // and its record is built one time (the voucher of
     // foundation/alloc/Metadata.h).
-    CRUCIBLE_FATAL_INVARIANT(record.chunk_map().owner_of(record.address_of(chunk)) == ChunkOwner::none);
+    ChunkIndex const chunk = claimed.chunk();
+    ::foundation::linear::drop(std::move(claimed));
+    CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
     CRUCIBLE_TRY(chunk_built, chunk_records_.build(RecordIndex{chunk.raw()}));
     auto const meta = chunk_records_.view().at(chunk_built);
     meta->set_owner(owner);
