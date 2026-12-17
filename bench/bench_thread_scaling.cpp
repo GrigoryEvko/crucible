@@ -5,7 +5,11 @@
 //                      cell that each thread of the row writes
 //   own add            the same add on a cell of each thread, each cell on a
 //                      cache line of its own: the control with no shared line
-//   mpsc push          try_push of fixy/concurrent/MpscRing.h from each thread
+//   slot add           a load, an add and a store of the cell of the thread
+//                      at one offset of the slot blocks (own_slot_cell of
+//                      foundation/ThreadSlot.h): the add of a sharded counter,
+//                      with no locked instruction
+//   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
 //   mpsc packed push   the same calls on the ring with packed cells
@@ -139,7 +143,7 @@
 //
 // Groups of ops
 //   An argument add, mpsc, spsc or mpmc selects the ops of that group: the
-//   two adds, the mpsc ops, the spsc ops, or the mpmc ops.  With no such
+//   three adds, the mpsc ops, the spsc ops, or the mpmc ops.  With no such
 //   argument, the run gives each group.  So two builds of one ring can run in
 //   turns:
 //       python3 utils/bin/loop bench --cores 9 --command -- BINARY spsc
@@ -174,6 +178,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
+#include <foundation/ThreadSlot.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
@@ -310,6 +315,7 @@ namespace {
 enum class OpKind : std::uint8_t {
     SharedAdd,
     OwnAdd,
+    SlotAdd,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -367,7 +373,7 @@ struct LanesOwner final {
 
 // True for an op with one consumer on the thread of a slot.
 template <OpKind Kind>
-inline constexpr bool kHasConsumer = Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd;
+inline constexpr bool kHasConsumer = Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::SlotAdd;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -597,6 +603,12 @@ template <OpKind Kind>
     return seat;
 }
 
+// The offset of the cell of the slot add, minted at its first use.
+[[nodiscard]] ::foundation::SlotOffset<std::uint64_t> const& slot_add_offset() noexcept {
+    static ::foundation::SlotOffset<std::uint64_t> const offset = ::foundation::mint_slot_offset<std::uint64_t>();
+    return offset;
+}
+
 // One op of a producer (the ops).  Only the own add writes the line of the
 // thread, so only its arm opens the frame of the line.  The line is a
 // LineIndex, or a constant index for the main thread.  A reference op runs
@@ -611,6 +623,8 @@ template <OpKind Kind, class Line>
         state.lines.with_element(line, [] [[gnu::always_inline]] (ThreadLine & own) noexcept {
             static_cast<void>(own.cell.fetch_add_acq_rel(1));
         });
+    } else if constexpr (Kind == OpKind::SlotAdd) {
+        ::foundation::own_slot_cell(slot_add_offset()) += 1;
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
@@ -907,6 +921,7 @@ template <OpKind Kind>
 [[nodiscard]] ::fixy::TextView name_of() noexcept {
     if constexpr (Kind == OpKind::SharedAdd) return ::fixy::TextView{"shared add"};
     if constexpr (Kind == OpKind::OwnAdd) return ::fixy::TextView{"own add"};
+    if constexpr (Kind == OpKind::SlotAdd) return ::fixy::TextView{"slot add"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1560,6 +1575,8 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
     if (has_group(OpGroup::Add)) {
         run_op_rows<OpKind::SharedAdd>(spread, counts, "shared add: one cell for all threads", reports);
         run_op_rows<OpKind::OwnAdd>(spread, counts, "own add: one cell on its own line for each thread", reports);
+        run_op_rows<OpKind::SlotAdd>(spread, counts,
+                                     "slot add: the cell of the thread at one offset of the slot blocks", reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
