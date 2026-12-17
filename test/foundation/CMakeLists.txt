@@ -142,6 +142,12 @@ foundation_neg_compile_test(neg_constraint_failure_names_the_concept
   "constraints not satisfied"
   "satisfaction of .HalvesEvenly<T>.")
 
+# lends_before of foundation/MemberOrder.h refuses a holder whose borrower is
+# declared before its lender, so the borrower would end after its lender.
+foundation_neg_compile_test(neg_member_order_lender_after_borrower
+  "static assertion failed: the borrower of the holder ends after its lender"
+  "neg_member_order_lender_after_borrower\\.cpp:[0-9]+:[0-9]+: error")
+
 # The platform floor of foundation/Platform.h refuses a target that breaks
 # one of its assumptions.  Each fixture includes the header, and the test
 # gives the compiler the flags of the refused target in
