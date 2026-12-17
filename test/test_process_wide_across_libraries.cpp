@@ -292,6 +292,27 @@ void test_one_heap_cell_for_the_thread(fo::Library<WriterBrand> const& writer, f
     ::fixy::check::pass(kTest, "  test_one_heap_cell_for_the_thread: PASSED (heap id {})\n", reader_id());
 }
 
+// The table of the thread slots and the fork epoch are one for the process:
+// a thread has one slot whatever library claims it, and the two libraries
+// read one epoch.
+template <class WriterBrand, class ReaderBrand>
+void test_one_slot_for_the_thread(fo::Library<WriterBrand> const& writer, fo::Library<ReaderBrand> const& reader) {
+    auto const writer_slot = find<decltype(process_wide_thread_slot)>(writer, "process_wide_thread_slot");
+    auto const reader_slot = find<decltype(process_wide_thread_slot)>(reader, "process_wide_thread_slot");
+    if (writer_slot() != reader_slot()) fail_claim("the two libraries see one slot of the main thread");
+    std::uint32_t const main_slot = reader_slot();
+    // The reader claims the slot of the new thread, and the writer reads it.
+    bool const is_other_thread_right = on_other_thread([writer_slot, reader_slot, main_slot] noexcept {
+        std::uint32_t const claimed = reader_slot();
+        return claimed != main_slot && writer_slot() == claimed;
+    });
+    if (!is_other_thread_right) fail_claim("a new thread has a slot of its own, one in the two libraries");
+    auto const writer_epoch = find<decltype(process_wide_fork_epoch)>(writer, "process_wide_fork_epoch");
+    auto const reader_epoch = find<decltype(process_wide_fork_epoch)>(reader, "process_wide_fork_epoch");
+    if (writer_epoch() != reader_epoch()) fail_claim("the two libraries read one fork epoch");
+    ::fixy::check::pass(kTest, "  test_one_slot_for_the_thread: PASSED (slot {})\n", main_slot);
+}
+
 template <class WriterBrand, class ReaderBrand>
 void test_the_reader_sees_each_write(fo::Library<WriterBrand> const& writer, fo::Library<ReaderBrand> const& reader) {
     find<decltype(process_wide_write)>(writer, "process_wide_write")();
@@ -394,6 +415,7 @@ int main() {
         if (is_selected(::fixy::TextView{"addresses"})) test_each_object_has_one_address(writer, reader);
         if (is_selected(::fixy::TextView{"threads"})) test_each_thread_object_is_one_for_the_thread(writer, reader);
         if (is_selected(::fixy::TextView{"heaps"})) test_one_heap_cell_for_the_thread(writer, reader);
+        if (is_selected(::fixy::TextView{"slots"})) test_one_slot_for_the_thread(writer, reader);
         if (is_selected(::fixy::TextView{"writes"})) test_the_reader_sees_each_write(writer, reader);
         if (is_selected(::fixy::TextView{"claim"})) test_the_reader_sees_the_claim(test, writer, reader);
         if (is_selected(::fixy::TextView{"static_tls"})) test_static_tls_holds_the_rule_threshold();

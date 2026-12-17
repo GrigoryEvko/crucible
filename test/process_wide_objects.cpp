@@ -14,6 +14,8 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/ThreadSlot.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/KernelFloor.h>
 
 #include <array>
@@ -93,3 +95,7 @@ void process_wide_claim_heap() noexcept { static_cast<void>(::foundation::alloc:
 std::uint16_t process_wide_heap_id() noexcept {
     return static_cast<std::uint16_t>(::foundation::alloc::current_heap().self());
 }
+
+std::uint32_t process_wide_thread_slot() noexcept { return ::foundation::current_thread_slot().raw(); }
+
+std::uint64_t process_wide_fork_epoch() noexcept { return ::foundation::os::current_fork_epoch().raw(); }
