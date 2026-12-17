@@ -1,0 +1,21 @@
+# A branch and two loops of an ABI region whose conditions read own data give
+# the kind own-control, with the key of the region.  The declaration of the
+# counter of the for loop computes on own data and gives the kind
+# own-statement.  The statements of the arms take a value of the C library
+# and give no line.  The plant tree holds no ledger of the rule, so the module
+# of the rule refuses each line.
+
+compile own src/region.cpp abi-boundary=on
+exit own pass
+finding own quarantine region src/region.cpp:11:1 | ABI[decides-on-own-numbers]
+finding own quarantine opted-out src/region.cpp:12:35 | raw-pointer-object text
+finding own quarantine opted-out src/region.cpp:13:38 | c-library-call strlen
+finding own abi-boundary own-control src/region.cpp:14:5 | ABI[decides-on-own-numbers]
+finding own quarantine opted-out src/region.cpp:15:29 | c-library-call strlen
+finding own abi-boundary own-control src/region.cpp:17:5 | ABI[decides-on-own-numbers]
+finding own abi-boundary own-statement src/region.cpp:17:14 | ABI[decides-on-own-numbers]
+finding own quarantine opted-out src/region.cpp:18:29 | c-library-call strlen
+finding own abi-boundary own-control src/region.cpp:20:5 | ABI[decides-on-own-numbers]
+finding own quarantine opted-out src/region.cpp:21:27 | c-library-call strlen
+finding own quarantine opted-out src/region.cpp:23:31 | c-library-call strlen
+judge own

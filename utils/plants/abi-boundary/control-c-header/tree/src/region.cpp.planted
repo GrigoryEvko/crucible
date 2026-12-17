@@ -1,0 +1,19 @@
+// A region of the class C-HEADER holds what a C compiler reads, so the rule
+// reads none of its statements, also a statement on own data.
+#include <foundation/Quarantine.h>
+
+namespace planted {
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("C-HEADER[sums-in-c]: the plant computes on own numbers in a region that a C compiler reads")
+inline int sum(int first, int second) {
+    int total = first + second;
+    if (total > 3) {
+        total = total * 2;
+    }
+    return total;
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+int twice(int value) { return sum(value, value); }
+
+}  // namespace planted

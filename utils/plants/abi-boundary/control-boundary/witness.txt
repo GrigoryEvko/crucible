@@ -1,0 +1,22 @@
+# Each statement of the ABI region names a foreign entity or computes
+# nothing, and the own code stands outside each region.  The rule gives no
+# line, also for the call that names std::div_t only as a template argument.
+# The lines of the report are the region and the findings of the rule
+# quarantine that it opts out.
+
+compile boundary src/region.cpp abi-boundary=on
+exit boundary pass
+finding boundary quarantine region src/region.cpp:28:1 | ABI[reads-text-of-caller]
+finding boundary quarantine opted-out src/region.cpp:29:37 | raw-pointer-object text
+finding boundary quarantine opted-out src/region.cpp:30:20 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:31:27 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:33:23 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:36:36 | raw-pointer-object text
+finding boundary quarantine opted-out src/region.cpp:38:23 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:39:30 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:42:28 | raw-pointer-object text
+finding boundary quarantine opted-out src/region.cpp:42:40 | raw-pointer-object copy
+finding boundary quarantine opted-out src/region.cpp:43:20 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:46:28 | c-library-call strlen
+finding boundary quarantine opted-out src/region.cpp:47:16 | c-library-call strcpy
+finding boundary quarantine opted-out src/region.cpp:50:21 | raw-pointer-object size

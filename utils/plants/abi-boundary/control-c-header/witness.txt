@@ -1,0 +1,6 @@
+# A region of the class C-HEADER is exempt: its statements on own data give
+# no line of the rule.
+
+compile header src/region.cpp abi-boundary=on
+exit header pass
+finding header quarantine region src/region.cpp:7:1 | C-HEADER[sums-in-c]

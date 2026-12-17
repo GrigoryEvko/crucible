@@ -1,0 +1,25 @@
+// Statements of an ABI region that compute on own data, beside statements
+// that take a value of the C library and so cross the boundary.  Each own
+// statement is a line of the kind own-statement, with the key of the region.
+// A return is the boundary act of the region, so `return total;` and
+// `return count;` give no line, also after the computation of their value.
+#include <foundation/Quarantine.h>
+
+#include <cstring>
+
+namespace planted {
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[sums-own-numbers]: the plant computes on own numbers inside a region")
+int sum(int first, int second) {
+    int total = first + second;
+    total = total * 2;
+    return total;
+}
+
+unsigned long length_of(const char* text) {
+    unsigned long count = std::strlen(text);
+    return count;
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace planted

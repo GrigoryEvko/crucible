@@ -58,6 +58,9 @@
 //         narrowing.cpp    the family narrowing cast: each explicit cast of a
 //                          number whose implicit form the conversion
 //                          warnings refuse, for the rule narrowing-cast
+//         abi_boundary.cpp the family abi boundary: each statement of an
+//                          opt-out region of the class ABI that names no
+//                          foreign entity, for the rule abi-boundary
 //
 // Rule table
 //     utils/rule-table.txt gives the layers of the base, the headers that
@@ -2483,6 +2486,9 @@ void finish_definition_home();
 
 // narrowing.cpp: the family narrowing cast, the rule narrowing-cast.
 void register_narrowing_cast(const char* plugin_name);
+
+// abi_boundary.cpp: the family abi boundary, the rule abi-boundary.
+void register_abi_boundary(const char* plugin_name);
 
 // body.cpp: the family library code, the pass that reads the instructions of
 // each function.

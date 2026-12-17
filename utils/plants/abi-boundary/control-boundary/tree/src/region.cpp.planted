@@ -1,0 +1,55 @@
+// An ABI region whose statements each name a foreign entity, and own code
+// outside each region.  The rule gives no line: a statement that takes or
+// gives a value of the C library crosses the boundary, a branch on such a
+// value crosses it too, a call that names a struct of the C library only as a
+// template argument crosses it too, a declaration with no initializer, a
+// return and a cast to void of a pure call that the front end folds compute
+// nothing, and the rule reads no statement outside an ABI region.
+#include <foundation/Quarantine.h>
+
+#include <cstdlib>
+#include <cstring>
+
+namespace planted {
+
+int sum(int first, int second) {
+    int total = first + second;
+    if (total > 3) {
+        total = total * 2;
+    }
+    return total;
+}
+
+template <class Kept>
+int size_of() {
+    return static_cast<int>(sizeof(Kept));
+}
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reads-text-of-caller]: the plant reads the text of a caller through the C library")
+unsigned long length_of(const char* text) {
+    if (std::strlen(text) > 3) {
+        return std::strlen(text) - 3;
+    }
+    return std::strlen(text);
+}
+
+unsigned long twice_of(const char* text) {
+    unsigned long kept;
+    kept = std::strlen(text);
+    return kept + std::strlen(text);
+}
+
+void copy_into(const char* text, char* copy) {
+    if (std::strlen(text) == 0) {
+        return;
+    }
+    static_cast<void>(std::strlen(text));
+    std::strcpy(copy, text);
+}
+
+void note_size(int* size) {
+    *size = size_of<std::div_t>();
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace planted

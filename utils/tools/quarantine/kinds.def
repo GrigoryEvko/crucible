@@ -16,7 +16,8 @@
 //                            (is_family_rule of plugin.h): the rules of the
 //                            families declaration property, expression shape,
 //                            owner, home, specialization home, definition
-//                            home, linear, narrowing cast and library code,
+//                            home, linear, narrowing cast, abi boundary and
+//                            library code,
 //                            and the rule door-unit
 //                 plain      a finding of the mode by_rule is an error in a
 //                            file of the enforce mode error, and an opt-out
@@ -143,6 +144,7 @@ CRUCIBLE_RULE(base_namespace, "base-namespace", plain, uncounted)
 CRUCIBLE_RULE(fresh_brand, "fresh-brand", plain, uncounted)
 CRUCIBLE_RULE(definition_home, "definition-home", family, uncounted)
 CRUCIBLE_RULE(narrowing_cast, "narrowing-cast", family, counted)
+CRUCIBLE_RULE(abi_boundary, "abi-boundary", family, uncounted)
 // No rule of the registry: the tag of the records of the library code (the
 // family library code of body.cpp).
 CRUCIBLE_RULE(library_records, "library-records", family, uncounted)
@@ -769,6 +771,19 @@ CRUCIBLE_KIND(narrowing_sign_change, "sign-change", narrowing_cast, by_rule, ent
 // A cast of a float into an integer type.  The behavior is undefined when the
 // truncated value is out of the range of the target.
 CRUCIBLE_KIND(narrowing_float_to_integer, "float-to-integer", narrowing_cast, by_rule, entity, directory, no_owner)
+
+// ── Family abi boundary (abi_boundary.cpp) ──────────────────────────────
+//
+// The rule abi-boundary: a statement of an opt-out region of the class ABI
+// that names no foreign entity (abi_boundary.cpp, the statements).  The
+// module of the rule counts the lines of each directory, kind and region
+// key, and a count can only fall.  The entity is the key CLASS[tag] of the
+// region.
+
+// A statement that names no foreign entity and computes on own data.
+CRUCIBLE_KIND(abi_own_statement, "own-statement", abi_boundary, by_rule, entity, directory, no_owner)
+// A branch or a loop whose condition names no foreign entity.
+CRUCIBLE_KIND(abi_own_control, "own-control", abi_boundary, by_rule, entity, directory, no_owner)
 
 // ── Family library code (body.cpp) ──────────────────────────────────────
 //

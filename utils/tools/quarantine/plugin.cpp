@@ -148,6 +148,11 @@
 //                    (narrowing.cpp).  Quarantine.cmake gives it to each
 //                    compile of the tree, and a compile of a plant of a
 //                    different rule has no such argument
+//     abi-boundary=on
+//                    run the rule abi-boundary of the family abi boundary on
+//                    each body (abi_boundary.cpp).  Quarantine.cmake gives it
+//                    to each compile of the tree, and a compile of a plant of
+//                    a different rule has no such argument
 //     kept-check=on
 //                    walk each kept answer of the family borrow route and of
 //                    the rule view-escape again at each use, and give an
@@ -1563,6 +1568,7 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     bool checks_fresh_brand = false;
     bool checks_definition_home = false;
     bool checks_narrowing_cast = false;
+    bool checks_abi_boundary = false;
     bool is_kept_check = false;
     for (int index = 0; index < plugin_info->argc; ++index) {
         std::string key = plugin_info->argv[index].key;
@@ -1664,6 +1670,14 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             checks_narrowing_cast = true;
+        } else if (key == "abi-boundary") {
+            if (value != "on") {
+                error("quarantine: abi-boundary is %qs; give abi-boundary=on to run the rule abi-boundary, or no "
+                      "such argument",
+                      value.c_str());
+                return 1;
+            }
+            checks_abi_boundary = true;
         } else if (key == "kept-check") {
             if (value != "on") {
                 error("quarantine: kept-check is %qs; give kept-check=on to walk each kept answer of the borrow "
@@ -1675,8 +1689,8 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
-                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home, narrowing-cast "
-                  "and kept-check",
+                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home, narrowing-cast, "
+                  "abi-boundary and kept-check",
                   key.c_str());
             return 1;
         }
@@ -1756,6 +1770,9 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     }
     if (checks_narrowing_cast) {
         register_narrowing_cast(plugin_info->base_name);
+    }
+    if (checks_abi_boundary) {
+        register_abi_boundary(plugin_info->base_name);
     }
     checks_kept_answers = is_kept_check;
     front_end_parse_file = lang_hooks.parse_file;

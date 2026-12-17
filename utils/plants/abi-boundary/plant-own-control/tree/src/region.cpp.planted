@@ -1,0 +1,27 @@
+// Branches and loops of an ABI region whose conditions read own data.  Each
+// one is a line of the kind own-control, with the key of the region.  The
+// statements of their arms take a value of the C library, so they cross the
+// boundary and give no line.
+#include <foundation/Quarantine.h>
+
+#include <cstring>
+
+namespace planted {
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[decides-on-own-numbers]: the plant branches and loops on own numbers inside a region")
+unsigned long measure(const char* text, int rounds, bool is_twice) {
+    unsigned long total = std::strlen(text);
+    if (is_twice) {
+        total += std::strlen(text);
+    }
+    for (int round = 0; round < rounds; ++round) {
+        total += std::strlen(text);
+    }
+    while (rounds > 100) {
+        return std::strlen(text);
+    }
+    return total + std::strlen(text);
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace planted

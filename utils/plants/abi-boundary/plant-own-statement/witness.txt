@@ -1,0 +1,16 @@
+# Statements of an ABI region that compute on own data give the kind
+# own-statement, with the key of the region: a declaration with an
+# initializer and an assignment.  A return gives no line, with or without a
+# value: `return total;` after the own computation, and `return count;` after
+# the strlen.  A statement that takes a value of the C library gives no line.
+# The plant tree holds no ledger of the rule, so the module of the rule
+# refuses each line.
+
+compile own src/region.cpp abi-boundary=on
+exit own pass
+finding own quarantine region src/region.cpp:12:1 | ABI[sums-own-numbers]
+finding own abi-boundary own-statement src/region.cpp:14:9 | ABI[sums-own-numbers]
+finding own abi-boundary own-statement src/region.cpp:15:11 | ABI[sums-own-numbers]
+finding own quarantine opted-out src/region.cpp:19:37 | raw-pointer-object text
+finding own quarantine opted-out src/region.cpp:20:38 | c-library-call strlen
+judge own
