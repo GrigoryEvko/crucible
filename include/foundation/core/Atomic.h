@@ -139,6 +139,26 @@
 //   comment of Owner states how.  The read and the write of the writer
 //   compile to a plain load and a plain release store.
 //
+// Cell of one filler
+//   Atomic<T, SoleFiller<Owner, Role>> is a slot that one thread fills and
+//   each thread empties, such as a slot of a stash that a broker fills and
+//   each allocator takes from.  It holds an Option<T>, and it starts empty:
+//
+//     load_acquire()             the Option, with acquire order
+//     fill(proof, v)             fills an empty slot with v, with release
+//                                order, and gives no value.  A full slot
+//                                keeps its value, and the fill gives v back
+//     take()                     empties the slot with one exchange, with
+//                                acq_rel order, from any thread, and gives
+//                                the value that it held
+//
+//   The fill takes the proof of the one writer of Owner and Role, as the
+//   store of the cell of an owner does.  A taker only empties the slot, so a
+//   slot that the filler reads empty stays empty until the filler stores.
+//   The fill is then a load and a release store, with no locked instruction.
+//   Each take is one exchange, so two takers never take one value, and the
+//   release store of the fill publishes the writes before it to the taker.
+//
 // Count
 //   Atomic<T, Counter> is a count that each thread adds to, for an integer
 //   that is not bool.  No thread reads other data through it, so a change
@@ -516,6 +536,12 @@ struct Counter final {};
 // The writer of a claim cell: each thread that claims the cell stores only
 // its own identity (the claim of a thread).
 struct ThreadClaim final {};
+
+// The writer of a cell of one filler and many takers (the cell of one
+// filler).  The filler holds the proof of the one writer of Owner and Role
+// (foundation/SoleWriterProof.h), and each other thread only takes.
+template <class Owner, class Role>
+struct SoleFiller final {};
 
 // The identity of a thread: the address of its thread control block, which
 // the thread pointer register holds.  Each live thread has its own block, so
@@ -901,11 +927,11 @@ private:
 };
 
 // The writer of a cell: void for a cell that each thread can write, Counter
-// for a count that each thread adds to, ThreadClaim for the claim of a thread, a
-// SoleWriter for a cell of one writer, or a SoleWriterProof for the cell of
-// an owner.  Each step of a cell
-// is atomic, so two threads read and write one cell at the same time.  A
-// value that one thread stores, another loads, so the cell is a cell of its
+// for a count that each thread adds to, ThreadClaim for the claim of a
+// thread, a SoleWriter for a cell of one writer, a SoleWriterProof for the
+// cell of an owner, or a SoleFiller for the cell of one filler.  Each step of
+// a cell is atomic, so two threads read and write one cell at the same time.
+// A value that one thread stores, another loads, so the cell is a cell of its
 // payload: it holds each transfer property when T is Sendable
 // (foundation/Transfer.h).
 template <AtomicValue T, class Writer>
@@ -913,7 +939,8 @@ class[[= ::foundation::transfer::payload_cell{}]] Atomic : ::foundation::Pinned<
     static_assert(std::is_void_v<Writer>,
                   "Atomic<T, Writer>: the writer is void, for a cell that each thread can write, Counter, for a "
                   "count that each thread adds to, ThreadClaim, for the claim of a thread, SoleWriter<Role, "
-                  "Brand>, for a cell of one writer, or SoleWriterProof<Owner, Role>, for the cell of an owner.");
+                  "Brand>, for a cell of one writer, SoleWriterProof<Owner, Role>, for the cell of an owner, or "
+                  "SoleFiller<Owner, Role>, for the cell of one filler of a value whose Option is an AtomicValue.");
 
     detail::AtomicWordCell<T, detail::atomic_codec<T>> cell_{};
 
@@ -1137,6 +1164,43 @@ public:
     [[nodiscard]] T load_owned(proof_type const& /*proof*/) const noexcept { return cell_.load_relaxed(); }
 
     void store_release(proof_type const& /*proof*/, T value) noexcept { cell_.store_release(value); }
+};
+
+// The cell of one filler (the cell of one filler).  It holds an Option of
+// its value, and it starts empty.  The cell hands its value to a taker, so
+// it is a cell of its payload (foundation/Transfer.h).
+template <AtomicValue T, class Owner, class Role>
+    requires AtomicValue<Option<T>>
+class[[= ::foundation::transfer::payload_cell{}]]
+    Atomic<T, SoleFiller<Owner, Role>> : ::foundation::Pinned<Atomic<T, SoleFiller<Owner, Role>>> {
+    using proof_type = ::foundation::SoleWriterProof<Owner, Role>;
+
+    detail::AtomicWordCell<Option<T>, detail::atomic_codec<Option<T>>> cell_{};
+
+public:
+    using value_type = T;
+
+    constexpr Atomic() noexcept : cell_{} {}
+
+    // The value of the slot, or no value for an empty slot, with acquire
+    // order, on each thread.
+    [[nodiscard]] Option<T> load_acquire() const noexcept { return cell_.load_acquire(); }
+
+    // Fills an empty slot with value, with release order, and gives no
+    // value.  A full slot keeps its value, and the fill gives value back.
+    // Only the filler fills, and a taker only empties, so a slot that the
+    // filler reads empty stays empty until its store: a load and a store,
+    // with no locked instruction.
+    [[nodiscard]] Option<T> fill(proof_type const& /*proof*/, T value) noexcept {
+        if (cell_.load_acquire().is_some()) return Option<T>::some(value);
+        cell_.store_release(Option<T>::some(value));
+        return Option<T>{};
+    }
+
+    // Takes the value of the slot and leaves the slot empty, from any thread,
+    // with one exchange of acq_rel order.  No value for an empty slot.  Two
+    // takers never take one value.
+    [[nodiscard]] Option<T> take() noexcept { return cell_.exchange_acq_rel(Option<T>{}); }
 };
 
 // The cell of a count (the count).  An integer is its own word, so the cell

@@ -200,7 +200,7 @@ inline constexpr TextView atomic_names{
     "from_atomic_word atomic_empty_word is_atomic_word_of_niche is_niche_voucher cas_seq_cst CasLost "
     "ThreadClaim Seed ThreadIdentity calling_thread_identity load_seed value reload cas_weak_relaxed "
     "is_held_by_caller "
-    "try_claim_by_caller release_by_caller load_relaxed"};
+    "try_claim_by_caller release_by_caller load_relaxed SoleFiller fill take"};
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<int>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<std::uint64_t>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<Pair>);
@@ -407,6 +407,33 @@ static_assert(!LoadsOwnedWith<OwnedHeadCell, ::foundation::SoleWriterProof<Other
 static_assert(!Exchanges<OwnedHeadCell> && !Swaps<OwnedHeadCell> && !Adds<OwnedHeadCell>);
 static_assert(::foundation::transfer::Synchronized<OwnedHeadCell> && ::foundation::transfer::Sendable<OwnedHeadCell>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, OwnedHeadCell);
+
+// The cell of one filler.  The cell holds an Option of its value in the word
+// of the Option, and it does not move.  Only the proof of the filler fills,
+// each thread takes, and the cell has no store, no compare-and-swap and no
+// exchange of a value.  A value whose Option is no AtomicValue makes no such
+// cell: the general form refuses its writer.
+using StashSlot = Atomic<NicheSlot, SoleFiller<CellOwner, HeadRole>>;
+template <class Cell, class Proof>
+concept FillsWith = requires(Cell& cell, Proof const& proof) {
+    { cell.fill(proof, NicheSlot{1}) } -> std::same_as<Option<NicheSlot>>;
+};
+template <class Cell>
+concept Takes = requires(Cell& cell) {
+    { cell.take() } -> std::same_as<Option<NicheSlot>>;
+};
+static_assert(sizeof(StashSlot) == sizeof(std::uint32_t) && alignof(StashSlot) == alignof(std::uint32_t));
+static_assert(!std::is_copy_constructible_v<StashSlot> && !std::is_move_constructible_v<StashSlot>);
+static_assert(std::is_default_constructible_v<StashSlot> && !std::is_constructible_v<StashSlot, NicheSlot>);
+static_assert(FillsWith<StashSlot, OwnerProof> && Takes<StashSlot> && LoadsAcquire<StashSlot>);
+static_assert(!FillsWith<StashSlot, ::foundation::SoleWriterProof<OtherCellOwner, HeadRole>>);
+static_assert(!FillsWith<StashSlot, ::foundation::SoleWriterProof<CellOwner, TailRole>>);
+static_assert(!StoresWithoutProof<StashSlot> && !StoresWith<StashSlot, OwnerProof> && !Exchanges<StashSlot>);
+static_assert(!Swaps<StashSlot> && !LoadsOwnedWith<StashSlot, OwnerProof>);
+static_assert(::foundation::transfer::Synchronized<StashSlot> && ::foundation::transfer::Sendable<StashSlot>);
+static_assert(AtomicCell<StashSlot>);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, StashSlot);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, SoleFiller<CellOwner, HeadRole>);
 
 // ── The word of a value ───────────────────────────────────────────────
 

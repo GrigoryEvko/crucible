@@ -2280,6 +2280,14 @@ foundation_neg_compile_test(neg_synchronized_nested_part_reference
 foundation_neg_compile_test(neg_atomic_owner_cell_proof_of_another_owner
   "cannot convert .foundation::SoleWriterProof<.anonymous.::OtherOwner, .anonymous.::Role>. to"
   "Atomic<long unsigned int, foundation::SoleWriterProof<.anonymous.::Owner, .anonymous.::Role> >::proof_type&")
+# The cell of one filler names its filler in its type, so a proof of another
+# owner does not fill, and no taker stores.
+foundation_neg_compile_test(neg_atomic_filler_cell_proof_of_another_owner
+  "cannot convert .foundation::SoleWriterProof<.anonymous.::OtherOwner, .anonymous.::Role>. to"
+  "Atomic<.anonymous.::Slot, foundation::core::SoleFiller<.anonymous.::Owner, .anonymous.::Role> >::proof_type&")
+foundation_neg_compile_test(neg_atomic_filler_cell_store
+  "has no member named .store_release."
+  "neg_atomic_filler_cell_store\\.cpp:33:")
 foundation_neg_compile_test(neg_synchronized_static_door_without_proof
   "but a door of it is not const, takes no proof of the class"
   "failed: .anonymous.::Counter"
@@ -5275,7 +5283,7 @@ foundation_neg_compile_test(neg_core_sole_writer_exchange
   ".class foundation::core::Atomic<long unsigned int, foundation::core::SoleWriter<.*HeadRole, .*> >. has no member named .exchange_acq_rel."
   "has no member named .exchange_acq_rel.")
 foundation_neg_compile_test(neg_core_atomic_writer_not_sole_writer
-  "the writer is void, for a cell that each thread can write, Counter, for a count that each thread adds to, ThreadClaim, for the claim of a thread, SoleWriter<Role, Brand>, for a cell of one writer, or SoleWriterProof<Owner, Role>, for the cell of an owner"
+  "the writer is void, for a cell that each thread can write, Counter, for a count that each thread adds to, ThreadClaim, for the claim of a thread, SoleWriter<Role, Brand>, for a cell of one writer, SoleWriterProof<Owner, Role>, for the cell of an owner, or SoleFiller<Owner, Role>, for the cell of one filler"
   "static assertion failed")
 # Only a count adds with relaxed order.  A count holds an integer that is
 # not bool, and it has no store, so no thread publishes data through it.

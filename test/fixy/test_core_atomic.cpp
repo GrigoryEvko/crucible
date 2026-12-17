@@ -1,9 +1,9 @@
 // Tests of foundation/core/Atomic.h: Atomic, the word of a value, the cell of
-// one writer, the swap of the sequentially consistent order, the seed of a
-// count, the claim of a thread, CacheLine and Tally, alone and under
-// contention.  The tsan preset runs the same binary, so each order that the
-// names claim is checked by ThreadSanitizer too.  The test is a fixy test,
-// because foundation starts no thread: the fork of
+// one writer, the cell of one filler, the swap of the sequentially consistent
+// order, the seed of a count, the claim of a thread, CacheLine and Tally,
+// alone and under contention.  The tsan preset runs the same binary, so each
+// order that the names claim is checked by ThreadSanitizer too.  The test is
+// a fixy test, because foundation starts no thread: the fork of
 // fixy/concurrent/PermissionFork.h starts the four threads.  Each test under
 // contention asserts an invariant of the values, and no test reads a clock.
 // The models of one cell run as properties of fixy/check/Property.h, which
@@ -15,6 +15,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/AtomicCells.h>
 #include <foundation/core/Convert.h>
@@ -477,6 +478,70 @@ void test_word_option_cell() {
     CRUCIBLE_FATAL_INVARIANT(number_or_zero(owned.load_owned(writer)) == 2);
     CRUCIBLE_FATAL_INVARIANT(number_or_zero(owned.load_acquire()) == 2);
     ::foundation::linear::drop(std::move(writer));
+}
+
+// The owner of the slots of a stash: the one filler of each slot of the role
+// StashRole.  Only this class makes the proof of the filler, and its fill is
+// the one door that takes it.
+struct StashRole {};
+class StashOwner final {
+public:
+    using Slot = Atomic<Seat, ::foundation::core::SoleFiller<StashOwner, StashRole>>;
+
+    // Fills slot with the seat of number, or gives the seat back when the
+    // slot is full.
+    [[nodiscard]] static SeatOption fill(Slot& slot, std::uint32_t number) noexcept {
+        return slot.fill(::foundation::SoleWriterProof<StashOwner, StashRole>{}, Seat::of(number));
+    }
+};
+
+// The cell of one filler: an empty slot takes a fill, a full slot gives the
+// value of a fill back and keeps its own, and a take empties the slot once.
+void test_filler_cell_single_thread() {
+    StashOwner::Slot slot{};
+    CRUCIBLE_FATAL_INVARIANT(slot.load_acquire().is_none() && slot.take().is_none());
+    CRUCIBLE_FATAL_INVARIANT(StashOwner::fill(slot, 4).is_none());
+    CRUCIBLE_FATAL_INVARIANT(number_or_zero(slot.load_acquire()) == 4);
+    CRUCIBLE_FATAL_INVARIANT(number_or_zero(StashOwner::fill(slot, 9)) == 9);
+    CRUCIBLE_FATAL_INVARIANT(number_or_zero(slot.take()) == 4);
+    CRUCIBLE_FATAL_INVARIANT(slot.take().is_none() && slot.load_acquire().is_none());
+    CRUCIBLE_FATAL_INVARIANT(StashOwner::fill(slot, 9).is_none() && number_or_zero(slot.take()) == 9);
+}
+
+// One filler fills a slot with the seats 1 to steps_per_worker, and three
+// takers race to take them.  Each seat is taken once: the count of the takes
+// and the sum of the seats agree with the seats of the filler.
+void test_filler_cell_under_contention() {
+    CacheLine<StashOwner::Slot> slot{};
+    CacheLine<Tally> taken{};
+    CacheLine<Tally> taken_sum{};
+    auto fill = [&slot]() noexcept {
+        for (std::uint32_t number = 1; number <= steps_per_worker; ++number) {
+            while (StashOwner::fill(*slot, number).is_some())
+                CRUCIBLE_SPIN_PAUSE;
+        }
+    };
+    auto take = [&slot, &taken, &taken_sum]() noexcept {
+        while (taken->read() < steps_per_worker) {
+            std::uint32_t const number = number_or_zero(slot->take());
+            if (number == 0) {
+                CRUCIBLE_SPIN_PAUSE;
+                continue;
+            }
+            taken_sum->add(number);
+            taken->add(1);
+        }
+    };
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto take_on_three_threads = [&ctx, &take]() noexcept {
+        ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, auto{take}, auto{take}, auto{take})
+            .expect("the door starts the three takers with the default options");
+    };
+    ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(fill), take_on_three_threads)
+        .expect("the door starts the filler with the default options");
+    CRUCIBLE_FATAL_INVARIANT(taken->read() == steps_per_worker);
+    CRUCIBLE_FATAL_INVARIANT(taken_sum->read() == steps_per_worker * (steps_per_worker + 1) / 2);
+    CRUCIBLE_FATAL_INVARIANT(slot->load_acquire().is_none());
 }
 
 // The most steps of one run, and the count of the runs of each property of
@@ -1423,6 +1488,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_niche_option_cell();
     test_word_cell();
     test_word_option_cell();
+    test_filler_cell_single_thread();
     test_word_option_agrees_with_plain_model(test, plan);
     test_word_option_store_of_empty_word_aborts();
     test_ref_word_round_trip();
@@ -1446,6 +1512,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_sole_writer_of_a_different_run_aborts();
     test_sole_writer_agrees_with_plain_model(test, plan);
     test_sole_writer_under_contention();
+    test_filler_cell_under_contention();
     test_sole_writer_release_publishes_to_acquire();
     test_sole_writer_moves_through_a_join();
     test_sole_writer_comes_back_through_a_join();
