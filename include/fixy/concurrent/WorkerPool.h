@@ -727,8 +727,6 @@ public:
     }
 
 private:
-    static constexpr std::uint32_t kStop = ~std::uint32_t{0};
-
     // The frame of one depth of one worker (the join).  The pool mints the
     // proof of the publisher only in publish_job, on the thread of the owner of
     // the deque of the frame, and the proof of the thief only in run_stolen_,
@@ -737,12 +735,18 @@ private:
     // joiner of the frame.
     using JobFrame = ::fixy::concurrent::JobFrame<Worker, WorkerPool>;
 
-    // A job that a search took: the victim and the depth of its frame, or the
-    // stop of the pool.
+    // A job that a search took: the victim and the depth of its frame.
     struct StolenJob {
-        std::uint32_t victim = kStop;
+        std::uint32_t victim = 0;
         std::uint32_t depth = 0;
     };
+
+    // The stop of the pool, which a search of a worker of the loop finds in
+    // place of a job.
+    struct PoolStop {};
+
+    // What a search of a worker of the loop found: a job or the stop.
+    using LoopStep = ::foundation::core::OneOf<StolenJob, PoolStop>;
 
     // The open of the latch of a joiner, which ends its wait in the roster.
     struct FrameOpened {};
@@ -825,18 +829,25 @@ private:
     void serve_(Worker& self) const noexcept {
         std::uint32_t const index = self.index_;
         while (true) {
-            StolenJob const job = self.seat_.find_work(key_, [this, index]() noexcept { return search_(index); })
-                                      .expect("a search of a worker gives a value");
-            if (job.victim == kStop) return;
-            run_stolen_(self, job);
+            LoopStep step = self.seat_.find_work(key_, [this, index]() noexcept { return search_(index); })
+                                .expect("a search of a worker gives a value");
+            bool const has_stopped = std::move(step).match(
+                [this, &self](StolenJob job) noexcept {
+                    run_stolen_(self, job);
+                    return false;
+                },
+                [](PoolStop) noexcept { return true; });
+            if (has_stopped) return;
         }
     }
 
     // One search of the worker of the index in the loop: the stop, a job of a
     // victim, or no value.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> search_(std::uint32_t searcher) const noexcept {
-        if (stop_mark_.get() != 0) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
-        return search_jobs_(searcher);
+    [[nodiscard]] ::foundation::core::Option<LoopStep> search_(std::uint32_t searcher) const noexcept {
+        using Answer = ::foundation::core::Option<LoopStep>;
+        if (stop_mark_.get() != 0) return Answer::some(LoopStep{PoolStop{}});
+        return search_jobs_(searcher).match([](StolenJob job) noexcept { return Answer::some(LoopStep{job}); },
+                                            []() noexcept { return Answer{}; });
     }
 
     // One search of the member of the index for a job of a victim, or no
