@@ -50,16 +50,24 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
+#include <foundation/core/PowerOfTwo.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace foundation::alloc {
 
+// The domain of the count of the slots of an outbox.
+struct OutboxSlotsTag final {};
+
+// A count of the slots of an outbox, a power of two, so the slot of a pair
+// is one AND.
+using OutboxSlots = core::PowerOfTwo<OutboxSlotsTag, std::uint32_t>;
+
 // The words of an envelope, the slots of an outbox, and the spare envelopes
 // that a heap keeps before it sends an empty envelope back to its origin.
 inline constexpr std::uint32_t kEnvelopeBlocks = 62;
-inline constexpr std::uint32_t kOutboxSlots = 64;
+inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr std::uint32_t kKeptEnvelopes = 16;
 
 // The owner heap and the class of an envelope: the owner entry in the bits
@@ -96,8 +104,8 @@ inline constexpr std::uint32_t kEnvelopeKindBit = std::uint32_t{1} << 31;
 
 // The slot of the outbox of (owner, class) (the outbox slot).
 [[nodiscard]] constexpr std::uint32_t outbox_slot_of(ChunkOwner owner, SizeClass size_class) noexcept {
-    return (std::uint32_t{static_cast<std::uint16_t>(owner)} + std::uint32_t{static_cast<std::uint8_t>(size_class)})
-         & (kOutboxSlots - 1);
+    return kOutboxSlots.remainder(std::uint32_t{static_cast<std::uint16_t>(owner)}
+                                  + std::uint32_t{static_cast<std::uint8_t>(size_class)});
 }
 
 // One envelope (the envelope): a plain record, whose fields the cold bodies

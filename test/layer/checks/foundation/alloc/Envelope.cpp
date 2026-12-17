@@ -24,9 +24,9 @@ static_assert(!std::is_copy_constructible_v<Envelope> && !std::is_copy_assignabl
 static_assert(std::is_trivially_destructible_v<Envelope>);
 
 // A slot of the outbox is 32 bytes, so two slots fill one cache line, and
-// the slot of a key is a mask of a power of two.
+// the slot of a key is a mask of the power of two of kOutboxSlots.
 static_assert(sizeof(OutboxSlot) == 32);
-static_assert((kOutboxSlots & (kOutboxSlots - 1)) == 0);
+static_assert(kOutboxSlots.value() == 64 && kOutboxSlots.low_mask() == 63);
 
 // The key holds the owner entry and the class, and no key of a heap is none.
 static_assert(owner_of_key(envelope_key_of(ChunkOwner{std::uint16_t{0x1234}}, SizeClass{7}))

@@ -499,7 +499,7 @@ public:
             && offsetof(HeapState, spare_) == offsetof(HeapState, large_chunks_) + 4 * kUnitsPerChunk
             && offsetof(HeapState, outbox_) == offsetof(HeapState, spare_) + sizeof(spare_)
             && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32
-            && offsetof(HeapState, inbox_) == offsetof(HeapState, outbox_) + 32 * kOutboxSlots
+            && offsetof(HeapState, inbox_) == offsetof(HeapState, outbox_) + 32 * kOutboxSlots.value()
             && offsetof(HeapState, spare_envelopes_) == offsetof(HeapState, inbox_) + sizeof(inbox_)
             && offsetof(HeapState, envelope_refills_) == offsetof(HeapState, spare_envelopes_) + 8
             && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8
@@ -665,7 +665,7 @@ private:
     std::uint8_t spare_[76]{};
     // The open envelopes of the remote frees of this heap, at the slot of
     // (owner, class) (foundation/alloc/Envelope.h).
-    OutboxSlot outbox_[kOutboxSlots]{};
+    OutboxSlot outbox_[kOutboxSlots.value()]{};
     // The envelopes that other heaps post to this heap.  Only the owner
     // takes, and any thread pushes.
     ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link> inbox_{};
