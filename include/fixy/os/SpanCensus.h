@@ -48,8 +48,7 @@ mint_test_census(Ctx const& ctx, ::foundation::os::CommittedRange const& range,
 // of utils/rule-table.txt names this header as its one home.  Its member is
 // private, and its one friend is the door of a test below.  No object of the
 // class exists.
-struct foundation::os::StatedCensusDoor final : ::foundation::NoObject<StatedCensusDoor> {
-private:
+class foundation::os::StatedCensusDoor final : ::foundation::NoObject<StatedCensusDoor> {
     template <class Ctx>
         requires ::fixy::pages::CtxStatesCensus<Ctx>
     friend ::foundation::core::Option<::foundation::os::SpanCensus>

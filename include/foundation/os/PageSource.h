@@ -441,13 +441,13 @@ private:
 // so the class has no definition here.  Its one definition is in
 // fixy/os/SpanCensus.h, which the home row of utils/rule-table.txt names.  It
 // makes the key only for a context that owns Test.
-struct StatedCensusDoor;
+class StatedCensusDoor;
 
 // The key of state_census.  The constructors are private, and the one friend
 // is the door of a test above.  The copy is private too, so a key that a
 // caller keeps in a variable passes to no call.
 class [[nodiscard]] StatedCensusKey final {
-    friend struct StatedCensusDoor;
+    friend class StatedCensusDoor;
 
     constexpr StatedCensusKey() noexcept {}
     constexpr StatedCensusKey(StatedCensusKey const&) noexcept {}

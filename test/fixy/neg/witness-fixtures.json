@@ -1802,6 +1802,11 @@
       "constructor": "(?<!~)\\bSpanCensus\\("
     },
     {
+      "name": "neg_witness_os_statedcensusdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bStatedCensusDoor\\("
+    },
+    {
       "name": "neg_witness_os_statedcensuskey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bStatedCensusKey\\("
@@ -2433,6 +2438,10 @@
     {
       "type": "foundation::os::StatedCensusKey",
       "header": "foundation/os/PageSource.h"
+    },
+    {
+      "type": "foundation::os::StatedCensusDoor",
+      "header": "fixy/os/SpanCensus.h"
     },
     {
       "type": "foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>",

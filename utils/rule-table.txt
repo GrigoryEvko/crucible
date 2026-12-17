@@ -701,6 +701,7 @@ witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foun
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
+witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foundation::os::StatedCensusDoor{}
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}
