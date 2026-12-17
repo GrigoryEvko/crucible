@@ -67,9 +67,12 @@
 //
 // Gate
 //   A park blocks the thread and a wake makes a system call, so find_work,
-//   post and wake_each take a context that may use the futex.  The foreground
-//   context owns no Block, so it cannot park or post.  The protocol changes
-//   only which worker runs a task and when, so no value depends on it.
+//   post and wake_each take a context that may use the futex, or the key of
+//   the futex call that such a context minted.  A pool mints the key one time
+//   and holds it for its workers, as ParkWord holds it for a notifier.  The
+//   foreground context owns no Block, so it cannot park or post, and it mints
+//   no key.  The protocol changes only which worker runs a task and when, so
+//   no value depends on it.
 
 #include <fixy/os/Futex.h>
 #include <foundation/Linear.h>
@@ -137,10 +140,17 @@ public:
     [[nodiscard]] std::uint32_t workers() const noexcept { return workers_; }
 
     // A worker: searches, and parks when it finds no work, until search gives
-    // a value (the worker).  The call gives that value.
+    // a value (the worker).  The call gives that value.  The form with a key
+    // takes the key of the futex call that a context minted, as a pool holds
+    // it for its workers (the gate).
     template <class Ctx, WorkSearch Search>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     [[nodiscard]] auto find_work(Ctx const& ctx, RosterWorker worker, Search&& search) noexcept {
+        return find_work(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), worker,
+                         static_cast<Search&&>(search));
+    }
+    template <WorkSearch Search>
+    [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, RosterWorker worker, Search&& search) noexcept {
         CRUCIBLE_PRE(worker.raw() < workers_);
         static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
         while (true) {
@@ -152,7 +162,7 @@ public:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            if (try_mark_sleeping_(worker, sleepy)) park_(ctx, worker);
+            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker);
         }
     }
 
@@ -163,6 +173,9 @@ public:
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     void post(Ctx const& ctx, ::foundation::core::Option<RosterWorker> poster) noexcept {
+        post(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), std::move(poster));
+    }
+    void post(::fixy::futex::FutexKey key, ::foundation::core::Option<RosterWorker> poster) noexcept {
         ::foundation::core::fence_seq_cst();
         std::uint64_t state = state_.load_acquire();
         while ((events_of_(state) & 1) != 0) {
@@ -173,7 +186,7 @@ public:
             state = state_.load_acquire();
         }
         if (searching_of_(state) == 0 && sleeping_of_(state) != 0) [[unlikely]]
-            static_cast<void>(wake_near_(ctx, poster));
+            static_cast<void>(wake_near_(key, std::move(poster)));
     }
 
     // Moves the events counter and wakes each sleeper, so each worker calls
@@ -181,9 +194,12 @@ public:
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     void wake_each(Ctx const& ctx) noexcept {
+        wake_each(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx));
+    }
+    void wake_each(::fixy::futex::FutexKey key) noexcept {
         static_cast<void>(state_.fetch_add_acq_rel(2 * kEventsOne));
         ::foundation::core::fence_seq_cst();
-        while (wake_in_(ctx, 0, workers_)) {}
+        while (wake_in_(key, 0, workers_)) {}
     }
 
     // The counts of the state.  The answer changes with the threads, so the
@@ -347,12 +363,11 @@ private:
     }
 
     // Step 5: parks until a waker marks the slot, then searches again.
-    template <class Ctx>
-    void park_(Ctx const& ctx, RosterWorker worker) noexcept {
+    void park_(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
         std::uint32_t const index = worker.raw();
         ParkSlot const& slot = slots_.at(slot_of_(index));
         while (slot.word.load_acquire() == kSleeping) {
-            static_cast<void>(::fixy::futex::wait(ctx, slot.word, kSleeping)
+            static_cast<void>(::fixy::futex::detail::wait_on(key, slot.word, kSleeping, ::foundation::core::none)
                                   .expect("the kernel refused the futex wait of a worker on its own slot"));
         }
         slots_.with_element(slot_of_(index), [](ParkSlot& owned) noexcept { owned.word.store_release(kAwake); });
@@ -368,23 +383,22 @@ private:
 
     // Wakes one sleeper near the poster: in its group, its node, then the
     // roster (the post).  True when it claimed a sleeper.
-    template <class Ctx>
-    [[nodiscard]] bool wake_near_(Ctx const& ctx, ::foundation::core::Option<RosterWorker> poster) noexcept {
+    [[nodiscard]] bool wake_near_(::fixy::futex::FutexKey key,
+                                  ::foundation::core::Option<RosterWorker> poster) noexcept {
         bool const has_woken_near = std::move(poster).match(
-            [this, &ctx](RosterWorker near) noexcept {
+            [this, key](RosterWorker near) noexcept {
                 WorkerRanges const ranges = ranges_.at(slot_of_(near.raw()));
-                return wake_in_(ctx, ranges.group_begin, ranges.group_end)
-                    || wake_in_(ctx, ranges.node_begin, ranges.node_end);
+                return wake_in_(key, ranges.group_begin, ranges.group_end)
+                    || wake_in_(key, ranges.node_begin, ranges.node_end);
             },
             []() noexcept { return false; });
-        return has_woken_near || wake_in_(ctx, 0, workers_);
+        return has_woken_near || wake_in_(key, 0, workers_);
     }
 
     // Claims the first set bit of [begin, end) of the sleeper map and wakes
     // its slot.  True when it claimed one.  Complexity: O(w) for the w words
     // of the range.
-    template <class Ctx>
-    [[nodiscard]] bool wake_in_(Ctx const& ctx, std::uint32_t begin, std::uint32_t end) noexcept {
+    [[nodiscard]] bool wake_in_(::fixy::futex::FutexKey key, std::uint32_t begin, std::uint32_t end) noexcept {
         for (std::uint32_t first = begin; first < end; first = (first / 64 + 1) * 64) {
             std::uint32_t const last = end < (first / 64 + 1) * 64 ? end : (first / 64 + 1) * 64;
             std::uint64_t const high = last % 64 == 0 ? ~std::uint64_t{0} : bit_of_(last) - 1;
@@ -398,7 +412,7 @@ private:
                         return word.fetch_and_acq_rel(~bit);
                     });
                 if ((before & bit) != 0) {
-                    wake_slot_(ctx, (first / 64) * 64 + static_cast<std::uint32_t>(__builtin_ctzll(bit)));
+                    wake_slot_(key, (first / 64) * 64 + static_cast<std::uint32_t>(__builtin_ctzll(bit)));
                     return true;
                 }
                 bits = before & mask & ~bit;
@@ -408,13 +422,12 @@ private:
     }
 
     // Marks a claimed slot and wakes its worker when it parks.
-    template <class Ctx>
-    void wake_slot_(Ctx const& ctx, std::uint32_t index) noexcept {
+    void wake_slot_(::fixy::futex::FutexKey key, std::uint32_t index) noexcept {
         std::uint32_t const before = slots_.with_element(
             slot_of_(index), [](ParkSlot& slot) noexcept { return slot.word.exchange_acq_rel(kNotified); });
         if (before != kSleeping) return;
         static_cast<void>(wakes_.fetch_add_acq_rel(1));
-        static_cast<void>(::fixy::futex::wake_one(ctx, slots_.at(slot_of_(index)).word)
+        static_cast<void>(::fixy::futex::detail::wake_waiters(key, slots_.at(slot_of_(index)).word, 1)
                               .expect("the kernel refused the futex wake of the slot of a worker"));
     }
 
