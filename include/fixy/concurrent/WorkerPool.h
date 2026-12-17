@@ -197,6 +197,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Reduce.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -1028,12 +1029,18 @@ namespace detail {
 // PoolHost (the doors of the pool).  It is the friend of PoolKey, so it holds
 // static members only.
 struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
-    // The pool lives in the frame of the call, which joins each worker
-    // before it returns.
+    // The pool lives in a Box that the frame of the call owns, and the call
+    // joins each worker before it returns.  A pool holds the deque and the
+    // frames of each member, some MiB at the most workers, so it does not
+    // stand on the stack of the caller.
     template <std::size_t MaxWorkers, class Ctx, class Body>
     [[nodiscard]] static auto run(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                   WorkerPlan<MaxWorkers> const& plan, Body& body) noexcept {
-        WorkerPool<MaxWorkers, 0> const pool{PoolKey<MaxWorkers, 0>{}, ctx, plan};
+        ::foundation::core::Box<WorkerPool<MaxWorkers, 0>> const owned =
+            ::foundation::core::mint_box<WorkerPool<MaxWorkers, 0>>(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                PoolKey<MaxWorkers, 0>{}, ctx, plan);
+        WorkerPool<MaxWorkers, 0> const& pool = *owned;
         auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
         auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
         return ::fixy::thread::run_beside_each(
