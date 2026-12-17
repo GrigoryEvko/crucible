@@ -6495,6 +6495,20 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
 fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")
+# test_sleep_roster runs the sleep and the wake of a roster of workers: no
+# lost wake in races of posts against four workers, a planted poster that
+# skips a post and that the race sees lose a wake, a wake of a sleeper of the
+# group of the poster first, and no futex wake for a post while a worker
+# searches.  A foreground context neither parks a worker nor posts, because
+# each can make a system call.
+fixy_test(test_sleep_roster)
+set_tests_properties(test_sleep_roster PROPERTIES PROCESSORS 4)
+fixy_neg_compile_test(neg_sleep_roster_find_work_from_the_foreground
+  "no matching function for call to .*find_work"
+  "CtxMayUseFutex")
+fixy_neg_compile_test(neg_sleep_roster_post_from_the_foreground
+  "no matching function for call to .*post"
+  "CtxMayUseFutex")
 fixy_neg_compile_test(neg_event_count_park_from_the_foreground
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")

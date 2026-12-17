@@ -2410,6 +2410,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},
     {^^::fixy::topology::StealOrder,
      "the order of the victims of the workers of a pool, read by the pool and never a value in a kernel signature"},
+    {^^::fixy::concurrent::SleepRoster,
+     "the sleep and the wake of the workers of a pool: an owner that the pool holds in place, never a value in a "
+     "kernel signature"},
+    {^^::fixy::concurrent::WorkerPlace,
+     "the L3 group and the node of a worker of a roster: a plain value that makes no claim"},
+    {^^::fixy::concurrent::RosterCounts, "a snapshot of the counts of a roster: a plain value that makes no claim"},
+    {^^::fixy::concurrent::RosterWorkerTag, "the tag of the index of a worker of a roster: it holds no value"},
+    {^^::fixy::concurrent::PlaceGroupTag, "the tag of the group of a worker place: it holds no value"},
+    {^^::fixy::concurrent::PlaceNodeTag, "the tag of the node of a worker place: it holds no value"},
     {^^::fixy::session::witness::AtProtocol, kVocabulary},
     {^^::fixy::session::witness::UnderRow, kVocabulary},
 };
