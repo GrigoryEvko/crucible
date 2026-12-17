@@ -36,6 +36,15 @@
 //                      try_pop_batch of up to kPopBatch items on the consumer
 //   spsc reference     try_push and try_pop of the pinned SPSCQueue of Erik
 //                      Rigtorp (utils/pins.txt)
+//   mpmc push          try_push of fixy/concurrent/MpmcRing.h from the first
+//                      half of the threads of the row, and try_pop on the last
+//                      half (the mpmc rows)
+//   mpmc packed push   the same calls on the ring with packed cells
+//   mpmc batch push    try_push_batch of kBatch items from each producer, and
+//                      try_pop_batch of up to kPopBatch items on each consumer
+//   mpmc fan-in push   the mpmc push with the last thread the one consumer
+//   mpmc reference     try_push and try_pop of the pinned MPMCQueue of Erik
+//                      Rigtorp, with the threads of the mpmc push
 //   A push into a full ring waits for the consumer.  A pop of an empty ring
 //   waits for a producer.  Each wait spins with the spin hint.  A batch op
 //   counts each item of its batch.
@@ -58,7 +67,9 @@
 //
 // Places of the consumer
 //   The consumer of an mpsc row is the thread of the last slot of the row.
-//   Each spsc op has two rows of two threads: one with the consumer on the
+//   The consumers of an mpmc row are the threads of the last half of its
+//   slots, so a row of 2N threads has N producers and N consumers (the mpmc
+//   rows).  Each spsc op has two rows of two threads: one with the consumer on the
 //   CPU of slot 1, in the L3 group of the producer when the claim holds a
 //   second core of that group, and one with the consumer on the first CPU of
 //   the spread outside the L3 group of the producer.  A spread with no CPU
@@ -127,10 +138,20 @@
 //   the efficiency.  A count above the slots or above kMaxThreads ends the run.
 //
 // Groups of ops
-//   An argument add, mpsc or spsc selects the ops of that group: the two
-//   adds, the mpsc ops, or the spsc ops.  With no such argument,
-//   the run gives each group.  So two builds of one ring can run in turns:
+//   An argument add, mpsc, spsc or mpmc selects the ops of that group: the
+//   two adds, the mpsc ops, the spsc ops, or the mpmc ops.  With no such
+//   argument, the run gives each group.  So two builds of one ring can run in
+//   turns:
 //       python3 utils/bin/loop bench --cores 9 --command -- BINARY spsc
+//
+// Mpmc rows
+//   The rows of 2, 4, 8, 16, 32 and 64 threads give 1x1, 2x2, 4x4, 8x8, 16x16
+//   and 32x32 producers and consumers.  The fan-in op on 16 threads gives
+//   15x1.  A worker pool runs many workers on luks-a, so the rows of 32 and 64
+//   threads are its measure.  The row of 64 threads needs 64 CPUs, so it runs
+//   on a host with no other work:
+//       python3 utils/bin/loop bench --cores 16 --command -- BINARY mpmc 16
+//       build-bench/bench/bench_thread_scaling mpmc 32 64
 //
 // Commands
 //   1 to 8 threads, one L3 group:   python3 utils/bin/loop bench bench_thread_scaling
@@ -145,6 +166,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/SpscRing.h>
@@ -175,9 +197,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the fourteen ops.
+// The rows of one op, at most, and the latency reports of the twenty ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 14 * kMaxRows;
+constexpr std::size_t kMaxReports = 20 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -247,15 +269,15 @@ struct SpscReference {
 #endif
 
 #if defined(CRUCIBLE_BENCH_RIGTORP_MPMC)
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-mpmcqueue-erik]: the pinned MPMCQueue of Erik Rigtorp is the reference of the MPSC ring")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-mpmcqueue-erik]: the pinned MPMCQueue of Erik Rigtorp is the reference of the MPSC ring and the MPMC ring")
 
 #include <rigtorp/MPMCQueue.h>
 
 namespace {
 
-inline constexpr bool kHasMpscReference = true;
+inline constexpr bool kHasMpmcQueueReference = true;
 
-struct MpscReference {
+struct MpmcQueueReference {
     rigtorp::MPMCQueue<Item> queue{kRingCapacity};
 
     [[nodiscard, gnu::always_inline]] bool try_push(Item const& item) noexcept { return queue.try_push(item); }
@@ -273,9 +295,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 #else
 namespace {
 
-inline constexpr bool kHasMpscReference = false;
+inline constexpr bool kHasMpmcQueueReference = false;
 
-struct MpscReference {
+struct MpmcQueueReference {
     [[nodiscard]] bool try_push(Item const& /*item*/) noexcept { return true; }
     [[nodiscard]] ::fixy::Option<Item> try_pop() noexcept { return ::fixy::none; }
 };
@@ -301,6 +323,11 @@ enum class OpKind : std::uint8_t {
     SpscProvenPush,
     SpscBatchPush,
     SpscReferencePush,
+    MpmcPush,
+    MpmcPackedPush,
+    MpmcBatchPush,
+    MpmcFanInPush,
+    MpmcReferencePush,
 };
 
 // The owner of the ring of the proven rows (the proven form of
@@ -349,7 +376,13 @@ inline constexpr bool kIsSpsc = Kind == OpKind::SpscPush || Kind == OpKind::Spsc
 
 // True for an op of a pinned reference.
 template <OpKind Kind>
-inline constexpr bool kIsReference = Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush;
+inline constexpr bool kIsReference =
+    Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush || Kind == OpKind::MpmcReferencePush;
+
+// True for an op with as many consumers as producers (the mpmc rows).
+template <OpKind Kind>
+inline constexpr bool kHasHalfConsumers = Kind == OpKind::MpmcPush || Kind == OpKind::MpmcPackedPush
+                                       || Kind == OpKind::MpmcBatchPush || Kind == OpKind::MpmcReferencePush;
 
 // True for an op of the ring of lanes or of the lanes channel (the lanes).
 template <OpKind Kind>
@@ -363,7 +396,7 @@ inline constexpr bool kHasSlowProducer = Kind == OpKind::MpscSlowPush || Kind ==
 // The items of one op.
 template <OpKind Kind>
 inline constexpr std::uint64_t kItemsPerOp =
-    Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush ? kBatch : 1;
+    Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::MpmcBatchPush ? kBatch : 1;
 
 // Where the consumer of a row runs (the places of the consumer).
 enum class ConsumerPlace : std::uint8_t {
@@ -412,6 +445,14 @@ enum class Role : std::uint8_t {
 
 struct ThreadCountTag final {};
 using ThreadCount = ::fixy::Id<ThreadCountTag, std::uint32_t>;
+
+// The consumers of a row: the last half of the threads of an mpmc op, the
+// last thread of each other op with a consumer, and none for an add.
+template <OpKind Kind>
+[[nodiscard]] std::uint32_t consumers_of(ThreadCount threads) noexcept {
+    if constexpr (kHasHalfConsumers<Kind>) return threads.raw() / 2;
+    return kHasConsumer<Kind> ? 1 : 0;
+}
 
 // The pace of a producer (the slow producer).
 enum class Pace : std::uint8_t {
@@ -469,6 +510,8 @@ using LineIndex = ::fixy::Index<kMaxThreads>;
 struct RowState : RowControl {
     MpscOwner::Ring mpsc{};
     MpscOwner::PackedRing mpsc_packed{};
+    ::fixy::concurrent::MpmcRing<Item, kRingCapacity> mpmc{};
+    ::fixy::concurrent::MpmcRing<Item, kRingCapacity, ::fixy::concurrent::CellSpacing::packed> mpmc_packed{};
     LanesOwner::Ring lanes{};
     ::fixy::concurrent::SpscRing<Item, kRingCapacity> spsc{};
     ProvenOwner::Ring spsc_proven{};
@@ -481,7 +524,8 @@ struct RowState : RowControl {
 // that writes such an object.  So each op of a reference runs outside each
 // frame.
 struct RowReferences {
-    MpscReference mpsc{};
+    MpmcQueueReference mpsc{};
+    MpmcQueueReference mpmc{};
     SpscReference spsc{};
 };
 
@@ -581,6 +625,15 @@ template <OpKind Kind, class Line>
                      [&state, &seat]() noexcept { return state.lanes.try_push(LanesOwner::lane(seat.lane), Item{1}); });
     } else if constexpr (Kind == OpKind::MpscPackedPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc_packed.try_push(Item{1}); });
+    } else if constexpr (Kind == OpKind::MpmcPush || Kind == OpKind::MpmcFanInPush) {
+        push_waiting(state, [&state]() noexcept { return state.mpmc.try_push(Item{1}); });
+    } else if constexpr (Kind == OpKind::MpmcPackedPush) {
+        push_waiting(state, [&state]() noexcept { return state.mpmc_packed.try_push(Item{1}); });
+    } else if constexpr (Kind == OpKind::MpmcBatchPush) {
+        // The batch of the MPMC ring is all or nothing.
+        push_waiting(state, [&state]() noexcept { return state.mpmc.try_push_batch(state.batch.view()) == kBatch; });
+    } else if constexpr (Kind == OpKind::MpmcReferencePush) {
+        push_waiting(state, [&home]() noexcept { return home.references.mpmc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::MpscBatchPush) {
         // The batch of the MPSC ring is all or nothing.
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push_batch(state.batch.view()) == kBatch; });
@@ -677,6 +730,16 @@ template <OpKind Kind, class Items>
         return take_one(state.lanes.try_pop(LanesOwner::consumer()));
     } else if constexpr (Kind == OpKind::MpscPackedPush) {
         return take_one(state.mpsc_packed.try_pop(MpscOwner::consumer(), merge));
+    } else if constexpr (Kind == OpKind::MpmcPush || Kind == OpKind::MpmcFanInPush) {
+        return take_one(state.mpmc.try_pop(merge));
+    } else if constexpr (Kind == OpKind::MpmcPackedPush) {
+        return take_one(state.mpmc_packed.try_pop(merge));
+    } else if constexpr (Kind == OpKind::MpmcBatchPush) {
+        auto [count, back] = ::fixy::reborrow(std::move(out), [&state, merge](auto lent) noexcept {
+            return state.mpmc.try_pop_batch(merge, std::move(lent));
+        });
+        out = std::move(back);
+        return take_batch(count);
     } else if constexpr (Kind == OpKind::MpscBatchPush) {
         auto [count, back] = ::fixy::reborrow(std::move(out), [&state, merge](auto lent) noexcept {
             return state.mpsc.try_pop_batch(MpscOwner::consumer(), merge, std::move(lent));
@@ -705,6 +768,8 @@ template <OpKind Kind>
     };
     if constexpr (Kind == OpKind::MpscReferencePush) {
         return take_one(references.mpsc.try_pop());
+    } else if constexpr (Kind == OpKind::MpmcReferencePush) {
+        return take_one(references.mpmc.try_pop());
     } else {
         return take_one(references.spsc.try_pop());
     }
@@ -854,6 +919,11 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::SpscPush) return ::fixy::TextView{"spsc push"};
     if constexpr (Kind == OpKind::SpscProvenPush) return ::fixy::TextView{"spsc proven push"};
     if constexpr (Kind == OpKind::SpscBatchPush) return ::fixy::TextView{"spsc batch push"};
+    if constexpr (Kind == OpKind::MpmcPush) return ::fixy::TextView{"mpmc push"};
+    if constexpr (Kind == OpKind::MpmcPackedPush) return ::fixy::TextView{"mpmc packed push"};
+    if constexpr (Kind == OpKind::MpmcBatchPush) return ::fixy::TextView{"mpmc batch push"};
+    if constexpr (Kind == OpKind::MpmcFanInPush) return ::fixy::TextView{"mpmc fan-in push"};
+    if constexpr (Kind == OpKind::MpmcReferencePush) return ::fixy::TextView{"mpmc reference push"};
     return ::fixy::TextView{"spsc reference push"};
 }
 
@@ -910,9 +980,9 @@ class RawWorkers {
 public:
     template <OpKind Kind>
     void start(RowHome& home, bench::Spread const& spread, ThreadCount threads, ConsumerPlace place) {
-        std::uint32_t const consumer_slot = kHasConsumer<Kind> ? threads.raw() - 1 : threads.raw();
+        std::uint32_t const first_consumer_slot = threads.raw() - consumers_of<Kind>(threads);
         for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
-            Role const role = slot == consumer_slot ? Role::Consumer : Role::Producer;
+            Role const role = slot >= first_consumer_slot ? Role::Consumer : Role::Producer;
             LineIndex const line_index = LineIndex::check(slot).expect("a slot of a row is below kMaxThreads");
             ::fixy::CpuIndex const cpu = cpu_of_slot(spread, bench::ThreadSlot{slot}, role, place);
             Seat const seat = role == Role::Producer ? seat_of<Kind>(bench::ThreadSlot{slot}, threads) : Seat{};
@@ -1277,10 +1347,10 @@ template <OpKind Kind>
     }
 }
 
-// The producers of a row: each thread, but the consumer of an op with one.
+// The producers of a row: each thread, but the consumers.
 template <OpKind Kind>
 [[nodiscard]] std::uint64_t producers_of(ThreadCount threads) noexcept {
-    return kHasConsumer<Kind> ? threads.raw() - 1 : threads.raw();
+    return threads.raw() - consumers_of<Kind>(threads);
 }
 
 // The row that the efficiency of each row of an op compares with: its
@@ -1342,8 +1412,10 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
         }
     } else {
         for (ThreadCount const threads : counts) {
-            // A row of an op with a consumer needs a producer beside its consumer.
+            // A row of an op with a consumer needs a producer beside its
+            // consumers, and a consumer beside its producers.
             if (producers_of<Kind>(threads) == 0) continue;
+            if (kHasConsumer<Kind> && consumers_of<Kind>(threads) == 0) continue;
             // A lanes op has a lane for each producer (the lanes), and a slow
             // op has a slow producer beside the main thread (the slow producer).
             if (kIsLanes<Kind> && producers_of<Kind>(threads) > static_cast<std::uint64_t>(kBenchLanes)) continue;
@@ -1366,6 +1438,7 @@ enum class OpGroup : std::uint8_t {
     Add,
     Mpsc,
     Spsc,
+    Mpmc,
 };
 
 // The group that an argument names, or none for an argument that names no
@@ -1374,17 +1447,23 @@ enum class OpGroup : std::uint8_t {
     if (argument == ::fixy::TextView{"add"}) return ::fixy::some(OpGroup::Add);
     if (argument == ::fixy::TextView{"mpsc"}) return ::fixy::some(OpGroup::Mpsc);
     if (argument == ::fixy::TextView{"spsc"}) return ::fixy::some(OpGroup::Spsc);
+    if (argument == ::fixy::TextView{"mpmc"}) return ::fixy::some(OpGroup::Mpmc);
     return ::fixy::none;
 }
 
+// The count of the groups of ops.
+constexpr std::size_t kGroupCount = 4;
+
 // The groups that the arguments name, or each group when no argument names
 // one.  Complexity: linear in the arguments.
-[[nodiscard]] ::fixy::FixedArray<bool, 3> groups_of(::fixy::os::Args const& arguments) noexcept {
-    ::fixy::FixedArray<bool, 3> groups{};
+[[nodiscard]] ::fixy::FixedArray<bool, kGroupCount> groups_of(::fixy::os::Args const& arguments) noexcept {
+    ::fixy::FixedArray<bool, kGroupCount> groups{};
     bool is_named = false;
     for (::fixy::CText const argument : arguments) {
         for (OpGroup const group : group_of(argument.view())) {
-            groups.set(::fixy::Index<3>::check(static_cast<std::size_t>(group)).expect("a group is below three"), true);
+            groups.set(::fixy::Index<kGroupCount>::check(static_cast<std::size_t>(group))
+                           .expect("a group is below the count of the groups"),
+                       true);
             is_named = true;
         }
     }
@@ -1434,6 +1513,12 @@ enum class OpGroup : std::uint8_t {
     return counts;
 }
 
+// The latency reports of each row of a run.
+using Reports = ::fixy::FixedList<bench::Report, kMaxReports>;
+
+void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts,
+                ::fixy::FixedArray<bool, kGroupCount> const& groups, Reports& reports) noexcept;
+
 // The bench with the arguments of main (the counts of threads).
 int run_bench(::fixy::os::Args const& arguments) {
     bench::print_system_info();
@@ -1455,53 +1540,75 @@ int run_bench(::fixy::os::Args const& arguments) {
                          threads.raw(), bench::kPauseThreads);
         }
     }
-    ::fixy::FixedArray<bool, 3> const groups = groups_of(arguments);
+    ::fixy::FixedArray<bool, kGroupCount> const groups = groups_of(arguments);
+    // The reports of each row hold more than half a megabyte, so they live on
+    // the heap and not on the stack of the main thread.
+    ::fixy::Box<Reports> boxed = ::fixy::mint_box<Reports>(eff::testing::test().alloc);
+    boxed = ::fixy::with_mut(std::move(boxed), [&spread, &counts, &groups](Reports& reports) noexcept {
+        run_groups(spread, counts.view(), groups, reports);
+        bench::emit_reports_json(reports.view(), bench::env_json());
+    });
+    return 0;
+}
+
+// The rows of each group of ops that the arguments name.
+void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts,
+                ::fixy::FixedArray<bool, kGroupCount> const& groups, Reports& reports) noexcept {
     auto const has_group = [&groups](OpGroup group) noexcept {
-        return *groups.get(static_cast<std::size_t>(group)).expect("a group is below three");
+        return *groups.get(static_cast<std::size_t>(group)).expect("a group is below the count of the groups");
     };
-    ::fixy::FixedList<bench::Report, kMaxReports> reports{};
     if (has_group(OpGroup::Add)) {
-        run_op_rows<OpKind::SharedAdd>(spread, counts.view(), "shared add: one cell for all threads", reports);
-        run_op_rows<OpKind::OwnAdd>(spread, counts.view(), "own add: one cell on its own line for each thread",
-                                    reports);
+        run_op_rows<OpKind::SharedAdd>(spread, counts, "shared add: one cell for all threads", reports);
+        run_op_rows<OpKind::OwnAdd>(spread, counts, "own add: one cell on its own line for each thread", reports);
     }
     if (has_group(OpGroup::Mpsc)) {
-        run_op_rows<OpKind::MpscPush>(spread, counts.view(), "mpsc push: the last thread is the one consumer", reports);
-        run_op_rows<OpKind::MpscPackedPush>(spread, counts.view(),
+        run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
+        run_op_rows<OpKind::MpscPackedPush>(spread, counts,
                                             "mpsc packed push: the ring with packed cells, one consumer", reports);
         run_op_rows<OpKind::MpscPermissionedPush>(
-            spread, counts.view(), "mpsc permissioned push: the merge channel, each end in the body of its worker",
-            reports);
-        run_op_rows<OpKind::MpscBatchPush>(spread, counts.view(),
-                                           "mpsc batch push: batches of 16, and batch pops of up to 64", reports);
-        if (kHasMpscReference) {
+            spread, counts, "mpsc permissioned push: the merge channel, each end in the body of its worker", reports);
+        run_op_rows<OpKind::MpscBatchPush>(spread, counts, "mpsc batch push: batches of 16, and batch pops of up to 64",
+                                           reports);
+        if (kHasMpmcQueueReference) {
             run_op_rows<OpKind::MpscReferencePush>(
-                spread, counts.view(), "mpsc reference push: the pinned MPMCQueue of Erik Rigtorp", reports);
+                spread, counts, "mpsc reference push: the pinned MPMCQueue of Erik Rigtorp", reports);
         }
-        run_op_rows<OpKind::LanesPush>(spread, counts.view(),
-                                       "lanes push: one SPSC lane for each producer, read in the order of the lanes",
-                                       reports);
+        run_op_rows<OpKind::LanesPush>(
+            spread, counts, "lanes push: one SPSC lane for each producer, read in the order of the lanes", reports);
         run_op_rows<OpKind::LanesPermissionedPush>(
-            spread, counts.view(), "lanes permissioned push: the lanes channel, each end in the body of its worker",
-            reports);
-        run_op_rows<OpKind::MpscSlowPush>(spread, counts.view(), "mpsc slow push: the mpsc push with one slow producer",
+            spread, counts, "lanes permissioned push: the lanes channel, each end in the body of its worker", reports);
+        run_op_rows<OpKind::MpscSlowPush>(spread, counts, "mpsc slow push: the mpsc push with one slow producer",
                                           reports);
-        run_op_rows<OpKind::LanesSlowPush>(spread, counts.view(),
-                                           "lanes slow push: the lanes push with one slow producer", reports);
+        run_op_rows<OpKind::LanesSlowPush>(spread, counts, "lanes slow push: the lanes push with one slow producer",
+                                           reports);
     }
     if (has_group(OpGroup::Spsc)) {
-        run_op_rows<OpKind::SpscPush>(spread, counts.view(), "spsc push: the main thread produces", reports);
-        run_op_rows<OpKind::SpscProvenPush>(spread, counts.view(),
+        run_op_rows<OpKind::SpscPush>(spread, counts, "spsc push: the main thread produces", reports);
+        run_op_rows<OpKind::SpscProvenPush>(spread, counts,
                                             "spsc proven push: the calls that take the proof of each side", reports);
-        run_op_rows<OpKind::SpscBatchPush>(spread, counts.view(),
-                                           "spsc batch push: batches of 16, and batch pops of up to 64", reports);
+        run_op_rows<OpKind::SpscBatchPush>(spread, counts, "spsc batch push: batches of 16, and batch pops of up to 64",
+                                           reports);
         if (kHasSpscReference) {
             run_op_rows<OpKind::SpscReferencePush>(
-                spread, counts.view(), "spsc reference push: the pinned SPSCQueue of Erik Rigtorp", reports);
+                spread, counts, "spsc reference push: the pinned SPSCQueue of Erik Rigtorp", reports);
         }
     }
-    bench::emit_reports_json(reports.view(), bench::env_json());
-    return 0;
+    if (has_group(OpGroup::Mpmc)) {
+        run_op_rows<OpKind::MpmcPush>(
+            spread, counts, "mpmc push: the first half of the threads produce, the last half consume", reports);
+        run_op_rows<OpKind::MpmcPackedPush>(
+            spread, counts, "mpmc packed push: the ring with packed cells, half of the threads consume", reports);
+        run_op_rows<OpKind::MpmcBatchPush>(
+            spread, counts, "mpmc batch push: batches of 16, batch pops of up to 64, half of the threads consume",
+            reports);
+        run_op_rows<OpKind::MpmcFanInPush>(
+            spread, counts, "mpmc fan-in push: the MPMC ring with the last thread the one consumer", reports);
+        if (kHasMpmcQueueReference) {
+            run_op_rows<OpKind::MpmcReferencePush>(
+                spread, counts,
+                "mpmc reference push: the pinned MPMCQueue of Erik Rigtorp, half of the threads consume", reports);
+        }
+    }
 }
 
 }  // namespace
