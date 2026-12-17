@@ -668,8 +668,10 @@ struct BookedSpan {
 //      takes a huge page under the lock of the mapping of the span alone, and
 //      its compaction runs on the calling thread and holds no lock of another
 //      thread.  A kernel below 6.10 has no such lock of one mapping
-//      (per_vma_anonymous_fault), and there the booking advises nothing.
-//   3. advise MADV_NOHUGEPAGE, so no later fault of the span compacts
+//      (per_vma_anonymous_fault), and there the booking skips this step.
+//   3. advise MADV_NOHUGEPAGE, also when step 2 did not run, so no store of
+//      step 4 and no later fault of the span compacts, and khugepaged does not
+//      collapse the span
 //   4. write one byte of each page of the base size, so each page that the
 //      faults left gets a frame.  A populate would hold the mmap lock of the
 //      process until its last page, and each thread that maps would wait.

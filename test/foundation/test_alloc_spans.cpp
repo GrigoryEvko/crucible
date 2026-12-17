@@ -20,6 +20,8 @@
 //   - A registry with each record live refuses each later take with
 //     out_of_memory, and its bump stays at its count of records, so no run
 //     of refused takes wraps it back to a live record.
+//   - A fresh span is advised MADV_NOHUGEPAGE (the VmFlags of its record in
+//     /proc/self/smaps).
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -35,6 +37,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+
+#include "mapping_advice.h"
 
 namespace {
 
@@ -105,6 +109,17 @@ void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, class_at(index)) == 1);
     }
     pass(test, "  each_class_is_aligned_and_zero: PASSED\n");
+}
+
+// A fresh span is advised MADV_NOHUGEPAGE, so no fault of a client in it
+// compacts, and khugepaged does not collapse it.
+void fresh_span_is_advised_no_huge(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    alloc::NodeSpan const span = source.take(request_of(alloc::kSpanUnitBytes)).expect("a span of one unit");
+    CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == 1);
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::advice_of_mapping(test, span.address())
+                                   == ::crucible::test::MappingAdvice::no_huge);
+    pass(test, "  fresh_span_is_advised_no_huge: PASSED\n");
 }
 
 void stacked_span_reads_zero(TestRunnerCtx const& test) {
@@ -325,6 +340,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
+    fresh_span_is_advised_no_huge(test);
     stacked_span_reads_zero(test);
     one_size_maps_one_time(test);
     sizes_past_the_classes(test);

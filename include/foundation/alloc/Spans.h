@@ -44,10 +44,11 @@
 //   only its own bytes.  A span past 1 GiB, a span of an interleaved
 //   placement, and a span of a node past the 64 nodes of a NumaNodeSet are
 //   one mapping of their own bytes, which the give unmaps.  A fresh span is a
-//   reservation at the alignment of a huge page, bound to its node, and
-//   committed with no huge page advice: a thread that maps a span runs no
-//   compaction.  A thread that may wait books huge spans (book_span of
-//   foundation/os/PageSource.h) and gives them to the same stacks.
+//   reservation at the alignment of a huge page, bound to its node, committed,
+//   and advised MADV_NOHUGEPAGE: no fault of a client in the span compacts,
+//   and khugepaged does not collapse it.  A thread that may wait books huge
+//   spans (book_span of foundation/os/PageSource.h) and gives them to the same
+//   stacks.
 //
 // Node stacks
 //   Each node has one stack for each class.  A stack is a list of records,

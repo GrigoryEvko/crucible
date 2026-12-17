@@ -19,6 +19,10 @@
 // the address of a new reservation of the same size, a range of the place that
 // a grow left ends the process, and a range of a moved reservation ends the
 // process under the old name.
+//
+// The booking: a census reads the units of a span, a booking gives a whole
+// populated span that reads zero, and the booking leaves the span advised
+// MADV_NOHUGEPAGE (the VmFlags of its record in /proc/self/smaps).
 
 #include <foundation/os/PageSource.h>
 
@@ -39,6 +43,7 @@
 #include <utility>
 
 #include "../door_keys.h"
+#include "mapping_advice.h"
 
 namespace {
 
@@ -784,6 +789,29 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a booking gives a populated span that reads zero, with the census of each unit\n");
 }
 
+// The reader of the advice sees each advice of a reservation, and a booking
+// leaves its span advised MADV_NOHUGEPAGE, so no later fault of the span
+// compacts.
+void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
+    using ::crucible::test::advice_of_mapping;
+    using ::crucible::test::MappingAdvice;
+    os::Reservation plain = reserve_or_end(ByteCount{kUnitBytes}, os::ReserveAlignment::huge_page);
+    os::ReservedRange const whole = plain.whole();
+    static_cast<void>(commit_whole(plain));
+    std::uint64_t const plain_first = plain.address_of(whole);
+    CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::none);
+    CRUCIBLE_TEST_ASSERT(test, plain.advise_huge(whole) == os::HugePageAdvice::advised);
+    CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::huge);
+    CRUCIBLE_TEST_ASSERT(test, plain.advise_no_huge(whole) == os::HugePageAdvice::advised);
+    CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::no_huge);
+
+    os::BookedSpan const span = os::book_span(os::SpanUnits{::fixy::index<2>()}, os::Placement::unknown())
+                                    .expect("the host books a span of two units");
+    std::uint64_t const span_first = span.reservation.address_of(span.reservation.whole());
+    CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, span_first) == MappingAdvice::no_huge);
+    ::fixy::check::pass(test, "a booking leaves its span advised MADV_NOHUGEPAGE\n");
+}
+
 }  // namespace
 
 int main() {
@@ -815,5 +843,6 @@ int main() {
     test_end_of_a_large_reservation_writes_no_shadow(test);
     test_census_reads_each_unit(test);
     test_booking_gives_a_whole_span(test);
+    test_booking_advises_no_huge_page(test);
     return 0;
 }

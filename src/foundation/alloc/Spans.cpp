@@ -176,6 +176,9 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, s
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
+    // No fault of a client in the span compacts, and khugepaged does not
+    // collapse the span.  A span with huge pages comes from a booking.
+    static_cast<void>(reservation.advise_no_huge(whole));
     auto filled = records_.view().at(record);
     filled->node_ = node;
     filled->span_class_ = span_class;

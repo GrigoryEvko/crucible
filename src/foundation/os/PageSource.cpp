@@ -503,8 +503,11 @@ core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) 
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
     if (has_mapping_lock && reservation.advise_huge(whole) == HugePageAdvice::advised) {
         store_zero_each(span, kPageSourceHugePageBytes);
-        static_cast<void>(reservation.advise_no_huge(whole));
     }
+    // Each store of a base page comes after this advice, so no store compacts
+    // and khugepaged does not collapse the span, also where the host gave no
+    // huge page advice.
+    static_cast<void>(reservation.advise_no_huge(whole));
     store_zero_each(span, reservation.page_size().raw());
     core::Option<SpanCensus> census = reservation.census(range).ok();
     return BookedSpan{.reservation = std::move(reservation), .range = range, .census = std::move(census)};
