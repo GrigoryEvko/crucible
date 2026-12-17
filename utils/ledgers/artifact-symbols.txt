@@ -130,6 +130,7 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | malloc | -
 @build/libfoundation.a | libc-allow | 1 | mmap | -
 @build/libfoundation.a | libc-allow | 1 | munmap | -
+@build/libfoundation.a | libc-allow | 1 | pthread_atfork | -
 @build/libfoundation.a | libc-allow | 1 | read | -
 @build/libfoundation.a | libc-allow | 1 | waitpid | -
 @build/libfoundation.a | libc-allow | 1 | write | -
