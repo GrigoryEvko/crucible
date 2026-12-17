@@ -239,9 +239,8 @@ template <std::size_t Shards, class Out>
     std::size_t const plane_bytes = sizeof(float) * level.count();
     ::fixy::concurrent::WorkBudget const budget{
         .read_bytes = 2 * plane_bytes, .write_bytes = plane_bytes, .item_count = level.count()};
-    return ::fixy::spawn::choose_parallel_for_threads(::fixy::spawn::BodyCoupling::Independent,
-                                                      ::fixy::concurrent::ParallelismRule::host_facts(), budget,
-                                                      kShardThreads);
+    return ::fixy::spawn::parallel_for_threads_on_this_host(::fixy::spawn::BodyCoupling::Independent, budget,
+                                                            kShardThreads);
 }
 
 // The host of the row of the rule: a seat on each core of the row of 8 shards

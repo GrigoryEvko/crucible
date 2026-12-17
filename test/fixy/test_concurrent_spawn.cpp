@@ -71,6 +71,12 @@ struct ReadRegion {
 // The allocation capability of the test context.
 [[nodiscard]] eff::Alloc test_alloc() noexcept { return eff::testing::test().alloc; }
 
+// The facts of this host, which the test reads with the bare tag of Nondet of
+// its context.
+[[nodiscard]] fixy::concurrent::HostFacts this_host() noexcept {
+    return fixy::concurrent::ParallelismRule::host_facts(eff::testing::test().nondet);
+}
+
 // The arena of a region of const elements: the request gets fresh elements
 // that hold their positions, in a HeapArray that the arena holds for its
 // life.  The arena takes one request, and a second request ends the process.
@@ -97,7 +103,7 @@ namespace {
 // A budget past the L3 of this host, so the parallelism rule chooses the
 // spawning arm.
 [[nodiscard]] fixy::concurrent::WorkBudget dram_bound_budget() noexcept {
-    return fixy::concurrent::WorkBudget{.read_bytes = fixy::concurrent::ParallelismRule::host_facts().l3_bytes * 2};
+    return fixy::concurrent::WorkBudget{.read_bytes = this_host().l3_bytes * 2};
 }
 
 [[nodiscard]] int spawn_runs_every_child_and_returns_the_parent() {
@@ -221,7 +227,7 @@ template <class Spawn>
 // The budgets of the exchange: one in L1 of each host, one between L2 and L3
 // of this host, and one past L3 of this host.
 [[nodiscard]] fixy::concurrent::WorkBudget l3_resident_budget() noexcept {
-    const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
+    const fixy::concurrent::HostFacts host = this_host();
     return fixy::concurrent::WorkBudget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
 }
 
@@ -247,8 +253,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     ::fixy::FixedArray<fixy::concurrent::WorkBudget, 4> const budgets{
         fixy::concurrent::WorkBudget{.read_bytes = 64}, fixy::concurrent::WorkBudget{.read_bytes = 1 * MiB},
         l3_resident_budget(), dram_bound_budget()};
-    ::fixy::FixedArray<fixy::concurrent::HostFacts, 3> const hosts{kTinyCaches, kHugeCaches,
-                                                                   fixy::concurrent::ParallelismRule::host_facts()};
+    ::fixy::FixedArray<fixy::concurrent::HostFacts, 3> const hosts{kTinyCaches, kHugeCaches, this_host()};
     for (fixy::concurrent::WorkBudget const budget : budgets) {
         failures += exchange_messages(
             "mint_spawn of two bodies that exchange messages", [&ctx, budget](auto&& left, auto&& right) noexcept {
@@ -585,8 +590,7 @@ void run_waiting_shards_with_refused_workers() noexcept {
     ::fixy::FixedArray<fixy::concurrent::WorkBudget, 4> const budgets{
         fixy::concurrent::WorkBudget{.read_bytes = 64}, fixy::concurrent::WorkBudget{.read_bytes = 1 * MiB},
         l3_resident_budget(), dram_bound_budget()};
-    ::fixy::FixedArray<fixy::concurrent::HostFacts, 3> const hosts{kTinyCaches, kHugeCaches,
-                                                                   fixy::concurrent::ParallelismRule::host_facts()};
+    ::fixy::FixedArray<fixy::concurrent::HostFacts, 3> const hosts{kTinyCaches, kHugeCaches, this_host()};
     for (fixy::concurrent::WorkBudget const budget : budgets) {
         if (int const stuck = run_barrier_shards<4>(budget); stuck != 0) {
             ::fixy::report(::fixy::Sink::Err,
@@ -675,8 +679,8 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
 // calling thread is a worker of the host for the call, so it can run shards.
 [[nodiscard]] int parallel_for_dram_bound_caps_threads_at_the_factor() {
     const auto budget = dram_bound_budget();
-    const auto decision = fixy::concurrent::ParallelismRule::recommend_for(
-        fixy::concurrent::apply_pool_join_cost(fixy::concurrent::ParallelismRule::host_facts()), budget);
+    const auto decision =
+        fixy::concurrent::ParallelismRule::recommend_for(fixy::concurrent::apply_pool_join_cost(this_host()), budget);
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     ShardThreads<16> record{};
     record.run(spawn::independent_parts(*host), budget);
@@ -721,7 +725,7 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
 // Inside the shared L3 the rule caps the factor below the shard count, so
 // sixteen shards share a few threads.
 [[nodiscard]] int parallel_for_l3_resident_shares_threads() {
-    const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
+    const fixy::concurrent::HostFacts host = this_host();
     const fixy::concurrent::WorkBudget budget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
     const auto decision =
         fixy::concurrent::ParallelismRule::recommend_for(fixy::concurrent::apply_pool_join_cost(host), budget);

@@ -28,6 +28,9 @@ namespace spawn = ::fixy::spawn;
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
+// The bare tag of Nondet of each read of the facts of the host.
+constexpr eff::cap::Nondet kFactsRead = eff::testing::test().nondet;
+
 // The parallel_for runs its independent shards on the seats of a host, and
 // the calling thread parks on the joins of the host, so its context owns
 // Block.
@@ -133,22 +136,23 @@ void second_stage(Consumer&&, Producer&&) noexcept {
 }
 
 void test_the_facts_change_no_bit() {
-    CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::are_host_facts_loaded());
-    CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::recommend(kDramBudget).is_parallel());
+    CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::are_host_facts_loaded(kFactsRead));
+    CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::recommend(kFactsRead, kDramBudget).is_parallel());
     ::fixy::Box<pool_host_rig::Host> const pool = pool_host_rig::mint_host();
     std::uint64_t const fallback_for = run_parallel_for(*pool);
     std::uint64_t const fallback_pipeline = run_pipeline();
 
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     cc::HostFacts const host = cc::ParallelismRule::load_host_facts(startup);
-    CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::are_host_facts_loaded());
+    CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::are_host_facts_loaded(kFactsRead));
     std::uint64_t const loaded_for = run_parallel_for(*pool);
     std::uint64_t const loaded_pipeline = run_pipeline();
 
     CRUCIBLE_TEST_ASSERT(kTest, fallback_for == loaded_for);
     CRUCIBLE_TEST_ASSERT(kTest, fallback_pipeline == loaded_pipeline);
     ::fixy::check::pass(kTest, "  the host facts change no bit ({} CPUs, parallel after the load: {}): PASSED\n",
-                        host.process_cpus, cc::ParallelismRule::recommend(kDramBudget).is_parallel() ? 1 : 0);
+                        host.process_cpus,
+                        cc::ParallelismRule::recommend(kFactsRead, kDramBudget).is_parallel() ? 1 : 0);
 }
 
 }  // namespace

@@ -4,6 +4,9 @@
 
 #include <foundation/core/Number.h>
 
+#include <cstddef>
+#include <type_traits>
+
 namespace fixy::concurrent {
 
 namespace detail::parallelism_rule_self_test {
@@ -83,6 +86,29 @@ static_assert(is_core_private_tier(Tier::L1Resident));
 static_assert(is_core_private_tier(Tier::L2Resident));
 static_assert(!is_core_private_tier(Tier::L3Resident));
 static_assert(!is_core_private_tier(Tier::DRAMBound));
+
+// The count of the threads: own_threads gives one thread for a set in the
+// private cache of one core and a thread for each part else, and pool_loop
+// gives the factor with the cost of a pool join, never more than the parts.
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::own_threads,
+                                                 WorkBudget{.read_bytes = 64 << 10}, 4)
+              == 1);
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::own_threads, kWalk, 4) == 4);
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop, kWalk, 8) == 4);
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop, kWalk, 2) == 2);
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop,
+                                                 WorkBudget{.read_bytes = 64 << 10}, 8)
+              == 1);
+
+// A read of the facts, of a tier or of a decision of this host takes the bare
+// tag of Nondet, and the count door gives a count only.
+template <class Rule>
+concept ReadsFactsWithNoTag = requires { Rule::host_facts(); };
+template <class Rule>
+concept DecidesWithNoTag = requires(WorkBudget budget) { Rule::recommend(budget); };
+static_assert(!ReadsFactsWithNoTag<ParallelismRule> && !DecidesWithNoTag<ParallelismRule>);
+static_assert(
+    std::is_same_v<decltype(ParallelismRule::count_threads(PartShape::pool_loop, WorkBudget{}, 4)), std::size_t>);
 
 }  // namespace detail::parallelism_rule_self_test
 

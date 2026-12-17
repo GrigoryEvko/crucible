@@ -176,7 +176,8 @@ void test_singleton_identity(::fixy::TestRunnerCtx const& test) {
     auto& a = host();
     auto& b = host();
     CRUCIBLE_TEST_ASSERT(test, &a == &b);
-    CRUCIBLE_TEST_ASSERT(test, ::fixy::concurrent::ParallelismRule::are_host_facts_loaded());
+    CRUCIBLE_TEST_ASSERT(test, ::fixy::concurrent::ParallelismRule::are_host_facts_loaded(
+                                   ::foundation::effects::testing::test().nondet));
 }
 
 void test_basic_positive_values(::fixy::TestRunnerCtx const& test) {

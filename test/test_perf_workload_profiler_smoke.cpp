@@ -94,7 +94,7 @@ int main() {
             .write_bytes = 8 * 1024 * 1024,
             .item_count = 1u << 20,
         };
-        const auto bare = ParallelismRule::recommend(budget);
+        const auto bare = ParallelismRule::recommend(kRead, budget);
         for (int i = 0; i < 5; ++i) {
             const auto dec = profiler.recommend_bare(kRead, no_facade, budget);
             if (dec.kind != bare.kind || dec.factor != bare.factor) {
@@ -122,7 +122,7 @@ int main() {
             .write_bytes = 8 * 1024 * 1024,
             .item_count = 1u << 20,
         };
-        const auto bare = ParallelismRule::recommend(budget);
+        const auto bare = ParallelismRule::recommend(kRead, budget);
         const auto first = moved.profiler.recommend_bare(kRead, moved.senses, budget);
         if (first.kind != bare.kind || first.factor != bare.factor || moved.profiler.last_was_demoted()) {
             ::fixy::report(::fixy::Sink::Err, "the first call of a moved state must give the structural decision\n");

@@ -36,9 +36,9 @@
 // a fraction of that many CPUs, which is worse than staying sequential.
 //
 // This header is the one place the cache thresholds live.  The rule
-// reads the probed sizes at run time.  fixy/concurrent/Spawn.h and
-// fixy/concurrent/Pipeline.h ask is_core_resident or recommend rather
-// than compare sizes of their own.
+// reads the probed sizes at run time.  fixy/concurrent/Spawn.h,
+// fixy/concurrent/ParallelPointwise.h and fixy/concurrent/Pipeline.h ask
+// the count door count_threads rather than compare sizes of their own.
 //
 // Design notes:
 //
@@ -64,7 +64,7 @@
 //     two with one cost.  A set whose work no factor of two or more makes
 //     cheaper stays sequential.  With a start cost of zero the cost falls
 //     with each factor, and the rule takes the cap of the tier.
-//     host_facts() gives the measure kThreadStartBytes of this tree, and a
+//     host_facts(nondet) gives the measure kThreadStartBytes of this tree, and a
 //     test gives a host of its own.  A loop of independent parts runs on the
 //     seats of a PoolHost, which started one time, so a unit of its factor
 //     costs the join of one worker of the pool and no start:
@@ -256,9 +256,32 @@ template <typename Ctx>
 concept CtxFitsHostFactsLoad = ::fixy::topology::CtxFitsTopologyLoad<Ctx>
                             && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
 
+// The shape of a call of independent parts whose thread count the count door
+// gives.
+//   own_threads  the children of a spawn or the stages of a pipeline: one
+//                thread for each part, or each part on the calling thread
+//                when the working set stays in the private cache of one core
+//   pool_loop    the parts of a loop on the workers of a pool: the factor of
+//                the rule with the cost of the join of a worker for each
+//                unit (apply_pool_join_cost), and never more than the parts
+enum class PartShape : std::uint8_t {
+    own_threads = 0,
+    pool_loop = 1,
+};
+
 // The rule reads the facts of the host from the cell that load_host_facts
 // fills, and it reads no file.  Before the load, it reads the fallback facts
 // above.
+//
+// The facts differ from host to host, and a load on another thread can end
+// between two reads.  So each public read of the facts, of a tier and of a
+// decision takes the bare tag of Nondet: host_facts, classify,
+// is_core_resident, recommend and are_host_facts_loaded.  The loops of the
+// base read one count through the count door, count_threads, which takes no
+// tag: it gives the count of the threads of a call of independent parts and
+// never the facts.  A loop, a spawn and a pipeline of the base give the same
+// bits for each count of threads, so the count changes the speed of a call
+// and never its result.
 //
 // No object of the rule exists.  foundation/NoObject.h tells why no
 // constructor and no byte route (std::bit_cast, std::start_lifetime_as)
@@ -288,8 +311,10 @@ public:
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
     }
 
-    // True after the end of a load of the host facts.  One acquire load.
-    [[nodiscard]] static bool are_host_facts_loaded() noexcept {
+    // True after the end of a load of the host facts.  A load on another
+    // thread can end at each instruction, so the read takes the bare tag of
+    // Nondet.  One acquire load.
+    [[nodiscard]] static bool are_host_facts_loaded(::foundation::effects::cap::Nondet /*nondet*/) noexcept {
         return parallelism_rule_detail::host_topology.initialized();
     }
 
@@ -316,21 +341,47 @@ public:
     }
 
     // The facts of this host from the cell, or the fallback facts before the
-    // load.  The read probes nothing.  Not gnu::pure: each call reads the
-    // gate of the cell, and a load can end between two calls.
-    [[nodiscard]] static HostFacts host_facts() noexcept {
-        return parallelism_rule_detail::host_topology.get().match(
-            [](auto topology) noexcept { return parallelism_rule_detail::host_facts_of(*topology); },
-            []() noexcept { return parallelism_rule_detail::kFallbackHostFacts; });
+    // load.  The read probes nothing.  The facts differ from host to host,
+    // and a load can end between two calls, so the read takes the bare tag
+    // of Nondet.
+    [[nodiscard]] static HostFacts host_facts(::foundation::effects::cap::Nondet /*nondet*/) noexcept {
+        return read_host_facts_();
     }
 
-    [[nodiscard]] static Tier classify(std::size_t ws_bytes) noexcept { return classify_for(host_facts(), ws_bytes); }
+    [[nodiscard]] static Tier classify(::foundation::effects::cap::Nondet /*nondet*/, std::size_t ws_bytes) noexcept {
+        return classify_for(read_host_facts_(), ws_bytes);
+    }
 
     // The question a caller asks when it chooses between inline and
     // threaded work.  A set in one core's private cache is already hot
     // there, so a second worker buys invalidation traffic and nothing else.
-    [[nodiscard]] static bool is_core_resident(std::size_t ws_bytes) noexcept {
-        return is_core_private_tier(classify(ws_bytes));
+    [[nodiscard]] static bool is_core_resident(::foundation::effects::cap::Nondet nondet,
+                                               std::size_t ws_bytes) noexcept {
+        return is_core_private_tier(classify(nondet, ws_bytes));
+    }
+
+    // The count of the threads that run the parts of a call of the shape,
+    // with the budget, on a host: 1 runs each part on the calling thread.
+    // own_threads gives 1 for a set in the private cache of one core, and
+    // parts else.  pool_loop gives the factor of the rule with the cost of a
+    // pool join, and never more than parts.  Complexity: the decision of the
+    // rule.
+    [[nodiscard]] static constexpr std::size_t count_threads_for(HostFacts const& host, PartShape shape,
+                                                                 WorkBudget budget, std::size_t parts) noexcept {
+        if (shape == PartShape::own_threads) {
+            return is_core_private_tier(classify_for(host, budget.working_set_bytes())) ? 1 : parts;
+        }
+        ParallelismDecision const decision = recommend_for(apply_pool_join_cost(host), budget);
+        if (!decision.is_parallel()) return 1;
+        return decision.factor < parts ? decision.factor : parts;
+    }
+
+    // The count door: count_threads_for on the facts of this host.  It gives
+    // a count and never the facts, so it takes no tag of Nondet: a loop, a
+    // spawn and a pipeline of the base give the same bits for each count of
+    // threads, so the count changes the speed of a call and never its result.
+    [[nodiscard]] static std::size_t count_threads(PartShape shape, WorkBudget budget, std::size_t parts) noexcept {
+        return count_threads_for(read_host_facts_(), shape, budget, parts);
     }
 
     // Deterministic: the same host and the same budget always give the
@@ -395,8 +446,9 @@ public:
         return dec;
     }
 
-    [[nodiscard]] static ParallelismDecision recommend(WorkBudget budget) noexcept {
-        return recommend_for(host_facts(), budget);
+    [[nodiscard]] static ParallelismDecision recommend(::foundation::effects::cap::Nondet /*nondet*/,
+                                                       WorkBudget budget) noexcept {
+        return recommend_for(read_host_facts_(), budget);
     }
 
     // A span read and written in place.  The byte count saturates, for
@@ -409,6 +461,16 @@ public:
             .write_bytes = bytes,
             .item_count = count,
         };
+    }
+
+private:
+    // The facts of this host from the cell, or the fallback facts before the
+    // load: the one read of the cell, behind the tagged reads and the count
+    // door.
+    [[nodiscard]] static HostFacts read_host_facts_() noexcept {
+        return parallelism_rule_detail::host_topology.get().match(
+            [](auto topology) noexcept { return parallelism_rule_detail::host_facts_of(*topology); },
+            []() noexcept { return parallelism_rule_detail::kFallbackHostFacts; });
     }
 };
 

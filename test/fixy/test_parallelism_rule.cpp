@@ -34,6 +34,9 @@ namespace {
 
 int total_failed = 0;
 
+// The bare tag of Nondet of each read of the facts of the host.
+constexpr ::foundation::effects::cap::Nondet kFactsRead = ::foundation::effects::testing::test().nondet;
+
 // The topology of this host that the host facts of the process keep.  The
 // first call loads the facts, and each other call reads the cell.
 [[nodiscard]] Topology const& loaded_topology() noexcept {
@@ -45,20 +48,20 @@ int total_failed = 0;
 // decision is sequential, and the clusters of the cell are empty.  The case
 // runs first, before each other case loads the facts.
 void test_fallback_before_the_load() {
-    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::are_host_facts_loaded());
-    HostFacts const facts = ParallelismRule::host_facts();
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::are_host_facts_loaded(kFactsRead));
+    HostFacts const facts = ParallelismRule::host_facts(kFactsRead);
     CRUCIBLE_TEST_REQUIRE(facts.process_cpus == 1);
     CRUCIBLE_TEST_REQUIRE(facts.l1d_bytes == Topology::kFallbackL1d);
     CRUCIBLE_TEST_REQUIRE(facts.l3_bytes == Topology::kFallbackL3);
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::with_host_topology([](Topology const&) noexcept { return true; },
                                                                []() noexcept { return false; }));
     WorkBudget const huge{.read_bytes = Topology::kFallbackL3 * 100, .write_bytes = 0, .item_count = 1};
-    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend(huge).is_parallel());
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend(kFactsRead, huge).is_parallel());
     // The load ends the fallback, and a second load gives the same facts.
     HostFacts const loaded =
         ParallelismRule::load_host_facts(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::are_host_facts_loaded());
-    HostFacts const again = ParallelismRule::host_facts();
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::are_host_facts_loaded(kFactsRead));
+    HostFacts const again = ParallelismRule::host_facts(kFactsRead);
     CRUCIBLE_TEST_REQUIRE(again.process_cpus == loaded.process_cpus && again.l3_bytes == loaded.l3_bytes
                           && again.l2_bytes == loaded.l2_bytes && again.l1d_bytes == loaded.l1d_bytes);
 }
@@ -73,26 +76,26 @@ void test_classify_boundaries() {
     const std::size_t l2 = topo.l2_per_core_bytes();
     const std::size_t l3 = topo.l3_instance_bytes();
 
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(0) == Tier::L1Resident);
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l1d) == Tier::L1Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, 0) == Tier::L1Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l1d) == Tier::L1Resident);
 
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l1d + 1) == Tier::L2Resident);
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l2) == Tier::L2Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l1d + 1) == Tier::L2Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l2) == Tier::L2Resident);
 
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l2 + 1) == Tier::L3Resident);
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l3) == Tier::L3Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l2 + 1) == Tier::L3Resident);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l3) == Tier::L3Resident);
 
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l3 + 1) == Tier::DRAMBound);
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(l3 * 10) == Tier::DRAMBound);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l3 + 1) == Tier::DRAMBound);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::classify(kFactsRead, l3 * 10) == Tier::DRAMBound);
 }
 
 // The one question Spawn and Pipeline ask answers yes up to and including
 // L2, and no one byte past it.
 void test_core_resident_boundary() {
     const std::size_t l2 = loaded_topology().l2_per_core_bytes();
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(0));
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(l2));
-    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::is_core_resident(l2 + 1));
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(kFactsRead, 0));
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(kFactsRead, l2));
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::is_core_resident(kFactsRead, l2 + 1));
 }
 
 void test_sequential_when_l1_resident() {
@@ -101,7 +104,7 @@ void test_sequential_when_l1_resident() {
         .write_bytes = 512,
         .item_count = 128,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     CRUCIBLE_TEST_REQUIRE(dec.kind == ParallelismDecision::Kind::Sequential);
     CRUCIBLE_TEST_REQUIRE(dec.factor == 1);
     CRUCIBLE_TEST_REQUIRE(dec.tier == Tier::L1Resident);
@@ -118,7 +121,7 @@ void test_sequential_when_l2_resident() {
         .write_bytes = ws_total / 2,
         .item_count = 1024,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     CRUCIBLE_TEST_REQUIRE(dec.kind == ParallelismDecision::Kind::Sequential);
     CRUCIBLE_TEST_REQUIRE(dec.factor == 1);
     CRUCIBLE_TEST_REQUIRE(dec.tier == Tier::L2Resident);
@@ -146,7 +149,8 @@ void test_parallel_when_dram_bound() {
     CRUCIBLE_TEST_REQUIRE(dec.tier == Tier::DRAMBound);
 
     const std::size_t local_ws = loaded_topology().l3_instance_bytes() * 2;
-    const auto local = ParallelismRule::recommend(WorkBudget{.read_bytes = local_ws / 2, .write_bytes = local_ws / 2});
+    const auto local =
+        ParallelismRule::recommend(kFactsRead, WorkBudget{.read_bytes = local_ws / 2, .write_bytes = local_ws / 2});
     CRUCIBLE_TEST_REQUIRE(on_factor_ladder_(local.factor));
     CRUCIBLE_TEST_REQUIRE(local.tier == Tier::DRAMBound);
 }
@@ -173,7 +177,7 @@ void test_start_cost_picks_the_cheapest_factor() {
     const WorkBudget l3_set{.read_bytes = std::size_t{16} << 20};
     const WorkBudget dram_set{.read_bytes = std::size_t{192} << 20};
     CRUCIBLE_TEST_REQUIRE(fixy::concurrent::parallelism_rule_detail::kThreadStartBytes == (std::size_t{3} << 20));
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::host_facts().thread_start_bytes
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::host_facts(kFactsRead).thread_start_bytes
                           == fixy::concurrent::parallelism_rule_detail::kThreadStartBytes);
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend_for(host, walk).is_parallel());
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, walk).tier == Tier::L3Resident);
@@ -200,7 +204,7 @@ void test_factor_ladder() {
             .write_bytes = ws / 2,
             .item_count = 10000,
         };
-        const auto dec = ParallelismRule::recommend(budget);
+        const auto dec = ParallelismRule::recommend(kFactsRead, budget);
         if (!on_factor_ladder_(dec.factor)) {
             std::fprintf(stderr, "  OFF-LADDER factor=%zu for ws=%zu\n", dec.factor, ws);
             ++bad_count;
@@ -218,7 +222,7 @@ void test_kind_matches_factor() {
         {.read_bytes = 1024, .write_bytes = 1024, .item_count = 10000},
     };
     for (const auto& budget : budgets) {
-        const auto dec = ParallelismRule::recommend(budget);
+        const auto dec = ParallelismRule::recommend(kFactsRead, budget);
         if (dec.kind == ParallelismDecision::Kind::Sequential) {
             CRUCIBLE_TEST_REQUIRE(dec.factor == 1);
         } else {
@@ -243,7 +247,7 @@ void test_numa_policy_l3_resident() {
         .write_bytes = ws / 2,
         .item_count = 1000000,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     if (dec.kind == ParallelismDecision::Kind::Parallel && dec.tier == Tier::L3Resident) {
         CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaLocal);
         CRUCIBLE_TEST_REQUIRE(dec.factor <= 4);
@@ -258,7 +262,7 @@ void test_numa_policy_dram_bound() {
         .write_bytes = 0,
         .item_count = 1000000,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     if (dec.kind == ParallelismDecision::Kind::Parallel) {
         if (topo.numa_nodes() > 1) {
             CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaSpread);
@@ -274,9 +278,9 @@ void test_determinism() {
         .write_bytes = 1000000,
         .item_count = 100000,
     };
-    const auto first = ParallelismRule::recommend(budget);
+    const auto first = ParallelismRule::recommend(kFactsRead, budget);
     for (int i = 0; i < 100; ++i) {
-        const auto again = ParallelismRule::recommend(budget);
+        const auto again = ParallelismRule::recommend(kFactsRead, budget);
         CRUCIBLE_TEST_REQUIRE(again.kind == first.kind);
         CRUCIBLE_TEST_REQUIRE(again.factor == first.factor);
         CRUCIBLE_TEST_REQUIRE(again.numa == first.numa);
@@ -295,7 +299,7 @@ void test_container_cap() {
         .write_bytes = 0,
         .item_count = 100000000,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     CRUCIBLE_TEST_REQUIRE(dec.factor <= allowed);
     CRUCIBLE_TEST_REQUIRE(on_factor_ladder_(dec.factor));
 }
@@ -315,7 +319,7 @@ void test_saturated_budget_is_not_small() {
         .write_bytes = 2,
         .item_count = 1,
     };
-    const auto dec = ParallelismRule::recommend(budget);
+    const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     CRUCIBLE_TEST_REQUIRE(dec.tier == Tier::DRAMBound);
 }
 
@@ -332,7 +336,7 @@ void test_no_regression_invariant() {
                 .write_bytes = ws - ws / 2,
                 .item_count = items,
             };
-            const auto dec = ParallelismRule::recommend(budget);
+            const auto dec = ParallelismRule::recommend(kFactsRead, budget);
             if (dec.kind != ParallelismDecision::Kind::Sequential) {
                 std::fprintf(stderr,
                              "  REGRESSION: parallel chosen for ws=%zu "

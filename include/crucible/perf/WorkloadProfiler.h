@@ -121,7 +121,7 @@ public:
     [[nodiscard]] ::fixy::concurrent::ParallelismDecision
     recommend_bare([[maybe_unused]] ::foundation::effects::cap::Nondet nondet, [[maybe_unused]] Senses const& senses,
                    ::fixy::concurrent::WorkBudget budget) noexcept {
-        const auto decision = ::fixy::concurrent::ParallelismRule::recommend(budget);
+        const auto decision = ::fixy::concurrent::ParallelismRule::recommend(nondet, budget);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         if (!decision.is_parallel()) return pass_through_(decision);
 

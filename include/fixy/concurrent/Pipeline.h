@@ -883,9 +883,13 @@ public:
 private:
     [[nodiscard]] static PipelineDispatchKind compute_dispatch_kind_() noexcept {
         if constexpr (inline_safe && aggregate_working_set_known) {
-            if (ParallelismRule::is_core_resident(aggregate_per_call_working_set)) {
-                return PipelineDispatchKind::Inline;
-            }
+            // The count door gives one thread for a set in the private cache
+            // of one core.  It is asked for two parts at least, so a
+            // pipeline of one stage reads the same boundary.
+            std::size_t const threads = ParallelismRule::count_threads(
+                PartShape::own_threads, WorkBudget{.read_bytes = aggregate_per_call_working_set},
+                arity < 2 ? std::size_t{2} : arity);
+            if (threads == 1) return PipelineDispatchKind::Inline;
         }
         return PipelineDispatchKind::ThreadPerStage;
     }

@@ -190,18 +190,19 @@ int main() {
     // The rule reads the topology, which the first call probes one time.
     using fixy::concurrent::ParallelismRule;
     constexpr std::size_t kWorkingSet = 4096;
+    static constexpr ::foundation::effects::cap::Nondet kFactsRead = ::foundation::effects::testing::test().nondet;
     failures += failures_of(
         fixy::TextView{"ParallelismRule::classify"},
         [] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
-            return ParallelismRule::classify(kWorkingSet);
+            return ParallelismRule::classify(kFactsRead, kWorkingSet);
         },
-        ParallelismRule::classify(kWorkingSet));
+        ParallelismRule::classify(kFactsRead, kWorkingSet));
     failures += failures_of(
         fixy::TextView{"ParallelismRule::is_core_resident"},
         [] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
-            return ParallelismRule::is_core_resident(kWorkingSet);
+            return ParallelismRule::is_core_resident(kFactsRead, kWorkingSet);
         },
-        ParallelismRule::is_core_resident(kWorkingSet));
+        ParallelismRule::is_core_resident(kFactsRead, kWorkingSet));
 
     // Vigil::flush waits for the background thread up to the count that this
     // read gives, and the foreground moves that count.

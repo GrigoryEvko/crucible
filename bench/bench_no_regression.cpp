@@ -312,7 +312,8 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
 // host, so each unit of the factor costs the join of a worker of the pool
 // (apply_pool_join_cost), as in mint_parallel_for.
 [[nodiscard]] fc::ParallelismDecision decide_rule_arm(fc::WorkBudget budget) noexcept {
-    return fc::ParallelismRule::recommend_for(fc::apply_pool_join_cost(fc::ParallelismRule::host_facts()), budget);
+    return fc::ParallelismRule::recommend_for(
+        fc::apply_pool_join_cost(fc::ParallelismRule::host_facts(eff::testing::test().nondet)), budget);
 }
 
 // The options of the seats of the host of the rule arm (the cores of a run of

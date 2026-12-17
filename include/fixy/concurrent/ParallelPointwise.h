@@ -138,8 +138,7 @@ write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Str
         WorkBudget const budget = detail::pointwise_budget_<Inputs...>(whole);
         // A walk that a sequential decision keeps on the calling thread
         // takes write_pointwise: one plan, and the tiles of one cut.
-        bool const is_one_thread =
-            spawn::choose_parallel_for_threads(Parts::coupling, ParallelismRule::host_facts(), budget, Shards) < 2;
+        bool const is_one_thread = spawn::parallel_for_threads_on_this_host(Parts::coupling, budget, Shards) < 2;
         if (!is_same_shape || whole.count() == 0 || positions < 2 || is_one_thread) {
             return core::write_pointwise(out, op, inputs...);
         }

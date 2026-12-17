@@ -10085,6 +10085,10 @@ fixy_neg_compile_test(neg_permission_fork_threads_body_address
 # hold on any host: the tier boundaries, the sequential answer inside L2,
 # the factor ladder and the container cap.
 fixy_test(test_parallelism_rule)
+# A read of the facts of the host takes the bare tag of Nondet.
+fixy_neg_compile_test(neg_parallelism_rule_host_facts_with_no_tag
+  "no matching function for call to .*host_facts\\(\\)"
+  "candidate expects 1 argument, 0 provided")
 
 # Every second regex is text the compiler emits and the fixture source
 # does not: the signature of a private member with its template

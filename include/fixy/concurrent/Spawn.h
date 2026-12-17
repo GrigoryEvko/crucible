@@ -423,15 +423,33 @@ enum class SpawnArm : std::uint8_t {
     ThreadPerChild = 1,
 };
 
+// The arm of a spawn of independent bodies from the count of the threads of
+// the shape own_threads.  The count is asked for two parts at least, so it
+// tells a set in the private cache of one core from a larger one also for
+// one child.
+[[nodiscard]] constexpr SpawnArm spawn_arm_of_count(std::size_t threads) noexcept {
+    return threads == 1 ? SpawnArm::Inline : SpawnArm::ThreadPerChild;
+}
+inline constexpr std::size_t kSpawnArmParts = 2;
+
 // The arm of a spawn of bodies of this coupling, with this budget, on this
 // host (design note 4).  Bodies that wait on each other get one thread each
-// for each budget and each host.
+// for each budget and each host.  A test gives the facts of a host of its
+// own, and mint_spawn asks spawn_arm_on_this_host.
 [[nodiscard]] constexpr SpawnArm choose_spawn_arm(BodyCoupling coupling, ::fixy::concurrent::HostFacts const& host,
                                                   ::fixy::concurrent::WorkBudget budget) noexcept {
     if (coupling == BodyCoupling::WaitOnEachOther) return SpawnArm::ThreadPerChild;
-    const bool is_core_resident = ::fixy::concurrent::is_core_private_tier(
-        ::fixy::concurrent::ParallelismRule::classify_for(host, budget.working_set_bytes()));
-    return is_core_resident ? SpawnArm::Inline : SpawnArm::ThreadPerChild;
+    return spawn_arm_of_count(::fixy::concurrent::ParallelismRule::count_threads_for(
+        host, ::fixy::concurrent::PartShape::own_threads, budget, kSpawnArmParts));
+}
+
+// The arm of a spawn on this host, through the count door of
+// fixy/concurrent/ParallelismRule.h, which gives a count and no fact.
+[[nodiscard]] inline SpawnArm spawn_arm_on_this_host(BodyCoupling coupling,
+                                                     ::fixy::concurrent::WorkBudget budget) noexcept {
+    if (coupling == BodyCoupling::WaitOnEachOther) return SpawnArm::ThreadPerChild;
+    return spawn_arm_of_count(::fixy::concurrent::ParallelismRule::count_threads(
+        ::fixy::concurrent::PartShape::own_threads, budget, kSpawnArmParts));
 }
 
 // The count of the threads that run the shards of one parallel loop of
@@ -441,16 +459,24 @@ enum class SpawnArm : std::uint8_t {
 // factor at the join of a worker of the pool (apply_pool_join_cost of
 // fixy/concurrent/ParallelismRule.h).  A sequential decision gives one,
 // which is the calling thread, and a parallel decision gives its factor,
-// never more threads than shards.
+// never more threads than shards.  A test gives the facts of a host of its
+// own, and a loop asks parallel_for_threads_on_this_host.
 [[nodiscard]] constexpr std::size_t choose_parallel_for_threads(BodyCoupling coupling,
                                                                 ::fixy::concurrent::HostFacts const& host,
                                                                 ::fixy::concurrent::WorkBudget budget,
                                                                 std::size_t shards) noexcept {
     if (coupling == BodyCoupling::WaitOnEachOther) return shards;
-    const ::fixy::concurrent::ParallelismDecision decision =
-        ::fixy::concurrent::ParallelismRule::recommend_for(::fixy::concurrent::apply_pool_join_cost(host), budget);
-    if (!decision.is_parallel()) return 1;
-    return decision.factor < shards ? decision.factor : shards;
+    return ::fixy::concurrent::ParallelismRule::count_threads_for(host, ::fixy::concurrent::PartShape::pool_loop,
+                                                                  budget, shards);
+}
+
+// The count of the threads of a loop on this host, through the count door,
+// which gives a count and no fact.
+[[nodiscard]] inline std::size_t parallel_for_threads_on_this_host(BodyCoupling coupling,
+                                                                   ::fixy::concurrent::WorkBudget budget,
+                                                                   std::size_t shards) noexcept {
+    if (coupling == BodyCoupling::WaitOnEachOther) return shards;
+    return ::fixy::concurrent::ParallelismRule::count_threads(::fixy::concurrent::PartShape::pool_loop, budget, shards);
 }
 
 // The parts of one parallel loop that wait on no other part (design note 4):
@@ -560,8 +586,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
                           ::foundation::reflect::Pack<std::decay_t<Callables>...>>
 [[nodiscard]] ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
                                                        perm::detail::fork_pack_<std::decay_t<Callables>...>>
-spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy::concurrent::WorkBudget budget,
-               perm::Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept {
+spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& parent,
+               Callables&&... callables) noexcept {
     // Design note 1.  The clause above has already checked each callable's
     // noexcept specification through foundation's gate; this is the
     // structural half, which foundation cannot express because the atom is
@@ -576,7 +602,7 @@ spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy
         "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So it holds no "
         "borrow, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
     if constexpr (Coupling == BodyCoupling::Independent) {
-        if (choose_spawn_arm(Coupling, host, budget) == SpawnArm::Inline) {
+        if (arm == SpawnArm::Inline) {
             // The inline arm starts no thread, so it has no refusal.
             return ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
                                                             perm::detail::fork_pack_<std::decay_t<Callables>...>>{
@@ -584,8 +610,7 @@ spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy
                                                                std::forward<Callables>(callables)...)};
         }
     } else {
-        static_cast<void>(host);
-        static_cast<void>(budget);
+        static_cast<void>(arm);
     }
     return ::fixy::concurrent::mint_permission_fork<Children...>(ctx, std::move(parent),
                                                                  std::forward<Callables>(callables)...);
@@ -608,7 +633,7 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
                                                        perm::detail::fork_pack_<std::decay_t<Callables>...>>
 mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
            Callables&&... callables) noexcept {
-    return detail::spawn_on_host_<Coupling, Children...>(ctx, ::fixy::concurrent::ParallelismRule::host_facts(), budget,
+    return detail::spawn_on_host_<Coupling, Children...>(ctx, spawn_arm_on_this_host(Coupling, budget),
                                                          std::move(parent), std::forward<Callables>(callables)...);
 }
 
@@ -624,8 +649,8 @@ mint_spawn_on_host(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::Host
                    ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
                    Callables&&... callables) noexcept {
     static_cast<void>(test);
-    return detail::spawn_on_host_<Coupling, Children...>(ctx, host, budget, std::move(parent),
-                                                         std::forward<Callables>(callables)...);
+    return detail::spawn_on_host_<Coupling, Children...>(ctx, choose_spawn_arm(Coupling, host, budget),
+                                                         std::move(parent), std::forward<Callables>(callables)...);
 }
 
 class ParallelForRunner;
@@ -1504,14 +1529,12 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             static_cast<void>(refusal);
             return false;
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
-            std::size_t const threads = choose_parallel_for_threads(
-                Parts::coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
+            std::size_t const threads = parallel_for_threads_on_this_host(Parts::coupling, budget, N);
             run_workers_<N, Work>(ctx, loop, threads, parts.options()).expect(refusal);
             return true;
         } else {
             static_cast<void>(refusal);
-            std::size_t const threads = choose_parallel_for_threads(
-                Parts::coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
+            std::size_t const threads = parallel_for_threads_on_this_host(Parts::coupling, budget, N);
             if (threads <= 1) return false;
             run_on_host_<Work>(ctx, parts, loop, threads);
             return true;
