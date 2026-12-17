@@ -1,9 +1,9 @@
 #pragma once
 
-// A word on which one consumer parks with no deadline, and which each
-// notifier reads with one load after it stores its condition.  The consumer of
-// a stream that a hot path feeds parks on it, such as the drain stage of a
-// Vigil, which the record of each op feeds.
+// A word on which one consumer parks, and which each notifier reads with one
+// load after it stores its condition.  The consumer of a stream that a hot
+// path feeds parks on it, such as the drain stage of a Vigil, which the
+// record of each op feeds.
 //
 // Protocol
 //   The word holds running or parked.  It is the store and the load of the
@@ -28,6 +28,16 @@
 //   consistent fence, then the exchange of the cold wake, so it needs no
 //   light side of its own.
 //
+// Deadline
+//   park_unless_until parks as park_unless does, and it also ends at a
+//   deadline of the futex door (fixy/os/Futex.h), for a consumer that retries
+//   its work at a time, such as a broker after a refused booking.  At the
+//   deadline the consumer takes the word back with the exchange of the cold
+//   wake.  A notifier whose exchange came first woke the consumer, and the
+//   park ends with woken.  Otherwise it ends with deadline_passed, and a later
+//   notifier reads running and issues no wake.  So many notifiers that race
+//   one park issue at most one futex wake, with or without a deadline.
+//
 // Seed
 //   A parked consumer waits on the address of the word, so the word does not
 //   copy or move, and its owner builds it in place.  mint_park_seed takes the
@@ -47,7 +57,10 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/Errno.h>
 
 #include <cstdint>
 
@@ -58,6 +71,13 @@ class ParkSeed;
 template <class Ctx>
     requires ::fixy::futex::CtxMayUseFutex<Ctx>
 [[nodiscard]] ParkSeed mint_park_seed(Ctx const& ctx, AsymmetricFence fence) noexcept;
+
+// How a park with a deadline ended (the deadline).
+enum class ParkEnd : std::uint8_t {
+    had_work,  // the condition held after the heavy side, and no wait ran
+    woken,  // a notify or a wake ended the wait
+    deadline_passed,  // the deadline passed, and no notify came first
+};
 
 // The fence and the futex key of a word (the seed).  It copies.
 class ParkSeed final {
@@ -132,6 +152,43 @@ public:
         return false;
     }
 
+    // The consumer: parks as park_unless does, until a notify, a wake or the
+    // deadline (the deadline).  The word holds running after each return.  A
+    // handler of a signal does not move the deadline.  The futex door gives no
+    // other error for a word of the process and a deadline of its clock, so
+    // an error ends the process.
+    template <class Ctx, class HasWork, class... Parts>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx> && requires(HasWork&& check, Parts&... parts) {
+            { static_cast<HasWork&&>(check)(parts...) } noexcept;
+            static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
+        }
+    [[nodiscard]] ParkEnd park_unless_until(Ctx const& ctx, ::fixy::futex::Deadline deadline, HasWork&& has_work,
+                                            Parts&... parts) const noexcept {
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        static_cast<void>(flushed);
+        word_.store_release(kParked);
+        fence_.heavy();
+        if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
+            word_.store_release(kRunning);
+            return ParkEnd::had_work;
+        }
+        while (word_.load_acquire() == kParked) {
+            bool const has_passed =
+                ::fixy::futex::wait(ctx, word_, kParked, ::foundation::core::some(deadline))
+                    .match(
+                        [](::fixy::futex::WaitEnd end) noexcept {
+                            return end == ::fixy::futex::WaitEnd::deadline_passed;
+                        },
+                        [](::foundation::os::Errno) noexcept -> bool {
+                            ::foundation::core::fatal("a futex wait of a park word failed: the word belongs to the "
+                                                      "process and the deadline to its clock, so the kernel gives "
+                                                      "no error");
+                        });
+            if (has_passed) return take_back_at_deadline_();
+        }
+        return ParkEnd::woken;
+    }
+
     // The kind of the fence of the word.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return fence_.kind(); }
 
@@ -150,6 +207,13 @@ private:
         if (word_.exchange_acq_rel(kRunning) == kParked) {
             static_cast<void>(::fixy::futex::detail::wake_waiters(key_, word_, 1));
         }
+    }
+
+    // The consumer takes the word back at its deadline with the exchange of the
+    // cold wake.  A word that held running tells that a notifier took it
+    // first and woke the consumer.
+    [[nodiscard]] ParkEnd take_back_at_deadline_() const noexcept {
+        return word_.exchange_acq_rel(kRunning) == kParked ? ParkEnd::deadline_passed : ParkEnd::woken;
     }
 
     mutable ::fixy::futex::FutexWord word_{kRunning};

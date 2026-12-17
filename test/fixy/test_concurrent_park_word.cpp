@@ -11,12 +11,21 @@
 //
 // The restart: the same word serves a second run after the first ends, with
 // no stale parked mark, as the word of a pipeline that starts again does.
+//
+// The deadline: a park with no notify ends at its deadline and leaves the
+// word running, a park whose condition holds ends at once, and a notify ends
+// a park before a deadline far away.  The race runs again with a consumer
+// that parks with a short deadline each time, so some parks end at the
+// deadline while a notifier races the take back of the word.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/AsymmetricFence.h>
 #include <fixy/concurrent/ParkWord.h>
+#include <fixy/os/ClockSource.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -40,6 +49,24 @@ using RaceCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 constexpr std::uint64_t kStoresEach = 20000;
+constexpr std::uint64_t kMillisecond = 1000000U;
+constexpr std::uint64_t kMinute = 60000U * kMillisecond;
+
+using ::fixy::concurrent::ParkEnd;
+
+// The deadline BOUND_NANOS after now.
+[[nodiscard]] ::fixy::futex::Deadline deadline_after(RaceCtx const& ctx, std::uint64_t bound_nanos) noexcept {
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
+    return ::fixy::futex::Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), bound_nanos)
+        .expect("the monotonic clock gives a reading");
+}
+
+// How the consumer of a race parks: with no deadline, or with a deadline of
+// one millisecond at each park.
+enum class ParkForm : std::uint8_t {
+    no_deadline,
+    short_deadline,
+};
 
 // A pause of a fixed length that grows and falls with the index of a store,
 // so the consumer often reaches its park between two stores, and some stores
@@ -60,13 +87,21 @@ struct Counts {
     }
 };
 
+// One park of the consumer of a race in its form.  True when the park waited.
+[[nodiscard]] bool park_once(::fixy::concurrent::ParkWord const& word, RaceCtx const& ctx, ParkForm form,
+                             Counts const& counts, std::uint64_t seen) noexcept {
+    auto const has_work = [&counts, seen]() noexcept { return counts.sum() != seen; };
+    if (form == ParkForm::no_deadline) return !word.park_unless(ctx, has_work);
+    return word.park_unless_until(ctx, deadline_after(ctx, kMillisecond), has_work) != ParkEnd::had_work;
+}
+
 // Runs one race of the consumer and the three notifiers on the word, and gives
 // the count of the parks that waited.  The consumer returns when it read each
 // store of the three notifiers.
-[[nodiscard]] std::uint64_t run_race(::fixy::concurrent::ParkWord const& word) {
+[[nodiscard]] std::uint64_t run_race(::fixy::concurrent::ParkWord const& word, ParkForm form) {
     Counts counts{};
     Atomic<std::uint64_t> waited{0};
-    auto consumer = [&counts, &word, &waited]() noexcept {
+    auto consumer = [&counts, &word, &waited, form]() noexcept {
         const RaceCtx ctx{eff::testing::bg()};
         std::uint64_t seen = 0;
         while (seen < 3 * kStoresEach) {
@@ -75,8 +110,7 @@ struct Counts {
                 seen = now;
                 continue;
             }
-            if (!word.park_unless(ctx, [&counts, seen]() noexcept { return counts.sum() != seen; }))
-                static_cast<void>(waited.fetch_add_acq_rel(1));
+            if (park_once(word, ctx, form, counts, seen)) static_cast<void>(waited.fetch_add_acq_rel(1));
         }
     };
     // Each notifier writes its own count alone, with a plain release store and
@@ -111,20 +145,64 @@ struct Counts {
 
 // The race on a word of the given fence, two runs on the same word: the second
 // run starts on the word that the first left, as a pipeline that starts again
-// does.
+// does.  A third run parks with a short deadline on the word that the second
+// left.
 void race_on(::fixy::concurrent::AsymmetricFence fence) {
     const RaceCtx ctx{eff::testing::bg()};
     ::fixy::concurrent::ParkWord const word{::fixy::concurrent::mint_park_seed(ctx, fence)};
-    std::uint64_t const first = run_race(word);
-    std::uint64_t const second = run_race(word);
-    ::fixy::check::pass(kTestRunner, "two runs of three notifiers racing one park lose no wake ({} and {} parks)\n",
-                        first, second);
+    std::uint64_t const first = run_race(word, ParkForm::no_deadline);
+    std::uint64_t const second = run_race(word, ParkForm::no_deadline);
+    std::uint64_t const third = run_race(word, ParkForm::short_deadline);
+    ::fixy::check::pass(kTestRunner,
+                        "three runs of three notifiers racing one park lose no wake ({}, {} and {} parks)\n", first,
+                        second, third);
+}
+
+// A park with no notify ends at its deadline, and the word then holds
+// running: the next park whose condition holds returns at once, and a notify
+// after it takes no cold wake.
+void test_deadline_ends_a_park_with_no_notify(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_fenced_fence(ctx))};
+    ParkEnd const end = word.park_unless_until(ctx, deadline_after(ctx, kMillisecond), []() noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, end == ParkEnd::deadline_passed);
+    ParkEnd const next = word.park_unless_until(ctx, deadline_after(ctx, kMinute), []() noexcept { return true; });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, next == ParkEnd::had_work);
+    word.notify();
+    ::fixy::check::pass(kTestRunner, "a park with no notify ends at its deadline and leaves the word running\n");
+}
+
+// A notify from a second thread ends a park before a deadline of one minute.
+// The consumer reads the condition after the heavy side, or the notifier
+// wakes it, and the park never reaches its deadline.
+void test_notify_ends_a_park_before_its_deadline(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    Atomic<bool> is_stored{false};
+    Atomic<bool> has_reached_deadline{false};
+    auto consumer = [&word, &is_stored, &has_reached_deadline]() noexcept {
+        const RaceCtx own{eff::testing::bg()};
+        ParkEnd const end = word.park_unless_until(own, deadline_after(own, kMinute),
+                                                   [&is_stored]() noexcept { return is_stored.load_acquire(); });
+        has_reached_deadline.store_release(end == ParkEnd::deadline_passed);
+    };
+    auto notifier = [&word, &is_stored]() noexcept {
+        is_stored.store_release(true);
+        word.notify();
+    };
+    ::fixy::thread::run_joined(RaceCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(consumer),
+                               std::move(notifier))
+        .expect("the test starts the consumer and the notifier");
+    CRUCIBLE_TEST_ASSERT(kTestRunner, !has_reached_deadline.load_acquire());
+    ::fixy::check::pass(kTestRunner, "a notify ends a park before its deadline\n");
 }
 
 }  // namespace
 
 int main() {
     const RaceCtx ctx{eff::testing::bg()};
+    test_deadline_ends_a_park_with_no_notify(ctx);
+    test_notify_ends_a_park_before_its_deadline(ctx);
     race_on(::fixy::concurrent::mint_asymmetric_fence(ctx));
     race_on(::fixy::concurrent::mint_fenced_fence(ctx));
     return 0;
