@@ -83,7 +83,7 @@ int main() {
 
     bench::Report const key = bench::run("current_thread_slot_key", [&] {
         bench::clobber_memory();
-        std::uint32_t const raw = ::foundation::current_thread_slot_key().generation.raw();
+        std::uint32_t const raw = ::foundation::current_thread_slot_key().generation().raw();
         bench::do_not_optimize(raw);
     });
     print_row("current_thread_slot_key", key);

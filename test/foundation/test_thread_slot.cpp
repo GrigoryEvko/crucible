@@ -54,7 +54,7 @@ void a_thread_keeps_its_slot(TestRunnerCtx const& test) {
     ThreadSlot const second = ::foundation::current_thread_slot();
     CRUCIBLE_TEST_ASSERT(test, first == second);
     ::foundation::ThreadSlotKey const key = ::foundation::current_thread_slot_key();
-    CRUCIBLE_TEST_ASSERT(test, key.slot == first);
+    CRUCIBLE_TEST_ASSERT(test, key.slot() == first);
     CRUCIBLE_TEST_ASSERT(test, ::foundation::slot_generation(first).try_live().is_some());
     CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() >= 1);
     pass(test, "  a_thread_keeps_its_slot: PASSED\n");
@@ -106,12 +106,12 @@ void live_threads_hold_different_slots(TestRunnerCtx const& test, std::uint32_t 
 void the_end_of_a_thread_frees_its_slot(TestRunnerCtx const& test) {
     ::foundation::ThreadSlotKey const first =
         on_other_thread([] noexcept { return ::foundation::current_thread_slot_key(); });
-    CRUCIBLE_TEST_ASSERT(test, ::foundation::slot_generation(first.slot).try_free().is_some());
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::slot_generation(first.slot()).try_free().is_some());
     ::foundation::ThreadSlotKey const second =
         on_other_thread([] noexcept { return ::foundation::current_thread_slot_key(); });
-    CRUCIBLE_TEST_ASSERT(test, second.slot == first.slot);
-    CRUCIBLE_TEST_ASSERT(test, second.generation.raw() == first.generation.raw() + 2);
-    CRUCIBLE_TEST_ASSERT(test, !(second.generation == first.generation));
+    CRUCIBLE_TEST_ASSERT(test, second.slot() == first.slot());
+    CRUCIBLE_TEST_ASSERT(test, second.generation().raw() == first.generation().raw() + 2);
+    CRUCIBLE_TEST_ASSERT(test, !(second.generation() == first.generation()));
     pass(test, "  the_end_of_a_thread_frees_its_slot: PASSED\n");
 }
 

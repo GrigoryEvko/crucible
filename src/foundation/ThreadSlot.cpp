@@ -167,7 +167,7 @@ SlotBlock* ThreadSlotDoor::claim() noexcept {
 core::Result<ThreadSlot, SlotBindRefusal> ThreadSlotDoor::bind(core::Index<kMaxThreadSlots> index) noexcept {
     if (thread_slot_block != nullptr) return core::err(SlotBindRefusal::already_bound);
     register_fork_sweep();
-    std::uint32_t const raw = static_cast<std::uint32_t>(index.raw());
+    std::uint32_t const raw = core::wrapping_narrow<std::uint32_t>(index.raw());
     if (!try_take(raw)) return core::err(SlotBindRefusal::taken);
     return slot_of(own_slot(raw));
 }

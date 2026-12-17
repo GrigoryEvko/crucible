@@ -96,11 +96,13 @@
 // to register a hook ends it too, because a slot that no hook frees is lost
 // for good.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Generation.h>
 #include <foundation/core/Index.h>
 
@@ -132,7 +134,7 @@ inline constexpr std::size_t kMaxSlotCellAlign = 64;
 inline constexpr std::uint32_t kSlotOffsetWords = kSlotBlockBytes / kMaxSlotCellBytes;
 
 namespace detail {
-struct ThreadSlotDoor;
+class ThreadSlotDoor;
 }  // namespace detail
 
 // A type of a cell of the blocks: its lifetime starts over the zero bytes of a
@@ -157,9 +159,11 @@ public:
     [[nodiscard]] constexpr std::uint32_t byte_offset() const noexcept { return byte_offset_; }
 
 private:
-    friend struct detail::ThreadSlotDoor;
+    friend class detail::ThreadSlotDoor;
     constexpr explicit SlotOffset(std::uint32_t byte_offset) noexcept : byte_offset_{byte_offset} {}
     std::uint32_t byte_offset_ = 0;
+    // A copy of bytes builds no offset (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // The slot of one thread.  Only the doors of this header make one, so a slot
@@ -167,22 +171,38 @@ private:
 class ThreadSlot {
 public:
     [[nodiscard]] constexpr core::Index<kMaxThreadSlots> index() const noexcept { return index_; }
-    [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return static_cast<std::uint32_t>(index_.raw()); }
+    [[nodiscard]] constexpr std::uint32_t raw() const noexcept {
+        return core::wrapping_narrow<std::uint32_t>(index_.raw());
+    }
     [[nodiscard]] constexpr bool operator==(ThreadSlot const& other) const noexcept = default;
 
 private:
-    friend struct detail::ThreadSlotDoor;
+    friend class detail::ThreadSlotDoor;
     constexpr explicit ThreadSlot(core::Index<kMaxThreadSlots> index) noexcept : index_{index} {}
     core::Index<kMaxThreadSlots> index_;
 };
 
 // The slot of the calling thread with the live generation of the slot: the
 // key of a value that outlives the thread, which a later owner of the slot
-// does not match.
-struct ThreadSlotKey {
-    ThreadSlot slot;
-    core::LiveGeneration<SlotGenerationWord> generation;
+// does not match.  Only current_thread_slot_key makes one.
+class ThreadSlotKey {
+public:
+    [[nodiscard]] constexpr ThreadSlot slot() const noexcept { return slot_; }
+    [[nodiscard]] constexpr core::LiveGeneration<SlotGenerationWord> generation() const noexcept { return generation_; }
+
+private:
+    friend class detail::ThreadSlotDoor;
+    constexpr ThreadSlotKey(ThreadSlot slot, core::LiveGeneration<SlotGenerationWord> generation) noexcept
+        : slot_{slot}, generation_{generation} {}
+    ThreadSlot slot_;
+    core::LiveGeneration<SlotGenerationWord> generation_;
 };
+
+// The doors that read the thread storage.  The door class names them as its
+// friends, so only they reach the block of the calling thread.
+[[nodiscard, gnu::always_inline]] inline ThreadSlot current_thread_slot() noexcept;
+template <SlotCell T>
+[[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept;
 
 // The refusal of bind_thread_slot.
 enum class SlotBindRefusal : std::uint8_t {
@@ -200,9 +220,11 @@ struct alignas(4096) SlotBlock {
     unsigned char bytes[kSlotBlockBytes]{};
 };
 
-// The generation word of one slot, on its own cache line.
+// The generation word of one slot, on its own cache line.  The rest of the
+// line is a member, so the cell has no padding byte.
 struct alignas(64) ThreadSlotCell {
     core::Atomic<SlotGenerationWord> generation{SlotGenerationWord{0}};
+    unsigned char rest_of_line[64 - sizeof(core::Atomic<SlotGenerationWord>)]{};
 };
 
 // The phases of the registration of the child hook of a fork, in the low two
@@ -238,14 +260,20 @@ CRUCIBLE_PROCESS_WIDE
 [[gnu::tls_model("initial-exec")]] inline constinit thread_local SlotBlock* thread_slot_block = nullptr;
 
 // The doors of the table.  The bodies are in src/foundation/ThreadSlot.cpp.
-struct ThreadSlotDoor {
-    // The slot of a block of the array.
+class ThreadSlotDoor {
+public:
+    // The slot of a block of the array.  The blocks are one array of blocks
+    // of a power of two bytes, so the index is a subtraction and a shift.
     [[nodiscard]] static ThreadSlot slot_of(SlotBlock const* block) noexcept {
-        return ThreadSlot{core::Index<kMaxThreadSlots>::mask(static_cast<std::size_t>(block - thread_slot_blocks))};
+        std::uintptr_t const first = __builtin_bit_cast(std::uintptr_t, &thread_slot_blocks[0]);
+        std::uintptr_t const at = __builtin_bit_cast(std::uintptr_t, block);
+        return ThreadSlot{core::Index<kMaxThreadSlots>::mask((at - first) / sizeof(SlotBlock))};
     }
-    // Claims the lowest free slot for the calling thread, and gives its
-    // block.  Cold.
-    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] static SlotBlock* claim() noexcept;
+    // The key of the slot of the calling thread with its live generation.
+    [[nodiscard]] static ThreadSlotKey key_of(ThreadSlot slot,
+                                              core::LiveGeneration<SlotGenerationWord> generation) noexcept {
+        return ThreadSlotKey{slot, generation};
+    }
     // Claims the slot at index for the calling thread.
     [[nodiscard]] static core::Result<ThreadSlot, SlotBindRefusal> bind(core::Index<kMaxThreadSlots> index) noexcept;
     // Takes the lowest free run of units at a multiple of align_units, and
@@ -268,6 +296,15 @@ struct ThreadSlotDoor {
     [[nodiscard]] static SlotOffset<T> mint() noexcept {
         return SlotOffset<T>{take_run(units_of<T>, align_units_of<T>)};
     }
+
+private:
+    friend auto ::foundation::current_thread_slot() noexcept -> ThreadSlot;
+    template <SlotCell T>
+    friend auto ::foundation::own_slot_cell(SlotOffset<T> const& offset) noexcept -> T&;
+
+    // Claims the lowest free slot for the calling thread, and gives its
+    // block.  Cold.
+    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] static SlotBlock* claim() noexcept;
 
     // The block of the calling thread.  The first call of a thread claims
     // its slot.
@@ -299,7 +336,7 @@ struct ThreadSlotDoor {
 // thread holds its slot, so the generation of the slot is live.
 [[nodiscard]] inline ThreadSlotKey current_thread_slot_key() noexcept {
     ThreadSlot const slot = current_thread_slot();
-    return ThreadSlotKey{.slot = slot, .generation = slot_generation(slot).live_of_own_slot()};
+    return detail::ThreadSlotDoor::key_of(slot, slot_generation(slot).live_of_own_slot());
 }
 
 // Claims the slot at index for the calling thread, before its first use of
