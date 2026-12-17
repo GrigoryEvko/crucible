@@ -2896,6 +2896,9 @@ foundation_neg_compile_test(neg_os_flag_admitted_from_bool
 foundation_neg_compile_test(neg_os_flag_admitted_mint_of_no_row
   "no matching function for call to .mint_flag_admitted<flag>"
   "required for the satisfaction of .FloorFlag<Flag>.")
+foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_number
+  "neg_os_flag_admitted_mint_of_a_number\\.cpp:11:"
+  "KernelVersion")
 foundation_neg_compile_test(neg_os_booked_span_copied
   "use of deleted function .foundation::os::BookedSpan::BookedSpan\\(const foundation::os::BookedSpan&\\)"
   "a span has one owner, because its reservation unmaps it")
