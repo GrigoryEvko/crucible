@@ -1,8 +1,8 @@
-// The compile-time checks of fixy/Checked.h.
+// The compile-time checks of foundation/core/Checked.h.
 
-#include <fixy/Checked.h>
+#include <foundation/core/Checked.h>
 
-namespace fixy {
+namespace foundation::core {
 
 // Only the accepting cases can be witnessed here.  A rejection is a
 // failed static_assert, which would break this translation unit, so
@@ -40,4 +40,4 @@ static_assert(!bytes_fit_v<64u, 65u>);
     return 0;
 }();
 
-}  // namespace fixy
+}  // namespace foundation::core

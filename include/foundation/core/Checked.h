@@ -11,7 +11,7 @@
 
 #include <cstddef>
 
-namespace fixy {
+namespace foundation::core {
 
 // Capacities are often computed at compile time, and a bare product
 // that overflows the result type propagates a corrupted size into
@@ -133,4 +133,4 @@ consteval void ensure_bytes_fit() noexcept {
                                              "a hardware-alignment boundary (cache line, page, sector).");
 }
 
-}  // namespace fixy
+}  // namespace foundation::core

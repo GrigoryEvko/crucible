@@ -6461,6 +6461,25 @@ crucible_property_test(test_core_bit_set)
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
 
+# Each compile-time gate of foundation/core/Checked.h stops the build at a
+# value the destination type cannot hold.  The first regex is the bracketed
+# tag of the gate, and the second names the instantiation that fired it.
+foundation_neg_compile_test(neg_safe_add_overflow
+  "static assertion failed: \\[Checked_Capacity_Overflow\\] safe_add: A \\+ B overflows the destination integer type"
+  "In instantiation of .struct foundation::core::detail::safe_add_impl<unsigned int, 4294967295, 1>.")
+foundation_neg_compile_test(neg_safe_sub_underflow
+  "static assertion failed: \\[Checked_Capacity_Overflow\\] safe_sub: A - B underflows the destination integer type"
+  "In instantiation of .struct foundation::core::detail::safe_sub_impl<long unsigned int, 10, 100>.")
+foundation_neg_compile_test(neg_safe_capacity_overflow
+  "static assertion failed: \\[Checked_Capacity_Overflow\\] safe_mul: A \\* B overflows the destination integer type"
+  "required from .constexpr const std::size_t foundation::core::safe_capacity<18446744073709551615, 2>.")
+foundation_neg_compile_test(neg_safe_add_all_partial_sum_overflow
+  "static assertion failed: \\[Checked_Capacity_Overflow\\] safe_add_all: partial sum overflows the destination integer type"
+  "In instantiation of .struct foundation::core::detail::safe_add_all_impl<unsigned int, 2147483648, 2147483648, 100>.")
+foundation_neg_compile_test(neg_bytes_fit_exceeded
+  "static assertion failed: \\[Byte_Budget_Exceeded\\] ensure_bytes_fit<Budget, Used>\\(\\): the computed byte usage exceeds the declared budget"
+  "foundation::core::bytes_fit_v<64, 72>. evaluates to false")
+
 # A BitSet takes an Index of its own count or of a smaller one, and no number.
 # A HeapBitSet takes the id of its own domain, does not copy, and its mint
 # takes the allocation capability and a count of elements.

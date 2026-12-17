@@ -1,5 +1,5 @@
 // The test of the arithmetic sets through their names in namespace fixy,
-// and of the compile-time capacity gates of fixy/Checked.h.
+// and of the compile-time capacity gates of foundation/core/Checked.h.
 //
 // fixy/Core.h puts the checked_*, wrapping_* and saturating_* sets of the
 // Scalar family into namespace fixy.  Each set names its overflow behavior,
@@ -8,7 +8,6 @@
 // hold the corner cases at compile time, and the run-time part repeats them
 // through operands that the optimizer cannot read.
 
-#include <fixy/Checked.h>
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
 

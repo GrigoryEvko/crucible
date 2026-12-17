@@ -25,6 +25,7 @@
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Branded.h>
+#include <foundation/core/Checked.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
@@ -514,6 +515,17 @@ using ::foundation::core::PackedWord;
 
 // The counter of a ring of a power-of-two capacity (foundation/core/Cyclic.h).
 using ::foundation::core::Cyclic;
+
+// The compile-time gates of a capacity (foundation/core/Checked.h).
+using ::foundation::core::bytes_fit_v;
+using ::foundation::core::ensure_bytes_fit;
+using ::foundation::core::safe_add;
+using ::foundation::core::safe_add_all;
+using ::foundation::core::safe_array_bytes;
+using ::foundation::core::safe_capacity;
+using ::foundation::core::safe_mul;
+using ::foundation::core::safe_struct_bytes;
+using ::foundation::core::safe_sub;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;

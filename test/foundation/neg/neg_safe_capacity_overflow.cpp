@@ -2,11 +2,11 @@
 // safe_mul does the multiplication.  A product that std::size_t cannot hold
 // stops the build, and it does not size a buffer too small.
 
-#include <fixy/Checked.h>
+#include <foundation/core/Checked.h>
+#include <foundation/core/Number.h>
 
 #include <cstddef>
-#include <limits>
 
-inline constexpr std::size_t kCapacity = fixy::safe_capacity<std::numeric_limits<std::size_t>::max(), 2u>;
+inline constexpr std::size_t kCapacity = ::foundation::core::safe_capacity<::foundation::core::max_of<std::size_t>, 2u>;
 
 int main() { return static_cast<int>(kCapacity & 1u); }

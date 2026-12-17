@@ -33,7 +33,6 @@
 #include <fixy/channels/StageEndpointBridge.h>
 #include <fixy/channels/SubstrateSessionBridge.h>
 #include <fixy/channels/SwmrSession.h>
-#include <fixy/Checked.h>
 #include <fixy/Collision.h>
 #include <fixy/concurrent/AtomicSnapshot.h>
 #include <fixy/concurrent/Barrier.h>
