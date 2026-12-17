@@ -426,13 +426,13 @@ public:
         requires(!::fixy::thread::NamesABodyAsAnLvalue<A, B>)
              && JoinBody<A, PoolWorker> && ErasableJobBody<std::remove_reference_t<B>, PoolWorker>
     void join(A&& a, B&& b) noexcept {
+        ::foundation::linear::lend_kept(a);
+        ::foundation::linear::lend_kept(b);
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^A, ::fixy::thread::joined_concurrent_policy, "join");
         static_assert(verdict.is_admitted(), verdict);
         A left{static_cast<A&&>(a)};
         B right{static_cast<B&&>(b)};
-        ::foundation::linear::lend_kept(left);
-        ::foundation::linear::lend_kept(right);
         join_(left, right);
     }
 
