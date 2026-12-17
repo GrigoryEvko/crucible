@@ -6490,6 +6490,19 @@ target_link_libraries(test_core_shared_row PRIVATE fixy)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
+# The distance of two stamps of a clock is their difference or no value, the
+# order of stamps is the order of their words, and a step past the top of the
+# word ends a child.
+foundation_test(test_core_stamp)
+target_link_libraries(test_core_stamp PRIVATE fixy)
+# A stamp meets no stamp of another clock, and no word becomes a stamp in
+# silence.
+foundation_neg_compile_test(neg_core_stamp_of_another_clock
+  "cannot convert .Stamp<.anonymous.::TickTag,\\[...\\]>. to .Stamp<.anonymous.::NanosecondTag,\\[...\\]>."
+  "neg_core_stamp_of_another_clock\\.cpp:19:")
+foundation_neg_compile_test(neg_core_stamp_from_a_word_in_silence
+  "could not convert .bytes. from .const uint64_t. .aka .const long unsigned int.. to ..anonymous.::Nanoseconds."
+  "foundation::core::Stamp<.anonymous.::NanosecondTag, long unsigned int>")
 # The mint of a marked address takes each address with clear mark bits, and
 # each mark of each address reads back and survives a step.
 foundation_test(test_core_marked_address)
