@@ -9,7 +9,7 @@ struct Lender {
 };
 
 struct Borrower {
-    int const* lent = nullptr;
+    int lent_position = 0;
 };
 
 // A holder whose lender comes first, so its borrower ends first.

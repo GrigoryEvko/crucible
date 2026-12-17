@@ -19,6 +19,7 @@
 // time.
 
 #include <foundation/Platform.h>
+#include <foundation/reflect/Members.h>
 
 #include <cstddef>
 #include <meta>
@@ -27,16 +28,20 @@ namespace foundation {
 
 namespace detail::member_order {
 
-// The position of a non-static data member among the members of its class,
-// or the count of the members when the class does not hold it.
+// The position of a non-static data member among the non-static data members
+// of its class, in the order of the declarations.  The walk of the scope is
+// find_member of foundation/reflect/Members.h.
 [[nodiscard]] consteval std::size_t position_of(std::meta::info member) {
-    std::meta::info const owner = std::meta::parent_of(member);
     std::size_t position = 0;
-    for (std::meta::info const declared :
-         std::meta::nonstatic_data_members_of(owner, std::meta::access_context::unchecked())) {
-        if (declared == member) return position;
-        ++position;
-    }
+    static_cast<void>(::foundation::reflect::find_member(std::meta::parent_of(member),
+                                                         std::meta::access_context::unchecked(),
+                                                         [member, &position](std::meta::info declared) consteval {
+                                                             if (!std::meta::is_nonstatic_data_member(declared))
+                                                                 return false;
+                                                             if (declared == member) return true;
+                                                             ++position;
+                                                             return false;
+                                                         }));
     return position;
 }
 
