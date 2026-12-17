@@ -8465,6 +8465,13 @@ foundation_test(test_os_floor)
 foundation_test(test_os_errno)
 target_link_libraries(test_os_errno PRIVATE fixy)
 
+# The door of the end of a thread: the hooks of a thread run on it at its end,
+# before the join returns, in the reverse order of their registration, and a
+# thread runs only its own hooks.  The threads come from the thread door of
+# fixy.
+foundation_test(test_os_thread_exit)
+target_link_libraries(test_os_thread_exit PRIVATE fixy)
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.
