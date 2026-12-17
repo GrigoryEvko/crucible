@@ -1096,6 +1096,15 @@ int main() {
     // as make_vigil does, so the threads of each Vigil start off the
     // measuring core, and the destroy row joins them there.  The time of the
     // create holds the move of the measuring thread to these cores and back.
+    //
+    // The row creates its Vigils back to back, so each create runs beside
+    // the lead populate of the Vigil made just before it.  At its start, the
+    // consumer of a metadata log makes its next two segments resident: 5014
+    // pages faulted in the 300 ms after a create, off the creating thread.  That
+    // populate shares the cores and the address space with the next create.
+    // On 3 claimed cores of the bench host, a create back to back took
+    // 27.7 ms at p50, and a create 300 ms after the last one took 14.3 ms.
+    // The row times the back-to-back case by design.
     {
         constexpr size_t kVigilSamples = 16;
         constexpr size_t kVigilWarmup = 2;
