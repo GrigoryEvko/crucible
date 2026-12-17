@@ -12,10 +12,14 @@
 //             calls its poll and tests the word until the spin budget of the
 //             policy passes.  The poll is the work that the waiter does in
 //             the meantime, such as a steal of a pool.  A policy that parks
-//             then moves the word from closed to parked with a CAS and sleeps
-//             on the word while it holds parked.  A CAS that fails read open.
+//             then moves the word from closed to parked with a CAS of acq_rel
+//             order and sleeps on the word while it holds parked.  A CAS that
+//             fails read open, with acquire order, so the writes of the
+//             opener reach the waiter on that path too.
 //   So an open before the CAS of the waiter makes the CAS fail, and an open
-//   after it reads parked and wakes the waiter.  No wake is lost.
+//   after it reads parked and wakes the waiter.  No wake is lost.  The CAS
+//   and the exchange of the opener are two steps on one word, so their order
+//   needs no seq_cst step.
 //
 // One shot
 //   A latch opens one time for each use.  rearm() closes an open latch for
@@ -104,7 +108,7 @@ public:
                                          has_opened)) {
                 return;
             }
-            if (word_.cas_seq_cst(kClosed, kParked).is_err()) return;
+            if (word_.cas_acq_rel(kClosed, kParked).is_err()) return;
             while (word_.load_acquire() == kParked) {
                 static_cast<void>(::fixy::futex::detail::wait_on(key, word_, kParked, ::foundation::core::none)
                                       .expect("the kernel refused the futex wait of a latch on its own word"));

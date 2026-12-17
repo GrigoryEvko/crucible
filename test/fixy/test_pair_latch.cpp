@@ -3,7 +3,9 @@
 // The opener runs beside the waiter through run_beside.  A delay of the opener
 // that is far above the spin budget of the waiter makes the waiter park, and a
 // delay of zero makes the open race the wait.  Each round counts the polls of
-// the waiter and reads a value that the opener wrote before its open.
+// the waiter and reads a value that the opener wrote before its open.  A
+// waiter that parks at once reads a plain value of the opener, so
+// ThreadSanitizer reports a wait that ends with no acquire of the open.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -90,6 +92,49 @@ void test_opens_race_waits() {
                         kRounds);
 }
 
+// A spin budget of 1 ns, so the waiter tries its CAS right after its first
+// test of the word.
+using NoSpin = cc::SpinThenPark<1>;
+
+// The waiter reads a plain value that the opener wrote before its open, and
+// it reads the value before its rearm.  The waiter starts each round, and its
+// CAS of the park follows its first test of the word at once.  So in some
+// rounds the open lands between the test and the CAS, and the CAS fails.  The
+// failure must read the word with acquire order, or the read of the value
+// races the write of the opener, which ThreadSanitizer reports.  The opener
+// writes the next value only after the waiter starts the next round.
+void test_a_failed_park_reads_the_writes_of_the_opener() {
+    constexpr std::uint64_t kRounds = 20000;
+    cc::PairLatch latch{};
+    Atomic<std::uint64_t> started{0};
+    Atomic<std::uint64_t> mismatches{0};
+    std::uint64_t written = 0;
+    auto waiter = [&latch, &started, &mismatches, &written]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        for (std::uint64_t round = 1; round <= kRounds; ++round) {
+            started.store_release(round);
+            latch.wait<NoSpin>(ctx, []() noexcept {});
+            if (written != round) static_cast<void>(mismatches.fetch_add_acq_rel(1));
+            latch.rearm();
+        }
+    };
+    auto opener = [&latch, &started, &written]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        for (std::uint64_t round = 1; round <= kRounds; ++round) {
+            while (started.load_acquire() != round)
+                CRUCIBLE_SPIN_PAUSE;
+            written = round;
+            latch.open(ctx);
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(LatchCtx{eff::testing::bg()}, ::fixy::TestRunnerCtx{eff::testing::test()},
+                                         "the plain value that the open of the latch publishes is the state under test",
+                                         ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(opener))
+        .expect("the test starts the waiter and the opener");
+    CRUCIBLE_FATAL_INVARIANT(mismatches.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner, "  {} waits that park at once read the value that the opener wrote\n", kRounds);
+}
+
 // One latch for 100 uses: each use opens it on the other thread, and the
 // waiter rearms it after its wait.
 void test_a_rearm_after_the_open_reuses_the_latch() {
@@ -141,6 +186,7 @@ int main() {
     test_an_open_latch_does_not_wait();
     test_a_late_open_wakes_a_parked_waiter();
     test_opens_race_waits();
+    test_a_failed_park_reads_the_writes_of_the_opener();
     test_a_rearm_after_the_open_reuses_the_latch();
     test_a_rearm_before_the_open_ends_the_process();
     ::fixy::check::pass(kTestRunner, "test_pair_latch: ALL PASSED\n");

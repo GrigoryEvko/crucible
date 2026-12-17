@@ -6519,8 +6519,10 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")
 # test_pair_latch runs the latch of two parties: an open before the wait, an
-# open after the spin budget that wakes a parked waiter, and opens that race
-# a wait that parks and a wait that spins.
+# open after the spin budget that wakes a parked waiter, opens that race a
+# wait that parks and a wait that spins, and opens that land between the test
+# and the CAS of a waiter that parks at once, whose read of a plain value
+# ThreadSanitizer checks.
 fixy_test(test_pair_latch)
 set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 
