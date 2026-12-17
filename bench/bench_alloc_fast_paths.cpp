@@ -28,7 +28,7 @@
 //   operations.  The refill and the flush are calls on the unlikely branches
 //   of the loop.  GCC then loads again in each turn each value that a body
 //   holds in memory, also with integer words in the bins, because a call can
-//   write an object whose address left its frame (hot loops and cold calls).
+//   write an object whose address left its frame.
 //   A body of one operation, which the harness calls by reference kBatch
 //   times, thus loaded the heap in each turn.  A local keeps the heap in a
 //   register, as a loop in the body of a heap scope does (the codegen row
@@ -52,7 +52,7 @@
 //   section 2.9.3 (page 28) for the fusion of a compare and its branch.
 //   Section 2.9.8 also limits a window of six macro-ops to four ALU
 //   operations and two branches, and neither limit binds on a row here.
-//   luks-a is an EPYC 9754 (Zen 4c, the Zen 4 architecture).  the gaps below
+//   luks-a is an EPYC 9754 (Zen 4c, the Zen 4 architecture).  The gaps below
 //   give each count.
 //
 // Measures of the owner
