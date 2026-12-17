@@ -12,6 +12,10 @@
 //   own_slot_cell(offset)        the cell of T in the block of the calling
 //                                thread, which writes it with no other writer
 //   release_slot_offset(offset)  gives the run back.  Cold
+//   for_each_slot_cell(offset, body)
+//                                gives body the cell of each slot that a
+//                                thread ever held, for a read of a sharded
+//                                object (foundation/Sharded.h)
 //
 // Map of the offsets
 //   A process-wide map of 2048 units of 8 bytes holds the runs that an offset
@@ -44,6 +48,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/Array.h>
@@ -169,6 +174,23 @@ template <SlotCell T>
 template <SlotCell T>
 void release_slot_offset(SlotOffset<T>&& offset) noexcept {
     detail::SlotCellDoor::give_run(offset.byte_offset(), detail::SlotCellDoor::units_of<T>);
+}
+
+// Calls body with the cell of T at the offset in the block of each slot that
+// a thread ever held, as T const&, in the order of the slots.  Another
+// thread can write a cell while body reads it, so body reads each word of a
+// cell with an atomic load.  The door gives no reference to its caller.
+// Complexity: linear in the slots that a thread ever held.
+template <SlotCell T, class Body>
+void for_each_slot_cell(SlotOffset<T> const& offset, Body&& body) noexcept {
+    std::uint32_t const high_water = thread_slot_high_water();
+    for (std::uint32_t slot = 0; slot < high_water; ++slot) {
+        void const* const cell =
+            __builtin_assume_aligned(&detail::thread_slot_blocks[slot].bytes[offset.byte_offset()], alignof(T));
+        [[assume(cell != nullptr)]];
+        ::foundation::linear::call_lent(
+            body, *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char const*>(cell), 1));
+    }
 }
 
 }  // namespace foundation
