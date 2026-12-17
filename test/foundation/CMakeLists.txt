@@ -3871,7 +3871,7 @@ foundation_neg_compile_test(neg_record_table_built_from_number
   "is private within this context"
   "neg_record_table_built_from_number\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_record_table_read_by_index
-  "no matching function for call to .foundation::alloc::RecordTable<.*>::at\\("
+  "no matching function for call to .foundation::alloc::RecordView<.*>::at\\("
   "neg_record_table_read_by_index\\.cpp:[0-9]+:[0-9]+: error:")
 # The huge spans of foundation/alloc/Spans.h: each class at the alignment of
 # 2 MiB and zero, a stacked span zero again at its address, one size mapped

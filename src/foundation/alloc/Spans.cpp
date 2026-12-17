@@ -31,7 +31,11 @@ struct NodeSpanDoor {
         return NodeSpan{&source, first, bytes.raw(), record};
     }
 
-    static void give(SpanSource& source, SpanBuilt record) noexcept { source.give_(record); }
+    // The give of the span of the word of the record that the state of a
+    // NodeSpan holds: the word that make() took from the Built of the record.
+    static void give_word(SpanSource& source, std::uint32_t word) noexcept {
+        source.give_(SpanVoucher::built_of_word_(word));
+    }
 };
 
 }  // namespace detail
@@ -67,8 +71,7 @@ struct NodeOfRequest final {
 
 // The place of the records of a registry of its size.
 [[nodiscard]] RecordPlace place_of_registry(core::ByteCount registry_bytes) noexcept {
-    return RecordPlace{core::ByteCount{std::size_t{0}}, core::ByteCount{kSpanRecordBytes},
-                       core::ElementCount{registry_bytes.raw() / kSpanRecordBytes},
+    return RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{registry_bytes.raw() / kSpanRecordBytes},
                        core::ByteCount{kSpanRegistryStepBytes}};
 }
 
@@ -83,7 +86,7 @@ SpanSource::SpanSource(os::Reservation&& registry) noexcept
     : registry_{std::move(registry)}, records_{registry_, place_of_registry(registry_.size())} {}
 
 void SpanSource::push_(core::Atomic<StackHead>& head, SpanBuilt record) noexcept {
-    auto pushed = records_.at(record);
+    auto pushed = records_.view().at(record);
     StackHead seen = head.load_acquire();
     for (;;) {
         pushed->link_.store_release(seen.link());
@@ -103,7 +106,7 @@ core::Option<SpanBuilt> SpanSource::pop_from_(core::Atomic<StackHead>& head, Sta
     SpanBuilt const record = std::move(top).expect("the test above found a record");
     // The record can be popped and pushed again by another thread before the
     // swap.  The tag of the head then changed, and the swap fails.
-    SpanLink const next = records_.at(record)->link_.load_acquire();
+    SpanLink const next = records_.view().at(record)->link_.load_acquire();
     if (head.cas_acq_rel(observed, observed.moved_to(next)).is_err()) return core::none;
     return core::Option<SpanBuilt>::some(record);
 }
@@ -132,7 +135,7 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
 }
 
 NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
-    auto taken = records_.at(record);
+    auto taken = records_.view().at(record);
     CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= taken->mapped_bytes_);
     taken->state_ = SpanState::live;
     std::uint8_t* const first = bytes_at(taken->first_);
@@ -163,7 +166,7 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, s
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
-    auto filled = records_.at(record);
+    auto filled = records_.view().at(record);
     filled->node_ = node;
     filled->span_class_ = span_class;
     filled->first_ = reservation.address_of(whole);
@@ -195,7 +198,7 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
 }
 
 void SpanSource::give_(SpanBuilt record) noexcept {
-    auto given = records_.at(record);
+    auto given = records_.view().at(record);
     CRUCIBLE_FATAL_INVARIANT(given->state_ == SpanState::live);
     if (given->span_class_ != SpanRecord::kNoClass) {
         os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_);
@@ -227,7 +230,8 @@ std::size_t SpanSource::held_on(os::NumaNodeSlot node, SpanClass span_class) con
     core::Option<SpanBuilt> next = nodes_[node.raw()].heads[span_class.raw()].load_acquire().link().built();
     while (next.is_some()) {
         ++count;
-        next = records_.at(std::move(next).expect("the test above found a record"))->link_.load_acquire().built();
+        next =
+            records_.view().at(std::move(next).expect("the test above found a record"))->link_.load_acquire().built();
     }
     return count;
 }
@@ -251,12 +255,8 @@ core::Option<NodeSpan> SpanSource::try_take_from(os::NumaNodeSlot node, SpanClas
 namespace foundation::core::detail::owner {
 
 void NodeSpanState::release(NodeSpanState const& state) noexcept {
-    if (state.source == nullptr) return;
-    state.record.built().match(
-        [&state](::foundation::alloc::SpanBuilt record) noexcept {
-            ::foundation::alloc::detail::NodeSpanDoor::give(*state.source, record);
-        },
-        [] noexcept {});
+    if (state.source == nullptr || state.record == 0) return;
+    ::foundation::alloc::detail::NodeSpanDoor::give_word(*state.source, state.record);
 }
 
 }  // namespace foundation::core::detail::owner

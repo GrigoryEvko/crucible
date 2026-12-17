@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Records.h>
 
 #include <cstddef>
 #include <cstdint>

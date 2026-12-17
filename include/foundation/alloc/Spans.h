@@ -99,6 +99,7 @@
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Spans.cpp holds the bodies.
 
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/RecordTable.h>
@@ -153,11 +154,15 @@ struct SpanRequest final {
 inline constexpr std::size_t kProcessSpanRecords = std::size_t{1} << 18;
 
 class SpanRecord;
+class SpanVoucher;
 
 // The tag of the record table of a registry, and the tokens of its records:
 // the Built of a record, a link to one, and the head of a node stack, a link
-// with a tag (foundation/alloc/RecordTable.h, the node stacks).
-struct SpanRegistryTag final {};
+// with a tag (foundation/alloc/Records.h, the node stacks).  The voucher of
+// the tag turns the word of the record of a NodeSpan back into its Built.
+struct SpanRegistryTag final {
+    using voucher = SpanVoucher;
+};
 using SpanBuilt = Built<SpanRecord, SpanRegistryTag>;
 using SpanLink = RecordLink<SpanRecord, SpanRegistryTag>;
 using StackHead = TaggedLink<SpanRecord, SpanRegistryTag>;
@@ -263,8 +268,10 @@ struct NodeSpanState {
     ::foundation::alloc::SpanSource* source = nullptr;
     std::uint8_t* first = nullptr;
     std::size_t bytes = 0;
-    // The record of the span, which an emptied state does not hold.
-    ::foundation::alloc::SpanLink record{};
+    // The index of the record of the span plus one, or zero in an emptied
+    // state.  The state is trivially copyable, so it holds the word of a link,
+    // which only the door of the source turns back into a Built.
+    std::uint32_t record = 0;
 
     [[nodiscard]] static constexpr NodeSpanState emptied(NodeSpanState const& /*state*/) noexcept {
         return NodeSpanState{};
@@ -320,7 +327,17 @@ private:
     friend struct detail::NodeSpanDoor;
 
     NodeSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanBuilt record) noexcept
-        : Core{State{source, first, bytes, SpanLink{record}}} {}
+        : Core{State{source, first, bytes, record.index().raw() + 1}} {}
+};
+
+// The voucher of the registry tag (the vouchers of foundation/alloc/Records.h).
+// The state of a NodeSpan holds the word of its record, which a NodeSpan took
+// from a Built, and only the door of the source turns the word back into the
+// Built at the end of the span.
+class SpanVoucher final : ::foundation::NoObject<SpanVoucher> {
+    friend struct detail::NodeSpanDoor;
+
+    [[nodiscard]] static constexpr SpanBuilt built_of_word_(std::uint32_t word) noexcept { return SpanBuilt{word - 1}; }
 };
 
 // The registry, the node stacks and the counts of one source (the node

@@ -56,8 +56,7 @@ constexpr std::size_t kRecordsOfThread = kRecords / kThreads;
 }
 
 [[nodiscard]] alloc::RecordPlace place_of_test() noexcept {
-    return alloc::RecordPlace{core::ByteCount{std::size_t{0}}, core::ByteCount{kStride}, core::ElementCount{kRecords},
-                              core::ByteCount{kStep}};
+    return alloc::RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{kRecords}, core::ByteCount{kStep}};
 }
 
 [[nodiscard]] std::uint64_t value_of(std::size_t index) noexcept { return std::uint64_t{index} * 7919 + 13; }
@@ -69,7 +68,7 @@ constexpr std::size_t kRecordsOfThread = kRecords / kThreads;
 // Builds the record at the index, writes its value, and gives its Built.
 [[nodiscard]] core::Result<SampleBuilt, os::Errno> build_with_value(Table const& table, std::size_t index) noexcept {
     CRUCIBLE_TRY(built, table.build(index_at(index)));
-    table.at(built)->value = value_of(index);
+    table.view().at(built)->value = value_of(index);
     return built;
 }
 
@@ -78,20 +77,20 @@ void build_reads_its_record(TestRunnerCtx const& test) {
     Table table{reservation, place_of_test()};
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == 0);
     SampleBuilt const fresh = table.build(index_at(1)).expect("the build of the record 1");
-    CRUCIBLE_TEST_ASSERT(test, table.at(fresh)->value == 0);
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(fresh)->value == 0);
     SampleBuilt const first = build_with_value(table, 0).expect("the build of the record 0");
     CRUCIBLE_TEST_ASSERT(test, first.index() == alloc::RecordIndex{0U});
-    CRUCIBLE_TEST_ASSERT(test, table.at(first)->value == value_of(0) && table.at(fresh)->value == 0);
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(first)->value == value_of(0) && table.view().at(fresh)->value == 0);
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == kStep);
     // A record past the first step commits the section up to its own step.
     std::size_t const far = kRecords - 1;
     SampleBuilt const last = build_with_value(table, far).expect("the build of a far record");
-    CRUCIBLE_TEST_ASSERT(test, table.at(last)->value == value_of(far));
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(last)->value == value_of(far));
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == kRecords * kStride);
     CRUCIBLE_TEST_ASSERT(test, first < last && !(last < first) && !(first == last));
     // A write through the Ref stays in the record.
-    table.at(first)->value = 99;
-    CRUCIBLE_TEST_ASSERT(test, table.at(first)->value == 99);
+    table.view().at(first)->value = 99;
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(first)->value == 99);
     pass(test, "  build_reads_its_record: PASSED\n");
 }
 
@@ -104,7 +103,7 @@ void link_gives_back_its_built(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, none.is_none() && !link.is_none() && none < link);
     core::Option<SampleBuilt> const back = link.built();
     CRUCIBLE_TEST_ASSERT(test, back.is_some() && none.built().is_none());
-    CRUCIBLE_TEST_ASSERT(test, table.at(core::Option<SampleBuilt>{back}.expect("the link holds a Built"))->value
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(core::Option<SampleBuilt>{back}.expect("the link holds a Built"))->value
                                    == value_of(5));
     pass(test, "  link_gives_back_its_built: PASSED\n");
 }
@@ -131,9 +130,9 @@ void threads_build_one_table(TestRunnerCtx const& test) {
             for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
                 core::Option<SampleBuilt> held =
                     links.at(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread")).built();
-                is_sound =
-                    is_sound && held.is_some()
-                    && table.at(std::move(held).expect("a built record"))->value == value_of(turn * kThreads + thread);
+                is_sound = is_sound && held.is_some()
+                        && table.view().at(std::move(held).expect("a built record"))->value
+                               == value_of(turn * kThreads + thread);
             }
             return is_sound;
         };
