@@ -1,0 +1,124 @@
+#pragma once
+
+// A latch of two parties: one opener and one waiter.  A join of a pool waits
+// on one for the end of the half that a thief took, and the thief opens it.
+//
+// Protocol
+//   The word holds closed, open or parked.
+//     opener  open() exchanges the word to open, with acq_rel order, so the
+//             writes of the opener before the open reach the waiter.  A word
+//             that held parked takes a futex wake of the waiter.
+//     waiter  is_open() reads the word with acquire order.  wait<Policy>()
+//             calls its poll and tests the word until the spin budget of the
+//             policy passes.  The poll is the work that the waiter does in
+//             the meantime, such as a steal of a pool.  A policy that parks
+//             then moves the word from closed to parked with a CAS and sleeps
+//             on the word while it holds parked.  A CAS that fails read open.
+//   So an open before the CAS of the waiter makes the CAS fail, and an open
+//   after it reads parked and wakes the waiter.  No wake is lost.
+//
+// One shot
+//   A latch opens one time, and it has no reset.  A JobFrame of a join holds
+//   one latch for its one wait.  A primitive of many phases keeps a sense or
+//   an epoch word of its own, so no late opener of one phase opens the next.
+//
+// Gate
+//   The wait takes the policy types Spin and SpinThenPark of
+//   fixy/concurrent/EventCount.h.  An open that wakes and a wait that parks
+//   make a system call, so the doors take a context that may use the futex,
+//   or the key of the futex call that such a context minted, as ParkWord
+//   holds it.  The spin reads the counter of the core, so a wait that parks
+//   takes the bare tag of Nondet.
+
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/SpinBudget.h>
+#include <foundation/Linear.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/SpinHint.h>
+
+#include <cstdint>
+
+namespace fixy::concurrent {
+
+// A poll of a waiter: a call with no argument that does not throw.  Its
+// value, when it gives one, is not read.
+template <class Poll>
+concept LatchPoll = std::is_nothrow_invocable_v<Poll&>;
+
+class alignas(64) PairLatch : ::foundation::Pinned<PairLatch> {
+public:
+    constexpr PairLatch() noexcept = default;
+
+    // The opener: opens the latch and wakes a parked waiter.  Complexity: one
+    // exchange, and one futex wake only when the waiter parks.
+    void open(::fixy::futex::FutexKey key) noexcept {
+        if (word_.exchange_acq_rel(kOpen) == kParked) [[unlikely]]
+            wake_(key);
+    }
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    void open(Ctx const& ctx) noexcept {
+        open(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx));
+    }
+
+    // The test of the waiter, with acquire order.
+    [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == kOpen; }
+
+    // The waiter: polls and tests until the latch opens (the protocol).
+    template <class Policy, LatchPoll Poll>
+        requires WaitPolicy<Policy> && ::foundation::linear::HoldsNoLinearValue<Poll>
+    void wait(::fixy::futex::FutexKey key, ::foundation::effects::cap::Nondet nondet, Poll&& poll) noexcept {
+        auto const has_opened = [this, &poll]() noexcept {
+            static_cast<void>(::foundation::linear::call_lent(poll));
+            return is_open();
+        };
+        if constexpr (!Policy::should_park) {
+            static_cast<void>(key);
+            static_cast<void>(nondet);
+            ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+            while (!has_opened()) {
+                ::foundation::os::spin_turn(arm);
+            }
+        } else {
+            if (::fixy::time::spin_until(nondet, ::fixy::time::SpinDeadline::after(nondet, Policy::budget),
+                                         has_opened)) {
+                return;
+            }
+            if (word_.cas_seq_cst(kClosed, kParked).is_err()) return;
+            while (word_.load_acquire() == kParked) {
+                static_cast<void>(::fixy::futex::detail::wait_on(key, word_, kParked, ::foundation::core::none)
+                                      .expect("the kernel refused the futex wait of a latch on its own word"));
+            }
+        }
+    }
+    template <class Policy, class Ctx, LatchPoll Poll>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
+              && ::foundation::linear::HoldsNoLinearValue<Poll>
+    void wait(Ctx const& ctx, Poll&& poll) noexcept {
+        wait<Policy>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                     static_cast<Poll&&>(poll));
+    }
+
+private:
+    static constexpr std::uint32_t kClosed = 0;
+    static constexpr std::uint32_t kOpen = 1;
+    static constexpr std::uint32_t kParked = 2;
+
+    void wake_(::fixy::futex::FutexKey key) noexcept {
+        static_cast<void>(::fixy::futex::detail::wake_waiters(key, word_, 1)
+                              .expect("the kernel refused the futex wake of a latch on its own word"));
+    }
+
+    ::fixy::futex::FutexWord word_{kClosed};
+    // The bytes after the word, so the latch holds no padding byte.
+    ::foundation::core::FixedArray<std::uint8_t, 60> const pad_{};
+};
+
+}  // namespace fixy::concurrent

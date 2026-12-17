@@ -6526,6 +6526,12 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
 fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")
+# test_pair_latch runs the latch of two parties: an open before the wait, an
+# open after the spin budget that wakes a parked waiter, and opens that race
+# a wait that parks and a wait that spins.
+fixy_test(test_pair_latch)
+set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
+
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that
 # skips a post and that the race sees lose a wake, a wake of a sleeper of the

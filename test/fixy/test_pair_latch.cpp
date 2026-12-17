@@ -1,0 +1,102 @@
+// Tests of the latch of two parties of fixy/concurrent/PairLatch.h.
+//
+// The opener runs beside the waiter through run_beside.  A delay of the opener
+// that is far above the spin budget of the waiter makes the waiter park, and a
+// delay of zero makes the open race the wait.  Each round counts the polls of
+// the waiter and reads a value that the opener wrote before its open.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/PairLatch.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstdint>
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace cc = ::fixy::concurrent;
+using ::foundation::core::Atomic;
+
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
+
+// A context of the opener and of the waiter, which may use the futex.
+using LatchCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+
+// A spin budget of 2 microseconds, so a delay of some milliseconds parks.
+using ShortSpin = cc::SpinThenPark<2000>;
+
+// One round: the opener writes a value, waits delay pauses and opens.  The
+// waiter waits with Policy and reads the value.  Gives true when the waiter
+// read the value of the opener and polled at least one time.
+template <class Policy>
+[[nodiscard]] bool run_round(std::uint64_t delay, std::uint64_t value) {
+    cc::PairLatch latch{};
+    Atomic<std::uint64_t> written{0};
+    auto opener = [&latch, &written, delay, value]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        written.store_release(value);
+        for (std::uint64_t pause = 0; pause < delay; ++pause)
+            CRUCIBLE_SPIN_PAUSE;
+        latch.open(ctx);
+    };
+    auto waiter = [&latch, &written, value]() noexcept {
+        LatchCtx const ctx{eff::testing::bg()};
+        std::uint64_t polls = 0;
+        latch.wait<Policy>(ctx, [&polls]() noexcept { ++polls; });
+        return latch.is_open() && written.load_acquire() == value && polls > 0;
+    };
+    auto [opened, has_read] = ::fixy::thread::run_beside(LatchCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                                         std::move(opener), waiter)
+                                  .expect("the test starts the opener");
+    static_cast<void>(opened);
+    return has_read;
+}
+
+void test_an_open_latch_does_not_wait() {
+    LatchCtx const ctx{eff::testing::bg()};
+    cc::PairLatch latch{};
+    CRUCIBLE_FATAL_INVARIANT(!latch.is_open());
+    latch.open(ctx);
+    CRUCIBLE_FATAL_INVARIANT(latch.is_open());
+    std::uint64_t polls = 0;
+    latch.wait<ShortSpin>(ctx, [&polls]() noexcept { ++polls; });
+    CRUCIBLE_FATAL_INVARIANT(polls == 1);
+    ::fixy::check::pass(kTestRunner, "  an open latch ends a wait after one poll\n");
+}
+
+void test_a_late_open_wakes_a_parked_waiter() {
+    for (std::uint64_t round = 0; round < 8; ++round) {
+        CRUCIBLE_FATAL_INVARIANT(run_round<ShortSpin>(std::uint64_t{1} << 18, round + 1));
+    }
+    ::fixy::check::pass(kTestRunner, "  8 opens after the spin budget wake the parked waiter\n");
+}
+
+void test_opens_race_waits() {
+    constexpr std::uint64_t kRounds = 2000;
+    for (std::uint64_t round = 0; round < kRounds; ++round) {
+        CRUCIBLE_FATAL_INVARIANT(run_round<ShortSpin>(round % 64, round + 1));
+    }
+    for (std::uint64_t round = 0; round < 200; ++round) {
+        CRUCIBLE_FATAL_INVARIANT(run_round<cc::Spin>(round % 64, round + 1));
+    }
+    ::fixy::check::pass(kTestRunner, "  {} opens race a wait that parks, and 200 race a spin, with no lost open\n",
+                        kRounds);
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::check::pass(kTestRunner, "test_pair_latch:\n");
+    test_an_open_latch_does_not_wait();
+    test_a_late_open_wakes_a_parked_waiter();
+    test_opens_race_waits();
+    ::fixy::check::pass(kTestRunner, "test_pair_latch: ALL PASSED\n");
+    return 0;
+}
