@@ -193,6 +193,9 @@ struct SpanCounts final {
     std::uint64_t stack_takes = 0;
     std::uint64_t stack_gives = 0;
     std::uint64_t unmaps = 0;
+    // The records of the registry that the bump built: at most the records
+    // of the registry, also after many refused takes.
+    std::uint64_t built_records = 0;
 };
 
 // The record of one span (the registry): two cache lines.  Only the source

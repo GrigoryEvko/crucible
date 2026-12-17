@@ -17,6 +17,9 @@
 //   - A span on a stack is poisoned in a build with AddressSanitizer, so a
 //     read of it after its end dies with a report, and a take unpoisons it.
 //   - mint_node_span takes a span of the source of the process.
+//   - A registry with each record live refuses each later take with
+//     out_of_memory, and its bump stays at its count of records, so no run
+//     of refused takes wraps it back to a live record.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -31,6 +34,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -273,10 +277,53 @@ void mint_takes_from_the_process(TestRunnerCtx const& test) {
     pass(test, "  mint_takes_from_the_process: PASSED\n");
 }
 
+// The refused takes after the registry is full: each one refused with
+// out_of_memory.
+constexpr std::size_t kRefusedTakes = 1000;
+
+// Takes a span of 2 MiB and holds it in the frame of this call, until the
+// registry gives no fresh record.  Then it takes kRefusedTakes more, and gives
+// true when each one is refused and the bump of the registry stayed at its
+// count of records.  The spans end as the calls return.  Complexity: one frame
+// for each record of the registry.
+[[nodiscard]] bool fills_then_refuses(alloc::SpanSource& source, std::size_t records, std::size_t held) noexcept {
+    return source.take(request_of(2 * kMiB))
+        .match(
+            [&source, records, held](alloc::NodeSpan span) noexcept {
+                bool const is_refused = fills_then_refuses(source, records, held + 1);
+                return is_refused && span.size().raw() == 2 * kMiB;
+            },
+            [&source, records, held](alloc::AllocError error) noexcept {
+                bool is_each_refused = error == alloc::AllocError::out_of_memory && held == records;
+                for (std::size_t round = 0; round < kRefusedTakes; ++round) {
+                    bool const is_refused = source.take(request_of(2 * kMiB))
+                                                .match([](alloc::NodeSpan) noexcept { return false; },
+                                                       [](alloc::AllocError) noexcept { return true; });
+                    is_each_refused = is_each_refused && is_refused;
+                }
+                return is_each_refused && source.counts().built_records == records;
+            });
+}
+
+// A registry with each record live refuses a take, and a refused take leaves
+// the bump of the registry at its count.  So no run of refused takes wraps the
+// bump back to a record that is built and live.
+void full_registry_refuses_with_no_bump(TestRunnerCtx const& test) {
+    os::Reservation registry = alloc::reserve_span_registry(core::ElementCount{1}).expect("the host reserves a page");
+    std::size_t const records = registry.size().raw() / alloc::kSpanRecordBytes;
+    alloc::SpanSource source{std::move(registry)};
+    CRUCIBLE_TEST_ASSERT(test, fills_then_refuses(source, records, 0));
+    // The spans went onto their stack, so a take reuses one with no record.
+    alloc::NodeSpan again = source.take(request_of(2 * kMiB)).expect("a span from the stack");
+    CRUCIBLE_TEST_ASSERT(test, again.size().raw() == 2 * kMiB && source.counts().built_records == records);
+    pass(test, "  full_registry_refuses_with_no_bump: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
     stacked_span_reads_zero(test);
     one_size_maps_one_time(test);

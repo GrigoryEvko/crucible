@@ -123,8 +123,18 @@ core::Option<SpanBuilt> SpanSource::pop_(core::Atomic<StackHead>& head) noexcept
 core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
     core::Option<SpanBuilt> reused = pop_(free_records_);
     if (reused.is_some()) return std::move(reused).expect("a popped record");
-    std::uint32_t const index = next_record_.fetch_add_acq_rel(1U);
-    if (index >= records_.count().raw()) return core::err(AllocError::out_of_memory);
+    // The bump never passes the count of the records: a refused take leaves
+    // the word as it is.  So no run of refused takes wraps the word back to a
+    // record that is built and live.
+    std::size_t const count = records_.count().raw();
+    std::uint32_t index = next_record_.load_acquire();
+    for (;;) {
+        if (index >= count) return core::err(AllocError::out_of_memory);
+        core::Result<core::Unit, core::CasRefusal<std::uint32_t>> const moved =
+            next_record_.cas_acq_rel(index, index + 1U);
+        if (moved.is_ok()) break;
+        index = moved.err().expect("a refused compare-and-swap holds the word that it read").observed;
+    }
     // A record that the bump gives was never on a stack, so no pop reads it
     // during its build.
     return records_.build(RecordIndex{index})
@@ -222,7 +232,7 @@ void SpanSource::give_(SpanBuilt record) noexcept {
 
 SpanCounts SpanSource::counts() const noexcept {
     return SpanCounts{fresh_maps_.load_acquire(), stack_takes_.load_acquire(), stack_gives_.load_acquire(),
-                      unmaps_.load_acquire()};
+                      unmaps_.load_acquire(), next_record_.load_acquire()};
 }
 
 std::size_t SpanSource::held_on(os::NumaNodeSlot node, SpanClass span_class) const noexcept {
