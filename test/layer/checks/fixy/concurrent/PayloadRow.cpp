@@ -216,7 +216,7 @@ static_assert(
     "a column of Options of Refs holds borrows of objects that no part of the payload owns");
 
 // ── a rostered leaf reports nothing, and says so deliberately ───────
-static_assert(std::is_same_v<payload_row_t<::fixy::Saturated<unsigned>>, eff::Row<>>);
+static_assert(std::is_same_v<payload_row_t<::foundation::core::Saturated<unsigned>>, eff::Row<>>);
 
 // A packed word holds one unsigned word, and its field tags are names only.
 struct LowField final {};
@@ -241,7 +241,7 @@ static_assert(payload_row_is_classified<UserPod>());
 static_assert(payload_row_is_classified<eff::Computation<eff::Row<>, int>>());
 static_assert(payload_row_is_classified<eff::Capability<eff::Effect::Alloc, eff::Bg>>());
 static_assert(payload_row_is_classified<::fixy::Secret<int>>());
-static_assert(payload_row_is_classified<::fixy::Saturated<unsigned>>());
+static_assert(payload_row_is_classified<::foundation::core::Saturated<unsigned>>());
 
 // ── a plain class answers for what it holds ─────────────────────────
 struct HoldsEngaged {

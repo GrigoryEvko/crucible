@@ -601,6 +601,7 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                            "door admits is the carrier, and it folds"},
     {^^::fixy::federation::policy, "the lists of organizations that a deployment admits, read at compile time"},
     {^^::fixy::row_discipline, "discipline identities, declared and never defined; they name claims"},
+    {^^::foundation::core::row_discipline, "discipline identities, declared and never defined; they name claims"},
     {^^::fixy::refined::row_discipline, "discipline identities, declared and never defined; they name claims"},
     {^^::foundation::algebra::modality, kGradeVocabulary},
     {^^::foundation::algebra::lattices, kGradeVocabulary},
