@@ -12,6 +12,15 @@
 // steps, so the mint maps no new span.  A zero mint over a span with the
 // bytes of a dirty owner reads zero in each byte, and a box built by
 // value_init_build over such a span holds a zero in each padding byte.
+//
+// Placement
+//   The key of a span holds the node of its first page, and the kernel
+//   places each page.  When the node of the thread is low on free pages, the
+//   kernel takes them from another node, so two spans in a row can get two
+//   keys.  Each test that needs spans of one key takes them from
+//   spans_on_one_node, each take of a span uses the key of that span, and the
+//   tests of a mint find a span that the mint missed under the node of its
+//   pages.  So no result depends on the free pages of a node.
 
 #include <foundation/alloc/PageOwners.h>
 #include <foundation/alloc/SpanCache.h>
@@ -59,17 +68,67 @@ constexpr std::uint64_t kSecond = 1000000000ULL;
                                alloc::SpanShape{.bytes = bytes, .alignment = os::ReserveAlignment::page, .node = node}};
 }
 
+// The spans that the search of Count spans on one node mints at most: with at
+// most kNumaNodeSetBits nodes, the next span after kNumaNodeSetBits * (Count
+// - 1) spans puts Count spans on one node.
+template <std::size_t Count>
+inline constexpr std::size_t kSearchSpans = std::size_t{os::kNumaNodeSetBits} * (Count - 1) + 1;
+
+// Count spans of pages pages on one node, in the order of their mint.  The
+// kernel places each span, and when the node of the thread is low on free
+// pages, it takes them from another node (the first touch).  So a later span
+// can land on another node than the span before it, and its key differs.  The
+// search mints spans until Count of them share the node of their first page,
+// and unmaps the others.  Complexity: at most kSearchSpans<Count> mints.
+template <std::size_t Count>
+[[nodiscard]] ::fixy::FixedList<alloc::ResidentSpan, Count> spans_on_one_node(std::size_t pages) noexcept {
+    ::fixy::FixedList<alloc::ResidentSpan, kSearchSpans<Count>> made{};
+    while (true) {
+        alloc::ResidentSpan span = span_of(pages);
+        os::NumaNodeId const node = span.key().node;
+        static_cast<void>(made.append(static_cast<alloc::ResidentSpan&&>(span))
+                              .expect("a node holds Count spans before the search fills its list"));
+        std::size_t same = 0;
+        for (alloc::ResidentSpan const& held : made.view()) {
+            if (held.key().node == node) ++same;
+        }
+        if (same < Count) continue;
+        // The first span of the node leaves the list each time, so the group
+        // keeps the order of the mints.
+        ::fixy::FixedList<alloc::ResidentSpan, Count> group{};
+        while (group.size() < Count) {
+            std::size_t position = 0;
+            for (alloc::ResidentSpan const& held : made.view()) {
+                if (held.key().node == node) break;
+                ++position;
+            }
+            ::fixy::Index<kSearchSpans<Count>> const index =
+                ::fixy::Index<kSearchSpans<Count>>::check(position).expect("a span of the node is in the list");
+            static_cast<void>(group.append(made.remove(index).expect("a span at the position"))
+                                  .expect("the group holds Count spans"));
+        }
+        return group;
+    }
+}
+
+// The first span of a group of spans_on_one_node.
+template <std::size_t Count>
+[[nodiscard]] alloc::ResidentSpan take_first(::fixy::FixedList<alloc::ResidentSpan, Count>& group) noexcept {
+    return group.remove(::fixy::index<0>()).expect("the group holds a span");
+}
+
 void test_the_count_of_one_key() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
         .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
-    alloc::ResidentSpan first = span_of(1);
+    ::fixy::FixedList<alloc::ResidentSpan, 3> group = spans_on_one_node<3>(1);
+    alloc::ResidentSpan first = take_first(group);
     alloc::SpanShape const key = first.key();
-    cache.release(std::move(first), 1);
-    alloc::ResidentSpan second = span_of(1);
-    cache.release(std::move(second), 2);
-    alloc::ResidentSpan third = span_of(1);
+    cache.release(static_cast<alloc::ResidentSpan&&>(first), 1);
+    alloc::ResidentSpan second = take_first(group);
+    cache.release(static_cast<alloc::ResidentSpan&&>(second), 2);
+    alloc::ResidentSpan third = take_first(group);
     std::uintptr_t const newest = third.address();
-    cache.release(std::move(third), 3);
+    cache.release(static_cast<alloc::ResidentSpan&&>(third), 3);
     alloc::SpanCacheCounts const counts = cache.counts();
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.drops == 1 && counts.held_bytes == 2 * 4096);
     ::fixy::Option<alloc::DirtySpan> taken = cache.take(key, 4);
@@ -86,15 +145,18 @@ void test_the_count_of_one_key() {
 void test_the_byte_cap() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
         .spans_per_key = 2, .byte_cap = std::size_t{3} * 4096, .max_age_nanoseconds = 10 * kSecond}};
-    alloc::ResidentSpan one = span_of(1);
+    // The first span and the third one share a node, so the take of the key
+    // of the first one finds the third one.
+    ::fixy::FixedList<alloc::ResidentSpan, 2> pages_of_one = spans_on_one_node<2>(1);
+    alloc::ResidentSpan one = take_first(pages_of_one);
     alloc::SpanShape const key_of_one = one.key();
-    cache.release(std::move(one), 1);
+    cache.release(static_cast<alloc::ResidentSpan&&>(one), 1);
     alloc::ResidentSpan two = span_of(2);
     cache.release(std::move(two), 2);
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 2 && cache.counts().held_bytes == 3 * 4096);
     // A third span passes the cap, so the oldest span goes.
-    alloc::ResidentSpan another = span_of(1);
-    cache.release(std::move(another), 3);
+    alloc::ResidentSpan another = take_first(pages_of_one);
+    cache.release(static_cast<alloc::ResidentSpan&&>(another), 3);
     alloc::SpanCacheCounts const counts = cache.counts();
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.held_bytes == 3 * 4096 && counts.drops == 1);
     // A span larger than the cap goes at once, and the held spans stay.
@@ -120,10 +182,12 @@ void test_the_age_bound() {
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 0 && cache.counts().drops == 1);
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, 11 * kSecond + 2).is_none());
     // A span at the bound stays, and a release past the bound of a held span
-    // drops it.
+    // drops it.  The take uses the key of the kept span, whose node can
+    // differ from the node of the old span.
     alloc::ResidentSpan kept = span_of(1);
-    cache.release(std::move(kept), 20 * kSecond);
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, 30 * kSecond).is_some());
+    alloc::SpanShape const kept_key = kept.key();
+    cache.release(static_cast<alloc::ResidentSpan&&>(kept), 20 * kSecond);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(kept_key, 30 * kSecond).is_some());
     alloc::ResidentSpan stale = span_of(1);
     cache.release(std::move(stale), 40 * kSecond);
     alloc::ResidentSpan fresh = span_of(2);
@@ -152,58 +216,122 @@ struct Filler {
     std::uint64_t second = 0;
 };
 
-// The cache of the process can hold a span of the key from an earlier test,
-// so each test reads the change of the counts.  A thread that moves to
-// another node between a release and a take misses the span, so the test
-// gives the reuse three rounds.
-void test_a_mint_after_an_end_takes_the_span() {
-    bool is_reused = false;
-    for (int round = 0; round < 3 && !is_reused; ++round) {
-        {
-            alloc::PageArray<Row, kRows> rows =
-                alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
-            rows.fill(Row{.count = 7, .weight = ~std::uint64_t{0}});
-        }
-        alloc::SpanCacheCounts const before = alloc::released_span_counts();
-        alloc::PageArray<Row, kRows> again =
-            alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
-        alloc::SpanCacheCounts const after = alloc::released_span_counts();
-        is_reused = after.hits == before.hits + 1 && after.held + 1 == before.held;
-        // Each byte of the span reads zero, the cached span as a new one.
-        bool is_zero = true;
-        for (std::uint8_t const byte : again.storage())
-            is_zero = is_zero && byte == 0;
-        CRUCIBLE_TEST_ASSERT(kTest, is_zero && "a zero mint over a dirty span reads zero in each byte");
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, is_reused && "a mint after the end of an owner takes its span and maps none");
-    ::fixy::check::pass(kTest, "a mint after an end takes the span, and a zero mint over it reads zero\n");
+// The node of the CPU of the calling thread, or node 0 when the host tells
+// none, as the key of a mint reads it.
+[[nodiscard]] os::NumaNodeId node_of_thread() noexcept {
+    return os::current_node().match([](os::NumaNodeId node) noexcept { return node; },
+                                    [](os::Errno) noexcept { return os::NumaNodeId{0}; });
 }
 
-void test_a_value_init_box_over_a_dirty_span() {
-    bool is_reused = false;
-    for (int round = 0; round < 3 && !is_reused; ++round) {
-        {
-            alloc::PageBox<Filler> filler = alloc::mint_page_box<Filler>(os::ReserveAlignment::page, []() noexcept {
-                                                return Filler{.first = ~std::uint64_t{0}, .second = ~std::uint64_t{0}};
-                                            }).expect("the host maps a box");
-            CRUCIBLE_TEST_ASSERT(kTest, filler->first == ~std::uint64_t{0});
+// A span of the cache of the process and the node of its key.
+struct HeldSpan {
+    os::NumaNodeId node{0U};
+    ::fixy::Option<alloc::DirtySpan> span{};
+};
+
+// The newest span of the bytes at the alignment of a page in the cache of
+// the process, from a take with the key of each node, or no span.
+// Complexity: at most kNumaNodeSetBits takes.
+[[nodiscard]] HeldSpan take_on_any_node(std::size_t bytes) noexcept {
+    for (std::uint32_t node = 0; node < os::kNumaNodeSetBits; ++node) {
+        alloc::SpanShape const key{
+            .bytes = bytes, .alignment = os::ReserveAlignment::page, .node = os::NumaNodeId{node}};
+        ::fixy::Option<alloc::DirtySpan> span = alloc::take_released_span(key);
+        if (span.is_some()) {
+            return HeldSpan{.node = os::NumaNodeId{node},
+                            .span = static_cast<::fixy::Option<alloc::DirtySpan>&&>(span)};
         }
-        alloc::SpanCacheCounts const before = alloc::released_span_counts();
-        alloc::PageBox<Tagged> tagged =
-            alloc::mint_page_box<Tagged>(os::ReserveAlignment::page, alloc::value_init_build<Tagged>)
-                .expect("the host maps a box");
-        is_reused = alloc::released_span_counts().hits == before.hits + 1;
-        CRUCIBLE_TEST_ASSERT(kTest, tagged->tag == 3 && tagged->count == 9);
-        bool is_zero_past_the_members = true;
-        std::size_t position = 0;
-        for (std::uint8_t const byte : tagged.storage()) {
-            bool const is_member_byte = position == 0 || (position >= 8 && position < 16);
-            is_zero_past_the_members = is_zero_past_the_members && (is_member_byte || byte == 0);
-            ++position;
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, is_zero_past_the_members && "T() zeroes each padding byte of the last owner");
     }
-    CRUCIBLE_TEST_ASSERT(kTest, is_reused && "a box after the end of a box of its size takes its span");
+    return HeldSpan{};
+}
+
+// True when each byte of the bytes is zero.
+[[nodiscard]] bool is_each_byte_zero(::fixy::View<std::uint8_t> bytes) noexcept {
+    bool is_zero = true;
+    for (std::uint8_t const byte : bytes) {
+        is_zero = is_zero && byte == 0;
+    }
+    return is_zero;
+}
+
+// True when each byte past the members of a Tagged at the first byte is zero:
+// the bytes 1 to 7 of its padding, and each byte after it.
+[[nodiscard]] bool is_zero_past_the_members(::fixy::View<std::uint8_t> bytes) noexcept {
+    bool is_zero = true;
+    std::size_t position = 0;
+    for (std::uint8_t const byte : bytes) {
+        bool const is_member_byte = position == 0 || (position >= 8 && position < 16);
+        is_zero = is_zero && (is_member_byte || byte == 0);
+        ++position;
+    }
+    return is_zero;
+}
+
+// The end of an owner hands its span to the cache of the process under the
+// node of its first page, and a mint takes the span of the node of its
+// thread.  The kernel places the pages, and when the node of the thread is
+// low on free pages, it takes them from another node.  So a mint takes the
+// span of an owner that ended only when the kernel placed that span on the
+// node of the mint.  The test asserts the take in that case.  In each other
+// case, it finds the span in the cache under the node of its pages, and
+// asserts the zero of the mint over that span.
+void test_a_mint_after_an_end_takes_the_span() {
+    {
+        alloc::PageArray<Row, kRows> rows =
+            alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
+        rows.fill(Row{.count = 7, .weight = ~std::uint64_t{0}});
+    }
+    alloc::SpanCacheCounts const before = alloc::released_span_counts();
+    os::NumaNodeId const node_before = node_of_thread();
+    alloc::PageArray<Row, kRows> again =
+        alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
+    os::NumaNodeId const node_after = node_of_thread();
+    alloc::SpanCacheCounts const after = alloc::released_span_counts();
+    CRUCIBLE_TEST_ASSERT(kTest, is_each_byte_zero(again.storage()) && "a zero mint reads zero in each byte");
+    bool const is_reused = after.hits == before.hits + 1 && after.held + 1 == before.held;
+    if (!is_reused) {
+        HeldSpan held = take_on_any_node(kRows * sizeof(Row));
+        CRUCIBLE_TEST_ASSERT(kTest, held.span.is_some() && "the end of an owner hands its span to the cache");
+        CRUCIBLE_TEST_ASSERT(kTest, (held.node != node_before || node_before != node_after)
+                                        && "a mint misses only a span of another node than its own");
+        alloc::ResidentSpan zeroed =
+            static_cast<::fixy::Option<alloc::DirtySpan>&&>(held.span).expect("a held span").zeroed();
+        CRUCIBLE_TEST_ASSERT(kTest, is_each_byte_zero(zeroed.bytes()) && "the zero of a dirty span reads zero");
+    }
+    ::fixy::check::pass(kTest, "a mint after an end takes the span of its node, and a zero mint over it reads zero\n");
+}
+
+// The same placement rule as the test of the zero mint: the test asserts the
+// take when the kernel placed the span of the filler on the node of the
+// mint, and else builds T() over that span from the cache itself.
+void test_a_value_init_box_over_a_dirty_span() {
+    {
+        alloc::PageBox<Filler> filler = alloc::mint_page_box<Filler>(os::ReserveAlignment::page, []() noexcept {
+                                            return Filler{.first = ~std::uint64_t{0}, .second = ~std::uint64_t{0}};
+                                        }).expect("the host maps a box");
+        CRUCIBLE_TEST_ASSERT(kTest, filler->first == ~std::uint64_t{0});
+    }
+    alloc::SpanCacheCounts const before = alloc::released_span_counts();
+    os::NumaNodeId const node_before = node_of_thread();
+    alloc::PageBox<Tagged> tagged =
+        alloc::mint_page_box<Tagged>(os::ReserveAlignment::page, alloc::value_init_build<Tagged>)
+            .expect("the host maps a box");
+    os::NumaNodeId const node_after = node_of_thread();
+    CRUCIBLE_TEST_ASSERT(kTest, tagged->tag == 3 && tagged->count == 9);
+    CRUCIBLE_TEST_ASSERT(kTest, is_zero_past_the_members(tagged.storage()) && "T() zeroes each padding byte");
+    bool const is_reused = alloc::released_span_counts().hits == before.hits + 1;
+    if (!is_reused) {
+        HeldSpan held = take_on_any_node(sizeof(Filler));
+        CRUCIBLE_TEST_ASSERT(kTest, held.span.is_some() && "the end of a box hands its span to the cache");
+        CRUCIBLE_TEST_ASSERT(kTest, (held.node != node_before || node_before != node_after)
+                                        && "a mint misses only a span of another node than its own");
+        alloc::BuiltSpan<Tagged> built = static_cast<::fixy::Option<alloc::DirtySpan>&&>(held.span)
+                                             .expect("a held span")
+                                             .template build_value_init<Tagged>();
+        CRUCIBLE_TEST_ASSERT(kTest, built.object->tag == 3 && built.object->count == 9);
+        CRUCIBLE_TEST_ASSERT(kTest, is_zero_past_the_members(built.span.bytes())
+                                        && "T() over a dirty span zeroes each padding byte of the last owner");
+    }
     ::fixy::check::pass(kTest, "a box built by T() over a dirty span holds no byte of the last owner\n");
 }
 
