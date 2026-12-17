@@ -38,6 +38,8 @@ namespace cc = ::fixy::concurrent;
 using ::foundation::core::Atomic;
 
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
+// The bare tag of Nondet of a read of the member that runs a worker.
+constexpr eff::cap::Nondet kSnapshot = eff::testing::test().nondet;
 
 // A context that mints a host.
 using PoolCtx =
@@ -87,7 +89,7 @@ void test_a_run_counts_each_leaf() {
         bool const has_counted = host->run(ctx, [&leaves](Worker& caller) noexcept {
             count_fib_leaves(caller, 24, leaves);
             // A caller is the worker of a caller slot, after the 8 seats.
-            return caller.index() >= 8 && leaves.load_acquire() == kLeaves;
+            return caller.index(kSnapshot) >= 8 && leaves.load_acquire() == kLeaves;
         });
         CRUCIBLE_FATAL_INVARIANT(has_counted);
     }
@@ -304,16 +306,17 @@ void test_each_seat_runs_on_its_cpu_of_the_plan() {
         auto const grain = [&plan, &on_seats, &mismatches](Worker& worker, std::size_t /*grain*/) noexcept {
             Atomic<std::uint64_t> leaves{0};
             count_fib_leaves(worker, 12, leaves);
-            if (worker.index() >= plan.count()) return;
+            std::uint32_t const member = worker.index(kSnapshot);
+            if (member >= plan.count()) return;
             MaskCtx const reader{eff::testing::bg()};
             ::fixy::topology::AffinityMask const mask =
                 ::fixy::sched::read_affinity(reader,
                                              crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
                     .expect("a seat reads the mask of its thread");
-            bool const is_own_cpu = plan.cpu_of(cc::RosterWorker{worker.index()})
-                                        .is_some_and([&mask](::fixy::topology::CpuIndex cpu) noexcept {
-                                            return mask.popcount() == 1 && mask.holds(cpu);
-                                        });
+            bool const is_own_cpu =
+                plan.cpu_of(cc::RosterWorker{member}).is_some_and([&mask](::fixy::topology::CpuIndex cpu) noexcept {
+                    return mask.popcount() == 1 && mask.holds(cpu);
+                });
             static_cast<void>(on_seats.fetch_add_acq_rel(1));
             if (!is_own_cpu) static_cast<void>(mismatches.fetch_add_acq_rel(1));
         };

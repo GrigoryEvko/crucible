@@ -305,7 +305,7 @@ void test_a_pool_of_the_caller_alone() {
     Atomic<std::uint64_t> leaves{0};
     bool const has_counted = run_pool(1, [&leaves](Worker& caller) noexcept {
         count_fib_leaves(caller, 16, leaves);
-        return caller.index() == 0 && leaves.load_acquire() == 1597;
+        return caller.index(kSnapshot) == 0 && leaves.load_acquire() == 1597;
     });
     CRUCIBLE_FATAL_INVARIANT(has_counted);
     ::fixy::check::pass(kTestRunner, "  a pool of the caller alone runs each join inline\n");

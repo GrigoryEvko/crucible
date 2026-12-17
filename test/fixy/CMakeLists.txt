@@ -6531,6 +6531,14 @@ set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_erased_job_body_writes_a_plain_int
   "no matching function for call to .mint_erased_job"
   "ErasableJobBody")
+# The member that runs a worker and the cancel of a scope are values of the
+# schedule, so each read takes the bare tag of Nondet.
+fixy_neg_compile_test(neg_pool_worker_index_needs_nondet
+  "no matching function for call to .fixy::concurrent::PoolWorker<2, 0>::index\\(\\)"
+  "candidate expects 1 argument, 0 provided")
+fixy_neg_compile_test(neg_task_scope_is_cancelled_needs_nondet
+  "no matching function for call to .fixy::concurrent::TaskScope::is_cancelled\\(\\)"
+  "candidate expects 1 argument, 0 provided")
 fixy_neg_compile_test(neg_erased_job_body_throws
   "no matching function for call to .mint_erased_job"
   "ErasableJobBody")

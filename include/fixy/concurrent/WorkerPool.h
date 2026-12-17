@@ -203,7 +203,11 @@ public:
     // Stops each grain that did not start.  Any thread can cancel.
     void cancel() noexcept { is_cancelled_.store_release(true); }
 
-    [[nodiscard]] bool is_cancelled() const noexcept { return is_cancelled_.load_acquire(); }
+    // True when a thread cancelled the scope.  A cancel from another thread
+    // can land at each instruction, so the read takes the bare tag of Nondet.
+    [[nodiscard]] bool is_cancelled(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return is_cancelled_.load_acquire();
+    }
 
 private:
     ::foundation::core::Atomic<bool> is_cancelled_{false};
@@ -346,7 +350,10 @@ public:
     PoolWorker(PoolWorker const&) = delete("a worker names the deque of its thread");
     PoolWorker& operator=(PoolWorker const&) = delete("a worker names the deque of its thread");
 
-    [[nodiscard]] std::uint32_t index() const noexcept { return index_; }
+    // The index of the member that runs this worker: a seat, a caller slot,
+    // or a worker that runs alone.  The steals pick the member that runs a
+    // half or a grain, so the read takes the bare tag of Nondet.
+    [[nodiscard]] std::uint32_t index(::foundation::effects::cap::Nondet /*nondet*/) const noexcept { return index_; }
 
     // Runs a and b, each with a worker, and returns when both ended (the
     // join, the life of a published job).  Complexity: O(1) for a b that no
@@ -373,7 +380,7 @@ public:
             ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "for_each_grain");
         static_assert(verdict.is_admitted(), verdict);
         run_grains_(scope, 0, plan.grain_count(), body);
-        if (scope.is_cancelled()) return ::foundation::core::err(Cancelled::by_scope);
+        if (scope.is_cancelled(pool_.nondet())) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
 
@@ -408,7 +415,7 @@ public:
                 [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
         };
         run_grains_(scope, 0, grains, write);
-        if (scope.is_cancelled()) return Answer{::foundation::core::err(Cancelled::by_scope)};
+        if (scope.is_cancelled(pool_.nondet())) return Answer{::foundation::core::err(Cancelled::by_scope)};
         ::foundation::core::FixedArray<Value, MaxGrains> values{};
         for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
             if (at.raw() >= grains) break;
@@ -462,7 +469,7 @@ private:
     template <class Body>
     void run_grains_(TaskScope& scope, std::size_t first, std::size_t end, Body const& body) noexcept {
         while (end - first > 1) {
-            if (scope.is_cancelled()) return;
+            if (scope.is_cancelled(pool_.nondet())) return;
             if (depth_ < Pool::kDepth && end_.empty_approx(pool_.nondet())) {
                 std::size_t const middle = first + (end - first) / 2;
                 auto left = [&scope, &body, first, middle](PoolWorker& worker) noexcept {
@@ -477,7 +484,7 @@ private:
             ::foundation::linear::call_lent(body, *this, first);
             ++first;
         }
-        if (first < end && !scope.is_cancelled()) ::foundation::linear::call_lent(body, *this, first);
+        if (first < end && !scope.is_cancelled(pool_.nondet())) ::foundation::linear::call_lent(body, *this, first);
     }
 
     Pool const& pool_;
@@ -592,7 +599,7 @@ public:
         roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{worker}));
     }
     void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
-        JobFrame const& frame = frame_(self.index(), depth);
+        JobFrame const& frame = frame_(self.index_, depth);
         if (!spin_while_helping_(self, frame) && frame.try_mark_parked()) wait_in_roster_(self, frame);
         frame.rearm();
     }
