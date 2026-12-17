@@ -298,8 +298,6 @@ public:
         ~WaitKey() = default;
     };
 
-    static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
-
     constexpr JobFrame() noexcept = default;
 
     // The joiner: binds the job of the frame to b, before the push of its
@@ -321,8 +319,13 @@ public:
         return done_.open_and_test_parked();
     }
 
-    // The index of the thief that runs the job, or kNoThief.
-    [[nodiscard]] std::uint32_t thief() const noexcept { return thief_.load_acquire(); }
+    // The index of the thief that runs the job, or no value before a thief
+    // took it.
+    [[nodiscard]] ::foundation::core::Option<std::uint32_t> thief() const noexcept {
+        std::uint32_t const index = thief_.load_acquire();
+        if (index == kNoThief) return ::foundation::core::none;
+        return ::foundation::core::Option<std::uint32_t>::some(index);
+    }
 
     // The joiner: true when the thief opened the latch, with acquire order.
     [[nodiscard]] bool is_open(WaitKey const& /*key*/) const noexcept { return done_.is_open(); }
@@ -337,6 +340,10 @@ public:
     void rearm(WaitKey const& /*key*/) const noexcept { done_.rearm(); }
 
 private:
+    // The word of the thief before a thief took the job: no index of a
+    // member, which the pool holds below 1023.
+    static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
+
     JobSlot<Arg> job_{};
     mutable ::foundation::core::Atomic<std::uint32_t> thief_{kNoThief};
     // The bytes before the latch, which starts a cache line of its own, so
@@ -910,11 +917,14 @@ private:
     // no stop: a joiner waits for its b also when the pool stops.
     [[nodiscard]] ::foundation::core::Option<StolenJob> find_help_(std::uint32_t joiner,
                                                                    JobFrame const& frame) const noexcept {
-        std::uint32_t const thief = frame.thief();
-        if (thief != JobFrame::kNoThief) {
-            ::foundation::core::Option<StolenJob> from_thief{};
-            if (steal_step_(thief, from_thief) == ::fixy::topology::StealStep::stop) return from_thief;
-        }
+        ::foundation::core::Option<StolenJob> from_thief = frame.thief().match(
+            [this](std::uint32_t thief) noexcept {
+                ::foundation::core::Option<StolenJob> found{};
+                static_cast<void>(steal_step_(thief, found));
+                return found;
+            },
+            []() noexcept { return ::foundation::core::Option<StolenJob>{}; });
+        if (from_thief.is_some()) return from_thief;
         return search_jobs_(joiner);
     }
 
