@@ -281,8 +281,8 @@ void test_a_cancelled_loop_returns_after_a_late_thief() {
         StolenHalf half{};
         bool const has_waited = run_pool(4, [&half](Worker& caller) noexcept {
             cc::TaskScope scope{};
-            auto const grain = [&half, &scope](Worker& /*worker*/, std::size_t index) noexcept {
-                if (index == 0) {
+            auto const grain = [&half, &scope](Worker& /*worker*/, ::foundation::core::GrainId index) noexcept {
+                if (index.raw() == 0) {
                     while (!half.has_started.load_acquire())
                         CRUCIBLE_SPIN_PAUSE;
                     scope.cancel();
