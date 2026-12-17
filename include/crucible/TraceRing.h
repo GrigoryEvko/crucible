@@ -67,6 +67,7 @@
 #include <fixy/concurrent/SpscEnds.h>
 #include <fixy/os/Pages.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PageOwners.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -314,12 +315,13 @@ struct Validated {
 // The op that the record door of the ring takes (crucible/ValidatedOp.h).
 class ValidatedOp;
 
-// 2 MB alignment so the allocation lands on a PMD-aligned region and the
-// huge-page advice is not rejected.
+// The slots of the ring live on pages of their own reservation (Slots), which
+// a policy of the warden can advise.  The ring itself holds the counters and
+// the word of the parked consumer.
 //
 // Each data member is private.  Each public member function is const or
 // static, and each static door that writes takes the end of its side.
-struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
+struct CRUCIBLE_OWNER TraceRing {
     // Entry is bit-copied into the trace file, so its layout is a persisted
     // format, not an implementation detail: reordering or resizing a field
     // changes what readers of an existing trace see.
@@ -504,11 +506,33 @@ private:
     // and the consumer end copies it out after the publish of the head.  The
     // entries are laps (foundation/core/LapSealed.h): each append ends the
     // sealed entry of its slot and builds the next one in the same storage.
-    alignas(64)::foundation::core::LapSealed<Entry, CAPACITY> entries_{};
-    ::fixy::FixedArray<MetaIndex, CAPACITY> meta_starts_{};
-    ::fixy::FixedArray<ScopeHash, CAPACITY> scope_hashes_{};
-    ::fixy::FixedArray<CallsiteHash, CAPACITY> callsite_hashes_{};
-    ::fixy::FixedArray<OpDepth, CAPACITY> depths_{};
+    struct Slots {
+        ::foundation::core::LapSealed<Entry, CAPACITY> entries{};
+        ::fixy::FixedArray<MetaIndex, CAPACITY> meta_starts{};
+        ::fixy::FixedArray<ScopeHash, CAPACITY> scope_hashes{};
+        ::fixy::FixedArray<CallsiteHash, CAPACITY> callsite_hashes{};
+        ::fixy::FixedArray<OpDepth, CAPACITY> depths{};
+    };
+
+    // The slots, built in place on pages of their own span
+    // (foundation/alloc/PageOwners.h): the resident pages of a released ring
+    // of the process, or new pages.  An entry is a Sealed lap and the empty
+    // meta start is not zero, so the slots start through Slots(), which writes
+    // each byte.  So each page is resident when the ring starts, and no append
+    // takes a fault.  The pointer of the box never changes, so the producer
+    // and the consumer read it with no order.
+    //
+    // The span has the alignment of a page.  The alignment of a huge page
+    // maps 2 MiB more and unmaps the slack in two calls, which hold the lock
+    // of the map of the process for a write.  Each such call waits behind a
+    // thread that maps or populates, such as the provisioner of the Vigil
+    // made before, and a create back to back slept more and ran slower.  The
+    // slots fill more than two whole huge pages at any alignment of a page, so
+    // a policy of the warden can still advise most of the range.
+    alignas(64)::foundation::alloc::PageBox<Slots> slots_ =
+        ::foundation::alloc::mint_page_box<Slots>(::foundation::os::ReserveAlignment::page,
+                                                  ::foundation::alloc::value_init_build<Slots>)
+            .expect("the host maps the pages of the slots of a trace ring");
 
     // The word on which the consumer parks with no deadline when the ring is
     // empty (fixy/concurrent/ParkWord.h).  The producer reads it with one load
@@ -536,10 +560,16 @@ public:
 
     // The seed gives the word of the parked consumer its fence and its futex
     // key (make_park_seed, and fixy/concurrent/ParkWord.h for the seed).
+    // The ring registers the pages of its slots as its hot region, as the
+    // metadata log registers its records.  The ring object is small and lies
+    // on the heap, where a page can hold a second ring.  The registry knows a
+    // region by its first byte, so a region of the object could replace the
+    // region of that second ring.
     explicit TraceRing(::fixy::concurrent::ParkSeed seed) noexcept : park_{seed} {
-        crucible::warden::register_hot_region(::fixy::pages::storage_of(*this), crucible::warden::RegionShape::stable);
+        crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
+                                              crucible::warden::RegionShape::stable);
     }
-    ~TraceRing() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(*this)); }
+    ~TraceRing() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(slots_.storage())); }
     TraceRing(const TraceRing&) = delete("SPSC ring is pinned to a producer/consumer thread pair");
     TraceRing& operator=(const TraceRing&) = delete("SPSC ring is pinned to a producer/consumer thread pair");
     TraceRing(TraceRing&&) = delete("SPSC ring is pinned to a producer/consumer thread pair");
@@ -648,7 +678,7 @@ public:
         return try_reserve_(producer).match(
             [&](Reservation reserved) noexcept {
                 TraceRing& ring = *producer.owner_;
-                ::fixy::Option<SlotColumns> kept = ring.entries_.with_next_lap(
+                ::fixy::Option<SlotColumns> kept = ring.slots_->entries.with_next_lap(
                     mask_slot_(reserved.head_), static_cast<Build&&>(build), static_cast<Body&&>(body), arguments...);
                 return std::move(kept).match(
                     [&](SlotColumns columns) noexcept {
@@ -860,7 +890,7 @@ private:
                                                      CallsiteHash callsite_hash, OpDepth depth) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *producer.owner_;
-        ring.entries_.with_next_lap(
+        ring.slots_->entries.with_next_lap(
             mask_slot_(reserved.head_), [&e]() noexcept { return e; },
             [](::foundation::core::LapRef<Entry>) noexcept {});
         commit_columns_(
@@ -913,13 +943,13 @@ private:
     template <class T>
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::FixedArray<T, CAPACITY> const& slots_of_() const noexcept {
         if constexpr (std::is_same_v<T, MetaIndex>) {
-            return meta_starts_;
+            return slots_->meta_starts;
         } else if constexpr (std::is_same_v<T, ScopeHash>) {
-            return scope_hashes_;
+            return slots_->scope_hashes;
         } else if constexpr (std::is_same_v<T, CallsiteHash>) {
-            return callsite_hashes_;
+            return slots_->callsite_hashes;
         } else {
-            return depths_;
+            return slots_->depths;
         }
     }
 
@@ -930,7 +960,7 @@ private:
     template <class T, class Brand, std::size_t Extent>
     CRUCIBLE_INLINE void copy_slots_(::fixy::ViewMut<T, Brand, Extent> window, std::size_t start) const noexcept {
         if constexpr (std::is_same_v<T, Entry>) {
-            entries_.copy_run(start, std::move(window)).expect("the run fits the ring");
+            slots_->entries.copy_run(start, std::move(window)).expect("the run fits the ring");
         } else {
             const std::size_t count = window.size();
             ::fixy::copy(std::move(window), slots_of_<T>().view().window(start, count).expect("the run fits the ring"))
@@ -1030,10 +1060,11 @@ private:
         CRUCIBLE_NO_THREAD_SAFETY {
         const uint64_t h = reserved.head_;
         const RingSlot slot = mask_slot_(h);
-        meta_starts_.set(slot, columns.meta_start);
-        scope_hashes_.set(slot, columns.scope_hash);
-        callsite_hashes_.set(slot, columns.callsite_hash);
-        depths_.set(slot, columns.depth);
+        Slots& slots = *slots_;
+        slots.meta_starts.set(slot, columns.meta_start);
+        slots.scope_hashes.set(slot, columns.scope_hash);
+        slots.callsite_hashes.set(slot, columns.callsite_hash);
+        slots.depths.set(slot, columns.depth);
 
         // Warm the destination of the following append while the caller is
         // still busy with its own post-append work.  One line of the depths
@@ -1041,11 +1072,11 @@ private:
         // the next 31 appends too.
         const RingSlot next_slot = mask_slot_(h + 1);
         constexpr ::fixy::PrefetchAccess write_access = ::fixy::PrefetchAccess::write;
-        entries_.prefetch_slot<write_access, tracering_hw::kPrefetchLocality>(next_slot);
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(meta_starts_.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(scope_hashes_.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(callsite_hashes_.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(depths_.at(next_slot));
+        slots.entries.prefetch_slot<write_access, tracering_hw::kPrefetchLocality>(next_slot);
+        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.meta_starts.at(next_slot));
+        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.scope_hashes.at(next_slot));
+        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.callsite_hashes.at(next_slot));
+        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.depths.at(next_slot));
     }
 };
 

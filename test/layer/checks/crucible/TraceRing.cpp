@@ -21,33 +21,52 @@ static_assert(!::fixy::atom::hw::at_or_above(InstructionTier::tier,
 
 }  // namespace tracering_hw
 
-static_assert(sizeof(TraceRing) >= (5u * 1024u * 1024u) && sizeof(TraceRing) <= (6u * 1024u * 1024u),
-              "TraceRing footprint must stay inside the 5-6 MB envelope");
-
-// Each counter owns its cache line and the arrays follow in order, so a
-// wrapper change that moves a field shows here and not as a slowdown.  The
-// members are private, so the check reads their offsets through reflection,
-// in the order of their declaration: head_, tail_, drops_, entries_ and
-// meta_starts_.  The members come as a constant array, so the loop reads no
-// container.
+// Each counter owns its cache line, the box of the slots and the parked word
+// follow on lines of their own, and the arrays of the slots follow in order.
+// So a wrapper change that moves a field shows here and not as a slowdown.
+// The members are private, so the check reads their offsets and types
+// through reflection, in the order of their declaration: head_, tail_,
+// drops_, slots_ and park_, and in the slots entries, meta_starts,
+// scope_hashes, callsite_hashes and depths.  The members come as a constant
+// array, so the loop reads no container.
 static_assert(std::is_standard_layout_v<TraceRing>);
 
 template <std::meta::info Type>
 inline constexpr std::meta::info ring_members_ = std::meta::reflect_constant_array(
     std::meta::nonstatic_data_members_of(Type, std::meta::access_context::unchecked()));
 
-[[nodiscard]] consteval std::size_t ring_offset_at(std::size_t position) {
+template <std::meta::info Type>
+[[nodiscard]] consteval std::meta::info member_at(std::size_t position) {
     std::size_t index = 0;
-    for (std::meta::info const member : [:ring_members_<^^TraceRing>:]) {
-        if (index == position) return static_cast<std::size_t>(std::meta::offset_of(member).bytes);
+    for (std::meta::info const member : [:ring_members_<Type>:]) {
+        if (index == position) return member;
         ++index;
     }
-    return ~std::size_t{0};
+    return std::meta::info{};
 }
 
-static_assert(ring_offset_at(0) == 0 && ring_offset_at(1) == 64 && ring_offset_at(2) == 128 && ring_offset_at(3) == 192
-                  && ring_offset_at(4) == 192 + sizeof(TraceRing::Entry) * TraceRing::CAPACITY,
-              "the counters sit on separate cache lines ahead of the arrays");
+template <std::meta::info Type>
+[[nodiscard]] consteval std::size_t offset_at(std::size_t position) {
+    return static_cast<std::size_t>(std::meta::offset_of(member_at<Type>(position)).bytes);
+}
+
+// The box of the slots: the type of member 3.
+using SlotsBox = [:std::meta::type_of(member_at<^^TraceRing>(3)):];
+// The slots: the element type of the box.
+using RingSlots = typename SlotsBox::element_type;
+
+static_assert(offset_at<^^TraceRing>(0) == 0 && offset_at<^^TraceRing>(1) == 64 && offset_at<^^TraceRing>(2) == 128
+                  && offset_at<^^TraceRing>(3) == 192 && offset_at<^^TraceRing>(4) % 64 == 0
+                  && offset_at<^^TraceRing>(4) >= 192 + sizeof(SlotsBox),
+              "the counters, the box of the slots and the parked word sit on separate cache lines");
+
+static_assert(sizeof(RingSlots) >= (5u * 1024u * 1024u) && sizeof(RingSlots) <= (6u * 1024u * 1024u),
+              "the slots of a TraceRing must stay inside the 5-6 MB envelope");
+static_assert(::foundation::lifetime::ValueInitWritesEachByte<RingSlots>,
+              "the box of the slots takes a released span with no memset only when Slots() writes each byte");
+static_assert(offset_at<^^RingSlots>(0) == 0
+                  && offset_at<^^RingSlots>(1) == sizeof(TraceRing::Entry) * TraceRing::CAPACITY,
+              "the parallel arrays follow the entries in order");
 
 // The state of each side lives in its end, on a cache line of its own.  An
 // end holds the Ref of its ring and then its state, so the state starts the
