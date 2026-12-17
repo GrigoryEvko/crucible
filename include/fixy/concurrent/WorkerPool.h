@@ -611,6 +611,10 @@ private:
     // The bare tag of Nondet of the pool, for the snapshots of the deque and
     // the reads of the scope.
     ::foundation::effects::cap::Nondet const nondet_;
+    // The index of the member that runs this worker, or kAlone of the pool for
+    // a worker that runs alone.  Only the pool reads it, and each door of the
+    // pool that takes it, such as the door of a deque and of a frame, is
+    // private and checks it against the count of the members.
     std::uint32_t index_ = 0;
     // The count of the frames that this worker pushed and did not finish.
     std::uint32_t depth_ = 0;
