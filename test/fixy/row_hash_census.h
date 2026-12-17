@@ -25,7 +25,6 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/Axis.h>
 #include <fixy/Bands.h>
-#include <fixy/Bits.h>
 #include <fixy/Budgeted.h>
 #include <fixy/CanonicalOrder.h>
 #include <fixy/channels/Endpoint.h>
@@ -64,6 +63,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/CyclicBuffer.h>
 #include <foundation/core/Cyclic.h>
+#include <foundation/core/FlagBits.h>
 #include <fixy/Elementwise.h>
 #include <fixy/Reductions.h>
 #include <fixy/EpochVersioned.h>
@@ -402,7 +402,7 @@ inline constexpr CarrierWitness kStandinCarriers[] = {
     {^^standin::GradedProbe, ^^standin::GradedProbe},
     {^^standin::DisciplineProbe, ^^standin::DisciplineProbe},
     {^^standin::SilentCarrier, ^^standin::SilentCarrier<int>},
-    {^^::fixy::Bits, ^^int},
+    {^^::foundation::core::Bits, ^^int},
 };
 
 inline constexpr StatedZero kStandinZeros[] = {
@@ -1769,7 +1769,7 @@ inline constexpr StatedZero kZeros[] = {
 
     {^^::fixy::AxisRecord,
      "the row of one axis in the table of fixy/Axis.h: it exists only at compile time, and it is never a value"},
-    {^^::fixy::Bits, kPayload},
+    {^^::foundation::core::Bits, kPayload},
     {^^::fixy::is_writeonce, kMetafunction},
     {^^::fixy::is_writeoncenonnull, kMetafunction},
     {^^::fixy::is_already_linear, kMetafunction},

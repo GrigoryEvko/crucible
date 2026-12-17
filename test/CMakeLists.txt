@@ -1346,7 +1346,7 @@ crucible_neg_compile_test(neg_nic_offload_audit_rejects_gpu
     "required for the satisfaction of .NicOffloadAuditableCog<K>. \\[with K = crucible::cog::CogKind::Gpu\\]")
 crucible_neg_compile_test(neg_nic_offload_audit_raw_required_offloads
     "could not convert .1. from .unsigned int."
-    "to .fixy::Bits<crucible::cog::NicFeature>.")
+    "to .foundation::core::Bits<crucible::cog::NicFeature>.")
 
 # cog/NumaNic.h, the read-only NUMA placement check of a NIC.
 #   * neg_numa_nic_rejects_gpu: the check refuses a kind other than a NIC
@@ -3039,7 +3039,7 @@ crucible_neg_compile_test(neg_synthetic_probe_record_fg_ctx
   "no matching function for call to .record_gate<fixy::HotFgCtx>\\(\\)."
   "required for the satisfaction of .CtxAdmits<Ctx, foundation::effects::Row<foundation::effects::Effect::Bg> >. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_synthetic_probe_raw_kind_mask
-  "cannot convert .unsigned int. to .fixy::Bits<crucible::observe::TransportProbeKind>."
+  "cannot convert .unsigned int. to .foundation::core::Bits<crucible::observe::TransportProbeKind>."
   "initializing argument 2 of .bool crucible::observe::SyntheticProbeRunner<MaxPeers>::register_peer")
 crucible_neg_compile_test(neg_synthetic_probe_mint_hot_ctx
   "no matching function for call to .mint_synthetic_probes<1>\\(const fixy::HotFgCtx&\\)."

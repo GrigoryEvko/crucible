@@ -9,7 +9,6 @@
 #include <crucible/cog/AuditFindings.h>
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/cog/TargetCaps.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <foundation/diag/Tag.h>

@@ -37,7 +37,6 @@
 
 #include <crucible/MerkleDag.h>  // FeedbackEdge, LoopTermKind, NumericalRecipe, TensorSlot
 #include <crucible/NumericalRecipe.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Protocol.h>
 #include <foundation/effects/Effect.h>

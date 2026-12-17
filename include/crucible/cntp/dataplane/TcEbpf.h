@@ -8,7 +8,6 @@
 
 #include <crucible/cntp/dataplane/NetTimeline.h>
 #include <crucible/cntp/dataplane/Xdp.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <fixy/Tagged.h>

@@ -38,6 +38,7 @@
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/EnumMatch.h>
 #include <foundation/core/FixedHeapArray.h>
+#include <foundation/core/FlagBits.h>
 #include <foundation/core/Float.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Frame.h>
@@ -539,6 +540,9 @@ using ::foundation::core::add_sat_checked;
 using ::foundation::core::mul_sat_checked;
 using ::foundation::core::Saturated;
 using ::foundation::core::sub_sat_checked;
+
+// A flag word whose bits one scoped enum names (foundation/core/FlagBits.h).
+using ::foundation::core::Bits;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;

@@ -1,12 +1,12 @@
-// The compile-time checks of fixy/Bits.h.
+// The compile-time checks of foundation/core/FlagBits.h.
 
-#include <fixy/Bits.h>
+#include <foundation/core/FlagBits.h>
 
 #include <foundation/core/Domain.h>
 
 #include <cstdint>
 
-namespace fixy {
+namespace foundation::core {
 
 namespace detail::bits_layout {
 
@@ -41,7 +41,7 @@ static_assert(std::is_standard_layout_v<Bits<detail::bits_layout::TestU8>>);
 
 namespace detail::bits_self_test {
 
-using F = ::fixy::detail::bits_layout::TestU8;
+using F = ::foundation::core::detail::bits_layout::TestU8;
 using B = Bits<F>;
 
 inline constexpr B b_empty{};
@@ -143,7 +143,7 @@ concept can_or = requires(B1 a, B2 b) {
     { a | b };
 };
 
-using OtherB = Bits<::fixy::detail::bits_layout::TestU16>;
+using OtherB = Bits<::foundation::core::detail::bits_layout::TestU16>;
 static_assert(!can_or<B, OtherB>, "Bits<E1> | Bits<E2> is a compile error.  Two enum-typed bit fields are "
                                   "different instantiations and the hidden friend operators only see "
                                   "same-instantiation pairs.  Without that rejection two unrelated flag "
@@ -167,7 +167,7 @@ static_assert(!can_construct_from<B, std::uint8_t>,
               "exact underlying type enters through brace initialization.  Only the "
               "from_raw factory admits an underlying-type value.");
 
-static_assert(!can_construct_from<B, ::fixy::detail::bits_layout::TestU16>,
+static_assert(!can_construct_from<B, ::foundation::core::detail::bits_layout::TestU16>,
               "Bits<TestU8>{TestU16::X} does not compile.  The initializer_list "
               "element type is fixed to the wrapper's own enum_type.");
 
@@ -217,4 +217,4 @@ static_assert(each_raw_byte.holds(), each_raw_byte.report());
 
 }  // namespace detail::bits_domain_checks
 
-}  // namespace fixy
+}  // namespace foundation::core

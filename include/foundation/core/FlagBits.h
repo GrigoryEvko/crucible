@@ -9,28 +9,26 @@
 // that would need a per-enum statement of which sets are exclusive.
 
 #include <foundation/Platform.h>
+#include <foundation/core/Bits.h>
+#include <foundation/core/Text.h>
+#include <foundation/reflect/EnumName.h>
 
-#include <bit>
 #include <cstdint>
 #include <initializer_list>
-#include <string_view>
 #include <type_traits>
 
-namespace fixy {
+namespace foundation::core {
 
-// An unscoped enum converts to its underlying integer on its own, which
-// would let a raw integer through the typed surface unannounced.
-
-template <class E>
-concept ScopedEnum = std::is_scoped_enum_v<E>;
-
-template <ScopedEnum EnumType>
+// The enum takes ScopedEnum of foundation/reflect/EnumName.h: an unscoped
+// enum converts to its underlying integer on its own, which would let a raw
+// integer through the typed surface unannounced.
+template <::foundation::reflect::ScopedEnum EnumType>
 class [[nodiscard]] Bits {
 public:
     using enum_type = EnumType;
     using underlying_type = std::underlying_type_t<EnumType>;
 
-    static constexpr std::string_view wrapper_kind() noexcept { return "structural::Bits"; }
+    static constexpr TextView wrapper_kind() noexcept { return TextView{"structural::Bits"}; }
 
 private:
     underlying_type bits_{0};
@@ -77,7 +75,7 @@ public:
     [[nodiscard]] constexpr bool none() const noexcept { return bits_ == underlying_type{0}; }
     [[nodiscard]] constexpr bool any() const noexcept { return bits_ != underlying_type{0}; }
     [[nodiscard]] constexpr int popcount() const noexcept {
-        return std::popcount(static_cast<std::make_unsigned_t<underlying_type>>(bits_));
+        return ::foundation::core::popcount(static_cast<std::make_unsigned_t<underlying_type>>(bits_));
     }
 
     [[nodiscard]] constexpr underlying_type raw() const noexcept { return bits_; }
@@ -126,4 +124,4 @@ public:
     }
 };
 
-}  // namespace fixy
+}  // namespace foundation::core

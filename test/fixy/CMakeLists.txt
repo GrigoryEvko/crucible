@@ -2765,8 +2765,8 @@ fixy_neg_compile_test(neg_leak_atom_specialized_trait
 # share none of them.
 fixy_neg_compile_test(neg_bits_cross_enum_operand
   "no match for .operator\\|."
-  "operand types are .const fixy::Bits<.*Perm>. and .const fixy::Bits<.*Colour>."
-  "no known conversion for argument 2 from .const fixy::Bits<.*Colour>. to .*Perm.")
+  "operand types are .const foundation::core::Bits<.*Perm>. and .const foundation::core::Bits<.*Colour>."
+  "no known conversion for argument 2 from .const foundation::core::Bits<.*Colour>. to .*Perm.")
 
 # The carrier admits a float; the three checked operations do not,
 # because the clamp they report is the end of an integer range.

@@ -4,7 +4,7 @@
 // one at a time, and the report keeps the set of issues and the worst
 // severity that any of them raised.
 
-#include <fixy/Bits.h>
+#include <fixy/Core.h>
 
 #include <cstdint>
 #include <type_traits>

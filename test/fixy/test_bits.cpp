@@ -1,4 +1,4 @@
-// Sentinel TU for fixy/Bits.h: two Bits over different enums are
+// Sentinel TU for foundation/core/FlagBits.h: two Bits over different enums are
 // different types that do not compose, the raw door is named, and the
 // bit operations agree with the plain integer ones.
 //
@@ -7,7 +7,7 @@
 // where a cast that loses the high bits of a narrow underlying type
 // would show.
 
-#include <fixy/Bits.h>
+#include <fixy/Core.h>
 
 #include <bit>
 #include <cstdint>
@@ -190,8 +190,9 @@ namespace {
 
 // Each raw word of 16 bits: popcount against a loop over the bits, and test,
 // set, unset and toggle of each flag against the and, the or and the xor of
-// the raw word.  The twin of the proof of the check file of fixy/Bits.h
-// (test/layer/checks/fixy/Bits.cpp), which reads each raw byte at compile
+// the raw word.  The twin of the proof of the check file of
+// foundation/core/FlagBits.h (test/layer/checks/foundation/core/FlagBits.cpp),
+// which reads each raw byte at compile
 // time.
 bool steps_flag(std::uint32_t word, Colour flag) {
     auto const mask = static_cast<std::uint32_t>(flag);

@@ -2,7 +2,6 @@
 
 #include <crucible/cntp/CongestionControl.h>
 #include <crucible/cntp/Pacing.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Qtt.h>
 #include <fixy/Secret.h>

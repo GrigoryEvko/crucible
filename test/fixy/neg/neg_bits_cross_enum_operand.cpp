@@ -3,7 +3,7 @@
 // permission word and a colour word have the same underlying shape and
 // would fold silently if the operators were free templates.
 
-#include <fixy/Bits.h>
+#include <fixy/Core.h>
 
 #include <cstdint>
 

@@ -3,7 +3,6 @@
 
 #include <crucible/NumericalRecipe.h>
 #include <crucible/RecipePool.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>

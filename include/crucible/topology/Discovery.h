@@ -7,7 +7,6 @@
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/cog/TargetCaps.h>
 #include <crucible/topology/TopologyGraph.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Tagged.h>

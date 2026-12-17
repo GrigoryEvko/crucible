@@ -12,7 +12,6 @@
 #include <crucible/observe/SyntheticProbe.h>
 #include <crucible/topology/AsymmetricFailure.h>
 #include <crucible/topology/Health.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Mutation.h>

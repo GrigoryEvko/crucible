@@ -5,7 +5,6 @@
 // chips, to within the tolerance the recipe's determinism tier declares.
 
 #include <crucible/Types.h>
-#include <fixy/Bits.h>
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <foundation/Brand.h>
