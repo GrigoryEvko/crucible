@@ -410,8 +410,8 @@ void alloc_class_lattice_runs_at_run_time() {
 void page_backing_lattice_runs_at_run_time() {
     using fl::PageBackingLattice;
     using fl::PageBackingTag;
-    volatile std::uint8_t raw_huge = 1;
-    PageBackingTag const huge = static_cast<PageBackingTag>(raw_huge);
+    volatile bool is_huge = true;
+    PageBackingTag const huge = is_huge ? PageBackingTag::Huge : PageBackingTag::Base;
     PageBackingTag const base = PageBackingLattice::bottom();
     CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::leq(base, huge) && !PageBackingLattice::leq(huge, base));
     CRUCIBLE_FATAL_INVARIANT(PageBackingLattice::join(base, huge) == PageBackingTag::Huge);

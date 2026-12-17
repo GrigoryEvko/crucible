@@ -2,12 +2,17 @@
 
 #include <foundation/algebra/lattices/PageBackingLattice.h>
 
+#include <utility>
+
 namespace foundation::algebra::lattices {
 
 namespace detail::page_backing_lattice_self_test {
 
 static_assert(::foundation::reflect::enum_count<PageBackingTag> == 2,
               "PageBackingTag diverged from {Base, Huge}.  A third backing needs a place in the chain.");
+
+// The chain compares the underlying values, so the values are the order.
+static_assert(std::to_underlying(PageBackingTag::Base) == 0 && std::to_underlying(PageBackingTag::Huge) == 1);
 
 static_assert(verify_chain_lattice<PageBackingLattice>(),
               "PageBackingLattice: the chain order, the pinned grades or the reflected names diverged from the "

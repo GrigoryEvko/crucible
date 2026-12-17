@@ -37,7 +37,6 @@
 #include <foundation/algebra/lattices/HotPathLattice.h>
 #include <foundation/algebra/lattices/LifetimeLattice.h>
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
-#include <foundation/algebra/lattices/PageBackingLattice.h>
 #include <foundation/algebra/lattices/RecipeFamilyLattice.h>
 #include <foundation/algebra/lattices/ResidencyHeatLattice.h>
 #include <foundation/algebra/lattices/SuspendBehaviorLattice.h>
@@ -115,8 +114,6 @@ inline constexpr std::array<enum_pin<ResidencyHeatTag>, 3> residency_heat_tag_pi
 
 inline constexpr std::array<enum_pin<AllocClassTag>, 6> alloc_class_tag_pins{
     {{"HugePage", 0}, {"Mmap", 1}, {"Heap", 2}, {"Arena", 3}, {"Pool", 4}, {"Stack", 5}}};
-
-inline constexpr std::array<enum_pin<PageBackingTag>, 2> page_backing_tag_pins{{{"Base", 0}, {"Huge", 1}}};
 
 inline constexpr std::array<enum_pin<WaitStrategy>, 6> wait_strategy_pins{
     {{"Block", 0}, {"Park", 1}, {"AcquireWait", 2}, {"UmwaitC01", 3}, {"BoundedSpin", 4}, {"SpinPause", 5}}};
