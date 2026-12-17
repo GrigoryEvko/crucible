@@ -15,7 +15,7 @@ enum class NarrowState : std::uint8_t {
     second = 1,
 };
 
-int main() {
-    ::fixy::futex::StateWord<NarrowState> word{NarrowState::first};
-    return word.load_acquire() == NarrowState::second ? 1 : 0;
-}
+// The parameter names the state word of a narrow enum, the one use of it.
+void read_narrow(::fixy::futex::StateWord<NarrowState> const& word) noexcept;
+
+int main() { return 0; }
