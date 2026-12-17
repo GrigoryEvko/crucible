@@ -49,11 +49,13 @@
 
 namespace fixy::concurrent {
 
-// A body of an erased job: it takes an Arg by reference, does not throw, and
-// passes the closure check of a body that runs at the same time as others.
+// A body of an erased job: it takes an Arg by reference, does not throw,
+// gives no value, which the thunk of the job would drop, and passes the
+// closure check of a body that runs at the same time as others.
 template <class Body, class Arg>
 concept ErasableJobBody =
-    std::is_nothrow_invocable_v<Body&, Arg&> && !std::is_const_v<Body>
+    std::is_nothrow_invocable_v<Body&, Arg&> && std::is_void_v<std::invoke_result_t<Body&, Arg&>>
+    && !std::is_const_v<Body>
     && ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "JobSlot::bind")
            .is_admitted();
 

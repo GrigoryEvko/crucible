@@ -358,9 +358,10 @@ template <class Ctx>
 concept CtxVisitsPool = ::foundation::effects::IsCtx<Ctx>
                      && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>;
 
-// A body of a join half: it takes the worker that runs it.
+// A body of a join half: it takes the worker that runs it, and it gives no
+// value, because a join gives no value and would drop it.
 template <class Body, class Worker>
-concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&>;
+concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&> && std::is_void_v<std::invoke_result_t<Body&, Worker&>>;
 
 // A body of a run of a pool: it takes the worker that runs it, and its value
 // is a FrameResult of foundation/core/Choice.h, no value or a value that
@@ -372,10 +373,13 @@ concept PoolRunBody =
     && ::foundation::core::FrameResult<std::invoke_result_t<Body&, Worker&>, ::foundation::brand::DefaultBrand>;
 
 // A body of a grain: it takes the worker that runs the grain and the index of
-// the grain.  A grain that has parallel work of its own runs it through that
-// worker, with its join and its loops, and claims no caller slot.
+// the grain, and it gives no value, because the loop would drop it.  A grain
+// that has parallel work of its own runs it through that worker, with its
+// join and its loops, and claims no caller slot.  A grain that gives a value
+// is a map of reduce_grains.
 template <class Body, class Worker>
-concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, std::size_t>;
+concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, std::size_t>
+                 && std::is_void_v<std::invoke_result_t<Body const&, Worker&, std::size_t>>;
 
 // The policy of a body of a grain and of a map of a reduce (the gate): the
 // workers call the one object of the body at the same time, many times each

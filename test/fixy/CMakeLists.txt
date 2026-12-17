@@ -6556,6 +6556,14 @@ fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
 fixy_neg_compile_test(neg_pool_grain_owns_a_mutable_cache
   "static assertion failed: for_each_grain: the body captures .cache."
   "Shareable")
+# A join and a loop of grains give no value, so a half and a body of a grain
+# that give a value fail JoinBody and GrainBody.
+fixy_neg_compile_test(neg_pool_join_half_gives_a_value
+  "no matching function for call to .*join"
+  "JoinBody")
+fixy_neg_compile_test(neg_pool_grain_gives_a_value
+  "no matching function for call to .*for_each_grain"
+  "GrainBody")
 # The member that runs a worker and the cancel of a scope are values of the
 # schedule, so each read takes the bare tag of Nondet.
 fixy_neg_compile_test(neg_pool_worker_index_needs_nondet
