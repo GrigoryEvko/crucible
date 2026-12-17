@@ -6632,6 +6632,14 @@ set_tests_properties(test_sleep_roster PROPERTIES PROCESSORS 4)
 fixy_neg_compile_test(neg_sleep_roster_find_work_from_the_foreground
   "no matching function for call to .*find_work"
   "CtxMayUseFutex")
+# find_work is a door of the seat of a worker only, and a seat binds its
+# roster, so a temporary roster gives no seat.
+fixy_neg_compile_test(neg_sleep_roster_find_work_with_no_seat
+  "has no member named .find_work."
+  "neg_sleep_roster_find_work_with_no_seat\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_sleep_roster_claim_seat_of_a_temporary
+  "use of deleted function .*claim_seat"
+  "a seat of a temporary roster dangles")
 fixy_neg_compile_test(neg_sleep_roster_post_from_the_foreground
   "no matching function for call to .*post"
   "CtxMayUseFutex")

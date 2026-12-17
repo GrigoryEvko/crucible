@@ -14,9 +14,20 @@
 //   A roster holds at most 1023 workers, so each count fits its 10 bits.  The
 //   events counter wraps, and only its change and its parity count.
 //
+// Seats
+//   Each worker parks on a slot of its own, and a wake marks one slot, so
+//   two threads that park on one slot can lose a wake.  claim_seat(worker)
+//   gives the seat of a worker, the one right to search and park on its
+//   slot, and find_work is a door of the seat only.  A second live seat of
+//   one worker ends the process.  A seat is linear: release() gives the
+//   slot back, so the next claim of the worker takes the seat again, and a
+//   drop keeps the slot for the life of the roster.  A move leaves the
+//   source empty, and each door of an empty seat ends the process.  A waker
+//   needs no seat: post and wake_one name a worker by its index.
+//
 // Worker
-//   find_work(ctx, worker, search) enters the searching count and calls
-//   search until it gives a value:
+//   seat.find_work(ctx, search) enters the searching count and calls search
+//   until it gives a value:
 //     1. kRoundsUntilSleepy rounds of search, with a spin pause after each.
 //     2. The worker becomes sleepy: it reads the events counter, and an even
 //        counter becomes odd, so a post sees that a worker watches it.
@@ -85,9 +96,11 @@
 //   no value depends on it.
 
 #include <fixy/os/Futex.h>
+#include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -147,34 +160,82 @@ public:
     SleepRoster(SleepRoster const&) = delete("each worker parks on the address of its slot");
     SleepRoster& operator=(SleepRoster const&) = delete("each worker parks on the address of its slot");
 
+    // The seat of one worker: the one right to search and park on the slot
+    // of the worker (the seats).  It names one slot of one roster for its
+    // life.  No lifetime starts over bytes as a seat, so no bytes become a
+    // second seat of a slot.
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfer::not_shareable{}]]
+                       [[= ::foundation::lifetime::no_start_over_bytes{}]] Seat {
+        // The roster of the claim.  A move leaves the source empty, and each
+        // door of an empty seat ends the process.
+        ::foundation::ChannelBinding<SleepRoster> roster_;
+        RosterWorker worker_;
+
+        Seat(SleepRoster& roster, RosterWorker worker) noexcept : roster_{bind_(roster)}, worker_{worker} {}
+        // An empty seat (make_empty_seat).
+        explicit Seat(SleepRoster& roster) noexcept : roster_{bind_(roster)}, worker_{0} { roster_.unbind(); }
+        friend class SleepRoster;
+
+    public:
+        Seat(Seat const&) = delete("a seat is the one right of its worker to park on its slot, and a copy is a "
+                                   "second");
+        Seat& operator=(Seat const&) = delete("a seat names one slot of one roster for its life");
+        // A move gives the slot to the target and leaves the source empty.
+        [[nodiscard]] Seat(Seat&&) noexcept = default;
+        Seat& operator=(Seat&&) = delete("a seat names one slot of one roster for its life");
+        ~Seat() = default;
+
+        [[nodiscard]] RosterWorker worker() const noexcept { return worker_; }
+
+        // Searches, and parks when it finds no work, until search gives a
+        // value (the worker).  The call gives that value.  The form with a
+        // key takes the key of the futex call that a context minted, as a
+        // pool holds it for its workers (the gate).
+        template <class Ctx, WorkSearch Search>
+            requires ::fixy::futex::CtxMayUseFutex<Ctx>
+        [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search) noexcept {
+            ::foundation::linear::lend_kept(search);
+            return roster_->search_and_park_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
+                                             worker_, static_cast<Search&&>(search));
+        }
+        template <WorkSearch Search>
+        [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, Search&& search) noexcept {
+            ::foundation::linear::lend_kept(search);
+            return roster_->search_and_park_(key, worker_, static_cast<Search&&>(search));
+        }
+
+        // Gives the slot back and ends this seat (the seats), so the next
+        // claim of the worker takes the seat again.  The seat is empty after
+        // the call.
+        void release() && noexcept {
+            roster_->release_seat_(worker_);
+            roster_.unbind();
+        }
+    };
+
     [[nodiscard]] std::uint32_t workers() const noexcept { return workers_; }
 
-    // A worker: searches, and parks when it finds no work, until search gives
-    // a value (the worker).  The call gives that value.  The form with a key
-    // takes the key of the futex call that a context minted, as a pool holds
-    // it for its workers (the gate).
-    template <class Ctx, WorkSearch Search>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx>
-    [[nodiscard]] auto find_work(Ctx const& ctx, RosterWorker worker, Search&& search) noexcept {
-        return find_work(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), worker,
-                         static_cast<Search&&>(search));
-    }
-    template <WorkSearch Search>
-    [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, RosterWorker worker, Search&& search) noexcept {
+    // The seat of the worker (the seats).  A second live seat of one worker
+    // ends the process, and so does a claim after the drop of a seat.  The
+    // claim acquires each write of the last seat of the worker.  Complexity:
+    // one exchange.
+    [[nodiscard]] Seat claim_seat(RosterWorker worker) & noexcept {
         CRUCIBLE_PRE(worker.raw() < workers_);
-        static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
-        while (true) {
-            for (std::uint32_t round = 0; round < kRoundsUntilSleepy; ++round) {
-                auto found = ::foundation::linear::call_lent(search);
-                if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-                CRUCIBLE_SPIN_PAUSE;
-            }
-            std::uint64_t const sleepy = become_sleepy_();
-            auto found = ::foundation::linear::call_lent(search);
-            if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker);
-        }
+        slots_.with_element(slot_of_(worker.raw()), [](ParkSlot& slot) noexcept {
+            slot.seat_claim.take("a second seat of one worker of a SleepRoster.  Claim the seat of a worker one "
+                                 "time, or release the seat before the next claim.");
+        });
+        return Seat{*this, worker};
     }
+    // A seat binds its roster, so a roster that is a temporary gives no
+    // seat: it ends at the end of the full expression, before a park.
+    void claim_seat(RosterWorker worker) && = delete("a seat of a temporary roster dangles at the end of the full "
+                                                     "expression");
+
+    // An empty seat, which claims no slot, for a thread that never parks,
+    // such as a worker of a pool that runs each job inline (the seats).  Each
+    // door of it ends the process, and only the drop door ends it.
+    [[nodiscard]] Seat make_empty_seat() noexcept { return Seat{*this}; }
 
     // After the caller published work: wakes at most one sleeper, near the
     // poster, when no worker searches (the post).  A post from a thread that
@@ -253,11 +314,13 @@ private:
     static constexpr std::size_t kMapWords = (MaxWorkers + 63) / 64;
 
     // The slot of one worker, on a cache line of its own: the futex word on
-    // which the worker parks.
+    // which the worker parks, and the claim of the seat of the worker (the
+    // seats).
     struct alignas(64) ParkSlot {
         ::fixy::futex::FutexWord word{kAwake};
-        // The bytes after the word, so the slot holds no padding byte.
-        ::foundation::core::FixedArray<std::uint8_t, 60> const pad{};
+        ::foundation::EndpointClaim seat_claim{};
+        // The bytes after the claim, so the slot holds no padding byte.
+        ::foundation::core::FixedArray<std::uint8_t, 59> const pad{};
     };
 
     // The ranges of the group and of the node of one worker in the sleeper
@@ -346,6 +409,34 @@ private:
             if (place.node == node) return true;
         }
         return false;
+    }
+
+    // The binding of a seat to its roster (the seats).
+    [[nodiscard]] static ::foundation::ChannelBinding<SleepRoster> bind_(SleepRoster& roster) noexcept {
+        return ::foundation::ChannelBinding<SleepRoster>{roster, ::foundation::BindingKey<SleepRoster>{}};
+    }
+
+    // Gives the claim of the seat of the worker back (the seats).
+    void release_seat_(RosterWorker worker) noexcept {
+        slots_.with_element(slot_of_(worker.raw()), [](ParkSlot& slot) noexcept { slot.seat_claim.release(); });
+    }
+
+    // The search and the park of the worker of a seat (the worker).
+    template <WorkSearch Search>
+    [[nodiscard]] auto search_and_park_(::fixy::futex::FutexKey key, RosterWorker worker, Search&& search) noexcept {
+        CRUCIBLE_PRE(worker.raw() < workers_);
+        static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
+        while (true) {
+            for (std::uint32_t round = 0; round < kRoundsUntilSleepy; ++round) {
+                auto found = ::foundation::linear::call_lent(search);
+                if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            std::uint64_t const sleepy = become_sleepy_();
+            auto found = ::foundation::linear::call_lent(search);
+            if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker);
+        }
     }
 
     template <class Found>

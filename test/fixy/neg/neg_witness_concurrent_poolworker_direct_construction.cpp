@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>(), forge::lvalue<fixy::concurrent::SleepRoster<10>::Seat>()};
     return 0;
 }

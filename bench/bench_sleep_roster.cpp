@@ -35,6 +35,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -131,9 +132,9 @@ template <class Pred>
             spread.of_slot(bench::ThreadSlot{index.raw() + 1}).expect("a row has at most the slots of the spread");
         bench::pin_calling_thread_to(cpu).expect("the pin of a worker to the CPU of its slot");
         RosterCtx const ctx{eff::testing::bg()};
+        Roster::Seat seat = roster.claim_seat(cc::RosterWorker{index.raw()});
         while (true) {
-            bool const is_stop = roster
-                                     .find_work(ctx, cc::RosterWorker{index.raw()},
+            bool const is_stop = seat.find_work(ctx,
                                                 [&board]() noexcept -> ::fixy::Option<bool> {
                                                     if (board.is_stopped.load_acquire()) return ::fixy::some(true);
                                                     std::uint64_t jobs = board.available.load_acquire();
@@ -145,9 +146,10 @@ template <class Pred>
                                                     return ::fixy::none;
                                                 })
                                      .expect("a search of the row gives a value");
-            if (is_stop) return;
+            if (is_stop) break;
             static_cast<void>(board.taken.fetch_add_acq_rel(1));
         }
+        std::move(seat).release();
     };
     auto const poster = [&roster, &board, count, moment]() noexcept {
         RosterCtx const ctx{eff::testing::bg()};

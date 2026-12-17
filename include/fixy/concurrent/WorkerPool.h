@@ -520,10 +520,11 @@ public:
 private:
     friend Pool;
     using Deque = typename Pool::Deque;
+    using Seat = typename Pool::Seat;
 
     PoolWorker(Pool const& pool, ::foundation::effects::cap::Nondet nondet, std::uint32_t index,
-               typename Deque::OwnerEnd& end) noexcept
-        : pool_{pool}, end_{end}, nondet_{nondet}, index_{index} {}
+               typename Deque::OwnerEnd& end, Seat& seat) noexcept
+        : pool_{pool}, end_{end}, seat_{seat}, nondet_{nondet}, index_{index} {}
 
     // The join (the join, the life of a published job).
     template <class A, class B>
@@ -581,6 +582,10 @@ private:
 
     Pool const& pool_;
     typename Deque::OwnerEnd& end_;
+    // The seat of the member in the roster, the one right of this thread to
+    // park on the slot of the member.  The seat of a worker that runs alone
+    // is empty, because such a worker never waits.
+    Seat& seat_;
     // The bare tag of Nondet of the pool, for the snapshots of the deque and
     // the reads of the scope.
     ::foundation::effects::cap::Nondet const nondet_;
@@ -615,6 +620,7 @@ public:
 
     using Worker = PoolWorker<MaxWorkers, MaxCallers>;
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
+    using Seat = typename SleepRoster<kMembers>::Seat;
 
     // Takes the key of the futex call and the bare tag of Nondet from the
     // context (the gate), and a copy of the plan of the workers (the plan).
@@ -642,10 +648,13 @@ public:
     }
 
     // The life of the thread of a worker other than the caller (the workers).
+    // The thread holds the deque and the seat of the worker for its life.
     void serve_worker(std::uint32_t index) const noexcept {
         auto ends = mint_chase_lev_ends(deque_(index));
-        Worker self{*this, nondet_, index, ends.owner};
+        Seat seat = roster_.claim_seat(RosterWorker{index});
+        Worker self{*this, nondet_, index, ends.owner, seat};
         serve_(self);
+        ::foundation::linear::drop(std::move(seat));
         ::foundation::linear::drop(std::move(ends.owner));
     }
 
@@ -761,13 +770,16 @@ private:
     }
 
     // Runs body(worker) as the worker of the index on the calling thread.  The
-    // release of the owner end gives the claim of the deque back, so the next
-    // caller of a slot mints the ends again.
+    // release of the owner end and of the seat gives the claims of the deque
+    // and of the slot of the roster back, so the next caller of a slot takes
+    // them again.
     template <class Body>
     [[nodiscard]] auto run_as_member_(std::uint32_t index, Body& body) const noexcept {
         auto ends = mint_chase_lev_ends(deque_(index));
-        Worker self{*this, nondet_, index, ends.owner};
+        Seat seat = roster_.claim_seat(RosterWorker{index});
+        Worker self{*this, nondet_, index, ends.owner, seat};
         auto result = ::foundation::linear::call_lent(body, self);
+        std::move(seat).release();
         std::move(ends.owner).release();
         return result;
     }
@@ -775,14 +787,17 @@ private:
     // Runs body(worker) alone on the calling thread (the caller slots).  The
     // worker has a private deque, which no thief reads, and it starts at the
     // depth of the deque, so each join and each split runs inline and the
-    // worker never publishes a job.  Its index names no member of the pool.
+    // worker never publishes a job or waits.  Its index names no member of
+    // the pool, and its seat is empty: each door of it ends the process.
     template <class Body>
     [[nodiscard]] auto run_alone_(Body& body) const noexcept {
         Deque alone{};
         auto ends = mint_chase_lev_ends(alone);
-        Worker self{*this, nondet_, kAlone, ends.owner};
+        Seat seat = roster_.make_empty_seat();
+        Worker self{*this, nondet_, kAlone, ends.owner, seat};
         self.depth_ = static_cast<std::uint32_t>(kDepth);
         auto result = ::foundation::linear::call_lent(body, self);
+        ::foundation::linear::drop(std::move(seat));
         ::foundation::linear::drop(std::move(ends.owner));
         return result;
     }
@@ -820,39 +835,41 @@ private:
     }
 
     // The loop of a worker: it takes jobs through the roster until the stop.
+    // A search reads only the index of the worker, so the seat of the worker
+    // is the one object of the worker that the call of the roster takes.
     void serve_(Worker& self) const noexcept {
+        std::uint32_t const index = self.index_;
         while (true) {
-            StolenJob const job =
-                roster_.find_work(key_, RosterWorker{self.index_}, [this, &self]() noexcept { return search_(self); })
-                    .expect("a search of a worker gives a value");
+            StolenJob const job = self.seat_.find_work(key_, [this, index]() noexcept { return search_(index); })
+                                      .expect("a search of a worker gives a value");
             if (job.victim == kStop) return;
             run_stolen_(self, job);
         }
     }
 
-    // One search of a worker of the loop: the stop, a job of a victim, or no
-    // value.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> search_(Worker& self) const noexcept {
+    // One search of the worker of the index in the loop: the stop, a job of a
+    // victim, or no value.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> search_(std::uint32_t searcher) const noexcept {
         if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
-        return search_jobs_(self);
+        return search_jobs_(searcher);
     }
 
-    // One search for a job of a victim, or no value (the plan).  The walk of
-    // the plan names no caller slot, and the walk of the slots skips the slot
-    // of the searcher.  Complexity: linear in the workers and the caller
-    // slots, with no allocation.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> search_jobs_(Worker& self) const noexcept {
+    // One search of the member of the index for a job of a victim, or no
+    // value (the plan).  The walk of the plan names no caller slot, and the
+    // walk of the slots skips the slot of the searcher.  Complexity: linear in
+    // the workers and the caller slots, with no allocation.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> search_jobs_(std::uint32_t searcher) const noexcept {
         using ::fixy::topology::StealStep;
         ::foundation::core::Option<StolenJob> found{};
         plan_.visit_victims(
-            ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}),
+            ::foundation::core::Option<RosterWorker>::some(RosterWorker{searcher}),
             [this, &found](VictimWorker victim) noexcept { return steal_step_(victim.worker.raw(), found); });
         if (MaxCallers == 0 || found.is_some()) return found;
         std::uint64_t claimed = claimed_slots_.load_acquire();
         while (claimed != 0) {
             std::uint32_t const victim = workers_ + static_cast<std::uint32_t>(__builtin_ctzll(claimed));
             claimed &= claimed - 1;
-            if (victim == self.index_) continue;
+            if (victim == searcher) continue;
             StealStep step = steal_step_(victim, found);
             if (step == StealStep::retry) step = steal_step_(victim, found);
             if (step == StealStep::stop) break;
@@ -891,16 +908,17 @@ private:
         if (has_parked_joiner) roster_.wake_one(key_, RosterWorker{job.victim});
     }
 
-    // A job for a joiner while a thief runs its b: a job of the thief first,
-    // then a job of another member (the join).  The search reads no stop: a
-    // joiner waits for its b also when the pool stops.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> find_help_(Worker& self, JobFrame const& frame) const noexcept {
+    // A job for the joiner of the index while a thief runs its b: a job of the
+    // thief first, then a job of another member (the join).  The search reads
+    // no stop: a joiner waits for its b also when the pool stops.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> find_help_(std::uint32_t joiner,
+                                                                   JobFrame const& frame) const noexcept {
         std::uint32_t const thief = frame.thief();
         if (thief != JobFrame::kNoThief) {
             ::foundation::core::Option<StolenJob> from_thief{};
             if (steal_step_(thief, from_thief) == ::fixy::topology::StealStep::stop) return from_thief;
         }
-        return search_jobs_(self);
+        return search_jobs_(joiner);
     }
 
     // The spin of a joiner (the wait of a joiner): it runs the jobs that
@@ -912,7 +930,7 @@ private:
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
         ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
         while (!frame.is_open(key)) {
-            ::foundation::core::Option<StolenJob> job = find_help_(self, frame);
+            ::foundation::core::Option<StolenJob> job = find_help_(self.index_, frame);
             if (job.is_some()) {
                 run_stolen_(self, std::move(job).expect("a job for the joiner"));
                 deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
@@ -928,16 +946,19 @@ private:
     // The park of a joiner that marked its latch parked (the wait of a
     // joiner): it searches and parks through the roster until its search
     // reads the open of the latch.  A post of new work wakes it to help, and
-    // the thief wakes its slot after the open.
+    // the thief wakes its slot after the open.  A search reads only the index
+    // of the joiner, so the seat of the joiner is the one object of the
+    // joiner that the call of the roster takes.
     void wait_in_roster_(Worker& self, JobFrame const& frame, typename JobFrame::WaitKey const& key) const noexcept {
         using Step = ::foundation::core::OneOf<StolenJob, FrameOpened>;
+        std::uint32_t const index = self.index_;
         while (true) {
-            Step step = roster_
-                            .find_work(key_, RosterWorker{self.index_},
-                                       [this, &self, &frame, &key]() noexcept {
+            Step step = self.seat_
+                            .find_work(key_,
+                                       [this, index, &frame, &key]() noexcept {
                                            using Answer = ::foundation::core::Option<Step>;
                                            if (frame.is_open(key)) return Answer::some(Step{FrameOpened{}});
-                                           return find_help_(self, frame)
+                                           return find_help_(index, frame)
                                                .match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
                                                       []() noexcept { return Answer{}; });
                                        })

@@ -11,12 +11,14 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Philox.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -97,13 +99,14 @@ template <std::size_t Count, class Poster>
             for (std::uint64_t pause = 0; pause < board.late_start.load_acquire(); ++pause)
                 CRUCIBLE_SPIN_PAUSE;
         }
+        Roster::Seat seat = roster.claim_seat(cc::RosterWorker{self});
         while (true) {
-            Took const took =
-                roster.find_work(ctx, cc::RosterWorker{self}, [&board, self]() noexcept { return board.search(self); })
-                    .expect("a search of the run gives a value");
-            if (took == Took::stop) return;
+            Took const took = seat.find_work(ctx, [&board, self]() noexcept { return board.search(self); })
+                                  .expect("a search of the run gives a value");
+            if (took == Took::stop) break;
             static_cast<void>(board.taken.fetch_add_acq_rel(1));
         }
+        std::move(seat).release();
     };
     auto const continuation = [&roster, &board, &poster]() noexcept {
         RosterCtx const ctx{eff::testing::bg()};
@@ -323,6 +326,69 @@ void test_a_wake_of_one_slot_wakes_its_worker_while_another_searches() {
     ::fixy::check::pass(kTestRunner, "  a wake of one slot wakes its sleeper while another worker searches\n");
 }
 
+// Two threads that park on one slot can lose a wake, so a worker has one
+// live seat.  A second claim while the first seat lives ends the process, and
+// so does a claim after a drop, which keeps the slot for the life of the
+// roster.
+void claim_a_seat_two_times() {
+    auto const places = one_group<2>();
+    Roster roster{places.view()};
+    Roster::Seat first = roster.claim_seat(cc::RosterWorker{1});
+    Roster::Seat second = roster.claim_seat(cc::RosterWorker{1});
+    std::move(second).release();
+    std::move(first).release();
+}
+
+void claim_a_seat_after_a_drop() {
+    auto const places = one_group<2>();
+    Roster roster{places.view()};
+    Roster::Seat first = roster.claim_seat(cc::RosterWorker{1});
+    ::foundation::linear::drop(std::move(first));
+    Roster::Seat second = roster.claim_seat(cc::RosterWorker{1});
+    std::move(second).release();
+}
+
+// An empty seat claims no slot, so its search ends the process before a park.
+void find_work_through_an_empty_seat() {
+    auto const places = one_group<2>();
+    Roster roster{places.view()};
+    RosterCtx const ctx{eff::testing::bg()};
+    Roster::Seat empty = roster.make_empty_seat();
+    int const found =
+        empty.find_work(ctx, []() noexcept { return ::fixy::Option<int>{::fixy::some(7)}; }).expect("a found value");
+    static_cast<void>(found);
+    ::foundation::linear::drop(std::move(empty));
+}
+
+void test_a_worker_has_one_live_seat() {
+    ::fixy::check::expect_dies(kTestRunner, claim_a_seat_two_times,
+                               ::fixy::TextView{"a second seat of one worker of a SleepRoster"});
+    ::fixy::check::expect_dies(kTestRunner, claim_a_seat_after_a_drop,
+                               ::fixy::TextView{"a second seat of one worker of a SleepRoster"});
+    ::fixy::check::expect_dies(kTestRunner, find_work_through_an_empty_seat, ::fixy::TextView{"channel_ != nullptr"});
+    ::fixy::check::pass(kTestRunner, "  a worker has one live seat\n");
+}
+
+// A release gives the slot back: the next claim of the worker takes the seat
+// again, and the new seat finds work through the slot.  The seats of two
+// workers are apart.
+void test_a_released_seat_is_claimed_again() {
+    auto const places = one_group<2>();
+    Roster roster{places.view()};
+    RosterCtx const ctx{eff::testing::bg()};
+    Roster::Seat first = roster.claim_seat(cc::RosterWorker{0});
+    Roster::Seat other = roster.claim_seat(cc::RosterWorker{1});
+    std::move(first).release();
+    Roster::Seat again = roster.claim_seat(cc::RosterWorker{0});
+    CRUCIBLE_FATAL_INVARIANT(again.worker() == cc::RosterWorker{0});
+    int const found =
+        again.find_work(ctx, []() noexcept { return ::fixy::Option<int>{::fixy::some(7)}; }).expect("a found value");
+    CRUCIBLE_FATAL_INVARIANT(found == 7);
+    std::move(again).release();
+    std::move(other).release();
+    ::fixy::check::pass(kTestRunner, "  a released seat is claimed again\n");
+}
+
 }  // namespace
 
 int main() {
@@ -333,6 +399,8 @@ int main() {
     test_a_post_while_a_worker_searches_makes_no_wake();
     test_no_wake_of_one_slot_is_lost();
     test_a_wake_of_one_slot_wakes_its_worker_while_another_searches();
+    test_a_worker_has_one_live_seat();
+    test_a_released_seat_is_claimed_again();
     ::fixy::check::pass(kTestRunner, "test_sleep_roster: ALL PASSED\n");
     return 0;
 }

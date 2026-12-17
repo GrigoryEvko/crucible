@@ -980,6 +980,9 @@ witness <fixy/concurrent/ParkedChannel.h> no-match | fixy::concurrent::ParkedCon
 # one, so a deque has one owner.
 witness <fixy/concurrent/ChaseLevDeque.h> private | fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>::OwnerEnd | fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>::OwnerEnd{forge::lvalue<fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>>()}
 witness <fixy/concurrent/ChaseLevDeque.h> private | fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>::StealerEnd | fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>::StealerEnd{forge::lvalue<fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>>()}
+# The seat of a worker of a sleep roster: only the claim of the roster builds
+# one, so one thread parks on the slot of a worker.
+witness <fixy/concurrent/SleepRoster.h> private | fixy::concurrent::SleepRoster<1>::Seat | fixy::concurrent::SleepRoster<1>::Seat{forge::lvalue<fixy::concurrent::SleepRoster<1>>(), fixy::concurrent::RosterWorker{std::uint32_t{0}}}
 # The erased job of a join: only its slot builds the empty job, and only the
 # slot binds it, in place, to a body that the closure check admits.
 witness <fixy/concurrent/ErasedJob.h> private | fixy::concurrent::ErasedJob<int> | fixy::concurrent::ErasedJob<int>{}
@@ -990,7 +993,7 @@ witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int,
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameWaiter> const>()}
 # The worker of a thread of a pool: only the pool builds one, over the owner
 # end of the deque of that thread.
-witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}
+witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>(), forge::lvalue<fixy::concurrent::SleepRoster<10>::Seat>()}
 # The key of the constructor of a pool: only the host and the scoped run of
 # run_worker_pool build one, so no other code holds a pool, and a pool takes
 # its key first.
