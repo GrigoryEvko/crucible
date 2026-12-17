@@ -5,7 +5,8 @@
 // caller slots, and from inside a grain that a seat runs.  A grain also runs
 // its own joins on its worker.  A nested run on a host whose one slot the run
 // holds runs alone, where a wait for a free slot would never end.  A reduce
-// through the host gives the bits of the reduce of a scoped pool.  A host that
+// through the host, and a reduce that runs alone, give the bits of the reduce
+// of a scoped pool.  A host that
 // ends right after its last run stops and joins its seats, a host whose seats
 // cannot start gives the refusal, and seat k of a flat plan takes the CPU k
 // of a mask.  Each seat of a host on the plan of this host runs on its CPU of
@@ -269,6 +270,31 @@ void test_a_reduce_gives_the_bits_of_the_scoped_pool() {
     ::fixy::check::pass(kTestRunner, "  a reduce through hosts of 1 to 16 seats gives the bits of the scoped pool\n");
 }
 
+// The run holds the one slot of the host, so the nested run finds no free
+// slot and runs alone: its worker holds no member of the pool, and each join
+// and each split runs inline.  The bits of a reduce come only from the plan of
+// the grains, so the reduce that runs alone gives the bits of the scoped pool.
+void test_a_reduce_that_runs_alone_gives_the_bits_of_the_scoped_pool() {
+    using OneSlotHost = cc::PoolHost<kMostWorkers, 1>;
+    using OneSlotWorker = cc::PoolWorker<kMostWorkers, 1>;
+    std::uint64_t const reference = reduce_bits_of_scoped_pool();
+    ::fixy::Box<OneSlotHost> const host =
+        cc::mint_pool_host<kMostWorkers, 1>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, flat_plan(4))
+            .expect("the test starts each seat of the host");
+    OneSlotHost const& shared = *host;
+    RunCtx const ctx{eff::testing::bg()};
+    bool const is_alone_with_the_bits = shared.run(ctx, [&shared, reference](OneSlotWorker& /*caller*/) noexcept {
+        RunCtx const inner{eff::testing::bg()};
+        return shared.run(inner, [reference](OneSlotWorker& alone) noexcept {
+            bool const is_alone = alone.index(kSnapshot) >= kMostWorkers + 1;
+            double const sum = reduce_grains(alone);
+            return is_alone && ::fixy::bit_cast<std::uint64_t>(sum) == reference;
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_alone_with_the_bits);
+    ::fixy::check::pass(kTestRunner, "  a reduce that runs alone gives the bits of the scoped pool\n");
+}
+
 // A context that reads the affinity mask of its thread.
 using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
@@ -441,6 +467,7 @@ int main() {
     test_a_nested_run_on_a_full_host_runs_alone();
     test_each_seat_takes_one_cpu_of_the_mask();
     test_a_reduce_gives_the_bits_of_the_scoped_pool();
+    test_a_reduce_that_runs_alone_gives_the_bits_of_the_scoped_pool();
     test_each_seat_runs_on_its_cpu_of_the_plan();
     test_a_parked_joiner_takes_new_work();
     test_a_host_ends_after_its_last_run();
