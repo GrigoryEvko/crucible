@@ -9,13 +9,14 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
-#include <foundation/core/Side.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
 
@@ -29,13 +30,14 @@ namespace foundation::alloc::detail {
 struct HeapStateDoor {
     static void set_chunk_map(HeapState& heap, BiasedChunkMap chunk_map) noexcept { heap.chunk_map_ = chunk_map; }
 
-    // Builds the state of a heap at the first byte of its committed slot,
-    // with the facts of its window and the three addresses of each bin into
-    // the bin stacks of the slot (the bins of foundation/alloc/HeapState.h).
-    // It writes the HeapState, and no word of the stacks.
-    [[nodiscard]] static HeapState& start(AddressWord slot, HeapId id, ChunkSource const& source) noexcept {
-        void* const place = __builtin_bit_cast(void*, static_cast<std::uint64_t>(slot));
-        HeapState* const heap = ::new(place) HeapState{};
+    // Writes the state of a heap that the heap table built in its slot, with
+    // the facts of its window and the three addresses of each bin into the
+    // bin stacks in the tail of the slot (the bins of
+    // foundation/alloc/HeapState.h).  It writes the HeapState, and no word of
+    // the stacks.
+    static void start(RecordView<HeapState, HeapSlotTag> slots, Built<HeapState, HeapSlotTag> slot, HeapId id,
+                      ChunkSource const& source) noexcept {
+        auto const heap = slots.at(slot);
         WindowRecord const record = source.record();
         heap->chunk_map_ = record.chunk_map();
         heap->self_ = owner_entry_of(id);
@@ -43,30 +45,15 @@ struct HeapStateDoor {
         heap->window_bytes_ = record.length().raw();
         heap->slab_records_ = source.slab_view();
         heap->chunk_records_ = source.chunk_view();
-        auto* const stacks = __builtin_bit_cast(AddressWord*, static_cast<std::uint64_t>(bin_stacks_at(slot)));
+        std::uint64_t const stacks = slots.tail_of(slot);
         for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
             HeapState::Bin& bin = heap->bins_[value];
-            bin.full_limit = __builtin_bit_cast(std::uint64_t, stacks + detail::kBinStacks.first[value]) + 1;
-            bin.empty_end = __builtin_bit_cast(std::uint64_t, stacks + detail::kBinStacks.first[value + 1]);
+            bin.full_limit = stacks + std::uint64_t{detail::kBinStacks.first[value]} * sizeof(AddressWord) + 1;
+            bin.empty_end = stacks + std::uint64_t{detail::kBinStacks.first[value + 1]} * sizeof(AddressWord);
             bin.head = bin.empty_end;
         }
-        return *heap;
     }
 };
-
-namespace {
-
-// The bytes from the first slot up to the end of the step that holds the end
-// of BYTES (the heap table).
-[[nodiscard]] constexpr std::size_t whole_steps(core::ByteCount bytes) noexcept {
-    return (bytes.raw() + (kHeapTableStepBytes - 1)) & ~(kHeapTableStepBytes - 1);
-}
-
-[[nodiscard]] os::RangeStart start_at(core::ByteCount offset) noexcept {
-    return core::side_as<os::side::RangeStart>(offset);
-}
-
-}  // namespace
 
 struct RootDoor {
     // The init of the root, on the thread that moved the state word to
@@ -82,14 +69,20 @@ struct RootDoor {
                 [&diagnostic](WindowFull) noexcept { core::fatal("{}", diagnostic.text()); });
         core::ByteCount const table_bytes{kHeapTableGuardBytes + kHeapTableSlotsBytes + kHeapTableGuardBytes};
         os::reserve(table_bytes, os::ReserveAlignment::huge_page)
-            .match([&root](os::Reservation table) noexcept { root.heap_table_.fill(std::move(table)); },
-                   [table_bytes](os::Errno error) noexcept {
-                       core::fatal(
-                           "foundation: the root of the allocator got no address space for its heap table of {} "
-                           "bytes, with {}.  Raise the address-space limit of the process (ulimit -v), and start it "
-                           "again.",
-                           table_bytes.raw(), core::enum_name_text(error));
-                   });
+            .match(
+                [&root](os::Reservation table) noexcept {
+                    os::Reservation& held = *root.heap_table_.fill(std::move(table));
+                    static_cast<void>(root.heap_slots_.fill(held, RecordPlace{core::ByteCount{kHeapTableGuardBytes},
+                                                                              core::ElementCount{kHeapCount},
+                                                                              core::ByteCount{kHeapTableStepBytes}}));
+                },
+                [table_bytes](os::Errno error) noexcept {
+                    core::fatal(
+                        "foundation: the root of the allocator got no address space for its heap table of {} "
+                        "bytes, with {}.  Raise the address-space limit of the process (ulimit -v), and start it "
+                        "again.",
+                        table_bytes.raw(), core::enum_name_text(error));
+                });
         reserve_span_registry(core::ElementCount{kProcessSpanRecords})
             .match([&root](os::Reservation registry) noexcept { root.spans_.fill(std::move(registry)); },
                    [](os::Errno error) noexcept {
@@ -130,36 +123,14 @@ struct RootDoor {
     [[nodiscard]] static std::uint64_t heap_address(AllocRoot& root, ChunkOwner owner) noexcept {
         HeapId const id = heap_of(owner).expect("an envelope names the heap of a chunk");
         HeapSlot const slot = HeapSlot::check(std::size_t{id.raw()} - kFirstHeapId).expect("a heap id names a slot");
-        return static_cast<std::uint64_t>(slot_address(root, slot));
+        // The first byte of the slot of the heap in the heap table, as a
+        // number: the record of the index of the slot (the heap table).
+        os::Reservation& table = *root.heap_table_.get();
+        return table.address_of(table.whole()) + kHeapTableGuardBytes + std::uint64_t{slot.raw()} * kHeapSlotBytes;
     }
 
     [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
         return root.state_.cas_acq_rel(RootState::empty, RootState::starting).is_ok();
-    }
-
-    // Commits the slots from the front of the committed bytes up to the end
-    // of the step of END, and raises the front (the heap table).
-    static void commit_slots(AllocRoot& root, core::ByteCount end) noexcept {
-        std::size_t const front = root.committed_heap_bytes_.load_acquire();
-        if (end.raw() <= front) return;
-        std::size_t const step_end = whole_steps(end);
-        os::Reservation& table = *root.heap_table_.get();
-        os::ReservedRange const range =
-            table.range(start_at(core::ByteCount{kHeapTableGuardBytes + front}), core::ByteCount{step_end - front})
-                .expect("the steps of the slots lie inside the heap table");
-        core::Result<os::CommittedRange, os::Errno> const committed = table.commit(range);
-        if (committed.is_err()) {
-            core::fatal("foundation: the kernel refused the memory of the state of one more heap, with {}",
-                        core::enum_name_text(committed.err().value_or(os::Errno::enomem)));
-        }
-        static_cast<void>(root.committed_heap_bytes_.fetch_max_acq_rel(step_end));
-    }
-
-    // The first byte of the slot of a heap.
-    [[nodiscard]] static AddressWord slot_address(AllocRoot& root, HeapSlot slot) noexcept {
-        os::Reservation& table = *root.heap_table_.get();
-        std::uint64_t const first = table.address_of(table.whole());
-        return AddressWord{first + kHeapTableGuardBytes + std::uint64_t{slot.raw()} * kHeapSlotBytes};
     }
 
     // The claim of the heap table for a thread on the sentinel.
@@ -172,10 +143,21 @@ struct RootDoor {
                         kHeapCount);
         }
         HeapSlot const index = core::Option<HeapSlot>{slot}.value_or(HeapSlot{core::StaticIndex<0>{}});
-        commit_slots(root, core::ByteCount{(std::size_t{index.raw()} + 1) * kHeapSlotBytes});
-        HeapState& heap = HeapStateDoor::start(slot_address(root, index), heap_id_of(index), *root.host_source_.get());
-        tls_heap_ = &heap;
-        return heap;
+        HeapSlots const& slots = *root.heap_slots_.get();
+        // The slot of a heap is the record of its index in the heap table.
+        Built<HeapState, HeapSlotTag> const built =
+            slots.build(RecordIndex{taken})
+                .match([](Built<HeapState, HeapSlotTag> slot_built) noexcept { return slot_built; },
+                       [](os::Errno error) noexcept -> Built<HeapState, HeapSlotTag> {
+                           core::fatal("foundation: the kernel refused the memory of the state of one more heap, "
+                                       "with {}",
+                                       core::enum_name_text(error));
+                       });
+        HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get());
+        // The cell of the thread names the slot of its heap, which the heap
+        // table keeps for the life of the process.
+        tls_heap_ = &*slots.at(built);
+        return *tls_heap_;
     }
 
     // The take of a chunk of the host window for the heap of the entry (the

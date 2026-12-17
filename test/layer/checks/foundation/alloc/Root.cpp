@@ -32,4 +32,9 @@ static_assert(sizeof(HeapState) + kBinStackBytes <= kHeapSlotBytes);
 static_assert(kHeapTableSlotsBytes == (std::size_t{5} << 28));
 static_assert(kHeapTableStepBytes / kHeapSlotBytes == 102);
 
+// The record table of the slots strides one slot, so the bin stacks of a heap
+// lie in the tail of its HeapState, inside its slot.
+static_assert(RecordView<HeapState, HeapSlotTag>::kStride == kHeapSlotBytes);
+static_assert(RecordView<HeapState, HeapSlotTag>::kStride >= sizeof(HeapState) + kBinStackBytes);
+
 }  // namespace foundation::alloc

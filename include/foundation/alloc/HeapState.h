@@ -13,8 +13,6 @@
 //   heap.census()      the counts of the chunks, slabs and blocks of the heap
 //                      (the census, a testing door)
 //   heap.flush_bins()  gives each block of each bin back to its slab
-//   bin_stacks_at(s)   the address of the bin stacks of the heap whose slot
-//                      starts at s (the bins)
 //   sentinel_heap_     the heap of a thread before its claim (the sentinel)
 //   tls_heap_          the cell of each thread: the address of its heap
 //   current_heap()     the heap of the calling thread: one read of the cell
@@ -62,9 +60,9 @@
 //   mark, and so does its later release through the typed door.
 //
 //   The bin stacks sit in the slot of the heap in the heap table, after the
-//   HeapState (the decision of 2026-11-20).  bin_stacks_at is the one door
-//   that gives their address from the address of the slot, so a change of
-//   their place is a change of one function.  A claim writes the HeapState
+//   HeapState (the decision of 2026-11-20): the tail of the record of the
+//   slot, whose first byte RecordView::tail_of of foundation/alloc/Records.h
+//   gives.  That is the one door of their place.  A claim writes the HeapState
 //   and the three addresses of each bin, and no word of a stack: the pages of
 //   the stacks stay the zero pages of the kernel until the first refill or
 //   release of their class.
@@ -676,13 +674,6 @@ private:
     // is a named member.
     std::uint8_t tail_spare_[40]{};
 };
-
-// The address of the bin stacks of the heap whose slot of the heap table
-// starts at slot: the first byte after its HeapState (the bins).  This is the
-// one door of their place.  Complexity: O(1).
-[[nodiscard]] constexpr AddressWord bin_stacks_at(AddressWord slot) noexcept {
-    return AddressWord{static_cast<std::uint64_t>(slot) + sizeof(HeapState)};
-}
 
 // The heap of each thread before its claim (the sentinel).
 CRUCIBLE_PROCESS_WIDE inline constinit HeapState sentinel_heap_{};

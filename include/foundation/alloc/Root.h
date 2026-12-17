@@ -48,8 +48,11 @@
 //   the last.  The init of the root reserves the table, and it commits
 //   nothing.
 //
-//   A slot holds the HeapState and then the bin stacks of its heap
-//   (bin_stacks_at of foundation/alloc/HeapState.h).  A slot is 20 KiB, five
+//   A slot holds the HeapState and then, in the tail of the record, the bin
+//   stacks of its heap (the tail of foundation/alloc/Records.h).  The slots
+//   are the records of a RecordTable whose tag names the slot as its stride,
+//   so the table holds the one placement new of a HeapState, and the claim
+//   casts no address.  A slot is 20 KiB, five
 //   pages (the decision of 2026-11-21): the stacks take 13,760 bytes, and
 //   the HeapState with the outbox and the inbox of the remote free takes
 //   4,800 bytes, more than the 16 KiB of the first plan.  So the
@@ -60,20 +63,16 @@
 //   through the C library (the sanitizers of foundation/os/PageSource.h), and
 //   the table lives in an Immortal, so no end of the process unmaps it.
 //
-//   A claim takes the next slot with one atomic add.  The slots commit from
-//   the front in steps of kHeapTableStepBytes: the claim of slot S reads the
-//   front with acquire, commits each byte from the front to the end of the
-//   step of S, and then raises the front to that end with release.  Each byte
-//   below a front that a claim reads is thus committed.  Two claims can
-//   commit one step at the same time, and the kernel gives the step the same
-//   access two times.  The claim then builds the HeapState in its slot: the
-//   chunk map, the base, the bytes and the views of the records of the host
-//   window,
-//   the entry of its id, and the three pointers of each bin.  It writes no word of the bin stacks.
-//   Then it writes the cell of the thread.  A claim past the last slot ends
-//   the process with the
-//   count of the table, and a commit that the kernel refuses, such as enomem
-//   under strict overcommit, ends it with the error.
+//   A claim takes the next slot with one atomic add.  The table commits the
+//   slots from its front in steps of kHeapTableStepBytes, up to the end of
+//   the step of the slot (the commit of foundation/alloc/RecordTable.h), and
+//   builds the HeapState in the slot.  The claim then writes the chunk map,
+//   the base, the bytes and the views of the records of the host window, the
+//   entry of its id, and the three addresses of each bin.  It writes no word
+//   of the bin stacks.  Then it writes the cell of the thread.  A claim past
+//   the last slot ends the process with the count of the table, and a commit
+//   that the kernel refuses, such as enomem under strict overcommit, ends it
+//   with the error.
 //
 // Envelope table
 //   The root owns one reservation for the envelopes of the remote free
@@ -91,6 +90,8 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Atomic.h>
@@ -123,6 +124,14 @@ inline constexpr std::size_t kHeapTableSlotsBytes =
 // most that the heaps of the process held at one time.
 inline constexpr std::uint32_t kEnvelopeCount = std::uint32_t{1} << 21;
 inline constexpr std::size_t kEnvelopeTableBytes = std::size_t{kEnvelopeCount} * sizeof(Envelope);
+
+// The tag of the record table of the heap table (the heap table).  Its
+// stride is the slot, so the tail of the HeapState of a slot holds its bin
+// stacks (the tail of foundation/alloc/Records.h).
+struct HeapSlotTag final {
+    static constexpr std::uint64_t stride = kHeapSlotBytes;
+};
+using HeapSlots = RecordTable<HeapState, HeapSlotTag>;
 
 // The state word of the root (the root).
 enum class RootState : std::uint32_t {
@@ -166,7 +175,7 @@ public:
     // The committed bytes of the slots of the heap table, from the first
     // slot (the heap table).
     [[nodiscard]] ::foundation::core::ByteCount committed_heap_bytes() const noexcept {
-        return ::foundation::core::ByteCount{committed_heap_bytes_.load_acquire()};
+        return heap_slots_.get()->committed_bytes();
     }
 
 private:
@@ -178,8 +187,9 @@ private:
     // when it takes a chunk (the chunk source of foundation/alloc/Window.h).
     ::foundation::core::Immortal<ChunkSource> host_source_{};
     ::foundation::core::Atomic<std::uint32_t> claimed_heaps_{0};
-    ::foundation::core::Atomic<std::size_t> committed_heap_bytes_{0};
+    // The reservation of the heap table, and the record table of its slots.
     ::foundation::core::Immortal<::foundation::os::Reservation> heap_table_{};
+    ::foundation::core::Immortal<HeapSlots> heap_slots_{};
     // The span source of the process: its registry and its node stacks
     // (foundation/alloc/Spans.h).
     ::foundation::core::Immortal<SpanSource> spans_{};

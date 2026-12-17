@@ -17,6 +17,9 @@
 //                                 stride that the tag names, or sizeof(T)
 //   view.at(built)                a Ref of the fresh brand of the call to a
 //                                 built record
+//   view.tail_of(built)           the first byte of the tail of a built record
+//                                 as a number, for a tag with a stride above
+//                                 the size of the record (the tail)
 //   record_voucher<Tag>           the voucher of a tag, a class that gives the
 //                                 Built of a record from a fact of its owner
 //
@@ -56,6 +59,12 @@
 //   records of a table.  Only the table makes a view, and the empty view reads
 //   no record.
 //
+// Tail
+//   A tag can name a stride above the size of its record.  The bytes after a
+//   record in its stride are then its tail, and the build of the record
+//   commits them.  The tail holds no object of the table: a heap slot keeps
+//   the words of its bin stacks there, which its HeapState names as numbers.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt, so the
 // state of a heap and the records of a window hold its tokens.
 
@@ -77,19 +86,27 @@ namespace foundation::alloc {
 template <class T, class Tag>
 class RecordView;
 
+namespace detail {
+
+class RecordMint;
+
+}  // namespace detail
+
 }  // namespace foundation::alloc
 
 namespace foundation::core {
 
 // The door of a record view to the door of a Ref (the doors of the owners
 // above foundation/core/Ref.h).  Its one member is private, and each record
-// view is its friend.  The invariant: a view lends only a record that its
-// table built at the place of a Built, the record lives as long as the table,
-// and the brand is the fresh brand of the call.  A home owner row of
+// view and the mint of the tables are its friends.  The invariant: a view or
+// a table lends only a record that the table built at the place of a Built,
+// the record lives as long as the table, and the brand is the fresh brand of
+// the call.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class RecordTableRefDoor final : ::foundation::NoObject<RecordTableRefDoor> {
     template <class T, class Tag>
     friend class ::foundation::alloc::RecordView;
+    friend class ::foundation::alloc::detail::RecordMint;
 
     template <::foundation::brand::IsBrand Brand, RefTarget T>
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
@@ -141,6 +158,14 @@ protected:
     template <class T, class Tag>
     [[nodiscard]] static constexpr RecordView<T, Tag> mint_view_(std::uint64_t first) noexcept {
         return RecordView<T, Tag>{first};
+    }
+
+    // The record of a Built through the read of the view of the table, as a
+    // Ref of the brand.  The table lends it as a borrow of itself.
+    template <::foundation::brand::IsBrand Brand, class T, class Tag>
+    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::Ref<T, Brand> lend_record_(RecordView<T, Tag> const& view,
+                                                                                        Built<T, Tag> built) noexcept {
+        return ::foundation::core::RecordTableRefDoor::lend_<Brand>(view.record_of_(built));
     }
 };
 
@@ -300,15 +325,35 @@ public:
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] CRUCIBLE_INLINE ::foundation::core::Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
     at(Built<T, Tag> built) const noexcept {
+        return ::foundation::core::RecordTableRefDoor::lend_<::foundation::brand::undeducible_brand_t<Fresh>>(
+            record_of_(built));
+    }
+
+    // The first byte of the tail of a built record, as a number: the bytes
+    // after the record in its stride, which the build committed with it (the
+    // tail).  Only a tag with a stride above the size of the record has a
+    // tail.  The number is no pointer: its owner keeps the words of an
+    // allocator in it, such as the bin stacks of a heap slot.  Complexity:
+    // O(1), one multiply and two adds.
+    [[nodiscard]] std::uint64_t tail_of(Built<T, Tag> built) const noexcept
+        requires(kStride > sizeof(T))
+    {
         CRUCIBLE_FATAL_INVARIANT(first_ != 0);
-        T& record = *__builtin_bit_cast(T*, first_ + std::uint64_t{built.index().raw()} * kStride);
-        return ::foundation::core::RecordTableRefDoor::lend_<::foundation::brand::undeducible_brand_t<Fresh>>(record);
+        return first_ + std::uint64_t{built.index().raw()} * kStride + sizeof(T);
     }
 
 private:
     friend class detail::RecordMint;
 
     constexpr explicit RecordView(std::uint64_t first) noexcept : first_{first} {}
+
+    // The one read of the records of a table: the record of a Built.  The
+    // cold bodies of the static library foundation call it, so the check of
+    // the view is a fatal invariant in each build.
+    [[nodiscard]] CRUCIBLE_INLINE T& record_of_(Built<T, Tag> built) const noexcept {
+        CRUCIBLE_FATAL_INVARIANT(first_ != 0);
+        return *__builtin_bit_cast(T*, first_ + std::uint64_t{built.index().raw()} * kStride);
+    }
 
     std::uint64_t first_ = 0;
     // The assignments are user-provided, so std::bit_cast builds no view from

@@ -8,6 +8,9 @@
 //     step, and a record near the end commits up to the last page of the
 //     section.
 //   - A RecordLink holds a Built or none, and gives back the same Built.
+//   - A tag with a stride above its record: a build commits the whole stride,
+//     and the tail of a record starts after the record and one stride after
+//     the tail of the record before it.
 //   - Eight threads build distinct records of one table at the same time, and
 //     each record then reads the value of its build.
 
@@ -108,6 +111,34 @@ void link_gives_back_its_built(TestRunnerCtx const& test) {
     pass(test, "  link_gives_back_its_built: PASSED\n");
 }
 
+// A tag with a stride of two pages over a record of 128 bytes: the tail of a
+// record is the rest of its stride.
+struct WideTag final {
+    static constexpr std::uint64_t stride = std::uint64_t{8} << 10;
+};
+using WideTable = alloc::RecordTable<Sample, WideTag>;
+
+void build_commits_the_tail(TestRunnerCtx const& test) {
+    constexpr std::size_t kWideRecords = 64;
+    os::Reservation reservation =
+        os::reserve(core::ByteCount{kWideRecords * WideTag::stride}, os::ReserveAlignment::page)
+            .expect("the host reserves the section of the test");
+    // The step is one page: 4 KiB on x86-64, and up to 64 KiB on aarch64.
+    std::size_t const page = reservation.page_size().raw();
+    auto const whole_pages = [page](std::size_t bytes) noexcept { return (bytes + page - 1) / page * page; };
+    WideTable const table{reservation, alloc::RecordPlace{core::ByteCount{std::size_t{0}},
+                                                          core::ElementCount{kWideRecords}, core::ByteCount{page}}};
+    alloc::Built<Sample, WideTag> const first = table.build(index_at(0)).expect("the build of the record 0");
+    // The build commits the whole stride of the record: its tail too.
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == whole_pages(WideTag::stride));
+    alloc::Built<Sample, WideTag> const second = table.build(index_at(1)).expect("the build of the record 1");
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == whole_pages(2 * WideTag::stride));
+    std::uint64_t const first_tail = table.view().tail_of(first);
+    CRUCIBLE_TEST_ASSERT(test, table.view().tail_of(second) - first_tail == WideTag::stride);
+    CRUCIBLE_TEST_ASSERT(test, first_tail == reservation.address_of(reservation.whole()) + sizeof(Sample));
+    pass(test, "  build_commits_the_tail: PASSED\n");
+}
+
 // Eight threads build the records of their own indexes, thread t the indexes
 // t, t + 8, t + 16, and so on, so each step holds records of each thread.
 // Each thread keeps its Built tokens and reads each of its records after its
@@ -157,6 +188,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     build_reads_its_record(test);
     link_gives_back_its_built(test);
+    build_commits_the_tail(test);
     threads_build_one_table(test);
     pass(test, "test_alloc_record_table: PASSED\n");
     return 0;

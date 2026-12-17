@@ -38,9 +38,6 @@ static_assert(detail::kBinStacks.first[1] == 0 && detail::kBinStacks.first[9] ==
 static_assert(detail::kBinStacks.first[33] - detail::kBinStacks.first[9] == 632);
 static_assert(detail::kBinStacks.first[kSizeClassCount + 1] == 1720 && kBinStackBytes == 13760);
 
-// The stacks of a heap start after its HeapState.
-static_assert(static_cast<std::size_t>(bin_stacks_at(AddressWord{0})) == sizeof(HeapState));
-
 // The classes with a slab are 1 to 52.
 static_assert(is_slab_class(SizeClass{1}) && is_slab_class(SizeClass{52}));
 static_assert(!is_slab_class(SizeClass{0}) && !is_slab_class(SizeClass{53}));

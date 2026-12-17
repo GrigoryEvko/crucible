@@ -10,10 +10,14 @@
 //                                 is the one of the tag (record_stride_v of
 //                                 foundation/alloc/Records.h)
 //   RecordTable<T, Tag>           the table of one place of one reservation
-//   table.build(index)            commits the step of the record, builds T{}
-//                                 at its place, and gives its Built
+//   table.build(index)            commits the step of the record and of its
+//                                 tail, builds T{} at its place, and gives
+//                                 its Built
 //   table.view()                  the RecordView of the table, which reads a
 //                                 record of a Built
+//   table.at(built)               the same read, as a Ref that borrows the
+//                                 table, for an owner that keeps the address
+//                                 of a record
 //
 // Records
 //   An allocator keeps its records in large ranges of address space, and a
@@ -120,9 +124,24 @@ public:
     // for its fast paths.
     [[nodiscard]] RecordView<T, Tag> view() const noexcept { return view_; }
 
-    // Commits the step of the record at the index, builds T{} at its place,
-    // and gives its Built (the records).  The owner then writes the fields of
-    // the record through the view.  The index is below the count, and the
+    // The record of a Built, as the read of the view of the table: a Ref
+    // that borrows the table, which keeps the record for its life.  An owner
+    // that keeps the address of a record past the call, such as the cell of
+    // a thread that names its heap, reads it here.  The pack refuses each
+    // explicit template argument.  Complexity: O(1), one multiply and one
+    // add.
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0)
+    [[nodiscard]] ::foundation::core::Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
+    at(Built<T, Tag> built) const noexcept {
+        return lend_record_<::foundation::brand::undeducible_brand_t<Fresh>>(view_, built);
+    }
+
+    // Commits the step of the record at the index, up to the end of its
+    // stride, builds T{} at its place, and gives its Built (the records).
+    // The bytes after the record in its stride are the tail of the record
+    // (RecordView::tail_of), committed with it.  The owner then writes the
+    // fields of the record through the view.  The index is below the count, and the
     // caller claimed it, so no other thread builds or reads the record during
     // the call.  The door writes the front and the record, and no other field
     // of the table, so it is const and many threads call it on one table.  The
@@ -132,7 +151,7 @@ public:
     [[nodiscard]] ::foundation::core::Result<Built<T, Tag>, ::foundation::os::Errno>
     build(RecordIndex index) const noexcept {
         CRUCIBLE_FATAL_INVARIANT(index.raw() < count_);
-        std::size_t const end = std::size_t{index.raw()} * stride_ + sizeof(T);
+        std::size_t const end = std::size_t{index.raw()} * stride_ + stride_;
         CRUCIBLE_TRY(grown, grow_(end));
         static_cast<void>(grown);
         std::uint64_t const place = first_ + std::uint64_t{index.raw()} * stride_;
