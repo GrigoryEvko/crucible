@@ -103,6 +103,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -266,12 +267,7 @@ public:
         CRUCIBLE_PRE(worker.raw() < workers_);
         ::foundation::core::fence_seq_cst();
         static_cast<void>(move_odd_events_());
-        std::uint32_t const index = worker.raw();
-        std::uint64_t const before =
-            map_.with_element(map_word_of_(index), [index](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
-                return word.fetch_and_acq_rel(~bit_of_(index));
-            });
-        if ((before & bit_of_(index)) != 0) wake_slot_(key, index);
+        if (sleepers_.take(worker)) wake_slot_(key, worker.raw());
     }
 
     // Moves the events counter and wakes each sleeper, so each worker calls
@@ -311,8 +307,6 @@ private:
     static constexpr std::uint32_t kSleeping = 1;
     static constexpr std::uint32_t kNotified = 2;
 
-    static constexpr std::size_t kMapWords = (MaxWorkers + 63) / 64;
-
     // The slot of one worker, on a cache line of its own: the futex word on
     // which the worker parks, and the claim of the seat of the worker (the
     // seats).
@@ -342,12 +336,6 @@ private:
 
     [[nodiscard]] static ::foundation::core::Index<MaxWorkers> slot_of_(std::uint32_t index) noexcept {
         return ::foundation::core::Index<MaxWorkers>::check(index).expect("a worker of the roster has a slot");
-    }
-    [[nodiscard]] static ::foundation::core::Index<kMapWords> map_word_of_(std::uint32_t index) noexcept {
-        return ::foundation::core::Index<kMapWords>::check(index / 64).expect("a worker has a bit of the map");
-    }
-    [[nodiscard]] static constexpr std::uint64_t bit_of_(std::uint32_t index) noexcept {
-        return std::uint64_t{1} << (index % 64);
     }
 
     // The ranges of each worker (the places).  The workers of a group or of a
@@ -476,15 +464,13 @@ private:
     [[nodiscard]] bool try_mark_sleeping_(RosterWorker worker, std::uint64_t sleepy) noexcept {
         std::uint32_t const index = worker.raw();
         slots_.with_element(slot_of_(index), [](ParkSlot& slot) noexcept { slot.word.store_release(kSleeping); });
-        map_.with_element(map_word_of_(index), [index](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
-            static_cast<void>(word.fetch_or_acq_rel(bit_of_(index)));
-        });
+        sleepers_.set(worker);
         std::uint64_t state = state_.load_acquire();
         while (events_of_(state) == sleepy) {
             if (state_.cas_seq_cst(state, state - kSearchingOne + kSleepingOne).is_ok()) return true;
             state = state_.load_acquire();
         }
-        clear_bit_(index);
+        sleepers_.reset(worker);
         slots_.with_element(slot_of_(index), [](ParkSlot& slot) noexcept { slot.word.store_release(kAwake); });
         return false;
     }
@@ -498,14 +484,8 @@ private:
                                   .expect("the kernel refused the futex wait of a worker on its own slot"));
         }
         slots_.with_element(slot_of_(index), [](ParkSlot& owned) noexcept { owned.word.store_release(kAwake); });
-        clear_bit_(index);
+        sleepers_.reset(worker);
         static_cast<void>(state_.fetch_sub_acq_rel(kSleepingOne - kSearchingOne));
-    }
-
-    void clear_bit_(std::uint32_t index) noexcept {
-        map_.with_element(map_word_of_(index), [index](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
-            static_cast<void>(word.fetch_and_acq_rel(~bit_of_(index)));
-        });
     }
 
     // Wakes one sleeper near the poster: in its group, its node, then the
@@ -522,30 +502,20 @@ private:
         return has_woken_near || wake_in_(key, 0, workers_);
     }
 
-    // Claims the first set bit of [begin, end) of the sleeper map and wakes
-    // its slot.  True when it claimed one.  Complexity: O(w) for the w words
-    // of the range.
+    // Takes the first sleeper of the workers [begin, end) out of the sleeper
+    // map and wakes its slot.  True when it took one.  Complexity: O(w) for
+    // the w words of the range.
     [[nodiscard]] bool wake_in_(::fixy::futex::FutexKey key, std::uint32_t begin, std::uint32_t end) noexcept {
-        for (std::uint32_t first = begin; first < end; first = (first / 64 + 1) * 64) {
-            std::uint32_t const last = end < (first / 64 + 1) * 64 ? end : (first / 64 + 1) * 64;
-            std::uint64_t const high = last % 64 == 0 ? ~std::uint64_t{0} : bit_of_(last) - 1;
-            std::uint64_t const mask = high & ~(bit_of_(first) - 1);
-            ::foundation::core::Index<kMapWords> const at = map_word_of_(first);
-            std::uint64_t bits = map_.at(at).load_acquire() & mask;
-            while (bits != 0) {
-                std::uint64_t const bit = bits & (~bits + 1);
-                std::uint64_t const before =
-                    map_.with_element(at, [bit](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
-                        return word.fetch_and_acq_rel(~bit);
-                    });
-                if ((before & bit) != 0) {
-                    wake_slot_(key, (first / 64) * 64 + static_cast<std::uint32_t>(__builtin_ctzll(bit)));
+        if (begin >= end) return false;
+        return sleepers_
+            .take_first_in(::foundation::core::Index<MaxWorkers>::check(begin).expect("a worker of the roster"),
+                           ::foundation::core::Index<MaxWorkers + 1>::check(end).expect("an end of the workers"))
+            .match(
+                [this, key](RosterWorker sleeper) noexcept {
+                    wake_slot_(key, sleeper.raw());
                     return true;
-                }
-                bits = before & mask & ~bit;
-            }
-        }
-        return false;
+                },
+                []() noexcept { return false; });
     }
 
     // Marks a claimed slot and wakes its worker when it parks.
@@ -560,7 +530,8 @@ private:
 
     alignas(64)::foundation::core::Atomic<std::uint64_t> state_{0};
     alignas(64)::foundation::core::Atomic<std::uint64_t> wakes_{0};
-    alignas(64)::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kMapWords> map_{};
+    // The sleeper map: the workers that mark their slots sleeping.
+    alignas(64)::foundation::core::AtomicBitSet<MaxWorkers, RosterWorker> sleepers_{};
     alignas(64)::foundation::core::FixedArray<ParkSlot, MaxWorkers> slots_{};
     ::foundation::core::FixedArray<WorkerRanges, MaxWorkers> const ranges_{};
     std::uint32_t const workers_ = 0;

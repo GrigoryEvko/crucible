@@ -113,9 +113,10 @@
 //   the caller has that deadlock, unless it knows its own threads through
 //   state of the thread, which the base refuses.
 //
-//   The claimed slots are the bits of one word, so a pool holds at most 64
-//   slots.  A worker of a search reads the word one time and steals only
-//   from the claimed slots.
+//   The claimed slots are the keys of an AtomicBitSet of
+//   foundation/core/AtomicBitSet.h.  A claim takes the first free slot with
+//   a compare-and-swap of its word, and a worker of a search reads a snapshot
+//   of the set one time and steals only from the claimed slots.
 //
 //   A caller that finds each slot claimed runs its body alone on its own
 //   thread: its worker has a private deque that no thief reads, and it
@@ -191,6 +192,8 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/AtomicBitSet.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Fatal.h>
@@ -611,9 +614,6 @@ class[[= ::foundation::transfer::synchronized{}]] WorkerPool
     : ::foundation::Pinned<WorkerPool<MaxWorkers, MaxCallers>> {
     static_assert(MaxWorkers >= 1 && MaxWorkers + MaxCallers <= 1023,
                   "a pool holds its workers and its caller slots in one SleepRoster, which holds at most 1023 slots");
-    static_assert(MaxCallers <= 64,
-                  "the claimed caller slots are the bits of one word, so a pool holds at most 64 slots, and a caller "
-                  "that finds each slot claimed runs its body alone on its own thread (the caller slots)");
 
 public:
     // The frames that one worker can hold at a time: the depth of its deque.
@@ -679,16 +679,17 @@ public:
     // it claims a free slot, runs the body as the worker of the slot, and
     // frees the slot.  A caller that finds each slot claimed runs the body
     // alone on its own thread, with no wait.  Complexity: the body, and at
-    // most one try of the claim for each change of the word of the claims.
+    // most one try of the claim for each change of a word of the claims.
     template <class Ctx, class Body>
         requires CtxVisitsPool<Ctx> && PoolRunBody<Body, Worker>
     [[nodiscard]] auto serve_visitor(Ctx const& ctx, Body& body) const noexcept {
+        static_assert(MaxCallers >= 1, "a visitor of a pool claims a caller slot, so the pool holds one");
         static_cast<void>(ctx);
-        ::foundation::core::Option<std::uint32_t> claimed = claim_slot_();
+        ::foundation::core::Option<CallerSlot> claimed = claimed_slots_.claim_first_absent();
         if (claimed.is_none()) return run_alone_(body);
-        std::uint32_t const slot = std::move(claimed).expect("a claimed caller slot");
-        auto result = run_as_member_(workers_ + slot, body);
-        free_slot_(slot);
+        CallerSlot const slot = std::move(claimed).expect("a claimed caller slot");
+        auto result = run_as_member_(workers_ + static_cast<std::uint32_t>(slot.raw()), body);
+        claimed_slots_.reset(slot);
         return result;
     }
 
@@ -812,34 +813,11 @@ private:
     // The index of a worker that runs alone.
     static constexpr std::uint32_t kAlone = ~std::uint32_t{0} - 1;
 
-    // The bits of the caller slots in the word of the claims.
-    static constexpr std::uint64_t kSlotBits =
-        MaxCallers == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << MaxCallers) - 1;
-
-    [[nodiscard]] static constexpr bool has_free_slot_(std::uint64_t claimed) noexcept {
-        return (claimed & kSlotBits) != kSlotBits;
-    }
-
-    // Claims the lowest free slot, or gives no value when each slot is
-    // claimed (the caller slots).  The claim acquires the free of the last
-    // caller of the slot.
-    [[nodiscard]] ::foundation::core::Option<std::uint32_t> claim_slot_() const noexcept {
-        static_assert(MaxCallers >= 1, "a visitor of a pool claims a caller slot, so the pool holds one");
-        std::uint64_t claimed = claimed_slots_.load_acquire();
-        while (has_free_slot_(claimed)) {
-            auto const slot = static_cast<std::uint32_t>(__builtin_ctzll(~claimed));
-            if (claimed_slots_.cas_acq_rel(claimed, claimed | (std::uint64_t{1} << slot)).is_ok()) {
-                return ::foundation::core::Option<std::uint32_t>::some(slot);
-            }
-            claimed = claimed_slots_.load_acquire();
-        }
-        return ::foundation::core::none;
-    }
-
-    // Frees the slot, after the release of the owner end of its deque.
-    void free_slot_(std::uint32_t slot) const noexcept {
-        static_cast<void>(claimed_slots_.fetch_and_acq_rel(~(std::uint64_t{1} << slot)));
-    }
+    // The caller slots as keys of the set of the claims.  A pool of no caller
+    // slot keeps a set of one key, which no visitor claims, because
+    // serve_visitor refuses such a pool.
+    static constexpr std::size_t kSlotCount = MaxCallers == 0 ? 1 : MaxCallers;
+    using CallerSlot = ::foundation::core::Index<kSlotCount>;
 
     // The loop of a worker: it takes jobs through the roster until the stop.
     // A search reads only the index of the worker, so the seat of the worker
@@ -872,15 +850,16 @@ private:
             ::foundation::core::Option<RosterWorker>::some(RosterWorker{searcher}),
             [this, &found](VictimWorker victim) noexcept { return steal_step_(victim.worker.raw(), found); });
         if (MaxCallers == 0 || found.is_some()) return found;
-        std::uint64_t claimed = claimed_slots_.load_acquire();
-        while (claimed != 0) {
-            std::uint32_t const victim = workers_ + static_cast<std::uint32_t>(__builtin_ctzll(claimed));
-            claimed &= claimed - 1;
-            if (victim == searcher) continue;
-            StealStep step = steal_step_(victim, found);
-            if (step == StealStep::retry) step = steal_step_(victim, found);
-            if (step == StealStep::stop) break;
-        }
+        ::foundation::core::BitSet<kSlotCount> const claimed = claimed_slots_.snapshot();
+        claimed.with_keys([this, searcher, &found](auto const& slots) noexcept {
+            for (CallerSlot const slot : slots) {
+                std::uint32_t const victim = workers_ + static_cast<std::uint32_t>(slot.raw());
+                if (victim == searcher) continue;
+                StealStep step = steal_step_(victim, found);
+                if (step == StealStep::retry) step = steal_step_(victim, found);
+                if (step == StealStep::stop) break;
+            }
+        });
         return found;
     }
 
@@ -1019,8 +998,9 @@ private:
     // 0 until the first stop, then 1 for good: the mark only moves forward,
     // so no write ends a stop.  The mark holds a cache line of its own.
     mutable ::fixy::AtomicMonotonic<std::uint64_t> stop_mark_ = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);
-    // Bit s is set while a caller holds caller slot s (the caller slots).
-    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> claimed_slots_{0};
+    // The set holds slot s while a caller holds caller slot s (the caller
+    // slots).  A claim acquires the free of the last caller of the slot.
+    alignas(64) mutable ::foundation::core::AtomicBitSet<kSlotCount> claimed_slots_{};
 };
 
 namespace detail {

@@ -36,11 +36,11 @@
 //       free worker takes.  A queue of jobs with a parked caller has that
 //       deadlock, unless the pool knows its own threads through state of the
 //       thread, which the base refuses.
-//   The claimed slots are the bits of one word, so MaxCallers is at most 64.
-//   A caller that finds each slot claimed runs its body alone on its own
-//   thread, with each join and each split inline: no wait, the same bits of
-//   a reduce, and no parallelism.  A wait for a free slot could deadlock, as
-//   WorkerPool.h says.
+//   The claimed slots are the keys of an AtomicBitSet of the pool.  A caller
+//   that finds each slot claimed runs its body alone on its own thread, with
+//   each join and each split inline: no wait, the same bits of a reduce, and
+//   no parallelism.  A wait for a free slot could deadlock, as WorkerPool.h
+//   says.
 //
 // Nested work
 //   A body of a grain takes the worker that runs the grain
