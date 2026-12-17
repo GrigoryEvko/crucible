@@ -15,9 +15,9 @@
 //   a second thread.  An ErasedJob is the one erased value that crosses
 //   threads, for two reasons:
 //     - Its slot binds it only to a body that passes the closure check of a
-//       body that runs at the same time as others (joined_concurrent_policy
-//       of fixy/os/ThreadTasks.h).  So each borrow of the body is one that two
-//       threads can use at the same time.
+//       half of a join (join_half_policy below).  So each borrow of the body
+//       is one that two threads can use at the same time, and each value
+//       that it owns refers to nothing that the other half can write.
 //     - The joiner keeps the body alive until the thief ends it: a join of
 //       fixy/concurrent/WorkerPool.h returns only after the thief opened the
 //       latch of the frame of the job, on each path.
@@ -49,15 +49,23 @@
 
 namespace fixy::concurrent {
 
+// The policy of a half of a join and of the body of its job
+// (foundation/Closure.h): the two halves run at the same time, one on the
+// joiner and one on a thief, each one time, and the door checks each half
+// alone.  So a value that a half owns is SendableBeside, and its borrows
+// take the rules of a body among others (rule 10 of the closure check).
+inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
+    .crossing = ::foundation::closure::Crossing::JoinedHalves,
+    .calls = ::foundation::closure::QttGrade::One,
+};
+
 // A body of an erased job: it takes an Arg by reference, does not throw,
 // gives no value, which the thunk of the job would drop, and passes the
-// closure check of a body that runs at the same time as others.
+// closure check of a half of a join.
 template <class Body, class Arg>
-concept ErasableJobBody =
-    std::is_nothrow_invocable_v<Body&, Arg&> && std::is_void_v<std::invoke_result_t<Body&, Arg&>>
-    && !std::is_const_v<Body>
-    && ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "JobSlot::bind")
-           .is_admitted();
+concept ErasableJobBody = std::is_nothrow_invocable_v<Body&, Arg&> && std::is_void_v<std::invoke_result_t<Body&, Arg&>>
+                       && !std::is_const_v<Body>
+                       && ::foundation::closure::check_closure(^^Body, join_half_policy, "JobSlot::bind").is_admitted();
 
 template <class Arg>
 class JobSlot;

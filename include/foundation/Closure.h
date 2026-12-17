@@ -35,6 +35,9 @@
 //                  BesideCaller: one body runs on another thread while the
 //                  caller runs on at the same time, and the door joins it
 //                  before it returns.
+//                  JoinedHalves: the two halves of a join run at the same
+//                  time, one on the caller and one on another thread, and
+//                  the door checks each half alone.
 //     calls        the QTT grade of the calls of one body object:
 //                  One (exactly one call), AtMostOne (one call or none),
 //                  Omega (many calls) or Zero (no call).
@@ -85,6 +88,13 @@
 //        reference, so the check cannot see that the two runs are apart.  The
 //        door reads the runs of its inputs itself, and it knows each run that
 //        it lends, so a body takes such a run from reads() of the door.
+//    10. At a JoinedHalves door, an OwnValue field is SendableBeside, a
+//        BorrowConst field is Shareable, and a BorrowMut field is
+//        Synchronized.  The door checks each half alone, so two halves that
+//        own two values that refer to one object, such as a ViewMut in one
+//        half and a View in the other, each pass the rules of a body among
+//        others.  SendableBeside refuses such a value, because the other half
+//        can write the object that it refers to while this half reads it.
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -125,6 +135,7 @@ enum class Crossing : unsigned char {
     ConcurrentThreads = 2,
     Escapes = 3,
     BesideCaller = 4,
+    JoinedHalves = 5,
 };
 
 // Which runs a door lends to its bodies (the policy of a door).
@@ -412,6 +423,11 @@ private:
                             "reads it, and its type is not SendableBeside.  Give the run to the door in reads(), "
                             "which lends the body a View of it, or capture a value that refers only to an Atomic "
                             "or a channel");
+                } else if (policy.crossing == Crossing::JoinedHalves) {
+                    append_("The other half of the join runs at the same time, and it can write each object that "
+                            "the value refers to while this half reads it, and the type of the value is not "
+                            "SendableBeside.  Capture a value that owns its parts, or one that refers only to an "
+                            "Atomic or a channel");
                 } else {
                     append_("The value moves to a thread that runs beside the caller, and its type is not "
                             "SendableBeside.  The caller can write each object that the value refers to while the "
@@ -496,10 +512,13 @@ namespace detail {
 }
 
 // The property that the rules ask of one field at a door on another thread,
-// as the refusal that it gives (rules 5 to 9).
+// as the refusal that it gives (rules 5 to 10).
 [[nodiscard]] consteval Refusal asked_property(CaptureFact const& fact, DoorPolicy policy) {
     const bool is_beside = policy.crossing == Crossing::BesideCaller || policy.lends_runs == RunLoan::Exclusive;
-    if (fact.kind == CaptureKind::OwnValue) return is_beside ? Refusal::NotSendableBeside : Refusal::NotSendable;
+    // Rule 10: the owned value of a half of a join is SendableBeside, and its
+    // borrows take the rules of a body among others.
+    const bool is_owned_beside = is_beside || policy.crossing == Crossing::JoinedHalves;
+    if (fact.kind == CaptureKind::OwnValue) return is_owned_beside ? Refusal::NotSendableBeside : Refusal::NotSendable;
     // Rules 8 and 9.
     if (is_beside) return Refusal::NotSynchronized;
     if (fact.kind == CaptureKind::BorrowConst) return Refusal::NotShareable;

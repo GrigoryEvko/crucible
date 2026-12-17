@@ -158,8 +158,9 @@
 //   threads while its caller waits inside the call, so it passes a closure
 //   check of foundation/Closure.h: each borrow is Synchronized, or const and
 //   Shareable, such as a View of the inputs of a loop.  A half of a join
-//   passes the check of a body of run_joined among others
-//   (joined_concurrent_policy of fixy/os/ThreadTasks.h).  The workers call
+//   passes join_half_policy of fixy/concurrent/ErasedJob.h: the door checks
+//   each half alone, so each value that it owns is SendableBeside, and the
+//   other half cannot write what it reads through it.  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
 //   it owns is Shareable too.
@@ -445,7 +446,7 @@ public:
         ::foundation::linear::lend_kept(a);
         ::foundation::linear::lend_kept(b);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^A, ::fixy::thread::joined_concurrent_policy, "join");
+            ::foundation::closure::check_closure(^^A, join_half_policy, "join");
         static_assert(verdict.is_admitted(), verdict);
         A left{static_cast<A&&>(a)};
         B right{static_cast<B&&>(b)};
