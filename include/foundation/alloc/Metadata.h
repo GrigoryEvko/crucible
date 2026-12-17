@@ -291,17 +291,6 @@ public:
     constexpr void set_source_word(SourceWord source_word) noexcept { source_word_ = source_word; }
     constexpr void set_mark_stamp(MarkStamp mark_stamp) noexcept { mark_stamp_ = mark_stamp; }
 
-    // True when each field is at its offset, so each byte of the line is a
-    // named field (the records).  The check file of this header holds it.
-    [[nodiscard]] static consteval bool has_named_bytes() noexcept {
-        return offsetof(ChunkMeta, owner_) == 0 && offsetof(ChunkMeta, placement_) == 2
-            && offsetof(ChunkMeta, partition_) == 4 && offsetof(ChunkMeta, page_kind_) == 5
-            && offsetof(ChunkMeta, state_) == 6 && offsetof(ChunkMeta, role_) == 7
-            && offsetof(ChunkMeta, free_units_) == 8 && offsetof(ChunkMeta, built_units_) == 12
-            && offsetof(ChunkMeta, decay_stamp_) == 16 && offsetof(ChunkMeta, source_word_) == 24
-            && offsetof(ChunkMeta, mark_stamp_) == 32 && offsetof(ChunkMeta, spare_) == 40 && sizeof(spare_) == 24;
-    }
-
 private:
     friend class detail::BuiltUnitsMint;
 
@@ -374,17 +363,6 @@ public:
     constexpr void set_heap_child(SlabLink child) noexcept { heap_child_ = child; }
     constexpr void set_heap_next(SlabLink next) noexcept { heap_next_ = next; }
     constexpr void set_heap_prev(SlabLink prev) noexcept { heap_prev_ = prev; }
-
-    // True when each field is at its offset, so each byte of the header is a
-    // named field and the bitmap starts at the second line (the records).
-    // The check file of this header holds it.
-    [[nodiscard]] static consteval bool has_named_bytes() noexcept {
-        return offsetof(SlabMeta, size_class_) == 0 && offsetof(SlabMeta, class_padding_) == 1
-            && offsetof(SlabMeta, free_count_) == 2 && offsetof(SlabMeta, count_padding_) == 4
-            && offsetof(SlabMeta, summary_) == 8 && offsetof(SlabMeta, heap_child_) == 16
-            && offsetof(SlabMeta, heap_next_) == 20 && offsetof(SlabMeta, heap_prev_) == 24
-            && offsetof(SlabMeta, spare_) == 28 && sizeof(spare_) == 36 && offsetof(SlabMeta, bitmap_) == 64;
-    }
 
 private:
     SizeClass size_class_{};

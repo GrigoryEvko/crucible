@@ -217,17 +217,6 @@ public:
     SpanRecord(SpanRecord const&) = delete("a record lives at its place in the registry: the stacks link it there");
     SpanRecord& operator=(SpanRecord const&) = delete("a record lives at its place in the registry");
 
-    // True when each field is at its offset and the spare bytes fill the
-    // second line.  The check file of this header holds it.
-    [[nodiscard]] static consteval bool has_named_bytes() noexcept {
-        return offsetof(SpanRecord, link_) == 0 && offsetof(SpanRecord, node_) == 4
-            && offsetof(SpanRecord, span_class_) == 6 && offsetof(SpanRecord, state_) == 7
-            && offsetof(SpanRecord, first_) == 8 && offsetof(SpanRecord, mapped_bytes_) == 16
-            && offsetof(SpanRecord, reservation_) == 24
-            && offsetof(SpanRecord, spare_) == offsetof(SpanRecord, reservation_) + sizeof(reservation_)
-            && offsetof(SpanRecord, spare_) + sizeof(spare_) == sizeof(SpanRecord);
-    }
-
 private:
     friend class SpanSource;
 

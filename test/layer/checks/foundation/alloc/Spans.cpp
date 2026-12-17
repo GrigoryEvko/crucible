@@ -3,6 +3,7 @@
 #include <foundation/alloc/Spans.h>
 
 #include <foundation/core/Index.h>
+#include <foundation/reflect/NamedBytes.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -13,7 +14,7 @@ namespace foundation::alloc {
 // the node, the class, the state, the first byte, the mapped bytes, the
 // reservation and the spare bytes.
 static_assert(sizeof(SpanRecord) == kSpanRecordBytes && alignof(SpanRecord) == 64);
-static_assert(SpanRecord::has_named_bytes());
+static_assert(::foundation::reflect::NamedBytes<SpanRecord>);
 
 // The classes: 2 MiB times 2^k for k of 0 to 9.  A span of a whole power of
 // two of units takes its own class, one unit more takes the next class, and

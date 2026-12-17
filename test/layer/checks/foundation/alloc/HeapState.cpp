@@ -4,6 +4,7 @@
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/reflect/NamedBytes.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -16,9 +17,10 @@ namespace foundation::alloc {
 // the slab heaps, the slab heaps of the large runs, the spare bytes to the
 // end of line 32, the outbox of 64 slots, the inbox with its stub envelope,
 // the spare envelopes, and the 40 tail spare bytes to the end of line 75.
-// has_probe_shape names each byte from offset 0 to the end.
+// NamedBytes names each byte from offset 0 to the end, and has_probe_shape
+// gives the places of the design probe.
 static_assert(sizeof(HeapState) == 4800 && alignof(HeapState) == 64);
-static_assert(HeapState::has_probe_shape());
+static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
 
 // A heap state lives at its place.
 static_assert(!std::is_copy_constructible_v<HeapState> && !std::is_copy_assignable_v<HeapState>);

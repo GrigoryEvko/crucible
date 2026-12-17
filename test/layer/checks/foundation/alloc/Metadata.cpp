@@ -5,6 +5,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/reflect/NamedBytes.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -15,7 +16,7 @@ namespace foundation::alloc {
 // placement, partition, page kind, state, role, the unit map, the built
 // units, the decay stamp, the source word, the mark stamp and 24 spare bytes.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
-static_assert(ChunkMeta::has_named_bytes());
+static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
 
 // A SlabMeta is a header of one cache line and a bitmap of 512 bytes, and
 // each byte of the header is a named member: the class, its padding, the free
@@ -23,7 +24,7 @@ static_assert(ChunkMeta::has_named_bytes());
 // bytes and the bitmap.
 static_assert(sizeof(SlabMeta) == kSlabMetaBytes && alignof(SlabMeta) == 64);
 static_assert(kSlabBitmapWords == 64);
-static_assert(SlabMeta::has_named_bytes());
+static_assert(::foundation::reflect::NamedBytes<SlabMeta>);
 
 // A new record reads as the state of a chunk or a unit that no heap took, and
 // a new slab is in no slab heap.

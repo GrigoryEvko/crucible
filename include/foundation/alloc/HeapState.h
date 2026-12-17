@@ -492,34 +492,13 @@ public:
     // in the blocks of the bins.
     [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
 
-    // True when each field is at the offset of its design, each field starts
-    // where the field before it ends, and the tail spare bytes end at the end
-    // of the state, so no byte of the state is padding.  The check file of
-    // this header holds it.
+    // True when the own entry is at offset 8, after the map word, the bins
+    // start at the second line and the outbox starts a line: the places of
+    // the design probe.  NamedBytes of foundation/reflect/NamedBytes.h in the
+    // check file of this header names each byte of the state.
     [[nodiscard]] static consteval bool has_probe_shape() noexcept {
-        return offsetof(HeapState, chunk_map_) == 0 && offsetof(HeapState, self_) == 8
-            && offsetof(HeapState, self_padding_) == 10 && offsetof(HeapState, small_units_) == 12
-            && offsetof(HeapState, small_chunk_) == 16 && offsetof(HeapState, chunks_taken_) == 20
-            && offsetof(HeapState, window_base_) == 24 && offsetof(HeapState, window_bytes_) == 32
-            && offsetof(HeapState, slab_records_) == 40 && offsetof(HeapState, chunk_records_) == 48
-            && offsetof(HeapState, header_spare_) == 56 && sizeof(header_spare_) == 8
-            && offsetof(HeapState, bins_) == 64 && sizeof(Bin) == 24
-            && offsetof(HeapState, partial_) == 64 + 24 * (kSizeClassCount + 1)
-            && offsetof(HeapState, empty_small_) == offsetof(HeapState, partial_) + 4 * (kLastMediumClass + 1)
-            && offsetof(HeapState, empty_medium_) == offsetof(HeapState, empty_small_) + 4
-            && offsetof(HeapState, large_chunks_) == offsetof(HeapState, empty_medium_) + 4
-            && offsetof(HeapState, spare_) == offsetof(HeapState, large_chunks_) + 4 * kUnitsPerChunk
-            && offsetof(HeapState, outbox_) == offsetof(HeapState, spare_) + sizeof(spare_)
-            && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32
-            && offsetof(HeapState, inbox_) == offsetof(HeapState, outbox_) + 32 * kOutboxSlots.value()
-            && offsetof(HeapState, spare_envelopes_) == offsetof(HeapState, inbox_) + sizeof(inbox_)
-            && offsetof(HeapState, envelope_refills_) == offsetof(HeapState, spare_envelopes_) + 8
-            && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8
-            && offsetof(HeapState, spare_count_padding_) == offsetof(HeapState, spare_count_) + 4
-            && offsetof(HeapState, open_envelopes_) == offsetof(HeapState, spare_count_padding_) + 4
-            && offsetof(HeapState, open_envelopes_padding_) == offsetof(HeapState, open_envelopes_) + 4
-            && offsetof(HeapState, tail_spare_) == offsetof(HeapState, open_envelopes_padding_) + 4
-            && offsetof(HeapState, tail_spare_) + sizeof(tail_spare_) == sizeof(HeapState);
+        return offsetof(HeapState, self_) == 8 && offsetof(HeapState, bins_) == 64 && sizeof(Bin) == 24
+            && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
     }
 
 private:
