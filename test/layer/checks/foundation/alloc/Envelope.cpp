@@ -5,6 +5,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/reflect/NamedBytes.h>
+#include <foundation/reflect/ZeroImage.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,10 @@ static_assert(sizeof(Envelope) == 512 && alignof(Envelope) == 64);
 static_assert(offsetof(Envelope, link) == 0 && offsetof(Envelope, key) == 8 && offsetof(Envelope, count) == 12
               && offsetof(Envelope, origin) == 14);
 static_assert(::foundation::reflect::NamedBytes<Envelope> && ::foundation::reflect::NamedBytes<OutboxSlot>);
+
+// A fresh envelope of the envelope table starts in zero bytes, and so does
+// the outbox of a new heap: zero pages hold each value-initialized record.
+static_assert(::foundation::reflect::ZeroImage<Envelope> && ::foundation::reflect::ZeroImage<OutboxSlot>);
 static_assert(sizeof(EnvelopeWords) == sizeof(std::uint16_t) && std::is_trivially_copyable_v<EnvelopeWords>);
 static_assert(offsetof(Envelope, blocks) == kEnvelopeHeaderBytes);
 static_assert(kEnvelopeHeaderBytes + kEnvelopeBlocks.raw() * sizeof(AddressWord) == sizeof(Envelope));

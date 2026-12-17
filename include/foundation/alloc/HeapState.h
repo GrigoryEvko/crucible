@@ -140,10 +140,12 @@
 //   libraries.  The cell adds 8 bytes to the static TLS of each library.
 //
 // Sentinel
-//   The sentinel starts as zero bytes: no chunk map, the owner entry none,
-//   which no chunk holds, and three zero words in each bin, so each bin is
-//   empty and full at once.  The first allocation and the first release
-//   of a thread thus take a cold path, with no test of null on a fast path,
+//   The sentinel starts as the value-initialized state, which is no zero
+//   image: the units of the small chunk read full and the inbox names its
+//   stub.  It has no chunk map, the owner entry none, which no chunk holds,
+//   and three zero words in each bin, so each bin is empty and full at once.
+//   The first allocation and the first release of a thread thus take a cold
+//   path, with no test of null on a fast path,
 //   and the cold path claims a heap and runs the call again on it.  The init
 //   of the root writes the chunk map of the host window into the sentinel
 //   before it gives out the first block, because the free of a block reads
