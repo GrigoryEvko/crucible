@@ -64,6 +64,73 @@
 #include <span>
 #include <vector>
 
+namespace crucible::vessel::replay_module {
+
+// Whether the plan of a handle can replay, by the epochs of the watch.
+enum class PlanGate : uint8_t {
+    // The prepare of the plan of the handle is the last one of its slot, and
+    // no watched event came after it.
+    current,
+    // The slot holds no plan of the handle.
+    absent,
+    // A watched event came after the prepare of the plan.
+    stale,
+};
+
+// The epochs of the watch of the plans: the epoch of the process, which each
+// event of a watched object bumps, the counts of the module, and the handle
+// and the epoch of the prepare of the plan of each Vigil slot.  The GIL
+// guards the table, so it holds no atomic.
+class WatchTable {
+public:
+    // One event of a watched object: each plan is stale.
+    void bump() noexcept {
+        ++epoch_;
+        ++watched_writes_;
+    }
+
+    // The prepare of the plan of handle at the epoch of now.
+    void keep(CrucibleHandle handle) noexcept {
+        slots_.set(index_of_(handle), Kept{.handle = handle, .epoch = epoch_});
+    }
+
+    // Forgets the plan of the slot at slot, the low bits of a handle.
+    void forget(uint64_t slot) noexcept { slots_.set(index_of_(slot), Kept{}); }
+
+    // The gate of the plan of handle.  A stale plan counts one stale call.
+    [[nodiscard]] PlanGate gate_of(CrucibleHandle handle) noexcept {
+        Kept const kept = slots_.at(index_of_(handle));
+        if (kept.handle != handle || kept.epoch == 0) return PlanGate::absent;
+        if (kept.epoch != epoch_) {
+            ++stale_calls_;
+            return PlanGate::stale;
+        }
+        return PlanGate::current;
+    }
+
+    [[nodiscard]] uint64_t watched_writes() const noexcept { return watched_writes_; }
+    [[nodiscard]] uint64_t stale_calls() const noexcept { return stale_calls_; }
+
+private:
+    // The handle and the epoch of the prepare of one slot.  The epoch of the
+    // process starts at 1, so the epoch 0 marks a slot with no plan.
+    struct Kept {
+        CrucibleHandle handle = 0;
+        uint64_t epoch = 0;
+    };
+
+    [[nodiscard]] static ::fixy::Index<kVigilSlots> index_of_(CrucibleHandle handle) noexcept {
+        return ::fixy::Index<kVigilSlots>::check(handle & kSlotIndexMask).expect("the mask keeps a slot index");
+    }
+
+    uint64_t epoch_ = 1;
+    uint64_t watched_writes_ = 0;
+    uint64_t stale_calls_ = 0;
+    ::fixy::FixedArray<Kept, kVigilSlots> slots_{};
+};
+
+}  // namespace crucible::vessel::replay_module
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-module]: the replay module gives the replay entries to CPython")
 
 namespace crucible::vessel::replay_module {
@@ -75,14 +142,12 @@ inline constexpr std::size_t kMaxArgs = 8;
 // The bytes of the text of an error of PyTorch that a RuntimeError carries.
 inline constexpr uint32_t kErrorTextBytes = 512;
 
-// The watch of the plan of one Vigil slot: its handle, the epoch of its
-// prepare, the tuple of the watched dicts, the tuple of the watched globals,
-// each a pair of a dict and the frozenset of the names that a forward reads
-// in it, the tuple of the watched types, and the tuple of the watched
-// functions, each a strong reference, or null.
+// The watch of the plan of one Vigil slot: the tuple of the watched dicts,
+// the tuple of the watched globals, each a pair of a dict and the frozenset
+// of the names that a forward reads in it, the tuple of the watched types,
+// and the tuple of the watched functions, each a strong reference, or null.
+// The WatchTable of the state keeps the handle and the epoch of its prepare.
 struct PlanWatch {
-    CrucibleHandle handle = 0;
-    uint64_t epoch = 0;
     PyObject* dicts = nullptr;
     PyObject* globals = nullptr;
     PyObject* types = nullptr;
@@ -91,8 +156,8 @@ struct PlanWatch {
 
 // The state of the module: the id of its dict watcher, of its type watcher
 // and of its function watcher, the count of the live module objects, the
-// epoch, the counts, the watch of each Vigil slot, and the exception type of
-// a refused handle.  The GIL guards each field.
+// table of the epochs and the counts, the watch of each Vigil slot, and the
+// exception type of a refused handle.  The GIL guards each field.
 //
 // The state belongs to the process, not to one module object: each exec of
 // the module from this library, such as a second module_from_spec of its
@@ -106,9 +171,7 @@ struct ModuleState {
     int type_watcher = -1;
     int function_watcher = -1;
     uint32_t live_modules = 0;
-    uint64_t epoch = 1;
-    uint64_t watched_writes = 0;
-    uint64_t stale_calls = 0;
+    WatchTable table{};
     std::array<PlanWatch, crucible::vessel::kVigilSlots> plans{};
     PyObject* handle_status_error = nullptr;
     // The arm of an eager forward (arm and disarm): the tuple of the dicts
@@ -122,21 +185,32 @@ struct ModuleState {
 
 CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
 
-// True when the tuple holds object, by identity.  Linear in the tuple.
-[[nodiscard]] static bool holds_object(PyObject* tuple, PyObject* object) {
+// True when is_item holds for an item of the tuple.  The walk stops at the
+// first such item.  Linear in the tuple.
+template <class IsItem>
+[[nodiscard]] static bool has_item(PyObject* tuple, IsItem&& is_item) {
     for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position) {
-        if (PyTuple_GET_ITEM(tuple, position) == object) return true;
+        if (is_item(PyTuple_GET_ITEM(tuple, position))) return true;
     }
     return false;
+}
+
+// Body on each item of the tuple, in order.  Linear in the tuple.
+template <class Body>
+static void for_each_item(PyObject* tuple, Body&& body) {
+    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position)
+        body(PyTuple_GET_ITEM(tuple, position));
+}
+
+// True when the tuple holds object, by identity.  Linear in the tuple.
+[[nodiscard]] static bool holds_object(PyObject* tuple, PyObject* object) {
+    return has_item(tuple, [object](PyObject* item) { return item == object; });
 }
 
 // True when the tuple of pairs globals holds a pair of dict.  Linear in the
 // tuple.
 [[nodiscard]] static bool holds_global(PyObject* globals, PyObject* dict) {
-    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(globals); ++position) {
-        if (PyTuple_GET_ITEM(PyTuple_GET_ITEM(globals, position), 0) == dict) return true;
-    }
-    return false;
+    return has_item(globals, [dict](PyObject* pair) { return PyTuple_GET_ITEM(pair, 0) == dict; });
 }
 
 // True when an event of dict with key changes nothing that a plan reads: the
@@ -167,10 +241,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
 // the first event of an armed dict keeps the dict and the key.  An event with
 // no key, such as a clear, keeps None.
 static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* key, PyObject* /*value*/) {
-    if (!is_unread_global(dict, key)) {
-        ++state.epoch;
-        ++state.watched_writes;
-    }
+    if (!is_unread_global(dict, key)) state.table.bump();
     if (state.armed_dicts != nullptr && state.written_dict == nullptr && holds_object(state.armed_dicts, dict)) {
         state.written_dict = Py_NewRef(dict);
         state.written_key = Py_NewRef(key == nullptr ? Py_None : key);
@@ -188,8 +259,7 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 // type a bounded count of tags, and a type past it gets no tag and no event:
 // only the sampled follow sees a change of such a type.
 static int on_type_event(PyTypeObject* /*type*/) {
-    ++state.epoch;
-    ++state.watched_writes;
+    state.table.bump();
     return 0;
 }
 
@@ -204,8 +274,7 @@ static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* func
         return 0;
     for (PlanWatch const& watch : state.plans) {
         if (watch.functions == nullptr || !holds_object(watch.functions, &function->ob_base)) continue;
-        ++state.epoch;
-        ++state.watched_writes;
+        state.table.bump();
         return 0;
     }
     return 0;
@@ -241,22 +310,20 @@ static void release_watch(std::size_t index) {
     PyObject* const types = watch.types;
     PyObject* const functions = watch.functions;
     watch = PlanWatch{};
+    state.table.forget(index);
     Py_XDECREF(functions);
     if (dicts != nullptr) {
-        for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(dicts); ++position)
-            unwatch_dict(PyTuple_GET_ITEM(dicts, position), index);
+        for_each_item(dicts, [index](PyObject* dict) { unwatch_dict(dict, index); });
         Py_DECREF(dicts);
     }
     if (globals != nullptr) {
-        for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(globals); ++position)
-            unwatch_dict(PyTuple_GET_ITEM(PyTuple_GET_ITEM(globals, position), 0), index);
+        for_each_item(globals, [index](PyObject* pair) { unwatch_dict(PyTuple_GET_ITEM(pair, 0), index); });
         Py_DECREF(globals);
     }
     if (types != nullptr) {
-        for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(types); ++position) {
-            PyObject* const type = PyTuple_GET_ITEM(types, position);
+        for_each_item(types, [index](PyObject* type) {
             if (!is_watched_elsewhere(type, index)) static_cast<void>(PyType_Unwatch(state.type_watcher, type));
-        }
+        });
         Py_DECREF(types);
     }
     PyErr_Clear();
@@ -375,12 +442,8 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         Py_INCREF(globals);
         Py_INCREF(types);
         Py_INCREF(functions);
-        state.plans[index] = PlanWatch{.handle = handle,
-                                       .epoch = state.epoch,
-                                       .dicts = dicts,
-                                       .globals = globals,
-                                       .types = types,
-                                       .functions = functions};
+        state.plans[index] = PlanWatch{.dicts = dicts, .globals = globals, .types = types, .functions = functions};
+        state.table.keep(handle);
         bool is_watched = true;
         for (Py_ssize_t position = 0; is_watched && position < PyTuple_GET_SIZE(dicts); ++position)
             is_watched = PyDict_Watch(state.watcher, PyTuple_GET_ITEM(dicts, position)) == 0;
@@ -410,12 +473,7 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
     }
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle)) return nullptr;
-    PlanWatch const& watch = state.plans[slot_of(handle)];
-    if (watch.handle != handle || watch.dicts == nullptr) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
-    if (watch.epoch != state.epoch) {
-        ++state.stale_calls;
-        return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
-    }
+    if (state.table.gate_of(handle) != PlanGate::current) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
     const std::size_t count = ::fixy::narrow<std::size_t>(nargs - 1).expect("a count of arguments of one call");
     if (count > kMaxArgs) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
@@ -448,8 +506,8 @@ static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t na
 
 // counts() -> dict.
 static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
-    return Py_BuildValue("{s:K,s:K}", "watched_writes", static_cast<unsigned long long>(state.watched_writes),
-                         "stale_calls", static_cast<unsigned long long>(state.stale_calls));
+    return Py_BuildValue("{s:K,s:K}", "watched_writes", static_cast<unsigned long long>(state.table.watched_writes()),
+                         "stale_calls", static_cast<unsigned long long>(state.table.stale_calls()));
 }
 
 // Ends the arm of an eager forward: unwatches each armed dict that no plan
@@ -463,11 +521,10 @@ static void end_arm(PyObject*& dict, PyObject*& key) {
     state.written_dict = nullptr;
     state.written_key = nullptr;
     if (dicts == nullptr) return;
-    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(dicts); ++position) {
-        PyObject* const watched = PyTuple_GET_ITEM(dicts, position);
+    for_each_item(dicts, [](PyObject* watched) {
         if (!is_watched_elsewhere(watched, state.plans.size()))
             static_cast<void>(PyDict_Unwatch(state.watcher, watched));
-    }
+    });
     PyErr_Clear();
     Py_DECREF(dicts);
 }
