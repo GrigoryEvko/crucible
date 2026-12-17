@@ -62,15 +62,19 @@ constexpr os::NumaNodeSlot kNodeZero{core::StaticIndex<0>{}};
     return alloc::reserve_span_registry(core::ElementCount{kTestRecords}).expect("the host reserves a registry");
 }
 
-// True when the byte of each page of the view, and its last byte, read zero.
-// Complexity: one read for each page.
-[[nodiscard]] bool reads_zero(core::View<std::uint8_t> bytes) noexcept {
+// True when the first byte of each step of the view, and its last byte, read
+// zero.  Complexity: one read for each step.
+[[nodiscard]] bool reads_zero_each(core::View<std::uint8_t> bytes, std::size_t step) noexcept {
     bool is_zero = true;
-    for (std::size_t offset = 0; offset < bytes.size(); offset += kPageBytes) {
+    for (std::size_t offset = 0; offset < bytes.size(); offset += step) {
         is_zero = is_zero && *bytes.get(offset).expect("an offset of the span") == 0;
     }
     return is_zero && *bytes.get(bytes.size() - 1).expect("the last byte") == 0;
 }
+
+// True when the byte of each page of the view, and its last byte, read zero:
+// the check of a span that a stack gave again, whose pages each held a stamp.
+[[nodiscard]] bool reads_zero(core::View<std::uint8_t> bytes) noexcept { return reads_zero_each(bytes, kPageBytes); }
 
 // Writes the value at the byte of each page of the view.
 void stamp(core::View<std::uint8_t> bytes, std::uint8_t value) noexcept {
@@ -86,7 +90,9 @@ void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
         alloc::NodeSpan span = source.take(request_of(bytes)).expect("a span of the class");
         CRUCIBLE_TEST_ASSERT(test, span.address() % alloc::kSpanUnitBytes == 0);
         CRUCIBLE_TEST_ASSERT(test, span.size().raw() == bytes);
-        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+        // A fresh span holds the zero pages of the kernel.  One read of each
+        // unit keeps the shadow of ThreadSanitizer small for 2 GiB of spans.
+        CRUCIBLE_TEST_ASSERT(test, reads_zero_each(span.view(), alloc::kSpanUnitBytes));
     }
     alloc::SpanCounts const counts = source.counts();
     CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == alloc::kSpanClassCount && counts.stack_takes == 0);
