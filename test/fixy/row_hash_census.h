@@ -41,6 +41,7 @@
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/ParkedChannel.h>
+#include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
 #include <fixy/concurrent/PayloadRow.h>
 #include <fixy/concurrent/PermissionFork.h>
@@ -905,6 +906,7 @@ inline constexpr CarrierWitness kCarriers[] = {
 
     {^^::fixy::concurrent::ChaseLevDeque, ^^::fixy::concurrent::ChaseLevDeque<int, 8>},
     {^^::fixy::concurrent::MpscRing, ^^::fixy::concurrent::MpscRing<int, 8, void>},
+    {^^::fixy::concurrent::MpmcRing, ^^::fixy::concurrent::MpmcRing<int, 8>},
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},

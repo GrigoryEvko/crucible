@@ -5621,6 +5621,23 @@ fixy_neg_compile_test(neg_session_declassify_unadmitted_policy
 fixy_test(test_concurrent_rings)
 set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 
+# The MPMC ring runs up to ten threads at a time, each on a spin of its own.
+fixy_test(test_concurrent_mpmc_ring)
+set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)
+
+# A pop of the MPMC ring is a merge, so it takes the tag of Nondet.  The ring
+# takes a power of two of at most 2^32 cells.
+fixy_neg_compile_test(neg_mpmc_ring_pop_without_nondet_tag
+  "no matching function for call to .fixy::concurrent::MpmcRing<int, 8>::try_pop\\(\\)."
+  "candidate expects 1 argument, 0 provided")
+fixy_neg_compile_test(neg_mpmc_ring_capacity_not_power_of_two
+  "static assertion failed: fixy::concurrent::MpmcRing<T, Capacity>: Capacity must be a power of two"
+  "In instantiation of .class fixy::concurrent::MpmcRing<int, 12>."
+  "static assertion failed: fixy::concurrent::SequenceCells<T, Capacity>: Capacity must be a power of two")
+fixy_neg_compile_test(neg_mpmc_ring_capacity_past_the_step_bound
+  "template constraint failure for .template<class T, long unsigned int Capacity, fixy::concurrent::CellSpacing Spacing>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::MpmcRing."
+  "constraints not satisfied")
+
 # The ring of lanes gives the same merged stream under each schedule.  Each
 # run starts four producer threads and a consumer thread.
 fixy_test(test_lane_ring)

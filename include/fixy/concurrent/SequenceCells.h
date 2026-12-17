@@ -19,7 +19,9 @@
 //   write of a value takes a WriteTicket, and each read takes a ReadTicket.
 //   Only the queue that names itself as Owner mints a ticket: a write ticket
 //   after its claim of the ticket, such as the compare-and-swap of the head,
-//   and a read ticket under the proof of its one reader.  A ticket does not
+//   and a read ticket under the proof of its one reader, or after its claim
+//   of a ticket of the reader side, such as the compare-and-swap of the tail
+//   of a queue of many readers.  A ticket does not
 //   copy and does not move, so a door takes it only as the value that the
 //   mint gives, and one ticket writes or reads one time.  So the cells state
 //   synchronized{} (foundation/Transfer.h): the turn words are atomic, and
@@ -44,10 +46,19 @@
 //   ticket, behind (the cell still holds a round before it, so the queue is
 //   full at the ticket), or ahead (a claim of a later round took the cell,
 //   so the ticket is stale).  The answer is true at the load, because a word
-//   only grows.  The reader side frees the cells in the order of their
-//   tickets, so a cell that is free at ticket t also shows each ticket of the
-//   round before t as read.  A batch of tickets then tests only its last
-//   cell.
+//   only grows.  A reader side of one reader frees the cells in the order of
+//   their tickets, so a cell that is free at ticket t also shows each ticket
+//   of the round before t as read.  A batch of tickets then tests only its
+//   last cell.  Many readers free the cells in the order of their own ends,
+//   so a batch of a queue of many readers tests each cell.
+//
+// Turn of a reader
+//   read_turn tells the reader of a ticket how its cell stands: free for the
+//   reader (the cell holds the value of the ticket), behind (the writer of the
+//   ticket has not published, so the queue is empty at the ticket), or ahead
+//   (a reader of the ticket took the value, so the ticket is stale).  A queue
+//   of many readers claims a ticket of the reader side only after a free
+//   answer, and the cell stays free for the holder of the claim.
 //
 // Spacing of the cells
 //   A packed cell takes its word and its value, so one cache line holds the
@@ -81,7 +92,8 @@ struct CellTicketTag final {};
 // A ticket of a queue (the tickets).
 using CellTicket = ::foundation::core::Id<CellTicketTag, std::uint64_t>;
 
-// How the cell of a ticket stands for its writer (the turn of a writer).
+// How the cell of a ticket stands for its writer or its reader (the turn of a
+// writer, the turn of a reader).
 enum class CellTurn : std::uint8_t {
     free,
     behind,
@@ -194,6 +206,20 @@ public:
         Cell& cell = cell_(ticket.ticket_);
         cell.value.store(value);
         cell.word.store_release(free_word_(ticket.ticket_) + 1);
+    }
+
+    // How the cell of the ticket stands for its reader, with acquire order
+    // (the turn of a reader): free for the reader (the cell holds the value
+    // of the ticket), behind (the writer of
+    // the ticket has not published, so the queue is empty at the ticket), or
+    // ahead (a reader of the ticket freed the cell, so the ticket is stale).
+    // A published cell stays published until the one reader of its ticket
+    // takes it, so the answer holds for the holder of the claim.
+    [[nodiscard]] CellTurn read_turn(CellTicket ticket) const noexcept {
+        std::uint64_t const word = cell_(ticket).word.load_acquire();
+        auto const distance = static_cast<std::int64_t>(word - (free_word_(ticket) + 1));
+        if (distance == 0) return CellTurn::free;
+        return distance < 0 ? CellTurn::behind : CellTurn::ahead;
     }
 
     // True when the cell of the ticket holds the value of the ticket, with
