@@ -460,10 +460,21 @@ class [[nodiscard]] IndependentParts final {
 public:
     static constexpr BodyCoupling coupling = BodyCoupling::Independent;
 
+    using Worker = typename Host::Worker;
+
     constexpr explicit IndependentParts(Host const& host CRUCIBLE_LIFETIMEBOUND) noexcept : host_{host} {}
     IndependentParts(Host const&& host) = delete("the parts borrow the host, so a temporary host ends before the loop");
 
-    [[nodiscard]] constexpr Host const& host() const noexcept { return host_; }
+    // Runs body(worker) on the calling thread as a worker of the host, and
+    // gives the value of the body (host.run of fixy/concurrent/PoolHost.h).
+    // The parts give no reference of the host, so no borrow of it leaves the
+    // parts.
+    template <class Ctx, class Body>
+        requires ::fixy::concurrent::CtxVisitsPool<Ctx> && std::is_nothrow_invocable_v<Body&, Worker&>
+    [[nodiscard]] auto run(Ctx const& ctx, Body&& body) const noexcept {
+        ::foundation::linear::lend_kept(body);
+        return host_.run(ctx, static_cast<Body&&>(body));
+    }
 
 private:
     Host const& host_;
@@ -1448,11 +1459,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // modulo `threads`, as a thread of the thread door does.  The grains read
     // the frame of worker 0 through a reference to const, and the run returns
     // only after each grain ended, so the frame outlives each grain.
-    template <auto Work, typename Ctx, typename Host, typename Loop>
-    static void run_on_host_(Ctx const& ctx, Host const& host, Loop const& loop, std::size_t threads) noexcept {
-        using Worker = typename Host::Worker;
+    template <auto Work, typename Ctx, typename Parts, typename Loop>
+    static void run_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop, std::size_t threads) noexcept {
+        using Worker = typename Parts::Worker;
         worker_frame_<Loop> const base{&loop, 0, threads};
-        bool const has_run = host.run(ctx, [&base](Worker& caller) noexcept {
+        bool const has_run = parts.run(ctx, [&base](Worker& caller) noexcept {
             ::fixy::concurrent::TaskScope scope{};
             auto const work = [&base](Worker& /*worker*/, std::size_t worker) noexcept {
                 worker_frame_<Loop> frame = base;
@@ -1496,7 +1507,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             std::size_t const threads = choose_parallel_for_threads(
                 Parts::coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
             if (threads <= 1) return false;
-            run_on_host_<Work>(ctx, parts.host(), loop, threads);
+            run_on_host_<Work>(ctx, parts, loop, threads);
             return true;
         }
     }
