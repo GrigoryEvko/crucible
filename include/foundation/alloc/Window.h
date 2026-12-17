@@ -15,6 +15,8 @@
 //   window.layout()                  the MetadataLayout of its region
 //   window.slab_records_at()         the address of the record of the slab
 //                                    0, for a SlabRecords
+//   window.chunk_records_at()        the address of the record of the chunk
+//                                    0, for a ChunkRecords
 //   window.set_owner(chunk, owner)   writes the entry of the chunk in the
 //                                    chunk map
 //   ChunkSource                      a window and the words of its commits
@@ -22,7 +24,8 @@
 //                                    each committed extent, the front of
 //                                    each section of records, and the claim
 //                                    index of chunks (the chunk source)
-//   source.record(), source.layout(), source.slab_records_at()
+//   source.record(), source.layout(), source.slab_records_at(),
+//   source.chunk_records_at()
 //                                    the same of the window of the source
 //   source.claim_chunk()             the next chunk that no thread claimed,
 //                                    or none past the last chunk
@@ -224,6 +227,13 @@ public:
         return AddressWord{static_cast<std::uint64_t>(record_.region_base()) + layout_.slab_records_offset().raw()};
     }
 
+    // The address of the record of the chunk 0 of the window: the first byte
+    // of its section of chunk records.  A ChunkRecords of
+    // foundation/alloc/Metadata.h holds it.  Complexity: O(1).
+    [[nodiscard]] AddressWord chunk_records_at() const noexcept {
+        return AddressWord{static_cast<std::uint64_t>(record_.region_base()) + layout_.chunk_records_offset().raw()};
+    }
+
     // Writes the entry of a chunk in the chunk map.  Only the thread that
     // takes or gives back the chunk calls it (the map read of
     // foundation/alloc/ChunkMap.h).  Complexity: O(1), one store.
@@ -273,10 +283,12 @@ public:
     ChunkSource& operator=(ChunkSource&&) = delete("a source holds one window for its life");
     ~ChunkSource() = default;
 
-    // The record, the layout and the first slab record of the window.
+    // The record, the layout, and the first slab record and chunk record of
+    // the window.
     [[nodiscard]] WindowRecord record() const noexcept { return window_.record(); }
     [[nodiscard]] MetadataLayout layout() const noexcept { return window_.layout(); }
     [[nodiscard]] AddressWord slab_records_at() const noexcept { return window_.slab_records_at(); }
+    [[nodiscard]] AddressWord chunk_records_at() const noexcept { return window_.chunk_records_at(); }
 
     // The next chunk that no claim took, past each guard chunk, or none when
     // each chunk of the window has a claim (the chunk source).  Complexity:

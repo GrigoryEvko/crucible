@@ -196,4 +196,17 @@ static_assert(bin_capacity(SizeClass{12}) == 64);
 static_assert(bin_capacity(SizeClass{32}) == 2);
 static_assert(bin_capacity(SizeClass{64}) == 2);
 
+// The run of each large class is a whole count of units: 5 units for 320 KiB
+// in the class 53, 8 for 512 KiB in the class 56, 16 for 1 MiB in the class
+// 60, and the 32 units of a chunk in the class 64.
+static_assert(large_run_units(SizeClass{53}) == 5 && large_run_units(SizeClass{56}) == 8);
+static_assert(large_run_units(SizeClass{60}) == 16 && large_run_units(SizeClass{64}) == 32);
+static_assert([] consteval {
+    for (std::uint8_t value = kLastMediumClass + 1; value <= kSizeClassCount; ++value) {
+        SizeClass const size_class{value};
+        if (slot_bytes(size_class).raw() != std::size_t{large_run_units(size_class)} * kSlabUnitBytes) return false;
+    }
+    return true;
+}());
+
 }  // namespace foundation::alloc

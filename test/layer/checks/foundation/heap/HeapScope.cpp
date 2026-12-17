@@ -37,9 +37,11 @@ static_assert(!std::is_trivially_move_constructible_v<heap_scope_check::Block>
 static_assert(!std::is_copy_constructible_v<heap_scope_check::Scope>);
 static_assert(!std::is_move_constructible_v<heap_scope_check::Scope>);
 
-// The doors take the classes with a slab, 1 to 52.
-static_assert(SlabSizeClass<alloc::SizeClass{1}> && SlabSizeClass<alloc::SizeClass{52}>);
-static_assert(!SlabSizeClass<alloc::SizeClass{0}> && !SlabSizeClass<alloc::SizeClass{53}>);
+// The doors take the classes of the heap, 1 to 64: the slabs and the large
+// runs.
+static_assert(HeapSizeClass<alloc::SizeClass{1}> && HeapSizeClass<alloc::SizeClass{53}>);
+static_assert(HeapSizeClass<alloc::SizeClass{64}>);
+static_assert(!HeapSizeClass<alloc::SizeClass{0}> && !HeapSizeClass<alloc::SizeClass{65}>);
 
 // The tag of the owner declares an empty row, so its mints take no context,
 // and it names its scope door, so the scope mint gives its permission on the

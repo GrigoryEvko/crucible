@@ -47,6 +47,11 @@
       "constructor": "(?<!~)\\bBiasedChunkMap\\("
     },
     {
+      "name": "neg_witness_alloc_chunkrecords_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bChunkRecords\\("
+    },
+    {
       "name": "neg_witness_alloc_dirtyspan_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bDirtySpan\\("
@@ -2456,6 +2461,10 @@
     },
     {
       "type": "foundation::alloc::MetadataLayout",
+      "header": "foundation/alloc/Metadata.h"
+    },
+    {
+      "type": "foundation::alloc::ChunkRecords",
       "header": "foundation/alloc/Metadata.h"
     },
     {

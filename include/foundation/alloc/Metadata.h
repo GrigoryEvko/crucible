@@ -5,9 +5,14 @@
 // region).
 //
 //   ChunkMeta                  the owner, the placement, the partition, the
-//                              page kind, the state, the unit map, the decay
-//                              stamp, the source word and the mark stamp of
-//                              one chunk: one cache line
+//                              page kind, the state, the role, the unit map,
+//                              the decay stamp, the source word and the mark
+//                              stamp of one chunk: one cache line
+//   ChunkRecords               the chunk records of one window, read by the
+//                              index of a chunk
+//   run_bits, first_free_run, longest_free_run
+//                              the runs of free units of a unit map (the
+//                              large runs)
 //   SlabMeta                   the class, the free count, the summary word,
 //                              the three links of its slab heap and the
 //                              bitmap of one unit: 576 bytes
@@ -48,6 +53,16 @@
 //   and the host source leaves it zero.  mark_stamp is the mark of a queue of
 //   a device, and the host leaves it zero.
 //
+// Large runs
+//   A chunk of the role large_runs holds the blocks of the classes 53 to 64,
+//   each a run of whole units: 5 units for 320 KiB to 32 units for 2 MiB.
+//   The unit map of its ChunkMeta has a set bit for each free unit.  The
+//   SlabMeta of the first unit of a live run holds the class of the run, and
+//   the record of each other unit holds the class zero.  So a release reads
+//   the class at the first unit of its address, and the class zero there
+//   names no live run.  The SlabMeta of the unit 0 also holds the links of
+//   the chunk in a slab heap of its heap, apart from its class.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt.  It
 // holds plain arrays and includes no core/Array.h, because core/Array.h
 // includes core/Heap.h, and the allocation door of core/Heap.h reads the
@@ -58,6 +73,9 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Bits.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
@@ -92,6 +110,15 @@ enum class ChunkState : std::uint8_t {
     purged = 3,
 };
 
+// The use of a chunk by its heap.  The zero value is slabs, the state of a
+// record that no heap took: a small or a medium slab, which the class of the
+// record of its unit 0 tells apart.  A chunk of large runs holds runs of
+// units of the classes 53 to 64, and its unit map holds its free units.
+enum class ChunkRole : std::uint8_t {
+    slabs = 0,
+    large_runs = 1,
+};
+
 // The placement of a chunk: a NUMA node of the host, or a placement that the
 // page source of a device names.
 struct PlacementIdTag final {};
@@ -101,6 +128,48 @@ using PlacementId = ::foundation::core::Id<PlacementIdTag, std::uint16_t>;
 // is a free unit.
 enum class UnitMap : std::uint32_t {
 };
+
+// The map with each unit free.
+inline constexpr UnitMap kAllUnitsFree{~std::uint32_t{0}};
+
+// The bits of a run of units units from the unit start, which lies in the
+// chunk with the run.  Complexity: O(1).
+[[nodiscard]] constexpr std::uint32_t run_bits(UnitIndex start, std::uint32_t units) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(units != 0 && units <= kUnitsPerChunk - start.raw());
+    std::uint32_t const run = units == kUnitsPerChunk ? ~std::uint32_t{0} : (std::uint32_t{1} << units) - 1;
+    return run << start.raw();
+}
+
+// The first unit of the lowest run of units free units of the map, or none.
+// Each step ands the map with itself shifted down, so a set bit after the
+// steps starts a run of units free units.  Complexity: at most five steps
+// that double the length, and one count of the trailing zeros.
+[[nodiscard]] constexpr ::foundation::core::Option<UnitIndex> first_free_run(UnitMap map,
+                                                                             std::uint32_t units) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(units != 0 && units <= kUnitsPerChunk);
+    std::uint32_t starts = static_cast<std::uint32_t>(map);
+    std::uint32_t length = 1;
+    while (length < units) {
+        std::uint32_t const step = length < units - length ? length : units - length;
+        starts &= starts >> step;
+        length += step;
+    }
+    if (starts == 0) return ::foundation::core::none;
+    // The count of a word that is not zero lies in 0 to 31.
+    return UnitIndex::check(::foundation::core::wrapping_narrow<std::size_t>(::foundation::core::countr_zero(starts)));
+}
+
+// The length of the longest run of free units of the map, 0 to 32.
+// Complexity: one step for each unit of that length.
+[[nodiscard]] constexpr std::uint32_t longest_free_run(UnitMap map) noexcept {
+    std::uint32_t bits = static_cast<std::uint32_t>(map);
+    std::uint32_t length = 0;
+    while (bits != 0) {
+        bits &= bits >> 1;
+        ++length;
+    }
+    return length;
+}
 
 // The tick of the heap at the last time that the chunk became free.
 enum class DecayStamp : std::uint64_t {
@@ -130,6 +199,7 @@ public:
     [[nodiscard]] constexpr Partition partition() const noexcept { return partition_; }
     [[nodiscard]] constexpr ChunkPageKind page_kind() const noexcept { return page_kind_; }
     [[nodiscard]] constexpr ChunkState state() const noexcept { return state_; }
+    [[nodiscard]] constexpr ChunkRole role() const noexcept { return role_; }
     [[nodiscard]] constexpr UnitMap free_units() const noexcept { return free_units_; }
     [[nodiscard]] constexpr DecayStamp decay_stamp() const noexcept { return decay_stamp_; }
     [[nodiscard]] constexpr SourceWord source_word() const noexcept { return source_word_; }
@@ -140,6 +210,7 @@ public:
     constexpr void set_partition(Partition partition) noexcept { partition_ = partition; }
     constexpr void set_page_kind(ChunkPageKind page_kind) noexcept { page_kind_ = page_kind; }
     constexpr void set_state(ChunkState state) noexcept { state_ = state; }
+    constexpr void set_role(ChunkRole role) noexcept { role_ = role; }
     constexpr void set_free_units(UnitMap free_units) noexcept { free_units_ = free_units; }
     constexpr void set_decay_stamp(DecayStamp decay_stamp) noexcept { decay_stamp_ = decay_stamp; }
     constexpr void set_source_word(SourceWord source_word) noexcept { source_word_ = source_word; }
@@ -150,7 +221,7 @@ public:
     [[nodiscard]] static consteval bool has_named_bytes() noexcept {
         return offsetof(ChunkMeta, owner_) == 0 && offsetof(ChunkMeta, placement_) == 2
             && offsetof(ChunkMeta, partition_) == 4 && offsetof(ChunkMeta, page_kind_) == 5
-            && offsetof(ChunkMeta, state_) == 6 && offsetof(ChunkMeta, state_padding_) == 7
+            && offsetof(ChunkMeta, state_) == 6 && offsetof(ChunkMeta, role_) == 7
             && offsetof(ChunkMeta, free_units_) == 8 && offsetof(ChunkMeta, unit_padding_) == 12
             && offsetof(ChunkMeta, decay_stamp_) == 16 && offsetof(ChunkMeta, source_word_) == 24
             && offsetof(ChunkMeta, mark_stamp_) == 32 && offsetof(ChunkMeta, spare_) == 40 && sizeof(spare_) == 24;
@@ -162,7 +233,7 @@ private:
     Partition partition_{Partition::data};
     ChunkPageKind page_kind_{ChunkPageKind::base};
     ChunkState state_{ChunkState::clean};
-    std::uint8_t state_padding_{0};
+    ChunkRole role_{ChunkRole::slabs};
     UnitMap free_units_{};
     std::uint32_t unit_padding_{0};
     DecayStamp decay_stamp_{};
@@ -269,6 +340,47 @@ private:
 
 inline constexpr std::size_t kChunkMetaBytes = 64;
 inline constexpr std::size_t kSlabMetaBytes = 576;
+
+// The chunk records of one window: the address of the record of the chunk 0.
+// The empty records name no window: the sentinel heap holds them, and no path
+// of the sentinel reads a record.  A record lives at its place in the region,
+// so the engine reads and writes one field of a record at a time, by the
+// index of its chunk, and no door hands out the record.
+class ChunkRecords final {
+public:
+    constexpr ChunkRecords() noexcept = default;
+
+    // The records whose first record, the record of the chunk 0, is at the
+    // address.  The window door gives the address (Window::chunk_records_at).
+    [[nodiscard]] static constexpr ChunkRecords of(AddressWord first_record) noexcept {
+        return ChunkRecords{static_cast<std::uint64_t>(first_record)};
+    }
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return first_ == 0; }
+
+    // The role and the unit map of a chunk that a heap took, and their
+    // writes.  Complexity: O(1), one shift, one add and one access.
+    [[nodiscard]] ChunkRole role_of(ChunkIndex chunk) const noexcept { return at_(chunk).role(); }
+    [[nodiscard]] UnitMap free_units_of(ChunkIndex chunk) const noexcept { return at_(chunk).free_units(); }
+    void set_role(ChunkIndex chunk, ChunkRole role) const noexcept { at_(chunk).set_role(role); }
+    void set_free_units(ChunkIndex chunk, UnitMap free_units) const noexcept { at_(chunk).set_free_units(free_units); }
+
+private:
+    constexpr explicit ChunkRecords(std::uint64_t first) noexcept : first_{first} {}
+
+    // The record of a chunk.  The cold bodies of the static library
+    // foundation call the doors above, so the check is a fatal invariant in
+    // each build.
+    [[nodiscard]] ChunkMeta& at_(ChunkIndex chunk) const noexcept {
+        CRUCIBLE_FATAL_INVARIANT(first_ != 0);
+        return *__builtin_bit_cast(ChunkMeta*, first_ + std::uint64_t{chunk.raw()} * kChunkMetaBytes);
+    }
+
+    std::uint64_t first_ = 0;
+    // The assignments are user-provided, so std::bit_cast builds no records
+    // from bytes (foundation/ByteSeal.h), and a copy stays trivial.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
 
 // ── The slot of an offset ──────────────────────────────────────────────
 //

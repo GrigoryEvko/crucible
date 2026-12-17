@@ -3855,13 +3855,19 @@ target_link_libraries(test_alloc_slab_heap PRIVATE fixy)
 # process.
 foundation_test(test_alloc_heap_state)
 target_link_libraries(test_alloc_heap_state PRIVATE fixy)
+# The large runs of foundation/alloc/HeapState.h: the runs of each large class
+# fill their chunk lowest first, a freed run is the next one that a refill
+# takes, a Philox order of the large classes lays out the same on the heaps
+# of two threads, and the bad releases of a run die in a child process.
+foundation_test(test_alloc_large_runs)
+target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # The typed testing door of foundation/heap/HeapScope.h: a scope claims the
 # heap of its thread, its blocks of each slab kind lie in chunks of that heap,
 # and two scopes of one thread name one heap.  The fixtures: a block does not
-# pass to a scope of another brand, a class with no slab does not compile,
-# the mint refuses a body whose result names the brand and a body that can
-# throw, and the rule brand-escape refuses a block in a static and a block in
-# a capture of the result.
+# pass to a scope of another brand, a value that names no class does not
+# compile, the mint refuses a body whose result names the brand and a body
+# that can throw, and the rule brand-escape refuses a block in a static and a
+# block in a capture of the result.
 foundation_test(test_heap_scope)
 target_link_libraries(test_heap_scope PRIVATE fixy)
 # The claim cell of foundation/effects/ThreadClaim.h: a free cell goes to the
@@ -3872,9 +3878,9 @@ target_link_libraries(test_thread_claim PRIVATE fixy)
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
-foundation_neg_compile_test(neg_heap_scope_class_without_slab
-  "required for the satisfaction of .SlabSizeClass<Class>. .with Class = \\(foundation::alloc::SizeClass\\)53"
-  "neg_heap_scope_class_without_slab\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_heap_scope_class_out_of_range
+  "required for the satisfaction of .HeapSizeClass<Class>. .with Class = \\(foundation::alloc::SizeClass\\)65"
+  "neg_heap_scope_class_out_of_range\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_result_names_brand
   "required for the satisfaction of .LeavesScope<"
   "neg_heap_scope_result_names_brand\\.cpp:[0-9]+:[0-9]+: error:")

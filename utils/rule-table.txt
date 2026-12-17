@@ -809,6 +809,10 @@ witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::WindowRecord 
 # A metadata layout claims the offsets of the sections of a region for its
 # count of chunks.  Only MetadataLayout::of builds one.
 witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayout | foundation::alloc::MetadataLayout{}
+# The chunk records of a window name the first record of the chunk records of
+# the window door.  Only ChunkRecords::of builds them, from the address that
+# the window door gives.
+witness <foundation/alloc/Metadata.h> private | foundation::alloc::ChunkRecords | foundation::alloc::ChunkRecords{forge::rvalue<std::uint64_t>()}
 # A window owns the reservation of a window and of its region, which the
 # ladder of the window door gave.
 witness <foundation/alloc/Window.h> private | foundation::alloc::Window | foundation::alloc::Window{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::alloc::MetadataLayout>(), forge::rvalue<foundation::alloc::WindowRecord>()}

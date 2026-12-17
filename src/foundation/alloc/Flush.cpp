@@ -1,7 +1,8 @@
 // The bodies of the flush of a heap of the allocator of the base (the fast
 // paths of foundation/alloc/HeapState.h): the flush of a full bin, the
-// give-back of a run of blocks to their slabs with each check, and the flush
-// of each bin of the testing door.  This file holds no variable.
+// give-back of a run of blocks to their slabs with each check, the give-back
+// of large runs to their chunks, and the flush of each bin of the testing
+// door.  This file holds no variable.
 //
 // Give-back of a run
 //   A flush gives back the older half of a bin, and the blocks of a half
@@ -39,6 +40,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
@@ -82,11 +84,6 @@ struct BadRelease final {
     core::fatal("foundation: a release gave the address {} to the heap {}, and its chunk has the owner {}.  A block "
                 "goes home to the heap of its chunk, through the remote free",
                 address_of(release), heap_of(release), std::uint32_t{static_cast<std::uint16_t>(owner)});
-}
-
-[[noreturn]] CRUCIBLE_COLD void die_class_without_slab(BadRelease release) noexcept {
-    core::fatal("foundation: a release gave the address {} with the class {}, which has no slab", address_of(release),
-                class_value_of(release.size_class));
 }
 
 [[noreturn]] CRUCIBLE_COLD void die_other_class(BadRelease release, SizeClass slab_class) noexcept {
@@ -141,7 +138,10 @@ void HeapState::flush_bins() noexcept {
 
 void HeapState::give_back_run_(SizeClass size_class, AddressWord* first, core::ElementCount count) noexcept {
     std::uint32_t const class_value = class_value_of(size_class);
-    if (!is_slab_class(size_class)) die_class_without_slab(BadRelease{first[0], self_, size_class});
+    if (is_large_class(size_class)) {
+        give_back_large_(size_class, first, count);
+        return;
+    }
     // A medium slab is the whole chunk: the record of its unit 0.
     bool const is_small = class_value <= kLastSmallClass;
     std::uint32_t const unit_mask = is_small ? ~std::uint32_t{0} : ~(kUnitsPerChunk - 1);
@@ -237,6 +237,52 @@ void HeapState::give_back_run_(SizeClass size_class, AddressWord* first, core::E
             partial.insert(records, slab);
         }
         remaining = kept;
+    }
+}
+
+void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core::ElementCount count) noexcept {
+    std::uint32_t const units = large_run_units(size_class);
+    auto const window_base = static_cast<std::uint64_t>(window_base_);
+    for (std::size_t index = 0; index < count.raw(); ++index) {
+        AddressWord const block = first[index];
+        BadRelease const release{block, self_, size_class};
+        std::uint64_t const offset = static_cast<std::uint64_t>(block) - window_base;
+        if (offset >= window_bytes_) [[unlikely]] {
+            die_outside_window(release);
+        }
+        ChunkOwner const owner = chunk_map_.owner_of(block);
+        if (owner != self_) [[unlikely]] {
+            die_foreign_chunk(release, owner);
+        }
+        // A run starts at the first byte of a unit.
+        if ((offset & ((std::uint64_t{1} << kUnitShift) - 1)) != 0) [[unlikely]] {
+            die_inside_slot(release);
+        }
+        // The offset lies in the window, below 2^40, so the index of its chunk
+        // keeps each bit in 32 bits.
+        ChunkIndex const chunk{core::wrapping_narrow<std::uint32_t>(offset >> kChunkShift)};
+        UnitIndex const start = UnitIndex::mask(offset >> kUnitShift);
+        SlabMeta& run = slab_records_.at(slab_number_of(chunk, start));
+        ChunkRole const role = chunk_records_.role_of(chunk);
+        UnitMap const before = chunk_records_.free_units_of(chunk);
+        if (run.size_class() != size_class) [[unlikely]] {
+            // The class zero at a free unit of a chunk of large runs names a run
+            // that a release gave back already.
+            bool const is_free_run = run.size_class() == SizeClass{} && role == ChunkRole::large_runs
+                                  && ((static_cast<std::uint32_t>(before) >> start.raw()) & 1U) != 0;
+            if (is_free_run) die_second_release(release);
+            die_other_class(release, run.size_class());
+        }
+        // The class of the run names a live run of this chunk of large runs,
+        // so each of its units is taken.  The records are metadata in memory,
+        // so the check runs for each run.
+        std::uint32_t const bits = run_bits(start, units);
+        CRUCIBLE_FATAL_INVARIANT(role == ChunkRole::large_runs);
+        CRUCIBLE_FATAL_INVARIANT((static_cast<std::uint32_t>(before) & bits) == 0);
+        run.set_size_class(SizeClass{});
+        UnitMap const after{static_cast<std::uint32_t>(before) | bits};
+        chunk_records_.set_free_units(chunk, after);
+        file_large_chunk_(link_of(slab_number_of(chunk, UnitIndex{core::StaticIndex<0>{}})), before, after);
     }
 }
 

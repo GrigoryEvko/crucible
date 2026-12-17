@@ -12,9 +12,8 @@
 namespace foundation::alloc {
 
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
-// placement, partition, page kind, state, its padding, the unit map, its
-// padding, the decay stamp, the source word, the mark stamp and 24 spare
-// bytes.
+// placement, partition, page kind, state, role, the unit map, its padding,
+// the decay stamp, the source word, the mark stamp and 24 spare bytes.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(ChunkMeta::has_named_bytes());
 
@@ -29,6 +28,29 @@ static_assert(SlabMeta::has_named_bytes());
 // A new record reads as the state of a chunk or a unit that no heap took, and
 // a new slab is in no slab heap.
 static_assert(ChunkMeta{}.owner() == ChunkOwner::none && ChunkMeta{}.state() == ChunkState::clean);
+static_assert(ChunkMeta{}.role() == ChunkRole::slabs && ChunkMeta{}.free_units() == UnitMap{});
+
+// The runs of a unit map (the large runs).  A run of 32 units covers each
+// bit, and a run ends at the last unit of the chunk.
+namespace unit_map_check {
+inline constexpr UnitIndex kUnit0{core::StaticIndex<0>{}};
+inline constexpr UnitIndex kUnit3{core::StaticIndex<3>{}};
+inline constexpr UnitIndex kUnit27{core::StaticIndex<27>{}};
+}  // namespace unit_map_check
+static_assert(run_bits(unit_map_check::kUnit0, kUnitsPerChunk) == ~std::uint32_t{0});
+static_assert(run_bits(unit_map_check::kUnit3, 5) == (std::uint32_t{0x1F} << 3));
+static_assert(run_bits(unit_map_check::kUnit27, 5) == (std::uint32_t{0x1F} << 27));
+// The lowest run that fits: the free units 0 to 3 and 8 to 15 hold a run of
+// 4 at the unit 0, and a run of 5 or 8 only at the unit 8.
+static_assert(first_free_run(UnitMap{0x0000FF0FU}, 4).expect("a run of 4") == unit_map_check::kUnit0);
+static_assert(first_free_run(UnitMap{0x0000FF0FU}, 5).expect("a run of 5").raw() == 8);
+static_assert(first_free_run(UnitMap{0x0000FF0FU}, 8).expect("a run of 8").raw() == 8);
+static_assert(first_free_run(UnitMap{0x0000FF0FU}, 9).is_none());
+static_assert(first_free_run(kAllUnitsFree, kUnitsPerChunk).expect("a whole chunk") == unit_map_check::kUnit0);
+static_assert(first_free_run(UnitMap{0x7FFFFFFFU}, kUnitsPerChunk).is_none());
+static_assert(first_free_run(UnitMap{}, 1).is_none());
+static_assert(longest_free_run(UnitMap{}) == 0 && longest_free_run(kAllUnitsFree) == kUnitsPerChunk);
+static_assert(longest_free_run(UnitMap{0x0000FF0FU}) == 8 && longest_free_run(UnitMap{0x80000001U}) == 1);
 static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == SummaryBits{});
 static_assert(SlabMeta{}.heap_child() == SlabLink::none && SlabMeta{}.heap_next() == SlabLink::none
               && SlabMeta{}.heap_prev() == SlabLink::none);

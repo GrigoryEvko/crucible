@@ -28,6 +28,8 @@
 //                                  alignment, or none past 2 MiB
 //   slab_kind_of(size_class)       the kind of the slab of the class
 //   slab_slots(size_class)         the slots of one slab of the class
+//   large_run_units(size_class)    the units of 64 KiB of the run of a class
+//                                  with a large slab
 //   bin_capacity(size_class)       the slots that the bin of a thread holds
 //
 // Layout
@@ -98,9 +100,11 @@
 //   slots of 16 KiB, and at least two slots.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Platform.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
@@ -294,13 +298,23 @@ enum class SlabKind : std::uint8_t {
     return value - 1u < kSizeClassCount;
 }
 
+namespace detail {
+
+// The bytes of one slot of a class, 1 to 64, with no check: the formula of
+// slot_bytes and of large_run_units.
+[[nodiscard]] constexpr std::size_t slot_bytes_of_(SizeClass size_class) noexcept {
+    std::size_t const value = static_cast<std::uint8_t>(size_class);
+    if (value <= kSmallClassBytes / kSlotStepBytes) return value * kSlotStepBytes;
+    std::size_t const above = value - kSmallClassBytes / kSlotStepBytes - 1;
+    return ((kSmallClassBytes << (above >> 2)) * (5 + (above & 3))) >> 2;
+}
+
+}  // namespace detail
+
 // The bytes of one slot of the class.  Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::ByteCount slot_bytes(SizeClass size_class) noexcept {
     CRUCIBLE_PRE(is_size_class(size_class));
-    std::size_t const value = static_cast<std::uint8_t>(size_class);
-    if (value <= kSmallClassBytes / kSlotStepBytes) return ::foundation::core::ByteCount{value * kSlotStepBytes};
-    std::size_t const above = value - kSmallClassBytes / kSlotStepBytes - 1;
-    return ::foundation::core::ByteCount{((kSmallClassBytes << (above >> 2)) * (5 + (above & 3))) >> 2};
+    return ::foundation::core::ByteCount{detail::slot_bytes_of_(size_class)};
 }
 
 namespace detail {
@@ -360,6 +374,17 @@ namespace detail {
             break;
     }
     ::foundation::core::unreachable();
+}
+
+// The units of 64 KiB of the run of a class with a large slab, 53 to 64: 5
+// units for 320 KiB to 32 units for 2 MiB.  Each slot of such a class is a
+// whole count of units.  The refill and the flush of the static library
+// foundation call it, so the check is a fatal invariant, which imports no
+// contract machinery.  Complexity: O(1), one shift.
+[[nodiscard]] constexpr std::uint32_t large_run_units(SizeClass size_class) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class) && static_cast<std::uint8_t>(size_class) > kLastMediumClass);
+    // The bytes of a class are at most 2 MiB, so the count of units fits.
+    return ::foundation::core::wrapping_narrow<std::uint32_t>(detail::slot_bytes_of_(size_class) / kSlabUnitBytes);
 }
 
 // The slots that the bin of a thread holds for the class (the size classes).

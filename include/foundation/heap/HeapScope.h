@@ -6,7 +6,7 @@
 //
 //   heap_tag::Owner                  the tag of the permission of the owner
 //                                    thread of a heap
-//   SlabSizeClass<Class>             a class with a slab, 1 to 52: the
+//   HeapSizeClass<Class>             a class of the heap, 1 to 64: the
 //                                    refinement of the class of each door
 //   mint_heap_scope(capability, body)
 //                                    calls body with the HeapScope of the heap
@@ -46,9 +46,10 @@
 //   The mint reads the cell of the thread, and it claims the heap only for a
 //   thread on the sentinel, on a cold branch, so the scope never holds the
 //   sentinel.  A call of the cold claim on each path would make GCC compile
-//   the mint and each body as cold code.  Each door takes only a class with a
-//   slab, by a concept on its template argument
-//   (neg_heap_scope_class_without_slab); the large runs extend it.  The scope
+//   the mint and each body as cold code.  Each door takes only a class of the
+//   heap, 1 to 64, by a concept on its template argument
+//   (neg_heap_scope_class_out_of_range): a slab serves the classes 1 to 52,
+//   and the large runs serve the classes 53 to 64.  The scope
 //   handle of the allocator extends this door on the same handle: make<T>, a
 //   LocalBox, send and adopt.
 //
@@ -100,9 +101,9 @@ struct Owner final {
 
 }  // namespace heap_tag
 
-// A class with a slab, 1 to 52 (the scope).
+// A class of the heap, 1 to 64 (the scope).
 template <::foundation::alloc::SizeClass Class>
-concept SlabSizeClass = ::foundation::alloc::is_slab_class(Class);
+concept HeapSizeClass = ::foundation::alloc::is_size_class(Class);
 
 template <::foundation::brand::IsBrand Brand>
 class HeapScope;
@@ -133,11 +134,11 @@ class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
 
 namespace foundation::heap {
 
-// One block of a class with a slab from the heap of the scope of Brand (THE
+// One block of a class of the heap from the heap of the scope of Brand (THE
 // SCOPE).  Only a scope makes one, and only the release of a scope of the
 // same brand takes it.
 template <::foundation::alloc::SizeClass Class, ::foundation::brand::IsBrand Brand>
-    requires SlabSizeClass<Class>
+    requires HeapSizeClass<Class>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfer::not_sendable{}]]
                    [[= ::foundation::transfer::not_shareable{}]] LocalBlock final {
 public:
@@ -194,7 +195,7 @@ public:
     // the six instructions of the fast path of the allocation of
     // foundation/alloc/HeapState.h.
     template <::foundation::alloc::SizeClass Class>
-        requires SlabSizeClass<Class>
+        requires HeapSizeClass<Class>
     [[nodiscard, gnu::always_inline]] LocalBlock<Class, Brand> allocate() noexcept {
         return LocalBlock<Class, Brand>{heap_->allocate(Class)};
     }

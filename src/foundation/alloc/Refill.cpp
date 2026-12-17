@@ -1,9 +1,9 @@
 // The cold bodies of the refill of a heap of the allocator of the base (the
 // fast paths of foundation/alloc/HeapState.h): the refill of an empty bin,
-// the start of a slab, and the census of the testing door.  The take of a
-// chunk is a door of the window in src/foundation/alloc/Root.cpp.  This file
-// holds no variable: each word is a field of a HeapState or of a record of
-// the metadata region.
+// the start of a slab, the take of a large run, and the census of the testing
+// door.  The take of a chunk is a door of the window in
+// src/foundation/alloc/Root.cpp.  This file holds no variable: each word is a
+// field of a HeapState or of a record of the metadata region.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -83,11 +83,44 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
     return is_sound && free == meta.free_count().raw();
 }
 
-// The fatal text of a refill of a class with no slab, out of the refill.
-[[noreturn]] CRUCIBLE_COLD void die_refill_without_slab(SizeClass size_class) noexcept {
-    core::fatal("foundation: a refill of the class {} of the allocator needs the large runs, which no heap has.  The "
-                "typed door takes only a class with a slab, 1 to 52",
-                std::uint32_t{static_cast<std::uint8_t>(size_class)});
+// The chunk of the link of its unit 0.
+[[nodiscard]] ChunkIndex chunk_of_link(SlabLink chunk) noexcept {
+    return ChunkIndex{number_of(chunk).raw() / kUnitsPerChunk};
+}
+
+// The live runs of a chunk of large runs, and the fact of its unit map that
+// the census checks: the live runs lie in the chunk, cover each unit that the
+// map does not hold free, and cover no unit twice (the census).
+struct RunCover final {
+    std::size_t runs = 0;
+    bool is_sound = true;
+};
+
+// The live runs of a chunk of large runs, by the class at the first unit of
+// each run.  Complexity: kUnitsPerChunk records.
+[[nodiscard]] RunCover cover_of(SlabRecords records, ChunkIndex chunk, UnitMap map) noexcept {
+    RunCover cover{};
+    std::uint32_t covered = 0;
+    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+        SizeClass const size_class = records.at(slab_number_of(chunk, unit)).size_class();
+        if (size_class == SizeClass{}) continue;
+        if (!is_large_class(size_class)) {
+            cover.is_sound = false;
+            continue;
+        }
+        std::uint32_t const units = large_run_units(size_class);
+        if (units > kUnitsPerChunk - unit.raw()) {
+            cover.is_sound = false;
+            continue;
+        }
+        std::uint32_t const bits = run_bits(unit, units);
+        if ((covered & bits) != 0) cover.is_sound = false;
+        covered |= bits;
+        ++cover.runs;
+    }
+    auto const free = static_cast<std::uint32_t>(map);
+    if ((covered & free) != 0 || (covered | free) != ~std::uint32_t{0}) cover.is_sound = false;
+    return cover;
 }
 
 }  // namespace
@@ -96,21 +129,71 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     if (is_sentinel(*this)) [[unlikely]] {
         return claim_thread_heap().allocate(size_class);
     }
-    if (!is_slab_class(size_class)) [[unlikely]] {
-        die_refill_without_slab(size_class);
-    }
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.
     auto const wanted = static_cast<std::size_t>(bin.empty_end - bin.full_begin) / 2;
     AddressWord* const first = bin.empty_end - wanted;
-    std::size_t filled = 0;
-    while (filled < wanted) {
-        SlabLink slab = partial_[static_cast<std::uint8_t>(size_class)].min();
-        if (slab == SlabLink::none) slab = start_slab_(size_class);
-        filled += take_slots_(size_class, slab, first + filled, core::ElementCount{wanted - filled}).raw();
+    if (is_large_class(size_class)) {
+        for (std::size_t filled = 0; filled < wanted; ++filled) {
+            first[filled] = take_run_(size_class);
+        }
+    } else {
+        std::size_t filled = 0;
+        while (filled < wanted) {
+            SlabLink slab = partial_[static_cast<std::uint8_t>(size_class)].min();
+            if (slab == SlabLink::none) slab = start_slab_(size_class);
+            filled += take_slots_(size_class, slab, first + filled, core::ElementCount{wanted - filled}).raw();
+        }
     }
     bin.head = first + 1;
     return *first;
+}
+
+AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
+    std::uint32_t const units = large_run_units(size_class);
+    // The lowest chunk whose longest free run holds the run.  A link keeps
+    // the order of the addresses, so the lowest link is the lowest chunk.
+    SlabLink lowest = SlabLink::none;
+    for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
+        SlabLink const candidate = large_chunks_[longest - 1].min();
+        if (candidate == SlabLink::none) continue;
+        if (lowest == SlabLink::none || candidate < lowest) lowest = candidate;
+    }
+    if (lowest == SlabLink::none) lowest = start_large_chunk_();
+    ChunkIndex const chunk = chunk_of_link(lowest);
+    UnitMap const before = chunk_records_.free_units_of(chunk);
+    // The slab heap of the chunk holds its longest free run, so the run is in
+    // the map.  The map is metadata in memory, so the check runs here.
+    UnitIndex const start = first_free_run(before, units).expect("the slab heap of a chunk names a run that fits");
+    UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
+    chunk_records_.set_free_units(chunk, after);
+    file_large_chunk_(lowest, before, after);
+    slab_records_.at(slab_number_of(chunk, start)).set_size_class(size_class);
+    return AddressWord{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{chunk.raw()} << kChunkShift)
+                       + (std::uint64_t{start.raw()} << kUnitShift)};
+}
+
+SlabLink HeapState::start_large_chunk_() noexcept {
+    ChunkIndex const chunk = detail::claim_window_chunk_(self_);
+    ++chunks_taken_;
+    // Each record of the units starts in zero bytes: the class zero at each
+    // unit, and no link at the unit 0.
+    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+        detail::start_window_slab_(chunk, unit);
+    }
+    chunk_records_.set_role(chunk, ChunkRole::large_runs);
+    chunk_records_.set_free_units(chunk, kAllUnitsFree);
+    SlabLink const link = link_of(slab_number_of(chunk, UnitIndex{core::StaticIndex<0>{}}));
+    large_chunks_[kUnitsPerChunk - 1].insert(slab_records_, link);
+    return link;
+}
+
+void HeapState::file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after) noexcept {
+    std::uint32_t const longest_before = longest_free_run(before);
+    std::uint32_t const longest_after = longest_free_run(after);
+    if (longest_before == longest_after) return;
+    if (longest_before != 0) large_chunks_[longest_before - 1].remove(slab_records_, chunk);
+    if (longest_after != 0) large_chunks_[longest_after - 1].insert(slab_records_, chunk);
 }
 
 core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, AddressWord* first,
@@ -197,11 +280,26 @@ HeapCensus HeapState::census() const noexcept {
     std::size_t full = 0;
     std::size_t chunks_with_taken = 0;
     std::size_t wrong_bitmaps = 0;
+    std::size_t large_chunks = 0;
+    std::size_t large_runs = 0;
+    std::size_t large_with_free = 0;
+    std::size_t wrong_maps = 0;
     for (std::size_t raw = 0; raw < claimed; ++raw) {
         ChunkIndex const chunk{static_cast<std::uint32_t>(raw)};
         AddressWord const first_byte{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{raw} << kChunkShift)};
         if (is_guard_chunk(chunk) || chunk_map_.owner_of(first_byte) != self_) continue;
         ++chunks;
+        if (chunk_records_.role_of(chunk) == ChunkRole::large_runs) {
+            UnitMap const map = chunk_records_.free_units_of(chunk);
+            RunCover const cover = cover_of(slab_records_, chunk, map);
+            ++large_chunks;
+            large_runs += cover.runs;
+            taken += cover.runs;
+            if (cover.runs != 0) ++chunks_with_taken;
+            if (map != UnitMap{}) ++large_with_free;
+            if (!cover.is_sound) ++wrong_maps;
+            continue;
+        }
         UnitIndex const first_unit{core::StaticIndex<0>{}};
         SizeClass const first_class = slab_records_.at(slab_number_of(chunk, first_unit)).size_class();
         std::uint32_t units = kUnitsPerChunk;
@@ -238,6 +336,10 @@ HeapCensus HeapState::census() const noexcept {
     for (std::uint32_t value = 1; value <= kLastMediumClass; ++value) {
         partial_heaps += partial_[value].count(slab_records_).raw();
     }
+    std::size_t large_heap_chunks = 0;
+    for (SlabHeap const& chunks_of_run : large_chunks_) {
+        large_heap_chunks += chunks_of_run.count(slab_records_).raw();
+    }
     counts.chunks_ = core::ElementCount{chunks};
     counts.slabs_ = core::ElementCount{slabs};
     counts.taken_slots_ = core::ElementCount{taken};
@@ -250,6 +352,11 @@ HeapCensus HeapState::census() const noexcept {
     counts.partial_heap_slabs_ = core::ElementCount{partial_heaps};
     counts.chunks_with_taken_slots_ = core::ElementCount{chunks_with_taken};
     counts.slabs_with_wrong_bitmap_ = core::ElementCount{wrong_bitmaps};
+    counts.large_chunks_ = core::ElementCount{large_chunks};
+    counts.large_runs_ = core::ElementCount{large_runs};
+    counts.large_chunks_with_free_units_ = core::ElementCount{large_with_free};
+    counts.large_heap_chunks_ = core::ElementCount{large_heap_chunks};
+    counts.large_chunks_with_wrong_map_ = core::ElementCount{wrong_maps};
     return counts;
 }
 

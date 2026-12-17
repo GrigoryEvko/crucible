@@ -1,11 +1,12 @@
 // The heap state of foundation/alloc/HeapState.h through its engine doors:
 // the bins, the refill from the bitmaps, the flush to them, and the census.
 //
-//   - Each class with a slab, 1 to 52: three bins and one block more of
+//   - Each class of the heap, 1 to 64: three bins and one block more of
 //     allocations, then the releases in the order of the stack.  The census
 //     after each step agrees with the blocks of the test and of the bins,
-//     each slab is in the slab heap of its state, and each bitmap agrees
-//     with its free count.
+//     each slab is in the slab heap of its state, each bitmap agrees with its
+//     free count, and the runs of each chunk of large runs agree with its
+//     unit map.
 //   - The same, with the releases in the order of the allocations.
 //   - A Philox order of allocations and releases over the classes 1 to 52.
 //   - After each sequence, a flush of the bins leaves each slab empty and in
@@ -81,14 +82,16 @@ struct Held {
 }
 
 // True when the census agrees with the blocks of the test and of the bins,
-// each slab is in the slab heap of its state, and each bitmap is sound.
+// each slab is in the slab heap of its state, each bitmap is sound, and the
+// runs and the unit map of each chunk of large runs agree.
 [[nodiscard]] bool is_census_sound(alloc::HeapState const& heap, core::ElementCount held) noexcept {
     alloc::HeapCensus const census = heap.census();
     return census.taken_slots().raw() == held.raw() + census.binned_blocks().raw()
         && census.empty_slabs().raw() == census.empty_heap_slabs().raw()
         && census.partial_slabs().raw() == census.partial_heap_slabs().raw()
         && census.slabs().raw() == census.empty_slabs().raw() + census.partial_slabs().raw() + census.full_slabs().raw()
-        && census.slabs_with_wrong_bitmap().raw() == 0;
+        && census.slabs_with_wrong_bitmap().raw() == 0 && census.large_chunks_with_wrong_map().raw() == 0
+        && census.large_heap_chunks().raw() == census.large_chunks_with_free_units().raw();
 }
 
 // True when a flush of the bins leaves each slab empty and in an empty slab
@@ -108,11 +111,12 @@ enum class ReleaseOrder : std::uint8_t {
     allocation,
 };
 
-// Each class with a slab: three bins and one block more of allocations, then
-// the releases in the order, with the census after each step.
+// Each class of the heap, the slabs and the large runs: three bins and one
+// block more of allocations, then the releases in the order, with the census
+// after each step.
 [[nodiscard]] bool run_each_class(alloc::HeapState& heap, Held& held, ReleaseOrder order) noexcept {
     bool is_sound = true;
-    for (std::uint32_t value = 1; value <= alloc::kLastMediumClass; ++value) {
+    for (std::uint32_t value = 1; value <= alloc::kSizeClassCount; ++value) {
         alloc::SizeClass const size_class = class_of(value);
         std::size_t const blocks = 3 * std::size_t{alloc::bin_capacity(size_class)} + 1;
         for (std::size_t step = 0; step < blocks; ++step) {

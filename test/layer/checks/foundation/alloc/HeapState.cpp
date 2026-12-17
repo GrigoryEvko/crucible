@@ -10,11 +10,11 @@
 
 namespace foundation::alloc {
 
-// A heap state is 30 cache lines: the map word at offset 0 and the own entry
+// A heap state is 32 cache lines: the map word at offset 0 and the own entry
 // at offset 8, the shape of the free test of the design probe, then the
-// facts of the window, the bins and the slab heaps, and the spare bytes to
-// the end of the last line.
-static_assert(sizeof(HeapState) == 1920 && alignof(HeapState) == 64);
+// facts of the window, the bins, the slab heaps, the slab heaps of the large
+// runs, and the spare bytes to the end of the last line.
+static_assert(sizeof(HeapState) == 2048 && alignof(HeapState) == 64);
 static_assert(HeapState::has_probe_shape());
 
 // A heap state lives at its place.
@@ -41,5 +41,12 @@ static_assert(static_cast<std::size_t>(bin_stacks_at(AddressWord{0})) == sizeof(
 // The classes with a slab are 1 to 52.
 static_assert(is_slab_class(SizeClass{1}) && is_slab_class(SizeClass{52}));
 static_assert(!is_slab_class(SizeClass{0}) && !is_slab_class(SizeClass{53}));
+
+// The classes of the large runs are 53 to 64.
+static_assert(is_large_class(SizeClass{53}) && is_large_class(SizeClass{64}));
+static_assert(!is_large_class(SizeClass{52}) && !is_large_class(SizeClass{65}));
+
+// A heap state and its bin stacks fit the slot of the heap table.
+static_assert(sizeof(HeapState) + kBinStackBytes <= std::size_t{20} << 10);
 
 }  // namespace foundation::alloc

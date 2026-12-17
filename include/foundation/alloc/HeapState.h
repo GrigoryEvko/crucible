@@ -73,12 +73,32 @@
 //   so each slab heap holds only the slabs of its state.  A chunk with no
 //   live block stays with the heap: the node lists give chunks back.
 //
+// Large runs
+//   The classes 53 to 64 have no bitmap: each block is a run of whole units
+//   of 64 KiB in a chunk of large runs (the large runs of
+//   foundation/alloc/Metadata.h).  The bin of such a class holds two blocks,
+//   so a refill takes one run and a flush gives back one.  The heap keeps
+//   each chunk of large runs with a free unit in one of 32 slab heaps, by the
+//   length of its longest free run.  A refill of a run of k units reads the
+//   lowest chunk of each slab heap of k units or more, takes the lowest of
+//   those chunks, and takes the lowest run of k free units in its map.  With
+//   none, it takes a fresh chunk.  So the blocks pack toward the low chunks,
+//   as the slabs do.  A flush ends the process at each check of a slab
+//   flush: an address outside the window, a chunk of another heap, an
+//   address that is not the first byte of a unit, a unit that starts no run
+//   of the class, and a run that is free already (a second release).  A
+//   chunk with each unit free stays with the heap, in the slab heap of the
+//   runs of 32 units.  Complexity: a refill and a flush read 32 roots, and
+//   move one chunk between two slab heaps, O(log n) amortized for n chunks.
+//
 // Census
 //   census() walks the chunks of the window that the heap owns, and the
 //   slabs of each, and it counts the live slots, the empty, partial and full
-//   slabs, the slabs of each slab heap and the blocks in the bins.  A test
-//   reads it after each step.  It writes nothing, and only the owner thread
-//   calls it.  It reads the map entry of each claimed chunk with a plain
+//   slabs, the slabs of each slab heap and the blocks in the bins.  It also
+//   counts the chunks of large runs, their live runs, and the chunks whose
+//   runs and unit map do not agree.  A test reads it after each step.  It
+//   writes nothing, and only the owner thread calls it.  It reads the map
+//   entry of each claimed chunk with a plain
 //   load, also an entry that another heap writes, so its counts hold only
 //   when no other thread takes a chunk during the call.
 //
@@ -175,10 +195,15 @@ inline constexpr BinStackLayout kBinStacks = build_bin_stacks_();
 // The bytes of the bin stacks of one heap: 1,720 addresses (the bins).
 inline constexpr std::size_t kBinStackBytes = std::size_t{detail::kBinStacks.first[kSizeClassCount + 1]} * 8;
 
-// True for a class with a slab, 1 to 52: the classes that the refill and the
-// flush serve.  The large runs serve the classes 53 to 64.
+// True for a class with a slab, 1 to 52: the classes that the bitmaps of the
+// slabs serve.
 [[nodiscard]] constexpr bool is_slab_class(SizeClass size_class) noexcept {
     return is_size_class(size_class) && static_cast<std::uint8_t>(size_class) <= kLastMediumClass;
+}
+
+// True for a class of the large runs, 53 to 64 (the large runs).
+[[nodiscard]] constexpr bool is_large_class(SizeClass size_class) noexcept {
+    return is_size_class(size_class) && static_cast<std::uint8_t>(size_class) > kLastMediumClass;
 }
 
 // The counts of one heap (the census).
@@ -214,6 +239,24 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount slabs_with_wrong_bitmap() const noexcept {
         return slabs_with_wrong_bitmap_;
     }
+    // The chunks of large runs, and the live runs in them: the live large
+    // blocks and the large blocks in the bins.  taken_slots() counts each run
+    // too.
+    [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks() const noexcept { return large_chunks_; }
+    [[nodiscard]] constexpr ::foundation::core::ElementCount large_runs() const noexcept { return large_runs_; }
+    // The chunks of large runs with a free unit, and the chunks in the slab
+    // heaps of the large runs.  The two agree in a sound heap.
+    [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks_with_free_units() const noexcept {
+        return large_chunks_with_free_units_;
+    }
+    [[nodiscard]] constexpr ::foundation::core::ElementCount large_heap_chunks() const noexcept {
+        return large_heap_chunks_;
+    }
+    // The chunks of large runs whose live runs overlap, pass the end of the
+    // chunk, or do not cover each unit that the unit map does not hold free.
+    [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks_with_wrong_map() const noexcept {
+        return large_chunks_with_wrong_map_;
+    }
 
 private:
     friend class HeapState;
@@ -229,6 +272,11 @@ private:
     ::foundation::core::ElementCount partial_heap_slabs_{std::size_t{0}};
     ::foundation::core::ElementCount chunks_with_taken_slots_{std::size_t{0}};
     ::foundation::core::ElementCount slabs_with_wrong_bitmap_{std::size_t{0}};
+    ::foundation::core::ElementCount large_chunks_{std::size_t{0}};
+    ::foundation::core::ElementCount large_runs_{std::size_t{0}};
+    ::foundation::core::ElementCount large_chunks_with_free_units_{std::size_t{0}};
+    ::foundation::core::ElementCount large_heap_chunks_{std::size_t{0}};
+    ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
 };
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
@@ -297,12 +345,13 @@ public:
             && offsetof(HeapState, self_padding_) == 10 && offsetof(HeapState, small_units_) == 12
             && offsetof(HeapState, small_chunk_) == 16 && offsetof(HeapState, chunks_taken_) == 20
             && offsetof(HeapState, window_base_) == 24 && offsetof(HeapState, window_bytes_) == 32
-            && offsetof(HeapState, slab_records_) == 40 && offsetof(HeapState, header_spare_) == 48
-            && sizeof(header_spare_) == 16 && offsetof(HeapState, bins_) == 64
-            && offsetof(HeapState, partial_) == 64 + 24 * (kSizeClassCount + 1)
+            && offsetof(HeapState, slab_records_) == 40 && offsetof(HeapState, chunk_records_) == 48
+            && offsetof(HeapState, header_spare_) == 56 && sizeof(header_spare_) == 8
+            && offsetof(HeapState, bins_) == 64 && offsetof(HeapState, partial_) == 64 + 24 * (kSizeClassCount + 1)
             && offsetof(HeapState, empty_small_) == offsetof(HeapState, partial_) + 4 * (kLastMediumClass + 1)
             && offsetof(HeapState, empty_medium_) == offsetof(HeapState, empty_small_) + 4
-            && offsetof(HeapState, spare_) == offsetof(HeapState, empty_medium_) + 4
+            && offsetof(HeapState, large_chunks_) == offsetof(HeapState, empty_medium_) + 4
+            && offsetof(HeapState, spare_) == offsetof(HeapState, large_chunks_) + 4 * kUnitsPerChunk
             && offsetof(HeapState, spare_) + sizeof(spare_) == sizeof(HeapState);
     }
 
@@ -349,6 +398,24 @@ private:
     // of the run as scratch (the give-back of a run of Flush.cpp).
     void give_back_run_(SizeClass size_class, AddressWord* first, ::foundation::core::ElementCount count) noexcept;
 
+    // One run of a class of the large runs: the lowest run of its units in
+    // the lowest chunk of large runs that holds one, or in a fresh chunk
+    // (Refill.cpp, the large runs).
+    [[nodiscard]] AddressWord take_run_(SizeClass size_class) noexcept;
+
+    // A fresh chunk of large runs with each unit free, in the slab heap of
+    // the runs of 32 units, as the link of its unit 0 (Refill.cpp).
+    [[nodiscard]] SlabLink start_large_chunk_() noexcept;
+
+    // Moves the chunk of the link of its unit 0 from the slab heap of the
+    // longest free run of the map before to the one of the map after.  A
+    // map with no free unit is in no slab heap (Refill.cpp).
+    void file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after) noexcept;
+
+    // Gives the count blocks of a class of the large runs from first back to
+    // their chunks, with the checks of a give-back (Flush.cpp).
+    void give_back_large_(SizeClass size_class, AddressWord* first, ::foundation::core::ElementCount count) noexcept;
+
     BiasedChunkMap chunk_map_{};
     ChunkOwner self_{ChunkOwner::none};
     std::uint16_t self_padding_{0};
@@ -358,11 +425,12 @@ private:
     ChunkIndex small_chunk_{0};
     std::uint32_t chunks_taken_{0};
     // A copy of the base and of the bytes of the window, and the records of
-    // its slabs, so a flush reads no root.
+    // its slabs and of its chunks, so a flush reads no root.
     AddressWord window_base_{};
     std::uint64_t window_bytes_{0};
     SlabRecords slab_records_{};
-    std::uint8_t header_spare_[16]{};
+    ChunkRecords chunk_records_{};
+    std::uint8_t header_spare_[8]{};
     // The bin of each class, at the index of the class.  Index 0 names no
     // class.
     Bin bins_[kSizeClassCount + 1]{};
@@ -372,6 +440,11 @@ private:
     SlabHeap partial_[kLastMediumClass + 1]{};
     SlabHeap empty_small_{};
     SlabHeap empty_medium_{};
+    // The chunks of large runs with a free unit, by the length of their
+    // longest free run: index k holds the chunks whose longest run is k + 1
+    // units (the large runs).  Each chunk is in one slab heap as the link of
+    // its unit 0, keyed by its address.
+    SlabHeap large_chunks_[kUnitsPerChunk]{};
     // The bytes to the end of the last cache line.  The outbox and the
     // inbox of the remote free take more lines here, inside the 20 KiB slot.
     std::uint8_t spare_[76]{};
