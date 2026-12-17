@@ -43,6 +43,11 @@ static_assert(sizeof(OwnedChunk) == 4 && std::is_trivially_copy_constructible_v<
 static_assert(!std::is_constructible_v<OwnedChunk, ChunkIndex> && !std::is_default_constructible_v<OwnedChunk>);
 static_assert(!std::is_trivially_copyable_v<OwnedChunk>);
 
+// The owner check takes a HeapId, which names no entry none and no span, so
+// no chunk with no heap gives an OwnedChunk.
+static_assert(!std::is_invocable_v<decltype(&BiasedChunkMap::owned_chunk_of), BiasedChunkMap const&, AddressWord,
+                                   AddressWord, ChunkOwner>);
+
 // The tag byte: on aarch64 strip_tag removes bits 56 to 63, so a tagged
 // address names the chunk of the same address with no tag.  On x86-64 it
 // keeps each bit.  An address with no tag stays the same on each target.

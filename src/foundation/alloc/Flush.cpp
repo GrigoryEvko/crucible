@@ -216,6 +216,9 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
     SlabView const records = heap.slab_records_;
     ChunkOwner const self = heap.self_;
     BiasedChunkMap const chunk_map = heap.chunk_map_;
+    // The id of the heap, read one time out of the loops.  The sentinel
+    // gives no block back, so the heap of a flush has an id.
+    HeapId const self_id = heap_of(self).expect("a heap that gives blocks back has the entry of a heap");
     std::size_t remaining = count.raw();
     while (remaining != 0) {
         // The slab of the first block of the run is the slab of this pass.
@@ -227,7 +230,7 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         if (lead_offset >= window_bytes) [[unlikely]] {
             die_outside_window(BadRelease{lead, self, size_class});
         }
-        core::Option<OwnedChunk> owned = chunk_map.owned_chunk_of(lead, heap.window_base_, self);
+        core::Option<OwnedChunk> owned = chunk_map.owned_chunk_of(lead, heap.window_base_, self_id);
         if (owned.is_none()) [[unlikely]] {
             die_foreign_chunk(BadRelease{lead, self, size_class}, chunk_map.owner_of(lead));
         }
@@ -325,6 +328,7 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
 void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core::ElementCount count) noexcept {
     std::uint32_t const units = large_run_units(size_class);
     auto const window_base = static_cast<std::uint64_t>(window_base_);
+    HeapId const self_id = heap_of(self_).expect("a heap that gives blocks back has the entry of a heap");
     for (std::size_t index = 0; index < count.raw(); ++index) {
         AddressWord const block = first[index];
         BadRelease const release{block, self_, size_class};
@@ -332,7 +336,7 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         if (offset >= window_bytes_) [[unlikely]] {
             die_outside_window(release);
         }
-        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(block, window_base_, self_);
+        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(block, window_base_, self_id);
         if (owned.is_none()) [[unlikely]] {
             die_foreign_chunk(release, chunk_map_.owner_of(block));
         }

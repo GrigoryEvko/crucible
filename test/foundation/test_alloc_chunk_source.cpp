@@ -19,7 +19,8 @@
 //   - A second start of one chunk ends the process, so the record of a chunk
 //     is built one time.  The OwnedChunk of a start and the one of the owner
 //     check of the map name the same chunk, and the owner check of another
-//     heap gives none.
+//     heap gives none.  The check file of foundation/alloc/ChunkMap.h holds
+//     that the owner check takes no entry that names no heap.
 //   - A start of a chunk builds no record of a unit, and a start of a slab
 //     builds the record of its unit alone and marks it built, so the voucher
 //     gives the Built of that unit and none for another.  A second start of
@@ -132,7 +133,8 @@ void eight_threads_claim_each_chunk_once(TestRunnerCtx const& test) {
         }
         bool const is_thread_entry = entry != alloc::ChunkOwner::none && static_cast<std::uint16_t>(entry) <= 8;
         if (is_thread_entry) ++owned;
-        core::Option<alloc::OwnedChunk> checked = record.chunk_map().owned_chunk_of(first_byte, record.base(), entry);
+        core::Option<alloc::OwnedChunk> checked = record.chunk_map().owned_chunk_of(
+            first_byte, record.base(), alloc::heap_of(entry).value_or(alloc::HeapId{alloc::kLastHeapId}));
         if (checked.is_none()) {
             is_each_record_owned = false;
             continue;
@@ -225,19 +227,17 @@ constexpr ::fixy::TextView kSlabStartedTwice{
 
 void chunk_starts_one_time(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
-    alloc::ChunkOwner const heap = alloc::owner_entry_of(alloc::HeapId{3});
-    alloc::ChunkOwner const other = alloc::owner_entry_of(alloc::HeapId{4});
+    alloc::HeapId const heap{3};
+    alloc::HeapId const other{4};
     alloc::ChunkIndex const chunk = source.claim_chunk().expect("a new window holds a chunk");
     alloc::OwnedChunk const started =
-        source.start_chunk(chunk, heap).expect("the kernel commits the records of the test");
+        source.start_chunk(chunk, alloc::owner_entry_of(heap)).expect("the kernel commits the records of the test");
     alloc::WindowRecord const record = source.record();
     alloc::AddressWord const inside{static_cast<std::uint64_t>(record.address_of(chunk)) + 4096};
     alloc::OwnedChunk const checked =
         record.chunk_map().owned_chunk_of(inside, record.base(), heap).expect("the entry names the heap");
     CRUCIBLE_TEST_ASSERT(test, started.chunk() == chunk && checked.chunk() == chunk);
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), other).is_none());
-    CRUCIBLE_TEST_ASSERT(test,
-                         record.chunk_map().owned_chunk_of(inside, record.base(), alloc::ChunkOwner::none).is_none());
     // A start of a chunk builds no record of a unit.  A start of a slab
     // builds the record of its unit alone, in zero bytes.
     alloc::ChunkView const chunks = source.chunk_view();

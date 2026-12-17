@@ -24,7 +24,7 @@
 //                                  names a heap (the owned chunk)
 //   map.owned_chunk_of(a, base, self)
 //                                  the OwnedChunk of the address a when its
-//                                  entry is self, or none
+//                                  entry is the heap self, or none
 //   WindowBase, RegionBase         the first byte of a window and of its
 //                                  metadata region, two roles of an
 //                                  AddressWord
@@ -284,13 +284,13 @@ public:
     // when its entry is the entry of the heap self, or none (the owned
     // chunk).  The caller proves that the address is inside the window whose
     // first byte is base, as for owner_of: a heap holds the map and the base
-    // of one record.  The entry none and the entry of a span name no heap, so
-    // they give none.  Complexity: O(1), the load of owner_of, three compares,
-    // one subtraction and one shift.
+    // of one record.  A HeapId is never the entry none or the entry of a
+    // span, so the door needs no test of self, and a caller reads the id of
+    // its heap one time, out of its loop.  Complexity: O(1), the load of
+    // owner_of, one compare, one subtraction and one shift.
     [[nodiscard]] ::foundation::core::Option<OwnedChunk> owned_chunk_of(AddressWord address, AddressWord base,
-                                                                        ChunkOwner self) const noexcept {
-        if (self == ChunkOwner::none || self == ChunkOwner::span) return ::foundation::core::none;
-        if (owner_of(address) != self) return ::foundation::core::none;
+                                                                        HeapId self) const noexcept {
+        if (owner_of(address) != owner_entry_of(self)) return ::foundation::core::none;
         std::uint64_t const offset = static_cast<std::uint64_t>(strip_tag(address)) - static_cast<std::uint64_t>(base);
         // The address lies in a window of at most 1 TiB, so the index of its
         // chunk keeps each bit in 32 bits.

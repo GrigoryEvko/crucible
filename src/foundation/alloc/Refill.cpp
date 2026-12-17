@@ -302,7 +302,10 @@ SlabBuilt HeapState::start_small_unit_() noexcept {
     AddressWord const first_byte{static_cast<std::uint64_t>(window_base_)
                                  + (std::uint64_t{small_chunk_.raw()} << kChunkShift)};
     OwnedChunk const chunk =
-        chunk_map_.owned_chunk_of(first_byte, window_base_, self_).expect("the heap owns its chunk of small slabs");
+        chunk_map_
+            .owned_chunk_of(first_byte, window_base_,
+                            heap_of(self_).expect("a heap that starts a slab has the entry of a heap"))
+            .expect("the heap owns its chunk of small slabs");
     return detail::start_window_slab_(chunk, unit);
 }
 
@@ -316,6 +319,7 @@ HeapCensus HeapState::census() const noexcept {
     HeapCensus counts{};
     if (is_sentinel(*this)) return counts;
     std::size_t const claimed = detail::claimed_window_chunks_().raw();
+    HeapId const self_id = heap_of(self_).expect("a heap past the sentinel has the entry of a heap");
     std::size_t chunks = 0;
     std::size_t slabs = 0;
     std::size_t taken = 0;
@@ -332,7 +336,7 @@ HeapCensus HeapState::census() const noexcept {
         ChunkIndex const index{static_cast<std::uint32_t>(raw)};
         if (is_guard_chunk(index)) continue;
         AddressWord const first_byte{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{raw} << kChunkShift)};
-        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(first_byte, window_base_, self_);
+        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(first_byte, window_base_, self_id);
         if (owned.is_none()) continue;
         OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         ++chunks;
