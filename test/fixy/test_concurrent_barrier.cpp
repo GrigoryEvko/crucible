@@ -1,4 +1,5 @@
-// Tests of the tree barrier of fixy/concurrent/Barrier.h, the count latch of
+// Tests of the tree barrier and the central barrier of
+// fixy/concurrent/Barrier.h, the count latch of
 // fixy/concurrent/CountLatch.h and the phaser of fixy/concurrent/Phaser.h.
 //
 // Each run of many threads counts the writes of each participant before an
@@ -8,6 +9,15 @@
 // over the groups holds.  Each primitive runs with Spin and with SpinThenPark
 // of fixy/concurrent/EventCount.h, so the parks and the wakes run too.  The
 // tsan preset runs the same binary.
+//
+// Spinners on one word
+//   ThreadSanitizer guards the atomics of one address with a lock that many
+//   spinning readers can hold against the one writer.  A run of the central
+//   barrier with 24 spinners on its one release word stopped under tsan, with
+//   the last arrival in its store.  So the central barrier spins only in a
+//   run of 8 participants, and parks in the runs of more.  The tree spreads
+//   its spinners over the words of its groups and of its leaders, and the
+//   phaser over its shards.
 //
 // Planted defects
 //   Each stress test also runs against a planted defect, and it must see the
@@ -117,15 +127,16 @@ void run_threads(std::uint32_t count, Body&& body) noexcept {
     return block.at(::foundation::core::index<0>());
 }
 
-// ── Tree barrier ─────────────────────────────────────────────────────────
+// ── Tree barrier and central barrier ─────────────────────────────────────
 
 // Each participant adds one to the count before the first episode of a
 // round, and each reads the full count after it.  The second episode keeps
 // the adds of the next round after each read of this one.  Gives true when a
-// read saw a count other than the full one.
-template <class Policy>
+// read saw a count other than the full one.  Form is TreeBarrier or
+// CentralBarrier.
+template <template <class, std::size_t> class Form, class Policy>
 [[nodiscard]] bool run_barrier(Sizes const& shape, Plant plant) noexcept {
-    using Barrier = c::TreeBarrier<Policy, kMaxThreads>;
+    using Barrier = Form<Policy, kMaxThreads>;
     Sizes const seats = shape_for(shape, plant);
     auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, seats.view());
     Atomic<std::uint32_t> count{0};
@@ -162,8 +173,9 @@ template <class Policy>
 }
 
 // One participant passes each episode alone.
+template <template <class, std::size_t> class Form>
 void walk_barrier_alone() noexcept {
-    using Barrier = c::TreeBarrier<c::Spin, 4>;
+    using Barrier = Form<c::Spin, 4>;
     Sizes const shape = sizes_of(1U);
     auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, shape.view());
     boxed = ::fixy::with_mut(std::move(boxed), [](Barrier& barrier) noexcept {
@@ -334,12 +346,18 @@ int main() {
     Sizes const uneven = sizes_of(5U, 1U, 7U, 3U);
     Sizes const many_groups = sizes_of(2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U);
 
-    walk_barrier_alone();
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::Spin>(one_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::Spin>(uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::Spin>(many_groups, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<ParkAtOnce>(uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<ParkAtOnce>(many_groups, Plant::none));
+    walk_barrier_alone<c::TreeBarrier>();
+    walk_barrier_alone<c::CentralBarrier>();
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(one_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(many_groups, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::none));
+    // The central barrier spins with at most 8 participants, as the words of
+    // the tree do, and parks with more (spinners on one word).
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, c::Spin>(one_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(many_groups, Plant::none));
 
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<c::Spin>(uneven, Plant::none, seed));
@@ -354,8 +372,9 @@ int main() {
     ::fixy::check::pass(kTest, "  the barrier, the latch and the phaser pass each stress run\n");
 
     // The planted defects (planted defects): each stress test sees its plant.
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::Spin>(uneven, Plant::one_short));
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<ParkAtOnce>(many_groups, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, c::Spin>(uneven, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_phaser<c::Spin>(uneven, Plant::one_short));
     std::uint64_t const latch_seed = seed_that_sees_the_short_latch<c::Spin>(uneven);
     CRUCIBLE_TEST_ASSERT(kTest, latch_seed != 0);

@@ -1,12 +1,40 @@
 #pragma once
 
-// A barrier for a fixed group of participants that scales to many cores: the
-// tree barrier of Mellor-Crummey and Scott (ACM TOCS 9(1), 1991), shaped by
-// the groups of the caller, such as the L3 groups of the host.
+// Two barriers for a fixed group of participants, with one interface:
+//   TreeBarrier     the tree barrier of Mellor-Crummey and Scott (ACM TOCS
+//                   9(1), 1991), shaped by the groups of the caller, such as
+//                   the L3 groups of the host
+//   CentralBarrier  one counter that each participant adds to, and one
+//                   release word that the last arrival writes
 //
 //   TreeBarrier<Policy, MaxParticipants> barrier{group_sizes};
 //   auto seat = barrier.claim_seat(slot);   // an Option, one seat for each slot
 //   seat.arrive_and_wait(ctx);              // on the thread of the slot
+//
+// Choice of a form
+//   Pick the form by the count of the participants.  bench_barrier of a
+//   Release build on luks-a (Zen 5, groups of 8) gives these ns for each
+//   episode, as p50/p99:
+//
+//     participants   tree        central
+//     2              130/220     160/350
+//     4              310/451     311/531
+//     5              411/551     361/631
+//     8              901/1082    851/1452
+//     16             1632/1923   1322/2234
+//     32             2243/2854   1873/3355
+//
+//   The rows to 5 ran on fenced cores, and the rows from 8 on shared cores.
+//   The tree has the lower p99 at each count, and the central counter has
+//   the lower p50 from 5 to 32 participants.  So:
+//     - Take the central counter for 5 to 32 participants when the mean time
+//       of a step counts, such as a loop of many short steps.
+//     - Take the tree when the slowest episode counts, such as a step that
+//       waits for its last worker, and for fewer than 5 participants.
+//     - Take the tree past 32 participants.  The central counter makes one
+//       serial read-modify-write of one line for each participant, and the
+//       tree makes one line move for each level.  The bench host gives no row
+//       past 32, so this choice rests on that cost and not on a row.
 //
 // Shape
 //   The caller gives the size of each group, and the participants of a group
@@ -66,8 +94,19 @@
 //
 // Cost
 //   An episode moves each arrival line one time to its parent and each
-//   release line one time to each member of its group.  bench_barrier gives
-//   the cost against a barrier of one central counter.
+//   release line one time to each member of its group.
+//
+// Central counter
+//   Each participant of CentralBarrier adds one to the counter with an
+//   acquire-release fetch_add.  The participant that brings the counter to
+//   the count of the participants stores zero into the counter, and then it
+//   stores the episode into the release word, each with release order.  Each
+//   other participant waits until the release word reaches its episode, with
+//   acquire order.  No participant adds for the next episode before it sees
+//   the release word, so the store of zero happens before each add of the
+//   next episode.  The seats, the episodes and the waits are those of the
+//   tree, with one event count for the barrier.  The groups of the shape
+//   only give the count of the participants.
 
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/Futex.h>
@@ -133,6 +172,25 @@ struct alignas(64) ReleaseLine {
     ::foundation::core::Atomic<std::uint32_t> episode{0};
     const unsigned char pad_after_episode[60]{};
 };
+
+// The counter of the central barrier, on a line of its own.
+struct alignas(64) CountLine {
+    ::foundation::core::Atomic<std::uint32_t> arrived{0};
+    const unsigned char pad_after_arrived[60]{};
+};
+
+// The sum of the sizes of the groups: the count of the participants.  Each
+// size is above zero, and the sizes sum to at most MaxParticipants.
+template <std::size_t MaxParticipants>
+[[nodiscard]] std::uint32_t participants_of(::foundation::core::View<std::uint32_t const> sizes) noexcept {
+    CRUCIBLE_PRE(sizes.size() > 0 && sizes.size() <= MaxParticipants);
+    std::uint32_t sum = 0;
+    for (std::uint32_t const size : sizes) {
+        CRUCIBLE_PRE(size > 0 && size <= MaxParticipants - sum);
+        sum += size;
+    }
+    return sum;
+}
 
 // The place of one slot in the tree: its parent, its word in the line of its
 // parent, the words of its children, its group, and whether it leads its
@@ -339,6 +397,91 @@ private:
     EventCount group_events_[MaxParticipants]{};
     EventCount leader_events_{};
     detail::barrier::Shape<MaxParticipants> const shape_;
+};
+
+template <class Policy, std::size_t MaxParticipants>
+    requires WaitPolicy<Policy> && (MaxParticipants > 0) && (MaxParticipants <= 4096)
+class[[= ::foundation::transfer::synchronized{}]] CentralBarrier
+    : public ::foundation::Pinned<CentralBarrier<Policy, MaxParticipants>> {
+public:
+    using policy_type = Policy;
+    static constexpr std::size_t max_participants = MaxParticipants;
+
+    // The seat of one participant, as the seat of TreeBarrier (the seats).
+    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
+        ::foundation::ChannelBinding<CentralBarrier> barrier_;
+        BarrierSlot slot_{std::uint32_t{0}};
+        std::uint32_t episode_ = 0;
+
+        constexpr Seat(CentralBarrier& barrier, BarrierSlot slot) noexcept
+            : barrier_{barrier, ::foundation::BindingKey<CentralBarrier>{}}, slot_{slot} {}
+        friend class CentralBarrier;
+
+    public:
+        Seat(Seat const&) = delete("a seat is the one right of its slot to arrive");
+        Seat& operator=(Seat const&) = delete("a seat is the one right of its slot to arrive");
+        [[nodiscard]] constexpr Seat(Seat&&) noexcept = default;
+        Seat& operator=(Seat&&) = delete("a seat binds one barrier for its life");
+        ~Seat() = default;
+
+        [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
+
+        // The episodes that this seat finished.
+        [[nodiscard]] constexpr std::uint32_t episodes() const noexcept { return episode_; }
+
+        // Arrives at the barrier and waits until each participant arrived in
+        // this episode (the central counter).  Complexity: one fetch_add, and
+        // the wait.
+        template <class Ctx>
+            requires CtxFitsBarrier<Ctx, Policy>
+        void arrive_and_wait(Ctx const& ctx) noexcept {
+            ++episode_;
+            barrier_->arrive_and_wait_(ctx, episode_);
+        }
+    };
+
+    // A barrier of the participants of groups of the sizes that group_sizes
+    // gives, so a caller can change the form and keep the shape.  Each size
+    // is above zero, and the sizes sum to at most MaxParticipants.
+    // Complexity: linear in the groups.
+    explicit CentralBarrier(::foundation::core::View<std::uint32_t const> group_sizes) noexcept
+        : participants_{detail::barrier::participants_of<MaxParticipants>(group_sizes)} {}
+
+    [[nodiscard]] constexpr std::uint32_t participants() const noexcept { return participants_; }
+
+    // The seat of the slot, or no seat when the slot is past the participants
+    // or a seat of it was claimed before, as claim_seat of TreeBarrier.
+    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) noexcept {
+        if (slot.raw() >= participants_) return ::foundation::core::none;
+        if (claimed_[slot.raw()].exchange_acq_rel(1) != 0) return ::foundation::core::none;
+        return ::foundation::core::Option<Seat>::some(Seat{*this, slot});
+    }
+
+private:
+    // The arrival and the wait of one seat (the central counter).
+    template <class Ctx>
+    void arrive_and_wait_(Ctx const& ctx, std::uint32_t episode) noexcept {
+        std::uint32_t const arrived = count_.arrived.fetch_add_acq_rel(1) + 1;
+        CRUCIBLE_FATAL_INVARIANT(arrived <= participants_);
+        if (arrived == participants_) {
+            count_.arrived.store_release(0);
+            release_.episode.store_release(episode);
+            if constexpr (Policy::should_park) events_.notify_all(ctx);
+            return;
+        }
+        wait_for<Policy>(ctx, events_, [this, episode]() noexcept {
+            return detail::barrier::has_reached(release_.episode.load_acquire(), episode);
+        });
+    }
+
+    // The counter and the release word, each on a line of its own, the claim
+    // word of each slot and the event count.  The count of the participants
+    // is const, so no thread writes it after the construction.
+    detail::barrier::CountLine count_{};
+    detail::barrier::ReleaseLine release_{};
+    ::foundation::core::Atomic<std::uint32_t> claimed_[MaxParticipants]{};
+    EventCount events_{};
+    std::uint32_t const participants_;
 };
 
 }  // namespace fixy::concurrent

@@ -770,6 +770,7 @@ witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | f
 # The seat of a barrier or a phaser and the arrival of a latch come only from
 # the claim door of their primitive, which claims the slot one time.
 witness <fixy/concurrent/Barrier.h> private | fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4>::Seat | fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4>::Seat{forge::lvalue<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}}
+witness <fixy/concurrent/Barrier.h> private | fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4>::Seat | fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4>::Seat{forge::lvalue<fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}}
 witness <fixy/concurrent/CountLatch.h> private | fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival | fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival{forge::lvalue<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}}
 witness <fixy/concurrent/Phaser.h> private | fixy::concurrent::Phaser<fixy::concurrent::Spin, 4>::Seat | fixy::concurrent::Phaser<fixy::concurrent::Spin, 4>::Seat{forge::lvalue<fixy::concurrent::Phaser<fixy::concurrent::Spin, 4>>(), std::uint32_t{0}, std::uint32_t{0}}
 # The claim of the CPUs of a run comes only from claim_stage_cpus, which claims

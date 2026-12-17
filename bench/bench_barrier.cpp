@@ -1,5 +1,5 @@
-// Bench of the tree barrier of fixy/concurrent/Barrier.h against a barrier
-// of one central counter.
+// Bench of the two forms of a barrier of fixy/concurrent/Barrier.h: the tree
+// barrier and the barrier of one central counter.
 //
 // Rows
 //   Each row runs N threads through kEpisodes episodes of one barrier, and
@@ -10,8 +10,9 @@
 //   samples in nanoseconds.
 //     tree     the tree barrier, with the threads of eight slots in one group,
 //              as a pool puts the workers of one L3 group
-//     central  one counter that each thread adds to, and one generation word
-//              that the last arrival stores and each thread waits on
+//     central  CentralBarrier: one counter that each thread adds to, and one
+//              release word that the last arrival stores and each thread
+//              waits on
 //   Each wait spins: the threads run on cores of their own.
 //
 // Places
@@ -31,8 +32,6 @@
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/ThreadTasks.h>
-#include <foundation/Transfer.h>
-#include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
@@ -56,6 +55,7 @@ constexpr std::size_t kMostRows = 16;
 constexpr std::uint32_t kGroupThreads = 8;
 
 using Tree = cc::TreeBarrier<cc::Spin, kMostThreads>;
+using Central = cc::CentralBarrier<cc::Spin, kMostThreads>;
 using Samples = ::fixy::FixedList<std::uint64_t, kSamples>;
 using ThreadCount = ::fixy::Id<struct ThreadCountTag, std::uint32_t>;
 
@@ -63,34 +63,6 @@ using ThreadCount = ::fixy::Id<struct ThreadCountTag, std::uint32_t>;
 enum class Form : std::uint8_t {
     tree,
     central,
-};
-
-// The barrier of one central counter: the count of the arrivals of the
-// episode, and the generation word that the last arrival stores.
-struct alignas(64) CentralCount {
-    ::fixy::Atomic<std::uint32_t> arrived{0};
-};
-struct alignas(64) CentralGeneration {
-    ::fixy::Atomic<std::uint32_t> generation{0};
-};
-// Each part is atomic or const, so the threads of a row share it
-// (foundation/Transfer.h).
-struct[[= ::foundation::transfer::synchronized{}]] Central {
-    CentralCount count{};
-    CentralGeneration release{};
-    std::uint32_t const threads;
-
-    // Arrives, and waits until each thread arrived in the episode.
-    void arrive_and_wait() noexcept {
-        std::uint32_t const generation = release.generation.load_acquire();
-        if (count.arrived.fetch_add_acq_rel(1) + 1 == threads) {
-            count.arrived.store_release(0);
-            release.generation.store_release(generation + 1);
-            return;
-        }
-        while (release.generation.load_acquire() == generation)
-            CRUCIBLE_SPIN_PAUSE;
-    }
 };
 
 // The value of rank in the samples: the value with at most rank samples
@@ -120,23 +92,25 @@ struct[[= ::foundation::transfer::synchronized{}]] Central {
     return sizes;
 }
 
-// One row of the tree barrier: count threads, and the samples of slot 0.
-[[nodiscard]] Samples run_tree(ThreadCount count, bench::Spread const& spread) noexcept {
+// One row of a barrier of the form Barrier: count threads, and the samples of
+// slot 0.
+template <class Barrier>
+[[nodiscard]] Samples run_form(ThreadCount count, bench::Spread const& spread) noexcept {
     ::fixy::FixedList<std::uint32_t, kMostThreads> const sizes = groups_of(count);
-    auto boxed = ::fixy::mint_box<Tree>(eff::testing::test().alloc, sizes.view());
+    auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, sizes.view());
     Samples samples{};
-    boxed = ::fixy::with_mut(std::move(boxed), [count, &spread, &samples](Tree& tree) noexcept {
-        auto const worker = [&tree, spread](::fixy::thread::BesideIndex index) noexcept {
+    boxed = ::fixy::with_mut(std::move(boxed), [count, &spread, &samples](Barrier& barrier) noexcept {
+        auto const worker = [&barrier, spread](::fixy::thread::BesideIndex index) noexcept {
             std::uint32_t const slot = index.raw() + 1;
             bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{slot}).expect("a slot of the row"))
                 .expect("the pin of a thread to the CPU of its slot");
-            auto seat = tree.claim_seat(cc::BarrierSlot{slot}).expect("each slot has one seat");
+            auto seat = barrier.claim_seat(cc::BarrierSlot{slot}).expect("each slot has one seat");
             RowCtx const ctx{eff::testing::bg()};
             for (std::size_t episode = 0; episode < kEpisodes; ++episode)
                 seat.arrive_and_wait(ctx);
         };
-        auto const main_slot = [&tree, &samples]() noexcept {
-            auto seat = tree.claim_seat(cc::BarrierSlot{0}).expect("slot 0 has one seat");
+        auto const main_slot = [&barrier, &samples]() noexcept {
+            auto seat = barrier.claim_seat(cc::BarrierSlot{0}).expect("slot 0 has one seat");
             RowCtx const ctx{eff::testing::bg()};
             std::uint64_t before = bench::detail::read_monotonic_ns();
             for (std::size_t episode = 0; episode < kEpisodes; ++episode) {
@@ -152,33 +126,6 @@ struct[[= ::foundation::transfer::synchronized{}]] Central {
                                         worker, main_slot)
             .expect("the bench starts the threads of the row");
     });
-    return samples;
-}
-
-// One row of the central barrier: count threads, and the samples of slot 0.
-[[nodiscard]] Samples run_central(ThreadCount count, bench::Spread const& spread) noexcept {
-    Central central{.threads = count.raw()};
-    Samples samples{};
-    auto const worker = [&central, spread](::fixy::thread::BesideIndex index) noexcept {
-        bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{index.raw() + 1}).expect("a slot of the row"))
-            .expect("the pin of a thread to the CPU of its slot");
-        for (std::size_t episode = 0; episode < kEpisodes; ++episode)
-            central.arrive_and_wait();
-    };
-    auto const main_slot = [&central, &samples]() noexcept {
-        std::uint64_t before = bench::detail::read_monotonic_ns();
-        for (std::size_t episode = 0; episode < kEpisodes; ++episode) {
-            central.arrive_and_wait();
-            std::uint64_t const after = bench::detail::read_monotonic_ns();
-            if (episode >= kWarmup) static_cast<void>(samples.append(after - before).expect("a sample"));
-            before = after;
-        }
-    };
-    ::fixy::thread::run_beside_each(RowCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                    ::fixy::thread::BesideCount<kMostThreads>::check(count.raw() - 1)
-                                        .expect("a row has at most kMostThreads threads"),
-                                    worker, main_slot)
-        .expect("the bench starts the threads of the row");
     return samples;
 }
 
@@ -235,8 +182,8 @@ int main() {
         .expect("the pin of the main thread to slot 0");
     ::fixy::FixedList<ThreadCount, kMostRows> const counts = counts_of(::fixy::os::args(), spread);
     for (ThreadCount const count : counts) {
-        print_row(count, Form::tree, run_tree(count, spread));
-        print_row(count, Form::central, run_central(count, spread));
+        print_row(count, Form::tree, run_form<Tree>(count, spread));
+        print_row(count, Form::central, run_form<Central>(count, spread));
     }
     return 0;
 }
