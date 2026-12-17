@@ -2,8 +2,9 @@
 //
 //   - A thread keeps one slot: two calls give the same slot, and the key holds
 //     the live generation of the slot.
-//   - Threads that live at the same time hold different slots, from 1, 8 and
-//     64 threads.
+//   - Threads that live at the same time hold different slots: 1 and 8
+//     threads that claim at the same time, and a chain of 64 threads that
+//     each wait in the join of the next one.
 //   - The end of a thread frees its slot, and the next thread takes the same
 //     slot with a later generation, so the key of the first thread does not
 //     match it.
@@ -66,9 +67,9 @@ void a_thread_keeps_its_slot(TestRunnerCtx const& test) {
 constinit core::Atomic<std::uint32_t> marked{0};
 constinit core::Atomic<std::uint32_t> twice{0};
 
-// The most threads of one call of the counted thread door in this test.
-// A count of the threads is below the bound of the index of the count.
-inline constexpr std::size_t kMostThreads = ::foundation::kMaxThreadSlots + 2;
+// The bound of the index of a count of the threads of one call of the counted
+// thread door in this test: at most 8 threads.
+inline constexpr std::size_t kMostThreads = 8 + 1;
 
 // Runs body on count threads of the counted thread door beside the calling
 // thread, and joins them.  Each thread takes a stack of 256 KiB, so a call of
@@ -104,6 +105,37 @@ void live_threads_hold_different_slots(TestRunnerCtx const& test, std::uint32_t 
     });
     CRUCIBLE_TEST_ASSERT(test, twice.load_acquire() == 0);
     pass(test, "  live_threads_hold_different_slots: PASSED\n");
+}
+
+// Starts a chain of count threads.  Each thread of the chain claims its slot,
+// gives it to mark, then starts the next thread and waits in its join.  So
+// each thread of the chain holds its slot while each later thread claims,
+// and no thread of the chain spins: a chain of many threads costs no CPU
+// under a sanitizer or a loaded host.  Linear in count.
+template <class Mark>
+void run_chain(std::uint32_t count, Mark const& mark) noexcept {
+    if (count == 0) return;
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::ThreadOptions options{};
+    options.stack_bytes = std::size_t{256} * 1024;
+    static_cast<void>(::fixy::thread::run_joined(bg, options, [count, &mark] noexcept {
+                          mark(::foundation::current_thread_slot());
+                          run_chain(count - 1, mark);
+                      }).expect("the host starts the next thread of the chain"));
+}
+
+// The 64 threads of a chain live at the same time, and each holds a slot of
+// its own.
+void threads_of_a_chain_hold_different_slots(TestRunnerCtx const& test) {
+    ::fixy::FixedArray<core::Atomic<std::uint32_t>, ::foundation::kMaxThreadSlots> marks{};
+    core::Atomic<std::uint32_t> held_twice{0};
+    run_chain(64, [&marks, &held_twice](ThreadSlot slot) noexcept {
+        std::uint32_t const before = marks.with_element(
+            slot.index(), [](core::Atomic<std::uint32_t>& mark) noexcept { return mark.fetch_add_acq_rel(1); });
+        if (before != 0) static_cast<void>(held_twice.fetch_add_acq_rel(1));
+    });
+    CRUCIBLE_TEST_ASSERT(test, held_twice.load_acquire() == 0);
+    pass(test, "  threads_of_a_chain_hold_different_slots: PASSED\n");
 }
 
 void the_end_of_a_thread_frees_its_slot(TestRunnerCtx const& test) {
@@ -153,14 +185,9 @@ void a_full_table_ends_the_process(TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            // Each thread holds its slot until the claim of the last thread
-            // ends the process, so the table is full at that claim.
-            on_threads(::foundation::kMaxThreadSlots + 1, [](::fixy::thread::BesideIndex /*index*/) noexcept {
-                static_cast<void>(::foundation::current_thread_slot());
-                while (true) {
-                    CRUCIBLE_SPIN_PAUSE;
-                }
-            });
+            // Each thread of the chain holds its slot while the next one
+            // claims, so the table is full at the claim of the last thread.
+            run_chain(::foundation::kMaxThreadSlots + 1, [](ThreadSlot /*slot*/) noexcept {});
         },
         "the process has no free thread slot");
     pass(test, "  a_full_table_ends_the_process: PASSED\n");
@@ -262,7 +289,7 @@ int main() {
     a_thread_keeps_its_slot(test);
     live_threads_hold_different_slots(test, 1);
     live_threads_hold_different_slots(test, 8);
-    live_threads_hold_different_slots(test, 64);
+    threads_of_a_chain_hold_different_slots(test);
     the_end_of_a_thread_frees_its_slot(test);
     a_bind_names_the_slot(test);
     a_child_keeps_only_its_own_slot(test);

@@ -98,7 +98,6 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | dlopen | -
 @build/libfixy.a | libc-allow | 1 | dlsym | -
 @build/libfixy.a | libc-allow | 1 | getenv | -
-@build/libfixy.a | libc-allow | 1 | pthread_atfork | -
 @build/libfixy.a | libc-allow | 1 | pthread_attr_destroy | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_init | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setaffinity_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
