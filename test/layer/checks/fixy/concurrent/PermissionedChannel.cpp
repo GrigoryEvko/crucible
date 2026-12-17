@@ -41,6 +41,26 @@ static_assert(!NamesALanesChannelOf<ChannelForm::merge, LaneCount{2}>);
 using Wire = PermissionedChannel<ChannelForm::wire, int, 8, WitnessTag, WitnessBrand>;
 using Merge = PermissionedChannel<ChannelForm::merge, int, 8, WitnessTag, WitnessBrand>;
 using Lanes = PermissionedChannel<ChannelForm::lanes, int, 8, WitnessTag, WitnessBrand, LaneCount{3}>;
+using Pool = PermissionedChannel<ChannelForm::pool, int, 8, WitnessTag, WitnessBrand>;
+
+// The pool form: a pool of shares on each side.  Its consumer end holds a
+// share of the consumer pool, so it is not linear, and it has no release door
+// and no wait.  Its pop takes the tag of Nondet, as the pop of a merge does.
+// It opens with the two roots, and no default constructor builds it.
+static_assert(
+    std::is_same_v<channel_t<int, 8, ::foundation::permissions::Permission<Pool::whole_tag, WitnessBrand>>, Pool>);
+static_assert(Pool::channel_form == ChannelForm::pool && Pool::ConsumerEnd::channel_form == ChannelForm::pool);
+static_assert(!::foundation::linear::is_linear_type(^^Pool::ProducerEnd));
+static_assert(!::foundation::linear::is_linear_type(^^Pool::ConsumerEnd));
+static_assert(is_producer_handle_v<Pool::ProducerEnd> && is_merge_consumer_handle_v<Pool::ConsumerEnd>);
+static_assert(!std::is_default_constructible_v<Pool>);
+static_assert(std::is_constructible_v<Pool, ::foundation::permissions::Permission<Pool::producer_tag, WitnessBrand>&&,
+                                      ::foundation::permissions::Permission<Pool::consumer_tag, WitnessBrand>&&>);
+template <typename End>
+concept HasRelease = requires(End&& end) { static_cast<End&&>(end).release(); };
+static_assert(HasRelease<Merge::ConsumerEnd> && !HasRelease<Pool::ConsumerEnd>);
+static_assert(PooledProducerChannel<Pool> && PooledProducerChannel<Merge> && !PooledProducerChannel<Wire>);
+static_assert(PooledConsumerChannel<Pool> && !PooledConsumerChannel<Merge>);
 
 // The alias reads the form, the tag and the brand off the root, and takes the
 // count of the lanes after it.  The tags hold the form, so the forms of one

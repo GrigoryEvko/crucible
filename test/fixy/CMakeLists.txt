@@ -6023,6 +6023,20 @@ fixy_neg_compile_test(neg_stage_handle_with_thread_affinity
 # channel, many threaded rounds, and pipelines with no sentinel.
 fixy_test(test_channel_close)
 
+# The pool form of the channel: shares of a pool on each side, over the MPMC
+# ring.  Each run starts up to eight threads, each on a spin of its own.
+fixy_test(test_pool_channel)
+set_tests_properties(test_pool_channel PROPERTIES PROCESSORS 8)
+
+# A pop of a pool channel takes the tag of Nondet, and its consumer door lends
+# a share and takes no token.
+fixy_neg_compile_test(neg_pool_channel_pop_without_nondet_tag
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::pool, int, 8, "
+  "no matching function for call to .with_consumer\\(Pool&, const foundation::effects::cap::Nondet&")
+fixy_neg_compile_test(neg_pool_channel_consumer_with_a_token
+  "no matching function for call to .with_consumer\\(.anonymous.::Pool&, std::remove_reference<foundation::permissions::Permission<fixy::concurrent::channel_tag::Consumer<fixy::concurrent::ChannelForm::pool, "
+  "the expression .!\\(PooledConsumerChannel<Channel>\\) \\[with Channel = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::pool, int, 8, ")
+
 # The lanes form of the channel on one thread: the door of each lane, the
 # order of the lanes, the end of each lane, the drain and the refusals.
 fixy_test(test_lanes_channel)
@@ -6085,7 +6099,7 @@ fixy_neg_compile_test(neg_parked_lanes_producer_release
   "is_pooled")
 fixy_neg_compile_test(neg_parked_lanes_producer_without_a_lane
   "no matching function for call to .with_producer\\("
-  "ChannelForm::merge")
+  "PooledProducerChannel<Channel>")
 fixy_neg_compile_test(neg_parked_box_refusal_dropped
   "ignoring return value of"
   "the code discards a temporary linear sum, so its payload can drop")

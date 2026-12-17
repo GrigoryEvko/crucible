@@ -38,8 +38,19 @@
 //             producer.  The consumer waits for the lane of its turn (the
 //             stall of LaneRing.h), so each lane needs a producer that ends
 //             it.
-//     In each form the consumer side is linear, because the pop of each ring
-//     assumes one consumer: the tail has one writer and no synchronization.
+//     pool    Producer shares and consumer shares that two pools lend, over
+//             the MPMC ring of fixy/concurrent/MpmcRing.h.  It is the
+//             injector and the work queue of a pool of workers.  In the net
+//             of a program the channel is a merge agent on each side: the
+//             schedule decides the order of the items of many producers and
+//             which consumer reads which item, so each pop takes the bare tag
+//             of Nondet.  The pool of the consumer side parks the consumer
+//             token of the split root, and each consumer handle holds one
+//             share of it.
+//     In each form but the pool the consumer side is linear, because the pop
+//     of each such ring assumes one consumer: the tail has one writer and no
+//     synchronization.  The ring of the pool claims each pop with a swap on
+//     its tail, so its consumer side is fractional.
 //
 // Brand
 //     A channel has the brand of the root that its permissions grow from.
@@ -148,6 +159,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
 #include <fixy/concurrent/SpscRing.h>
 #include <fixy/concurrent/WorkingSet.h>
@@ -176,7 +188,8 @@
 // foundation/diag/RowHash.h folds each identity, so every carrier here takes
 // a cache slot of its own rather than the zero a bare payload has.  The spsc
 // structs are the claims of the wire form, the mpsc structs are the claims
-// of the merge form, and the lanes structs are the claims of the lanes form.
+// of the merge form, the lanes structs are the claims of the lanes form, and
+// the mpmc structs are the claims of the pool form.
 namespace fixy::row_discipline {
 struct spsc_channel;
 struct spsc_producer;
@@ -187,20 +200,24 @@ struct mpsc_consumer;
 struct lanes_channel;
 struct lanes_producer;
 struct lanes_consumer;
+struct mpmc_channel;
+struct mpmc_producer;
+struct mpmc_consumer;
 }  // namespace fixy::row_discipline
 
 namespace fixy::concurrent {
 
 // The form of a permissioned channel (the forms).  A planned form, such as
-// a queue of many producers and many consumers or a broadcast channel, adds
-// a value here and a specialization of detail::channel_form_parts, which
-// holds each body that reads the form.  The channel states the producer door
-// of each form and the doors that one form alone has, such as the release of
-// a wire, so a planned form with a door of its own adds that door too.
+// a broadcast channel, adds a value here and a specialization of
+// detail::channel_form_parts, which holds each body that reads the form.  The
+// channel states the producer door of each form and the doors that one form
+// alone has, such as the release of a wire, so a planned form with a door of
+// its own adds that door too.
 enum class ChannelForm : std::uint8_t {
     wire = 0,
     merge = 1,
     lanes = 2,
+    pool = 3,
 };
 
 // The triple states its split in its own members: the whole names the
@@ -456,6 +473,102 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, LaneCount{1}, Produce
     static void end_share(producer_share&& share) noexcept { producer_share const ended{std::move(share)}; }
 };
 
+// The proof of a pop of a form whose ring needs none from the channel: the
+// MPMC ring of a pool claims each pop with a swap on its tail.
+struct no_consumer_proof {};
+
+template <RingValue T, std::size_t Capacity, typename ProducerTag, typename Brand, typename Owner>
+struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, ProducerTag, Brand, Owner> {
+    using ring_type = MpmcRing<T, Capacity>;
+    // The producer handle holds one share of the pool, which parks the
+    // producer token, as in a merge.
+    using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
+    using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
+    using lane = no_lane;
+    // A push claims its ticket on the head, and a pop claims its ticket on
+    // the tail, so neither side takes a proof from the channel.
+    using producer_proof = no_producer_proof;
+    using consumer_proof = no_consumer_proof;
+    using channel_discipline = ::fixy::row_discipline::mpmc_channel;
+    using producer_discipline = ::fixy::row_discipline::mpmc_producer;
+    using consumer_discipline = ::fixy::row_discipline::mpmc_consumer;
+    // A push reads the head, and the turn word on the line of its cell.  A pop
+    // reads the tail, the turn word on the line of its cell, and the roster.
+    static constexpr std::size_t producer_lines = 1;
+    static constexpr std::size_t consumer_lines = 2;
+
+    // The texts of a claim that a live handle or a holder of the producer
+    // root holds.
+    static constexpr ::foundation::core::TextView drain_producer_text{
+        "a drain of a pool channel while a recombined access or a deposit runs."};
+    static constexpr ::foundation::core::TextView drain_consumer_text{
+        "a drain of a pool channel while a recombined access runs."};
+    static constexpr ::foundation::core::TextView access_text{
+        "recombined access to a pool channel while a drain or a deposit of its producer root runs."};
+    static constexpr ::foundation::core::TextView deposit_text{
+        "a deposit of the producer root of a pool channel while a recombined access or a drain runs."};
+
+    // The push of one of the producers: the ring claims its ticket.
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/,
+                                                       lane const& /*lane*/, T const& item) noexcept {
+        return ring.try_push(item);
+    }
+
+    // The pop of one of the consumers.  The schedule decides which consumer
+    // reads which item, so the pop takes the tag of Nondet.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
+    pop(ring_type& ring, consumer_proof const& /*proof*/, ::foundation::effects::cap::Nondet nondet) noexcept {
+        return ring.try_pop(nondet);
+    }
+
+    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item,
+    // as in a merge.  A producer publishes the turn word of each item before
+    // its handle ends, and the read of the closed state of the roster is an
+    // acquire, so Closed comes only after the last item.  Two consumers can
+    // both read Closed: the ring stays empty after the last item.
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+            ::foundation::effects::cap::Nondet nondet) noexcept {
+        ::foundation::core::Option<T> item = ring.try_pop(nondet);
+        if (item.is_some()) [[likely]] {
+            return std::move(item).ok_or(NoItem::Empty);
+        }
+        if (!roster.is_closed()) [[likely]] {
+            return ::foundation::core::err(NoItem::Empty);
+        }
+        return receive_after_close(ring, proof, nondet);
+    }
+
+    // A stream ends one time, so the pop after its end is cold.
+    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
+    receive_after_close(ring_type& ring, consumer_proof const& /*proof*/,
+                        ::foundation::effects::cap::Nondet nondet) noexcept {
+        return ring.try_pop(nondet).ok_or(NoItem::Closed);
+    }
+
+    // The end of one producer of the roster.  The last one closes the stream.
+    CRUCIBLE_COLD static void end_producer(ring_type& /*ring*/, ProducerRoster& roster, lane&& /*lane*/) noexcept {
+        roster.end_producer();
+    }
+
+    // True when the last producer handle ended and no handle opened the
+    // channel after it.
+    [[nodiscard]] static bool is_closed(ring_type const& /*ring*/, ProducerRoster const& roster) noexcept {
+        return roster.is_closed();
+    }
+
+    // The drain of the MPMC ring, whose drop holds no state.  Complexity:
+    // linear in the count of the items.
+    template <class Drop>
+        requires ::foundation::linear::HoldsNoLinearValue<Drop>
+    static void drain(ring_type& ring, consumer_proof const& /*proof*/, Drop&& drop) noexcept {
+        ring.drain(std::forward<Drop>(drop));
+    }
+
+    // The end of the share of a producer handle: it goes back to its pool.
+    static void end_share(producer_share&& share) noexcept { producer_share const ended{std::move(share)}; }
+};
+
 template <RingValue T, std::size_t Capacity, LaneCount Lanes, typename ProducerTag, typename Brand, typename Owner>
 struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, Brand, Owner> {
     using ring_type = LaneRing<T, Capacity, Lanes, Owner>;
@@ -601,6 +714,103 @@ public:
     }
 };
 
+// The wait of a consumer handle of payload T.  The oldest item, or
+// NoItem::Closed after the last item of a closed channel.  While the channel
+// is empty and open, the call waits by Policy (the policy of
+// fixy/concurrent/EventCount.h): Spin spins, and SpinThenPark spins for its
+// budget and then parks on events.  The condition of the wait is a receive,
+// so the receive after the entry of a park in the count takes each item and
+// the end that came before the entry.  A channel whose producers notify
+// events after each push and after their close then loses no wake.  The gate
+// of the policy refuses a policy that parks to a context of the hot path,
+// because that context owns no Block.  A merge gives the tag of Nondet after
+// events, as its pops do.  The wait ends after a receive that gives an item or
+// the end, and got holds that receive.  A got with no receive gives
+// NoItem::Empty, the answer of a receive that found no item.  The handle gives
+// the body of each receive in its private has_received_, and it befriends its
+// own specialization of this base.
+//
+// A consumer end of a pool has no such wait.  Its share is no proof of the
+// channel, so the door check of foundation/Transfer.h reads each member
+// template of the end, and it cannot read the parameters of this template.
+// A worker of a pool waits through its own loop of receives.
+template <ChannelForm Form, typename T, typename Handle>
+class consumer_waits {
+public:
+    template <WaitPolicy Policy, class Ctx, typename... PopTag>
+        requires CtxFitsWaitPolicy<Ctx, Policy>
+              && (sizeof...(PopTag) == (Form == ChannelForm::merge ? std::size_t{1} : std::size_t{0}))
+    [[nodiscard]] ::foundation::core::Result<T, NoItem> receive_waiting(Ctx const& ctx, EventCount& events,
+                                                                        PopTag... tag) noexcept {
+        ::foundation::core::Option<::foundation::core::Result<T, NoItem>> got{::foundation::core::none};
+        wait_for<Policy>(ctx, events, [this, &got, tag...]() noexcept {
+            return static_cast<Handle*>(this)->has_received_(got, tag...);
+        });
+        return std::move(got).value_or(::foundation::core::err(NoItem::Empty));
+    }
+};
+
+template <typename T, typename Handle>
+class consumer_waits<ChannelForm::pool, T, Handle> {};
+
+// The two doors of a consumer handle of the lanes form, which no other form
+// has: a receive that tells the producer of each lane whose tail it published,
+// and the test of the next receive (the room of fixy/concurrent/LaneRing.h).
+// Each other form gets an empty base, so a consumer end of a pool has no
+// member template that the door check of foundation/Transfer.h cannot read
+// (consumer_waits).  The handle gives the ring of its lanes and the proof of
+// its one consumer in its private lane_ring_ and prove_lane_consumer_, and it
+// befriends its own specialization of this base.
+template <ChannelForm Form, typename T, typename Handle, typename Lane>
+class consumer_lane_doors {};
+
+template <typename T, typename Handle, typename Lane>
+class consumer_lane_doors<ChannelForm::lanes, T, Handle, Lane> {
+public:
+    // As try_receive, and it calls freed with the index of each lane after it
+    // published the tail of that lane.  The parked form wakes the producer of
+    // the lane there.  freed stores no borrow of the index of a lane outside
+    // the call, and the door gives it to the ring in its own category, so the
+    // ring reads the same gate.
+    template <class Freed>
+        requires LaneFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
+              && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
+    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive_freeing(Freed&& freed) noexcept {
+        ::foundation::linear::lend_kept(freed);
+        return static_cast<Handle*>(this)->lane_ring_().try_receive_freeing(Handle::prove_lane_consumer_(),
+                                                                            static_cast<Freed&&>(freed));
+    }
+
+    // True when the next receive gives an item or the end of the stream.
+    // Before a false answer it publishes each tail and calls freed, so the
+    // caller can park after it.  freed passes the gate of try_receive_freeing.
+    template <class Freed>
+        requires LaneFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
+              && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
+    [[nodiscard]] bool is_next_ready(Freed&& freed) noexcept {
+        ::foundation::linear::lend_kept(freed);
+        return static_cast<Handle*>(this)->lane_ring_().is_next_ready(Handle::prove_lane_consumer_(),
+                                                                      static_cast<Freed&&>(freed));
+    }
+};
+
+// A pop of a pool is a merge, as a pop of a merge is, and the schedule also
+// decides which consumer reads which item.  So each pop takes the bare tag of
+// Nondet.
+template <typename T, typename Handle>
+class consumer_pops<ChannelForm::pool, T, Handle> {
+public:
+    // The pops of the merge form.
+    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
+        return static_cast<Handle&>(*this).pop_(nondet);
+    }
+
+    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
+    try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
+        return static_cast<Handle&>(*this).receive_(nondet);
+    }
+};
+
 }  // namespace detail
 
 // A value of a channel: a value of a ring that moves to another thread
@@ -638,6 +848,17 @@ class ConsumerHandle;
 // channel_form.
 template <class Channel, ChannelForm Form>
 concept ChannelOfForm = requires { Channel::channel_form; } && (Channel::channel_form == Form);
+
+// A channel whose producer door lends a share of the pool of its producer
+// side with the tag of Nondet: a merge and a pool.
+template <class Channel>
+concept PooledProducerChannel = ChannelOfForm<Channel, ChannelForm::merge> || ChannelOfForm<Channel, ChannelForm::pool>;
+
+// A channel whose consumer door lends a share of the pool of its consumer
+// side with the tag of Nondet: a pool.  The consumer door of each other form
+// takes the linear consumer token.
+template <class Channel>
+concept PooledConsumerChannel = ChannelOfForm<Channel, ChannelForm::pool>;
 
 namespace detail {
 
@@ -781,7 +1002,7 @@ auto with_producer(
 // body ends each linear value through its own drop door.  That end is sound,
 // because no value that owes a consume can end there (LendDoorBody).
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
+    requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
 [[nodiscard]] auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
@@ -817,12 +1038,23 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
 // The consumer door of each form (frame doors).  The consumer token opens the
 // end, and the body gets its handle.
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
+    requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
+         && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
     Body&& body) noexcept
     -> ::foundation::core::scope_result_t<Scope, detail::consumer_body_result_t<Body, Channel, Scope>>;
+
+// The consumer door of a pool (frame doors).  It lends a share of the pool of
+// the consumer side, and it gives no value while the consumer root is out of
+// that pool, as the producer door of a merge does for its producer side.
+template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
+         && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+[[nodiscard]] auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>>;
 
 // The door of the two ends of a wire (frame doors).  The body gets the
 // producer handle and the consumer handle of one frame.
@@ -849,7 +1081,7 @@ void with_producer(
     Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
+    requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
              && HandleNamedFrameBody<Body, detail::producer_handle_of_t<Channel, Scope>>
 void with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet,
                    Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
@@ -861,11 +1093,18 @@ void with_producer(::foundation::effects::cap::Nondet nondet, Token&& token,
                    Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && HandleNamedFrameBody<Body, detail::consumer_handle_of_t<Channel, Scope>>
+    requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
+             && HandleNamedFrameBody<Body, detail::consumer_handle_of_t<Channel, Scope>>
 void with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
     Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
+
+template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
+             && HandleNamedFrameBody<Body, detail::consumer_handle_of_t<Channel, Scope>>
+void with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet,
+                   Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
@@ -879,12 +1118,13 @@ void with_ends(Channel& channel,
                Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
 // A drop of the drain of a channel of the form Form: it takes each item and
-// does not throw.  The drop of a merge is empty, because the order of its
-// items reads the merge.  A body of the recombined access takes the ring of
-// the access.
+// does not throw.  The drop of a merge and of a pool is empty, because the
+// order of its items reads the merge.  A body of the recombined access takes
+// the ring of the access.
 template <class Drop, class T, ChannelForm Form>
 concept ChannelDrainDrop =
-    (Form != ChannelForm::merge || __is_empty(__remove_cvref(Drop))) && std::is_nothrow_invocable_v<Drop&, T>;
+    ((Form != ChannelForm::merge && Form != ChannelForm::pool) || __is_empty(__remove_cvref(Drop)))
+    && std::is_nothrow_invocable_v<Drop&, T>;
 template <class Body, class Ring>
 concept RecombinedAccessBody = std::is_invocable_v<Body, Ring&>;
 
@@ -918,7 +1158,7 @@ class ChannelFrameKey final {
         -> ::foundation::core::scope_result_t<Scope, detail::producer_body_result_t<Body, Channel, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-        requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
+        requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
     friend auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<
@@ -939,13 +1179,20 @@ class ChannelFrameKey final {
         -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-        requires(sizeof...(Refused) == 0)
+        requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
              && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
     friend auto with_consumer(
         Channel& channel,
         ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
         Body&& body) noexcept
         -> ::foundation::core::scope_result_t<Scope, detail::consumer_body_result_t<Body, Channel, Scope>>;
+
+    template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
+        requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
+             && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+    friend auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<
+            Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
@@ -1059,6 +1306,8 @@ class[[= ::foundation::transfer::synchronized{}]] PermissionedChannel
 
     // True for a form whose producer side is a pool of shares.
     static constexpr bool is_pooled = Form != ChannelForm::wire;
+    // True for a form whose consumer side is a pool of shares too: the pool.
+    static constexpr bool is_consumer_pooled = Form == ChannelForm::pool;
 
 public:
     using value_type = T;
@@ -1070,9 +1319,14 @@ public:
     using ring_type = typename parts::ring_type;
     // The lane of a producer handle of the lanes form.
     using lane_index = LaneIndex<detail::lane_count_of_v<Lanes...>>;
+    // What a consumer handle holds: one share of the consumer pool of a pool
+    // channel, and the linear consumer token of each other form.
+    using consumer_hold =
+        std::conditional_t<is_consumer_pooled, ::foundation::permissions::SharedPermissionGuard<consumer_tag, Brand>,
+                           ::foundation::permissions::Permission<consumer_tag, Brand>>;
 
-    // The form, which the net of a program reads: a wire, a merge agent, or a
-    // fixed join of lanes.
+    // The form, which the net of a program reads: a wire, a merge agent on
+    // the producer side, a fixed join of lanes, or a merge agent on each side.
     static constexpr ChannelForm channel_form = Form;
     // The items that the channel holds at most: the capacity of the ring, or
     // of each lane times the count of the lanes.
@@ -1085,6 +1339,17 @@ public:
     // on a stable one.
 
 private:
+    // The pool of the consumer side and the slot of its root, which only a
+    // pool channel has (the consumer side).  Each other form holds an empty
+    // value.
+    struct no_consumer_pool_ {};
+    using consumer_pool_type =
+        std::conditional_t<is_consumer_pooled, ::foundation::permissions::SharedPermissionPool<consumer_tag, Brand>,
+                           no_consumer_pool_>;
+    using consumer_root_slot =
+        std::conditional_t<is_consumer_pooled, ::foundation::permissions::ExclusiveLease<consumer_tag, Brand>,
+                           no_consumer_pool_>;
+
     // The parts that a producer of each form writes: the ring and the roster
     // of the producers.  A producer handle of a merge or a lanes channel binds
     // only this part.  For those two forms each part of it is Synchronized:
@@ -1138,6 +1403,12 @@ private:
     // linear producer token.
     using producer_binding =
         ::foundation::ChannelBinding<std::conditional_t<is_pooled, ProducerSide, PermissionedChannel>>;
+    // The binding of a consumer handle: the producer side of a pool, whose
+    // consumers read its ring and its roster at the same time, and the whole
+    // channel of each other form, whose handle holds the linear consumer token
+    // and the claim of the consumer role.
+    using consumer_binding =
+        ::foundation::ChannelBinding<std::conditional_t<is_consumer_pooled, ProducerSide, PermissionedChannel>>;
 
 public:
     // A wire channel starts with no handle.  The caller keeps both tokens.
@@ -1151,6 +1422,14 @@ public:
     explicit PermissionedChannel(::foundation::permissions::Permission<producer_tag, Brand>&& producer_root) noexcept
         requires(Form == ChannelForm::merge)
         : producer_pool_{std::move(producer_root)} {}
+
+    // The two pools of a pool channel park the producer token and the
+    // consumer token of the split root.  Each producer handle holds one share
+    // of the first, and each consumer handle one share of the second.
+    PermissionedChannel(::foundation::permissions::Permission<producer_tag, Brand>&& producer_root,
+                        ::foundation::permissions::Permission<consumer_tag, Brand>&& consumer_root) noexcept
+        requires(Form == ChannelForm::pool)
+        : producer_pool_{std::move(producer_root)}, consumer_pool_{std::move(consumer_root)} {}
 
     // A lanes channel comes only from mint_lanes_channel, which builds the
     // first set of its lane tokens beside it (lane tokens).  So no lanes
@@ -1285,7 +1564,7 @@ public:
               lane_{::foundation::core::index<0>()} {}
         [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel,
                                             typename parts::producer_share&& share) noexcept
-            requires(Form == ChannelForm::merge)
+            requires(Form == ChannelForm::merge || Form == ChannelForm::pool)
             : ch_{channel.side_.bind()}, share_{std::move(share)}, lane_{::foundation::core::index<0>()} {}
         [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel, typename parts::producer_share&& share,
                                             typename parts::lane&& lane) noexcept
@@ -1414,34 +1693,67 @@ public:
         }
     };
 
-    class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerEnd
-        : public detail::consumer_pops<Form, T, ConsumerEnd> {
+    // The consumer end of each form but the pool holds the linear consumer
+    // token and the claim of the consumer role, so it is linear.  A consumer
+    // end of a pool holds one share of the consumer pool, and its end gives
+    // the share back, as a producer end of a merge does.
+    class [[nodiscard]][[= ::foundation::linear::linear_when<Form != ChannelForm::pool>]] ConsumerEnd
+        : public detail::consumer_pops<Form, T, ConsumerEnd>,
+          public detail::consumer_waits<Form, T, ConsumerEnd>,
+          public detail::consumer_lane_doors<Form, T, ConsumerEnd, lane_index> {
         // A binding that the move clears, for the same reason as in
         // ProducerEnd.
-        ::foundation::ChannelBinding<PermissionedChannel> ch_;
-        [[no_unique_address]] ::foundation::permissions::Permission<consumer_tag, Brand> perm_;
+        consumer_binding ch_;
+        [[no_unique_address]] consumer_hold perm_;
 
-        [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel,
-                                            ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
+        [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel, consumer_hold&& perm) noexcept
+            requires(!is_consumer_pooled)
             : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}}, perm_{std::move(perm)} {}
+        [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel, consumer_hold&& perm) noexcept
+            requires(is_consumer_pooled)
+            : ch_{channel.side_.bind()}, perm_{std::move(perm)} {}
         friend class PermissionedChannel;
         friend class detail::consumer_pops<Form, T, ConsumerEnd>;
+        friend class detail::consumer_waits<Form, T, ConsumerEnd>;
+        friend class detail::consumer_lane_doors<Form, T, ConsumerEnd, lane_index>;
+
+        // The ring and the roster of the binding.  A consumer of each form but
+        // the pool binds its channel, whose claim of the consumer role its
+        // end gives back.  A consumer of a pool binds only ProducerSide, whose
+        // parts are each Synchronized, as a producer of a pooled form does:
+        // many consumers read it at the same time with no proof, and none
+        // reaches the pools of the channel.
+        [[nodiscard, gnu::always_inline]] ProducerSide& side_of_() const noexcept {
+            if constexpr (is_consumer_pooled) {
+                return *ch_;
+            } else {
+                return ch_->side_;
+            }
+        }
 
         // The bodies of the pops of detail::consumer_pops.  The pack holds
-        // the tag of Nondet for a merge and no value for a wire or a lanes
-        // channel.  The handle of a wire holds the linear consumer token and
-        // the claim of its role, so a wire pops with the proof of the one
-        // consumer of the ring.  The ring of lanes tells the end of its stream
-        // itself.
+        // the tag of Nondet for a merge and a pool and no value for a wire or
+        // a lanes channel.  The handle of a wire holds the linear consumer
+        // token and the claim of its role, so a wire pops with the proof of
+        // the one consumer of the ring.  The ring of lanes tells the end of its
+        // stream itself.  A consumer of a pool claims each pop on the tail of
+        // its ring.
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_(PopTag... tag) noexcept {
-            return parts::pop(ch_->side_.ring_, PermissionedChannel::prove_consumer_(), tag...);
+            return parts::pop(side_of_().ring_, PermissionedChannel::prove_consumer_(), tag...);
         }
 
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem> receive_(PopTag... tag) noexcept {
-            ProducerSide& side = ch_->side_;
+            ProducerSide& side = side_of_();
             return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), tag...);
+        }
+
+        // The ring and the proof of the one consumer, for the doors of the
+        // lanes form (detail::consumer_lane_doors).
+        [[nodiscard, gnu::always_inline]] ring_type& lane_ring_() const noexcept { return side_of_().ring_; }
+        [[nodiscard]] static constexpr auto prove_lane_consumer_() noexcept {
+            return PermissionedChannel::prove_consumer_();
         }
 
         // The condition of receive_waiting: a receive that gives an item or
@@ -1474,25 +1786,31 @@ public:
             "and silently allow a second consumer to coexist, and the pop of each ring has one consumer");
 
         // A moved-from handle holds no claim, so only the bound one gives the
-        // role back.
+        // role back.  A consumer of a pool holds no claim: the end of its
+        // share gives the share back to the pool.
         ~ConsumerEnd() {
-            if (ch_.is_bound()) ch_->consumer_claim_.release();
+            if constexpr (!is_consumer_pooled) {
+                if (ch_.is_bound()) ch_->consumer_claim_.release();
+            }
         }
 
         // The release door.  The handle gives the consumer role back to the
         // channel and the token back to the caller, and it is unbound after
-        // the call.  The token can open a consumer handle again.
-        [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand> release() && noexcept {
+        // the call.  The token can open a consumer handle again.  A consumer of
+        // a pool holds a share and no token, so it has no release door.
+        [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand> release() && noexcept
+            requires(!is_consumer_pooled)
+        {
             ch_->consumer_claim_.release();
             ch_.unbind();
             return std::move(perm_);
         }
 
         [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
-            return ch_->side_.ring_.empty_approx(nondet);
+            return side_of_().ring_.empty_approx(nondet);
         }
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
-            return ch_->side_.ring_.size_approx(nondet);
+            return side_of_().ring_.size_approx(nondet);
         }
         [[nodiscard]] static constexpr std::size_t capacity() noexcept { return channel_capacity; }
 
@@ -1501,62 +1819,17 @@ public:
         // acquire order.  A consumer that parks reads it with the ring after
         // its mark, so a close that came before the mark and its wake ends the
         // park.
-        [[nodiscard]] bool is_closed() const noexcept { return ch_->is_closed(); }
-
-        // As try_receive of a lanes channel, and it calls freed with the index
-        // of each lane after it published the tail of that lane (the room of
-        // fixy/concurrent/LaneRing.h).  The parked form wakes the producer of
-        // the lane there.  freed stores no borrow of the index of a lane
-        // outside the call, and the door gives it to the ring in its own
-        // category, so the ring reads the same gate.
-        template <class Freed>
-            requires(Form == ChannelForm::lanes)
-                 && LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-                 && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
-        [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive_freeing(Freed&& freed) noexcept {
-            ::foundation::linear::lend_kept(freed);
-            return ch_->side_.ring_.try_receive_freeing(PermissionedChannel::prove_consumer_(),
-                                                        static_cast<Freed&&>(freed));
-        }
-
-        // True when the next receive of a lanes channel gives an item or the
-        // end of the stream.  Before a false answer it publishes each tail and
-        // calls freed, so the caller can park after it.  freed passes the gate
-        // of try_receive_freeing.
-        template <class Freed>
-            requires(Form == ChannelForm::lanes)
-                 && LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-                 && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
-        [[nodiscard]] bool is_next_ready(Freed&& freed) noexcept {
-            ::foundation::linear::lend_kept(freed);
-            return ch_->side_.ring_.is_next_ready(PermissionedChannel::prove_consumer_(), static_cast<Freed&&>(freed));
-        }
-
-        // The oldest item, or NoItem::Closed after the last item of a closed
-        // channel.  While the channel is empty and open, the call waits by
-        // Policy (the policy of fixy/concurrent/EventCount.h): Spin spins, and
-        // SpinThenPark spins for its budget and then parks on events.  The
-        // condition of the wait is a receive, so the receive after the entry
-        // of a park in the count takes each item and the end that came before
-        // the entry.  A channel whose producers notify events after each push
-        // and after their close then loses no wake.  The gate of the policy
-        // refuses a policy that parks to a context of the hot path, because
-        // that context owns no Block.  A merge gives the tag of Nondet after
-        // events, as its pops do.  The wait ends after a receive that gives an
-        // item or the end, and got holds that receive.  A got with no receive
-        // gives NoItem::Empty, the answer of a receive that found no item.
-        template <WaitPolicy Policy, class Ctx, typename... PopTag>
-            requires CtxFitsWaitPolicy<Ctx, Policy>
-                  && (sizeof...(PopTag) == (Form == ChannelForm::merge ? std::size_t{1} : std::size_t{0}))
-        [[nodiscard]] ::foundation::core::Result<T, NoItem> receive_waiting(Ctx const& ctx, EventCount& events,
-                                                                            PopTag... tag) noexcept {
-            ::foundation::core::Option<::foundation::core::Result<T, NoItem>> got{::foundation::core::none};
-            wait_for<Policy>(ctx, events, [this, &got, tag...]() noexcept { return has_received_(got, tag...); });
-            return std::move(got).value_or(::foundation::core::err(NoItem::Empty));
+        [[nodiscard]] bool is_closed() const noexcept {
+            ProducerSide const& side = side_of_();
+            return parts::is_closed(side.ring_, side.producers_);
         }
 
         [[nodiscard]] constexpr ::foundation::ChannelIdentity<PermissionedChannel> channel_identity() const noexcept {
-            return ch_.identity();
+            if constexpr (is_consumer_pooled) {
+                return ch_.is_bound() ? ch_->identity() : ::foundation::ChannelIdentity<PermissionedChannel>{};
+            } else {
+                return ch_.identity();
+            }
         }
     };
 
@@ -1584,10 +1857,10 @@ public:
         return ProducerEnd{*this, std::move(perm)};
     }
 
-    // The producer door of a merge channel.  It lends a pool share, and it
-    // refuses while the producer root is out of the pool.  Several producer
-    // handles coexist, which is the point of the fractional side.  A lent
-    // handle opens the channel.
+    // The producer door of a merge channel and of a pool channel.  It lends a
+    // pool share, and it refuses while the producer root is out of the pool.
+    // Several producer handles coexist, which is the point of the fractional
+    // side.  A lent handle opens the channel.
     //
     // A claim door (the doors of a synchronized class of foundation/
     // Transfer.h): one compare-exchange of the pool makes the share, and the
@@ -1598,7 +1871,7 @@ public:
     // tag stands for a context, and a row on the tag stops the lend here.
     [[nodiscard]] ::foundation::core::Option<ProducerEnd> producer(ChannelFrameKey const& /*key*/,
                                                                    ::foundation::effects::cap::Nondet nondet) noexcept
-        requires(Form == ChannelForm::merge)
+        requires(Form == ChannelForm::merge || Form == ChannelForm::pool)
     {
         CRUCIBLE_TRY(lent, producer_pool_.lend(nondet));
         side_.producers_.add_producer();
@@ -1640,10 +1913,27 @@ public:
     // Takes the claim of the consumer role first, so a second live consumer
     // handle ends the process here.
     [[nodiscard]] ConsumerEnd consumer(ChannelFrameKey const& /*key*/,
-                                       ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept {
+                                       ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
+        requires(!is_consumer_pooled)
+    {
         consumer_claim_.take("two live consumer handles of one channel. One call site minted the root of the "
                              "channel two times.");
         return ConsumerEnd{*this, std::move(perm)};
+    }
+
+    // The consumer door of a pool channel.  It lends a share of the consumer
+    // pool, and it refuses while the consumer root is out of that pool, which
+    // only a drain or a recombined access takes it out for.  Several consumer
+    // handles coexist, which is the point of the fractional side.  A claim
+    // door: one compare-exchange of the pool makes the share, and the handle
+    // holds it.  The lend reads the schedule, so the door takes the tag of
+    // Nondet.
+    [[nodiscard]] ::foundation::core::Option<ConsumerEnd> consumer(ChannelFrameKey const& /*key*/,
+                                                                   ::foundation::effects::cap::Nondet nondet) noexcept
+        requires(is_consumer_pooled)
+    {
+        CRUCIBLE_TRY(lent, consumer_pool_.lend(nondet));
+        return ::foundation::core::Option<ConsumerEnd>::some(ConsumerEnd{*this, std::move(lent)});
     }
 
     // The token of the recombined access of the channel on a merge or a lanes
@@ -1769,13 +2059,11 @@ public:
     // The claim holds a Ref of its channel, so the rule view-escape refuses a
     // claim that a function gives back from a frame that owns the channel.
     class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]]
-        DrainClaim {
+                       [[= ::foundation::linear::scope_end_door{}]] DrainClaim {
         friend class PermissionedChannel;
 
-        explicit DrainClaim(PermissionedChannel& channel) noexcept : channel_{::foundation::core::to(channel)} {
-            channel_->producer_claim_.take(parts::drain_producer_text);
-            channel_->consumer_claim_.take(parts::drain_consumer_text);
-        }
+        explicit DrainClaim(PermissionedChannel& channel) noexcept
+            : channel_{::foundation::core::to(channel)}, consumer_root_{channel.take_drain_sides_()} {}
 
     public:
         DrainClaim(DrainClaim const&) = delete("a drain claim holds the claims of one channel, and a copy is a second");
@@ -1784,7 +2072,7 @@ public:
         DrainClaim& operator=(DrainClaim&&) = delete("a drain claim gives its claims back at its one end");
 
         ~DrainClaim() {
-            channel_->consumer_claim_.release();
+            channel_->release_consumer_side_(std::move(consumer_root_));
             channel_->producer_claim_.release();
         }
 
@@ -1829,6 +2117,10 @@ public:
 
     private:
         ::foundation::core::Ref<PermissionedChannel, Brand> channel_;
+        // The consumer root of a pool, out of its pool while the claim lives
+        // (the consumer side), and an empty value in each other form.  The
+        // end of the claim deposits it.
+        [[no_unique_address]] consumer_root_slot consumer_root_;
     };
 
     // Takes the claim of each role of a wire for a drain.  A live handle of a
@@ -1925,6 +2217,18 @@ public:
             ::foundation::linear::lend_kept(body);
             channel_of_().recombined_access_(std::forward<Body>(body));
             return std::move(consumer);
+        }
+
+        // Scoped exclusive access to the ring of a pool channel.  The consumer
+        // root of a pool stays in the consumer pool, so the access takes it out
+        // at rest (the consumer side): a live consumer handle ends the process
+        // there, and no consumer handle starts while the body runs.
+        template <typename Body>
+            requires(is_consumer_pooled)
+                 && RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
+        void with_recombined_access(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+            ::foundation::linear::lend_kept(body);
+            channel_of_().recombined_access_(std::forward<Body>(body));
         }
 
         // Gives the root back to the pool of the channel, and the pool lends
@@ -2033,13 +2337,49 @@ private:
     template <typename Body>
     void recombined_access_(Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
         producer_claim_.take(parts::access_text);
-        consumer_claim_.take("recombined access to a channel while its consumer handle lives.");
+        consumer_root_slot root =
+            take_consumer_side_("recombined access to a channel while its consumer handle lives.");
         {
             RecombinedRing ring{*this};
             ::foundation::linear::call_lent(std::forward<Body>(body), ring);
         }
-        consumer_claim_.release();
+        release_consumer_side_(std::move(root));
         producer_claim_.release();
+    }
+
+    // The consumer side of a drain or a recombined access: the claim of the
+    // consumer role, which a live consumer handle of each form but the pool
+    // holds.  A consumer handle of a pool holds a share of the consumer pool
+    // and no claim, so the side of a pool also takes the consumer root out of
+    // that pool at rest, and the holder of the side keeps it.  A live consumer
+    // handle of a pool then ends the process here, as a live consumer handle of
+    // another form ends it at the claim, and the pool lends no share until the
+    // release deposits the root.
+    [[nodiscard]] consumer_root_slot take_consumer_side_(::foundation::core::TextView text) noexcept {
+        consumer_claim_.take(text);
+        if constexpr (is_consumer_pooled) {
+            return consumer_pool_.claim_exclusive_at_rest();
+        } else {
+            return no_consumer_pool_{};
+        }
+    }
+
+    // Gives the consumer side back: the root of a pool to its pool, and the
+    // claim of the consumer role.
+    void release_consumer_side_(consumer_root_slot&& root) noexcept {
+        if constexpr (is_consumer_pooled) {
+            consumer_pool_.deposit_exclusive(std::move(root));
+        } else {
+            static_cast<void>(root);
+        }
+        consumer_claim_.release();
+    }
+
+    // The two sides of a drain, in the order of each claim: the claim of the
+    // producer side, then the consumer side.
+    [[nodiscard]] consumer_root_slot take_drain_sides_() noexcept {
+        producer_claim_.take(parts::drain_producer_text);
+        return take_consumer_side_(parts::drain_consumer_text);
     }
 
     // The deposit of the lease of a pooled form.  It takes the claim of the
@@ -2140,6 +2480,9 @@ private:
     ::foundation::EndpointClaim producer_claim_;
     [[no_unique_address]] typename parts::producer_pool producer_pool_;
     ::foundation::EndpointClaim consumer_claim_;
+    // The pool of the consumer side of a pool channel (the consumer side).
+    // Each other form has none.
+    [[no_unique_address]] consumer_pool_type consumer_pool_;
 };
 
 // The producer handle of a frame (the frame doors): the producer end of a
@@ -2250,9 +2593,11 @@ public:
 
 // The consumer handle of a frame (the frame doors): the consumer end of a
 // channel on the scope brand of one call of a frame door, as ProducerHandle
-// is for the producer.  The consumer end of each form is linear.
+// is for the producer.  The consumer end of each form but the pool is linear,
+// and the handle of a pool holds a share of its consumer pool.
 template <class Channel, ::foundation::brand::IsBrand Scope>
-class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerHandle : private Channel::ConsumerEnd {
+class [[nodiscard]][[= ::foundation::linear::linear_when<Channel::ConsumerEnd::channel_form != ChannelForm::pool>]]
+    ConsumerHandle : private Channel::ConsumerEnd {
     using End = typename Channel::ConsumerEnd;
 
     [[nodiscard]] explicit ConsumerHandle(End&& end) noexcept : End{std::move(end)} {}
@@ -2302,14 +2647,19 @@ public:
         return End::template receive_waiting<Policy>(ctx, events, tag...);
     }
 
-    [[nodiscard]] auto release() && noexcept { return static_cast<End&&>(*this).release(); }
+    [[nodiscard]] auto release() && noexcept
+        requires requires(End&& end) { static_cast<End&&>(end).release(); }
+    {
+        return static_cast<End&&>(*this).release();
+    }
 
     [[nodiscard]] auto size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
         return End::size_approx(nondet);
     }
 
     // The pop of a wire and of a lanes channel takes no tag, and the pop of a
-    // merge takes the tag of Nondet (the pops of detail::consumer_pops).
+    // merge and of a pool takes the tag of Nondet (the pops of
+    // detail::consumer_pops).
     [[nodiscard]] auto try_pop() noexcept
         requires requires(End& end) { end.try_pop(); }
     {
@@ -2350,7 +2700,7 @@ auto with_producer(
 }
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-    requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
+    requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
 auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
@@ -2409,7 +2759,8 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
 }
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
-    requires(sizeof...(Refused) == 0) && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
+    requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
+         && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
@@ -2419,6 +2770,27 @@ auto with_consumer(
     return ::foundation::linear::call_once(static_cast<Body&&>(body),
                                            ChannelFrameKey::build_handle_<detail::consumer_handle_of_t<Channel, Scope>>(
                                                channel.consumer(key, std::move(token))));
+}
+
+template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
+    requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
+         && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>> {
+    using handle_type = detail::consumer_handle_of_t<Channel, Scope>;
+    using result_type = std::invoke_result_t<Body&&, handle_type>;
+    ChannelFrameKey const key{};
+    CRUCIBLE_LET_ELSE(lent, channel.consumer(key, nondet),
+                      detail::refuse_lend_<Body, result_type>(static_cast<Body&&>(body)));
+    handle_type handle = ChannelFrameKey::build_handle_<handle_type>(std::move(lent));
+    if constexpr (std::is_void_v<result_type>) {
+        ::foundation::linear::call_once(static_cast<Body&&>(body), std::move(handle));
+        return detail::lent_value_<Body, result_type>(::foundation::core::Unit{});
+    } else {
+        return detail::lent_value_<Body, result_type>(
+            ::foundation::linear::call_once(static_cast<Body&&>(body), std::move(handle)));
+    }
 }
 
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
