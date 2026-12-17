@@ -190,6 +190,7 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/AtomicBitSet.h>
@@ -799,7 +800,11 @@ private:
     // Runs body(worker) as the worker of the index on the calling thread.  The
     // release of the owner end and of the seat gives the claims of the deque
     // and of the slot of the roster back, so the next caller of a slot takes
-    // them again.
+    // them again.  At the end of the batch of jobs of the call, the caller
+    // posts the envelopes that the jobs it ran left open in the outbox of its
+    // heap (foundation/alloc/Outbox.h), as each park of its seat does.  A
+    // steal posts none: the flush is a call into the allocator, which the hot
+    // path of a steal does not take.
     template <class Body>
     [[nodiscard]] auto run_as_member_(std::uint32_t index, Body& body) const noexcept {
         auto ends = mint_chase_lev_ends(deque_(index));
@@ -808,6 +813,8 @@ private:
         auto result = ::foundation::linear::call_lent(body, self);
         std::move(seat).release();
         std::move(ends.owner).release();
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        static_cast<void>(flushed);
         return result;
     }
 

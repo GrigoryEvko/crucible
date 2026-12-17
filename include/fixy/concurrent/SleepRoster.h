@@ -37,9 +37,11 @@
 //        state, which holds only while the counter holds the value of step
 //        2.  A counter that moved means a post since step 2: the worker
 //        clears its bit and searches again from step 1.
-//     5. The worker parks on the futex word of its slot until a wake marks
-//        the slot notified.  It then clears its bit, moves itself from
-//        sleeping to searching, and searches again from step 1.
+//     5. The worker posts the open envelopes of the outbox of its heap
+//        (foundation/alloc/Outbox.h), so no remote free waits in the outbox
+//        while it sleeps.  It parks on the futex word of its slot until a
+//        wake marks the slot notified.  It then clears its bit, moves itself
+//        from sleeping to searching, and searches again from step 1.
 //   A value of search ends the call, and the worker leaves the searching
 //   count.
 //
@@ -97,6 +99,7 @@
 
 #include <fixy/os/Futex.h>
 #include <foundation/ChannelBinding.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -425,7 +428,7 @@ private:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker);
+            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox());
         }
     }
 
@@ -479,8 +482,11 @@ private:
         return false;
     }
 
-    // Step 5: parks until a waker marks the slot, then searches again.
-    void park_(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
+    // Step 5: parks until a waker marks the slot, then searches again.  The
+    // proof of the flush of the outbox comes by value from a call in the
+    // argument list, so no free runs between the flush and the park.
+    void park_(::fixy::futex::FutexKey key, RosterWorker worker,
+               ::foundation::alloc::OutboxFlushed /*flushed*/) noexcept {
         std::uint32_t const index = worker.raw();
         ParkSlot const& slot = slots_.at(slot_of_(index));
         while (slot.word.load_acquire() == SlotState::sleeping) {

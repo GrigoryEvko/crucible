@@ -24,8 +24,8 @@
 //   - flush_thread_outbox posts each open envelope, and on a thread with no
 //     heap it changes nothing.  The count of open envelopes agrees with the
 //     keyed slots of the outbox in each census.
-//   - A wait of an event count and a park of a park word post each open
-//     envelope before they can park.
+//   - A wait of an event count, a park of a park word and a park of a seat
+//     of a sleep roster post each open envelope before they can park.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
@@ -40,6 +40,7 @@
 #include <fixy/concurrent/AsymmetricFence.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/ParkWord.h>
+#include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -452,6 +453,49 @@ void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
     pass(test, "  flush_thread_outbox_posts_each_open_envelope: PASSED\n");
 }
 
+// A seat of a sleep roster on the calling thread searches until the outbox of
+// the thread holds no open envelope.  Each search before the first park reads
+// the open envelopes of the frees of the caller, so the seat parks, and a
+// waker on a second thread wakes it.  The search after the wake reads no open
+// envelope only when the park flushed the outbox.  A waker that woke the seat
+// 8 times with no end stops the search, and the call gives false.
+[[nodiscard]] bool search_until_the_outbox_is_empty() noexcept {
+    using Roster = ::fixy::concurrent::SleepRoster<1>;
+    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
+    Roster roster{places.view()};
+    core::Atomic<bool> has_ended{false};
+    core::Atomic<bool> should_stop{false};
+    ::foundation::effects::cap::Nondet const snapshot = ::foundation::effects::testing::test().nondet;
+    auto const waker = [&roster, &has_ended, &should_stop, snapshot](::fixy::thread::BesideIndex) noexcept {
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        for (std::uint32_t wake = 0; wake < 8 && !has_ended.load_acquire(); ++wake) {
+            while (!has_ended.load_acquire() && roster.counts(snapshot).sleeping == 0)
+                CRUCIBLE_SPIN_PAUSE;
+            roster.wake_one(ctx, ::fixy::concurrent::RosterWorker{0});
+        }
+        should_stop.store_release(true);
+        roster.wake_one(ctx, ::fixy::concurrent::RosterWorker{0});
+    };
+    auto const searcher = [&roster, &has_ended, &should_stop]() noexcept {
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        Roster::Seat seat = roster.claim_seat(::fixy::concurrent::RosterWorker{0});
+        bool const was_flushed = seat.find_work(ctx,
+                                                [&should_stop]() noexcept -> ::fixy::Option<bool> {
+                                                    if (open_envelopes_of_thread() == 0) return ::fixy::some(true);
+                                                    if (should_stop.load_acquire()) return ::fixy::some(false);
+                                                    return ::fixy::none;
+                                                })
+                                     .expect("a search of the seat gives a value");
+        std::move(seat).release();
+        has_ended.store_release(true);
+        return was_flushed;
+    };
+    return ::fixy::thread::run_beside_each(
+               ParkCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+               ::fixy::thread::BesideCount<1>::check(1).expect("one waker"), waker, searcher)
+        .expect("the host starts the waker");
+}
+
 // A wait of an event count and a park of a park word flush the outbox of the
 // thread before they can park.  The condition of each one reads the count of
 // the open envelopes of its thread at its call after the flush, and holds, so
@@ -499,7 +543,17 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 });
                 return is_kept && open_at_park == 0;
             });
-            return is_flushed_by_wait && is_home_after_wait && is_flushed_by_park && holds_each_block(heap);
+            bool const is_home_after_park = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_flushed_by_roster = on_other_thread([&blocks] noexcept {
+                free_open(blocks);
+                return search_until_the_outbox_is_empty();
+            });
+            return is_flushed_by_wait && is_home_after_wait && is_flushed_by_park && is_home_after_park
+                && is_flushed_by_roster && holds_each_block(heap);
         });
         return is_posted;
     });
