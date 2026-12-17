@@ -33,7 +33,7 @@ using PoolCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 constexpr std::size_t kMostWorkers = 64;
-using Worker = cc::PoolWorker<kMostWorkers>;
+using Worker = cc::PoolWorker<kMostWorkers, 0>;
 
 // The places of count workers: eight in each group, one node.
 [[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
@@ -84,7 +84,7 @@ void test_each_grain_runs_one_time() {
     Atomic<std::uint64_t> duplicates{0};
     bool const is_complete = run_pool(8, [&marks, &duplicates](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const mark = [&marks, &duplicates](std::size_t grain) noexcept {
+        auto const mark = [&marks, &duplicates](Worker& /*worker*/, std::size_t grain) noexcept {
             bool const was_marked =
                 marks.with_element(::fixy::Index<kGrains>::check(grain).expect("a grain of the plan"),
                                    [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
@@ -139,7 +139,7 @@ void test_a_cancel_stops_the_grains_that_did_not_start() {
     Atomic<std::uint64_t> ran{0};
     bool const was_cancelled = run_pool(4, [&ran](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const count = [&ran, &scope](std::size_t grain) noexcept {
+        auto const count = [&ran, &scope](Worker& /*worker*/, std::size_t grain) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(1));
             if (grain == 100) scope.cancel();
         };
@@ -232,7 +232,7 @@ void test_a_cancelled_loop_returns_after_a_late_thief() {
         StolenHalf half{};
         bool const has_waited = run_pool(4, [&half](Worker& caller) noexcept {
             cc::TaskScope scope{};
-            auto const grain = [&half, &scope](std::size_t index) noexcept {
+            auto const grain = [&half, &scope](Worker& /*worker*/, std::size_t index) noexcept {
                 if (index == 0) {
                     while (!half.has_started.load_acquire())
                         CRUCIBLE_SPIN_PAUSE;

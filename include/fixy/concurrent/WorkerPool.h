@@ -8,10 +8,16 @@
 //                       time, runs body(caller) on the calling thread as
 //                       worker 0, then stops and joins the workers.  The call
 //                       gives the value of the body
+//   pool.serve_visitor(ctx, body)
+//                       runs body(visitor) on the calling thread, a thread
+//                       that is no worker of the pool, as the worker of a
+//                       caller slot (the caller slots), and gives its value
 //   worker.join(a, b)   runs a and b, each with a worker, and returns when
 //                       both ended
 //   worker.for_each_grain(scope, plan, body)
-//                       runs body(grain) one time for each grain of the plan
+//                       runs body(worker, grain) one time for each grain of
+//                       the plan, with the worker that runs the grain, so a
+//                       grain runs its own joins and loops on that worker
 //   worker.reduce_grains<MaxGrains>(scope, plan, map, combine)
 //                       the tree of map(grain) over the grains in grain order
 //
@@ -65,6 +71,36 @@
 //   own call.  The pool lives in the frame of run_worker_pool, which joins
 //   each worker before it returns.
 //
+// Caller slots
+//   A pool of MaxCallers caller slots also serves threads that are no worker
+//   of it, such as the callers of PoolHost of fixy/concurrent/PoolHost.h.  A
+//   caller claims a free slot and becomes the worker of the slot on its own
+//   thread for the call: it mints the owner end of the deque of the slot,
+//   runs its body, and joins, publishes and helps as each worker does.  The
+//   workers steal from the deque of each claimed slot.  The end of the call
+//   releases the owner end, which gives the claim of the deque back
+//   (fixy/concurrent/ChaseLevDeque.h), and frees the slot for the next
+//   caller.  So the body starts at once on the calling thread, with no
+//   handoff and no wake before its first grain.  A caller that waits on a
+//   stolen half steals in the meantime, so a call from inside a body that a
+//   worker runs cannot leave each worker parked on a job that no free worker
+//   takes.  A pool that hands each call to a queue of its workers and parks
+//   the caller has that deadlock, unless it knows its own threads through
+//   state of the thread, which the base refuses.
+//
+//   The claimed slots are the bits of one word, so a pool holds at most 64
+//   slots.  A worker of a search reads the word one time and steals only
+//   from the claimed slots.
+//
+//   A caller that finds each slot claimed runs its body alone on its own
+//   thread: its worker has a private deque that no thief reads, and it
+//   starts at the depth of the deque, so each join and each split runs
+//   inline.  The run has no wait, and a reduce gives the same bits, because
+//   the bits come only from the plan.  Only its parallelism goes.  A caller
+//   that waited for a free slot could deadlock: a worker that runs a stolen
+//   half of a call can take a grain whose body makes a call, and while it
+//   waits with no help, the holders of the slots wait on its latches.
+//
 // Doors of the pool
 //   Each door of the pool that a worker calls is const, and it writes only
 //   parts that two threads can write: atomics, the deques, the latches and the
@@ -74,9 +110,21 @@
 // Gate
 //   The pool starts threads, parks and wakes them, and reads the counter of
 //   the core in its spins, so run_worker_pool takes a context that starts
-//   threads, may use the futex and owns Nondet.  The pool keeps the key of the
-//   futex call and the bare tag of Nondet that the context gave, as ParkWord
-//   keeps the key.  A body of a join, of a grain and of a map runs on other
+//   threads, may use the futex and owns Nondet.  The pool keeps the key of
+//   the futex call and the bare tag of Nondet that the context gave, as
+//   ParkWord keeps the key.  A visitor parks on the latches of its joins, so
+//   serve_visitor takes a context that owns Block.  The park calls the futex
+//   with the key of the pool.
+//
+//   A visitor owns no Nondet.  The steals race, and the spins and the
+//   snapshots of the deques read the counter of the core, but no result of a
+//   call depends on them: a join gives no value, each grain runs one time and
+//   writes only its own slot, and a reduce combines the slots by the fixed
+//   tree of reduce_by_tree, whose shape comes only from the plan.  So the
+//   pool keeps the race inside itself, under the tag of Nondet of its mint,
+//   and a caller of a loop carries no Nondet for it.  Only a door whose
+//   value depends on the schedule takes Nondet from its caller, such as
+//   count_steals.  A body of a join, of a grain and of a map runs on other
 //   threads while its caller waits inside the call, so it passes the closure
 //   check of a body of run_joined among others (joined_concurrent_policy of
 //   fixy/os/ThreadTasks.h): each borrow is Synchronized, or const and
@@ -221,7 +269,7 @@ private:
     mutable PairLatch done_{};
 };
 
-template <std::size_t MaxWorkers>
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
 class WorkerPool;
 
 // A context that runs a pool: it starts threads, may use the futex, owns
@@ -231,13 +279,24 @@ concept CtxRunsWorkerPool = ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::fut
                          && ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Nondet,
                                                                 ::foundation::effects::Effect::Alloc>;
 
+// A context of a visitor of a pool (the caller slots): it owns Block, because
+// it parks on the latches of its joins.  The park calls the futex with the
+// key of the pool, which the context of the mint of the pool granted, so the
+// visitor needs no grant of the futex call.  It owns no Nondet: the pool keeps
+// its race inside itself (the gate).
+template <class Ctx>
+concept CtxVisitsPool = ::foundation::effects::IsCtx<Ctx>
+                     && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>;
+
 // A body of a join half: it takes the worker that runs it.
 template <class Body, class Worker>
 concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&>;
 
-// A body of a grain: it takes the index of the grain.
-template <class Body>
-concept GrainBody = std::is_nothrow_invocable_v<Body const&, std::size_t>;
+// A body of a grain: it takes the worker that runs the grain and the index of
+// the grain.  A grain that has parallel work of its own runs it through that
+// worker, with its join and its loops, and claims no caller slot.
+template <class Body, class Worker>
+concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, std::size_t>;
 
 // A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
 // whose bits cross threads in an Atomic of the base.
@@ -251,10 +310,10 @@ using GrainWord = std::conditional_t<sizeof(Value) == 4, std::uint32_t, std::uin
 // The worker of one thread of a pool (the workers).  A body of a join or of a
 // pool takes it by reference.  It names the deque of its thread, so it does
 // not copy or move.
-template <std::size_t MaxWorkers>
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
 class PoolWorker {
 public:
-    using Pool = WorkerPool<MaxWorkers>;
+    using Pool = WorkerPool<MaxWorkers, MaxCallers>;
 
     PoolWorker(PoolWorker const&) = delete("a worker names the deque of its thread");
     PoolWorker& operator=(PoolWorker const&) = delete("a worker names the deque of its thread");
@@ -275,9 +334,10 @@ public:
         join_(a, b);
     }
 
-    // Runs body(grain) one time for each grain of the plan that starts before
-    // a cancel of the scope (the grains, the scope).
-    template <std::size_t Grain, GrainBody Body>
+    // Runs body(worker, grain) one time for each grain of the plan that
+    // starts before a cancel of the scope, with the worker that runs the grain
+    // (the grains, the scope).
+    template <std::size_t Grain, GrainBody<PoolWorker> Body>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
     for_each_grain(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
@@ -313,7 +373,7 @@ public:
         // A copy of the map, so a map that is a function becomes a pointer to
         // it, which each thread can read.
         std::decay_t<Map> const mapper{map};
-        auto const write = [&slots, mapper](std::size_t grain) noexcept {
+        auto const write = [&slots, mapper](PoolWorker& /*worker*/, std::size_t grain) noexcept {
             Word const bits = ::foundation::core::bit_cast<Word>(::foundation::linear::call_lent(mapper, grain));
             slots.with_element(
                 ::foundation::core::Index<MaxGrains>::check(grain).expect("a grain of the plan has a slot"),
@@ -369,11 +429,13 @@ private:
 
     // The grains [first, end) by lazy binary splitting (the grains).  Each half
     // runs on the worker that takes it, so a half names no worker of its own.
+    // A worker at the depth of its deque runs both halves of a join inline, so
+    // it does not split: it runs the grains in order.
     template <class Body>
     void run_grains_(TaskScope& scope, std::size_t first, std::size_t end, Body const& body) noexcept {
         while (end - first > 1) {
             if (scope.is_cancelled()) return;
-            if (end_.empty_approx(pool_.nondet())) {
+            if (depth_ < Pool::kDepth && end_.empty_approx(pool_.nondet())) {
                 std::size_t const middle = first + (end - first) / 2;
                 auto left = [&scope, &body, first, middle](PoolWorker& worker) noexcept {
                     worker.run_grains_(scope, first, middle, body);
@@ -384,10 +446,10 @@ private:
                 join_(left, right);
                 return;
             }
-            ::foundation::linear::call_lent(body, first);
+            ::foundation::linear::call_lent(body, *this, first);
             ++first;
         }
-        if (first < end && !scope.is_cancelled()) ::foundation::linear::call_lent(body, first);
+        if (first < end && !scope.is_cancelled()) ::foundation::linear::call_lent(body, *this, first);
     }
 
     Pool const& pool_;
@@ -399,16 +461,24 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// The pool (the join, the workers, the doors of the pool).
-template <std::size_t MaxWorkers>
-class[[= ::foundation::transfer::synchronized{}]] WorkerPool : ::foundation::Pinned<WorkerPool<MaxWorkers>> {
+// The pool (the join, the workers, the caller slots, the doors of the pool).
+// The workers have the indexes [0, workers()), and caller slot s has the
+// index workers() + s.
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
+class[[= ::foundation::transfer::synchronized{}]] WorkerPool
+    : ::foundation::Pinned<WorkerPool<MaxWorkers, MaxCallers>> {
     static_assert(MaxWorkers >= 1 && MaxWorkers <= 1023, "a pool holds the workers of one SleepRoster");
+    static_assert(MaxCallers <= 64,
+                  "the claimed caller slots are the bits of one word, so a pool holds at most 64 slots, and a caller "
+                  "that finds each slot claimed runs its body alone on its own thread (the caller slots)");
 
 public:
     // The frames that one worker can hold at a time: the depth of its deque.
     static constexpr std::size_t kDepth = 32;
+    // The workers and the caller slots: each one has a deque and the frames.
+    static constexpr std::size_t kMembers = MaxWorkers + MaxCallers;
 
-    using Worker = PoolWorker<MaxWorkers>;
+    using Worker = PoolWorker<MaxWorkers, MaxCallers>;
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
 
     // Takes the key of the futex call and the bare tag of Nondet from the
@@ -417,7 +487,7 @@ public:
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(Ctx const& ctx, ::foundation::core::View<WorkerPlace const> places) noexcept
         : roster_{places},
-          stealers_{stealers_of_(places.size())},
+          stealers_{stealers_of_(places.size() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
           workers_{static_cast<std::uint32_t>(places.size())} {}
@@ -445,13 +515,33 @@ public:
     // workers (the workers).
     template <class Body>
     [[nodiscard]] auto serve_caller(Body& body) const noexcept {
-        auto ends = mint_chase_lev_ends(deque_(0));
-        Worker self{*this, 0, ends.owner};
-        auto result = ::foundation::linear::call_lent(body, self);
+        auto result = run_as_member_(0, body);
+        stop();
+        return result;
+    }
+
+    // The life of a caller that is no worker of the pool (the caller slots):
+    // it claims a free slot, runs the body as the worker of the slot, and
+    // frees the slot.  A caller that finds each slot claimed runs the body
+    // alone on its own thread, with no wait.  Complexity: the body, and at
+    // most one try of the claim for each change of the word of the claims.
+    template <class Ctx, class Body>
+        requires CtxVisitsPool<Ctx>
+    [[nodiscard]] auto serve_visitor(Ctx const& ctx, Body& body) const noexcept {
+        static_cast<void>(ctx);
+        ::foundation::core::Option<std::uint32_t> claimed = claim_slot_();
+        if (claimed.is_none()) return run_alone_(body);
+        std::uint32_t const slot = std::move(claimed).expect("a claimed caller slot");
+        auto result = run_as_member_(workers_ + slot, body);
+        free_slot_(slot);
+        return result;
+    }
+
+    // Stops each worker: a worker that ends its job finds the stop in its
+    // next search.  A second stop does nothing more.
+    void stop() const noexcept {
         is_stopping_.store_release(true);
         roster_.wake_each(key_);
-        ::foundation::linear::drop(std::move(ends.owner));
-        return result;
     }
 
     // The doors of a join of a worker (the join).  publish_job puts the job of
@@ -464,7 +554,9 @@ public:
         frame_(worker, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
     }
     void post_from(std::uint32_t worker) const noexcept {
-        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{worker}));
+        using Poster = ::foundation::core::Option<RosterWorker>;
+        // A visitor has no place in the roster, so its post names no poster.
+        roster_.post(key_, worker < workers_ ? Poster::some(RosterWorker{worker}) : Poster{});
     }
     void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
         JobFrame const& frame = frame_(self.index(), depth);
@@ -499,24 +591,90 @@ private:
     // checked, so no reference leaves the row.
     [[nodiscard]] Deque& deque_(std::uint32_t worker) const noexcept {
         std::size_t const at =
-            ::foundation::core::Index<MaxWorkers>::check(worker).expect("a worker of the pool has a deque").raw();
+            ::foundation::core::Index<kMembers>::check(worker).expect("a worker of the pool has a deque").raw();
         return deques_[at];
     }
     [[nodiscard]] JobFrame& frame_(std::uint32_t worker, std::uint32_t depth) const noexcept {
-        return frames_[::foundation::core::Index<MaxWorkers * kDepth>::check(std::size_t{worker} * kDepth + depth)
+        return frames_[::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth)
                            .expect("a frame of a worker of the pool has a slot")
                            .raw()];
     }
 
-    // The stealer end of each deque of a worker, before any worker starts.
-    [[nodiscard]] ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers>
-    stealers_of_(std::size_t workers) noexcept {
-        ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers> stealers{};
-        for (std::uint32_t index = 0; index < workers; ++index) {
+    // The stealer end of each deque of a worker and of a caller slot, before
+    // any worker starts.
+    [[nodiscard]] ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers>
+    stealers_of_(std::size_t members) noexcept {
+        ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> stealers{};
+        for (std::uint32_t index = 0; index < members; ++index) {
             static_cast<void>(
-                stealers.append(mint_chase_lev_stealer(deque_(index))).expect("a pool has at most MaxWorkers workers"));
+                stealers.append(mint_chase_lev_stealer(deque_(index))).expect("a pool has at most kMembers deques"));
         }
         return stealers;
+    }
+
+    // Runs body(worker) as the worker of the index on the calling thread.  The
+    // release of the owner end gives the claim of the deque back, so the next
+    // caller of a slot mints the ends again.
+    template <class Body>
+    [[nodiscard]] auto run_as_member_(std::uint32_t index, Body& body) const noexcept {
+        auto ends = mint_chase_lev_ends(deque_(index));
+        Worker self{*this, index, ends.owner};
+        auto result = ::foundation::linear::call_lent(body, self);
+        std::move(ends.owner).release();
+        return result;
+    }
+
+    // Runs body(worker) alone on the calling thread (the caller slots).  The
+    // worker has a private deque, which no thief reads, and it starts at the
+    // depth of the deque, so each join and each split runs inline and the
+    // worker never publishes a job.  Its index names no member of the pool.
+    template <class Body>
+    [[nodiscard]] auto run_alone_(Body& body) const noexcept {
+        Deque alone{};
+        auto ends = mint_chase_lev_ends(alone);
+        Worker self{*this, kAlone, ends.owner};
+        self.depth_ = static_cast<std::uint32_t>(kDepth);
+        auto result = ::foundation::linear::call_lent(body, self);
+        ::foundation::linear::drop(std::move(ends.owner));
+        return result;
+    }
+
+    // The index of a worker that runs alone.
+    static constexpr std::uint32_t kAlone = ~std::uint32_t{0} - 1;
+
+    // The bits of the caller slots in the word of the claims.
+    static constexpr std::uint64_t kSlotBits =
+        MaxCallers == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << MaxCallers) - 1;
+
+    [[nodiscard]] static constexpr bool has_free_slot_(std::uint64_t claimed) noexcept {
+        return (claimed & kSlotBits) != kSlotBits;
+    }
+
+    // Claims the lowest free slot, or gives no value when each slot is
+    // claimed (the caller slots).  The claim acquires the free of the last
+    // caller of the slot.
+    [[nodiscard]] ::foundation::core::Option<std::uint32_t> claim_slot_() const noexcept {
+        static_assert(MaxCallers >= 1, "a visitor of a pool claims a caller slot, so the pool holds one");
+        std::uint64_t claimed = claimed_slots_.load_acquire();
+        while (has_free_slot_(claimed)) {
+            auto const slot = static_cast<std::uint32_t>(__builtin_ctzll(~claimed));
+            if (claimed_slots_.cas_acq_rel(claimed, claimed | (std::uint64_t{1} << slot)).is_ok()) {
+                return ::foundation::core::Option<std::uint32_t>::some(slot);
+            }
+            claimed = claimed_slots_.load_acquire();
+        }
+        return ::foundation::core::none;
+    }
+
+    // Frees the slot, after the release of the owner end of its deque.
+    void free_slot_(std::uint32_t slot) const noexcept {
+        static_cast<void>(claimed_slots_.fetch_and_acq_rel(~(std::uint64_t{1} << slot)));
+    }
+
+    // True when the member at the index is a worker, or a caller slot that a
+    // caller holds in the word of the claims.
+    [[nodiscard]] bool is_live_member_(std::uint32_t index, std::uint64_t claimed) const noexcept {
+        return index < workers_ || ((claimed >> (index - workers_)) & 1) != 0;
     }
 
     // The loop of a worker: it takes jobs through the roster until the stop.
@@ -534,8 +692,11 @@ private:
     // value.
     [[nodiscard]] ::foundation::core::Option<StolenJob> search_(Worker& self) const noexcept {
         if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
-        for (std::uint32_t step = 1; step < workers_; ++step) {
-            std::uint32_t const victim = (self.index_ + step) % workers_;
+        std::uint32_t const members = workers_ + static_cast<std::uint32_t>(MaxCallers);
+        std::uint64_t const claimed = MaxCallers == 0 ? 0 : claimed_slots_.load_acquire();
+        for (std::uint32_t step = 1; step < members; ++step) {
+            std::uint32_t const victim = (self.index_ + step) % members;
+            if (!is_live_member_(victim, claimed)) continue;
             ::foundation::core::Option<StolenJob> stolen = steal_from_(victim);
             if (stolen.is_some()) return stolen;
         }
@@ -583,11 +744,13 @@ private:
     }
 
     mutable SleepRoster<MaxWorkers> roster_;
-    mutable Deque deques_[MaxWorkers]{};
-    mutable JobFrame frames_[MaxWorkers * kDepth]{};
-    ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers> const stealers_;
+    mutable Deque deques_[kMembers]{};
+    mutable JobFrame frames_[kMembers * kDepth]{};
+    ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> const stealers_;
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
     alignas(64) mutable ::foundation::core::Atomic<bool> is_stopping_{false};
+    // Bit s is set while a caller holds caller slot s (the caller slots).
+    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> claimed_slots_{0};
     ::fixy::futex::FutexKey const key_;
     ::foundation::effects::cap::Nondet const nondet_;
     std::uint32_t const workers_ = 0;
@@ -596,14 +759,15 @@ private:
 // Runs body(caller) with a pool of one worker for each place, the caller as
 // worker 0, and gives the value of the body (the workers).  The workers start
 // one time with the options, and the call joins them before it returns.
-// Complexity: one start and one join for each worker after the first.
+// Complexity: one start and one join for each worker after the first.  The
+// pool of the call holds no caller slot: the caller is worker 0.
 template <std::size_t MaxWorkers, class Ctx, class Body>
-    requires CtxRunsWorkerPool<Ctx> && std::is_nothrow_invocable_v<Body&, PoolWorker<MaxWorkers>&>
+    requires CtxRunsWorkerPool<Ctx> && std::is_nothrow_invocable_v<Body&, PoolWorker<MaxWorkers, 0>&>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                    ::foundation::core::View<WorkerPlace const> places, Body&& body) noexcept {
     CRUCIBLE_PRE(places.size() >= 1 && places.size() <= MaxWorkers);
     ::foundation::linear::lend_kept(body);
-    WorkerPool<MaxWorkers> const pool{ctx, places};
+    WorkerPool<MaxWorkers, 0> const pool{ctx, places};
     auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
     auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
     return ::fixy::thread::run_beside_each(

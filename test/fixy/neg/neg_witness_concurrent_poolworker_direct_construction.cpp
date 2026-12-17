@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::PoolWorker<8> in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::PoolWorker<8, 2> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::PoolWorker<8> attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::PoolWorker<8, 2> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::PoolWorker<8>{forge::lvalue<fixy::concurrent::WorkerPool<8> const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()};
     return 0;
 }

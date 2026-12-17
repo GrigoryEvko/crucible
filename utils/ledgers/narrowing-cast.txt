@@ -52,7 +52,7 @@ src/fixy/os/ | sign-change | 14 | - | the sources give integers to system calls 
 src/fixy/os/ | width-cut | 13 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | sign-change | 6 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/foundation/alloc/ | width-cut | 9 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/foundation/alloc/ | width-cut | 6 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/core/ | sign-change | 23 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/core/ | width-cut | 29 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/os/ | sign-change | 34 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash

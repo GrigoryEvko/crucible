@@ -1,5 +1,6 @@
-// Bench of the pool of fixy/concurrent/WorkerPool.h: an empty loop of grains
-// and a parallel walk, for 1, 2, 4 and 8 workers.
+// Bench of the pool of fixy/concurrent/WorkerPool.h and of the host of
+// fixy/concurrent/PoolHost.h: an empty loop of grains and a parallel walk, for
+// 1, 2, 4 and 8 threads.
 //
 // One pool for each count
 //   Each count of workers runs its rows inside one run_worker_pool, so the
@@ -8,6 +9,14 @@
 //   joins its threads in each call, so the two benches set the pool against
 //   that start: run both on one claim and compare the ratio of each walk to
 //   its raw loop.
+//
+// One host for each count
+//   The host rows mint one host of count - 1 seats for each count of 2 or
+//   more, so the caller and the seats are count threads, as in the pool rows.
+//   Each sample is one host.run that holds one loop: the claim of a caller
+//   slot, the mint of the ends of its deque, the loop, and the free of the
+//   slot.  So a host row minus the pool row of its count is the cost of one
+//   run of a caller that is no worker.
 //
 // Rows
 //   empty      a loop over 1024 grains with an empty body.  It gives the cost
@@ -23,6 +32,9 @@
 //   grain      the sum of each grain in a plain loop on the measuring core,
 //              so a gap between raw and walk at 1 worker shows in the kernel
 //              of a grain or in the pool
+//   host empty, host walk
+//              the empty loop and the walk, each in one host.run of the
+//              caller on a host of count - 1 seats
 //   Each line gives the p50, the p99 and the most time of the samples in
 //   nanoseconds.  A walk line also gives raw p50 / walk p50: 1.0 or more is a
 //   walk at least as fast as one core.
@@ -30,15 +42,17 @@
 // Cores
 //   The main thread is worker 0 on the CPU of slot 0 of the spread of the run.
 //   The other workers start with the placement OneCpuEach over the CPUs of
-//   slots 1 to N - 1, so each worker has a core of its own.  With no claim,
-//   the workers keep the affinity of the process, and the bench marks its rows
-//   as noisy.
+//   slots 1 to N - 1, so each worker has a core of its own.  A seat of a host
+//   takes the CPU of its index in that mask (seat_options of PoolHost.h), so
+//   seat k runs on slot k + 1.  With no claim, the workers keep the affinity
+//   of the process, and the bench marks its rows as noisy.
 //
 // Command
 //       python3 utils/bin/loop bench --cores 9 bench_worker_pool
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/PoolHost.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -60,7 +74,10 @@ using PoolCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 constexpr std::size_t kMostWorkers = 64;
-using Worker = cc::PoolWorker<kMostWorkers>;
+using Worker = cc::PoolWorker<kMostWorkers, 0>;
+constexpr std::size_t kHostSeats = 8;
+using Host = cc::PoolHost<kHostSeats, 1>;
+using Visitor = cc::PoolWorker<kHostSeats, 1>;
 
 constexpr std::size_t kSide = 1024;
 constexpr std::size_t kUnits = kSide * kSide;
@@ -165,7 +182,7 @@ struct PoolRows {
                [left, right](Worker& caller) noexcept {
                    PoolRows rows{};
                    cc::TaskScope scope{};
-                   auto const empty = [](std::size_t /*grain*/) noexcept {};
+                   auto const empty = [](Worker& /*worker*/, std::size_t /*grain*/) noexcept {};
                    for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
                        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
                        static_cast<void>(caller.for_each_grain(
@@ -193,6 +210,48 @@ struct PoolRows {
                    return rows;
                })
         .expect("the bench starts the workers of the pool");
+}
+
+// The rows of a host of count - 1 seats and the caller (one host for each
+// count): each sample is one run of the caller.
+[[nodiscard]] PoolRows run_host_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
+                                     ::fixy::View<float const> right) noexcept {
+    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
+    PoolCtx const ctx{eff::testing::bg()};
+    ::fixy::Box<Host> const host =
+        cc::mint_pool_host<kHostSeats, 1>(ctx, options_of(spread, count),
+                                          places.view().window(0, count - 1).expect("a count of at most kHostSeats"))
+            .expect("the bench starts each seat of the host");
+    PoolRows rows{};
+    auto const empty = [](Visitor& /*worker*/, std::size_t /*grain*/) noexcept {};
+    for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        bool const has_ended = host->run(ctx, [&empty](Visitor& caller) noexcept {
+            cc::TaskScope scope{};
+            return caller
+                .for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty)
+                .is_ok();
+        });
+        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+        bench::do_not_optimize(has_ended);
+        static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
+    }
+    auto const map = [left, right](std::size_t grain) noexcept { return sum_run(left, right, grain * kGrain, kGrain); };
+    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        float const sum = host->run(ctx, [&map](Visitor& caller) noexcept {
+            cc::TaskScope scope{};
+            return caller
+                .reduce_grains<kWalkGrains>(scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}},
+                                            map, [](float first, float second) noexcept { return first + second; })
+                .expect("a walk with no cancel ends")
+                .expect("a walk has grains");
+        });
+        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+        rows.sum = sum;
+        static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
+    }
+    return rows;
 }
 
 }  // namespace
@@ -239,6 +298,16 @@ int main() {
         print_row("walk ", count, rows.walk);
         std::uint64_t const walk_median = median_of(rows.walk);
         bench::print("pool {} workers walk ratio to raw={} permille\n", std::uint64_t{count},
+                     walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
+    }
+    for (std::size_t const count : ::fixy::FixedArray<std::size_t, 3>{2u, 4u, 8u}) {
+        if (count > slots || count - 1 > kHostSeats) break;
+        PoolRows const rows = run_host_rows(count, spread, left.view(), right.view());
+        bench::do_not_optimize(rows.sum);
+        print_row("host empty", count, rows.empty);
+        print_row("host walk ", count, rows.walk);
+        std::uint64_t const walk_median = median_of(rows.walk);
+        bench::print("pool {} workers host walk ratio to raw={} permille\n", std::uint64_t{count},
                      walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
     }
     return 0;

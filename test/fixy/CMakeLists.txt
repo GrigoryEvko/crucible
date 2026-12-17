@@ -6559,6 +6559,25 @@ fixy_neg_compile_test(neg_erased_job_body_throws
 fixy_test(test_worker_pool)
 set_tests_properties(test_worker_pool PROPERTIES PROCESSORS 8)
 
+# test_pool_host runs the long-lived pool: runs from the main thread, eight
+# callers on four caller slots, joins on the worker of a grain, nested runs on
+# hosts of four slots and of one slot, a reduce with the bits of the scoped
+# pool, hosts that end right after a run, a host whose seats cannot start, and
+# the CPU of each seat.  The mint of a host starts threads and takes heap
+# storage, so a context that does neither fails its gate.  A run parks, so a
+# context with no Block fails the gate of a run.
+fixy_test(test_pool_host)
+set_tests_properties(test_pool_host PROPERTIES PROCESSORS 8)
+fixy_neg_compile_test(neg_pool_host_mint_from_the_foreground
+  "no matching function for call to .mint_pool_host"
+  "CtxRunsWorkerPool")
+fixy_neg_compile_test(neg_pool_host_mint_without_alloc
+  "no matching function for call to .mint_pool_host"
+  "CtxRunsWorkerPool")
+fixy_neg_compile_test(neg_pool_host_run_from_the_foreground
+  "no matching function for call to .*run"
+  "CtxVisitsPool")
+
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that
 # skips a post and that the race sees lose a wake, a wake of a sleeper of the

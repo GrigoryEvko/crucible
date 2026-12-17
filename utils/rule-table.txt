@@ -537,6 +537,7 @@ home owner foundation::core::HeapScopeRefDoor include/foundation/heap/HeapScope.
 home owner foundation::alloc::detail::LocalReleaseDoor include/foundation/heap/HeapScope.h | the door of a HeapScope to the local release of a HeapState: HeapState befriends it, and its one definition gives back only the block of a LocalBlock of the scope, with no erased mark
 home owner foundation::core::ScopedViewRefDoor include/fixy/ScopedView.h | the door of a ScopedView to the door of a Ref: RefDoor befriends it, and its one definition lends a carrier that a mint checked only to ScopedView
 home owner foundation::core::ChaseLevDequeRefDoor include/fixy/concurrent/ChaseLevDeque.h | the door of a ChaseLevDeque to the door of a Ref: RefDoor befriends it, and its one definition lends a deque only to ChaseLevDeque, for the StealerEnd of its mint
+home owner foundation::core::WorkerPoolRefDoor include/fixy/concurrent/PoolHost.h | the door of a PoolHost to the door of a Ref: RefDoor befriends it, and its one definition lends the pool of a host only to PoolHost, for the seat of each worker, which the host holds and ends before its pool
 home owner foundation::core::SpscSplitRefDoor include/fixy/concurrent/SpscEnds.h | the door of the two mints of a split to the door of a Ref: RefDoor befriends it, and its one definition lends the owner in the new Box of a mint only to mint_spsc_split and mint_held_spsc_split
 home owner foundation::core::SchedProofRefDoor include/fixy/os/Sched.h | the door of the frames of a scheduling proof to the door of a Ref: RefDoor befriends it, and its one definition lends the proof of a frame only to SchedProofDoor
 home owner foundation::core::LazyRefDoor include/fixy/handle/Once.h | the door of a Lazy to the door of a Ref: RefDoor befriends it, and its one definition lends the value of a built Lazy only to Lazy
@@ -957,7 +958,15 @@ witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int,
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameThief> const>()}
 # The worker of a thread of a pool: only the pool builds one, over the owner
 # end of the deque of that thread.
-witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8> | fixy::concurrent::PoolWorker<8>{forge::lvalue<fixy::concurrent::WorkerPool<8> const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}
+witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}
+# The keys of a host of a pool: only the mint of a host builds the key of
+# the host, and only the host builds the key of a seat, so each seat holds
+# the pool of the host that ends after it.  A host and a seat take their key
+# first, so a build with no key finds no constructor.
+witness <fixy/concurrent/PoolHost.h> private | fixy::concurrent::HostKey<8, 2> | fixy::concurrent::HostKey<8, 2>{}
+witness <fixy/concurrent/PoolHost.h> private | fixy::concurrent::SeatKey<8, 2> | fixy::concurrent::SeatKey<8, 2>{}
+witness <fixy/concurrent/PoolHost.h> no-match | fixy::concurrent::WorkerSeat<8, 2> | fixy::concurrent::WorkerSeat<8, 2>{forge::lvalue<fixy::concurrent::WorkerSeat<8, 2>::PoolRef const>(), std::uint32_t{0}, forge::lvalue<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet>> const>(), forge::lvalue<fixy::thread::ThreadOptions const>(), std::size_t{1}}
+witness <fixy/concurrent/PoolHost.h> no-match | fixy::concurrent::PoolHost<8, 2> | fixy::concurrent::PoolHost<8, 2>{forge::lvalue<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet>> const>(), forge::lvalue<fixy::thread::ThreadOptions const>(), forge::lvalue<foundation::core::View<fixy::concurrent::WorkerPlace const> const>()}
 # The tickets of a cell of a queue: only the queue that the cells name as
 # their owner mints one, after its claim of the ticket.
 witness <fixy/concurrent/SequenceCells.h> private | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket{forge::rvalue<fixy::concurrent::CellTicket>()}

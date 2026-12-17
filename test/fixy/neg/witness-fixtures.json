@@ -287,6 +287,11 @@
       "constructor": "(?<!~)\\bEventWait\\("
     },
     {
+      "name": "neg_witness_concurrent_hostkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bHostKey\\("
+    },
+    {
       "name": "neg_witness_concurrent_jobframe_publishkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPublishKey\\("
@@ -407,6 +412,11 @@
       "constructor": "(?<!~)\\bPipelineDag\\("
     },
     {
+      "name": "neg_witness_concurrent_poolhost_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bPoolHost\\("
+    },
+    {
       "name": "neg_witness_concurrent_poolworker_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPoolWorker\\("
@@ -415,6 +425,11 @@
       "name": "neg_witness_concurrent_producerhandle_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bProducerHandle\\("
+    },
+    {
+      "name": "neg_witness_concurrent_seatkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSeatKey\\("
     },
     {
       "name": "neg_witness_concurrent_sequencecells_readticket_direct_construction",
@@ -495,6 +510,11 @@
       "name": "neg_witness_concurrent_workerplan_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bWorkerPlan\\("
+    },
+    {
+      "name": "neg_witness_concurrent_workerseat_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bWorkerSeat\\("
     },
     {
       "name": "neg_witness_core_address_direct_construction",
@@ -2754,8 +2774,24 @@
       "header": "fixy/concurrent/WorkerPool.h"
     },
     {
-      "type": "fixy::concurrent::PoolWorker<8>",
+      "type": "fixy::concurrent::PoolWorker<8, 2>",
       "header": "fixy/concurrent/WorkerPool.h"
+    },
+    {
+      "type": "fixy::concurrent::HostKey<8, 2>",
+      "header": "fixy/concurrent/PoolHost.h"
+    },
+    {
+      "type": "fixy::concurrent::SeatKey<8, 2>",
+      "header": "fixy/concurrent/PoolHost.h"
+    },
+    {
+      "type": "fixy::concurrent::WorkerSeat<8, 2>",
+      "header": "fixy/concurrent/PoolHost.h"
+    },
+    {
+      "type": "fixy::concurrent::PoolHost<8, 2>",
+      "header": "fixy/concurrent/PoolHost.h"
     },
     {
       "type": "fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket",
