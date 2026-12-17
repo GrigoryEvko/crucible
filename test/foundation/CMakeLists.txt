@@ -6481,6 +6481,19 @@ crucible_property_test(test_core_bit_set)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
+# The mint of a marked address takes each address with clear mark bits, and
+# each mark of each address reads back and survives a step.
+foundation_test(test_core_marked_address)
+# A marked address takes a dense unsigned mark enum, and no raw word.
+foundation_neg_compile_test(neg_core_marked_address_mark_with_a_gap
+  "no matching function for call to .mint_marked_address<.anonymous.::HeadTag, .anonymous.::Gap>\\(uint64_t\\)."
+  "the expression ..is_dense_enum<E>.\\(\\) \\[with E = <unnamed>::Gap\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_marked_address_signed_mark
+  "no matching function for call to .mint_marked_address<.anonymous.::HeadTag, .anonymous.::SignedMark>\\(uint64_t\\)."
+  "required for the satisfaction of .UnsignedInteger<typename std::underlying_type<Mark>::type>. \\[with Mark = <unnamed>::SignedMark\\]")
+foundation_neg_compile_test(neg_core_marked_address_from_a_raw_word
+  "no matching function for call to .foundation::core::MarkedAddress<.anonymous.::HeadTag, .anonymous.::Erased>::MarkedAddress\\(<brace-enclosed initializer list>\\)."
+  "neg_core_marked_address_from_a_raw_word\\.cpp:23:")
 # The mint of a power of two takes each power of a word and no other word,
 # and each read of a power agrees with the plain arithmetic at each word.
 foundation_test(test_core_power_of_two)

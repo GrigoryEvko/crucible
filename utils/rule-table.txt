@@ -769,6 +769,11 @@ witness <foundation/core/Saturated.h> no-match | foundation::core::Saturated<uns
 # class builds the key of its private constructor.
 witness <foundation/core/PowerOfTwo.h> no-match | foundation::core::PowerOfTwo<forge::brand, unsigned int> | foundation::core::PowerOfTwo<forge::brand, unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<unsigned int>()}
 witness <foundation/core/PowerOfTwo.h> private | foundation::core::PowerOfTwoKey | foundation::core::PowerOfTwoKey{}
+# A marked address comes only from mint_marked_address, which tests the
+# mark bits of the address, so no caller states a mark that no enumerator
+# names.  Only the class builds the key of its private constructor.
+witness <foundation/core/MarkedAddress.h> no-match | foundation::core::MarkedAddress<forge::brand, foundation::core::MarkBit> | foundation::core::MarkedAddress<forge::brand, foundation::core::MarkBit>{forge::rvalue<unsigned long>()}
+witness <foundation/core/MarkedAddress.h> private | foundation::core::MarkedAddressKey | foundation::core::MarkedAddressKey{}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.

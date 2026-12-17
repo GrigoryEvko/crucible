@@ -63,6 +63,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/CyclicBuffer.h>
 #include <foundation/core/Cyclic.h>
+#include <foundation/core/MarkedAddress.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/FlagBits.h>
 #include <fixy/Elementwise.h>
@@ -1170,6 +1171,7 @@ inline constexpr StatedZero kZeros[] = {
      "the proof that a member of the authority calls a door of a box word: it lives for one call, and holds nothing"},
     {^^::foundation::core::BoxCellUncheckedBorrowKey, kPasskey},
     {^^::foundation::core::PowerOfTwoKey, kPasskey},
+    {^^::foundation::core::MarkedAddressKey, kPasskey},
     {^^::foundation::core::BoxCellUncheckedBorrowKeyGrant,
      "the grant of the key of the unchecked borrow of a box cell: each specialization has a static member only, no "
      "object of it exists, and it is never a value"},
@@ -1689,6 +1691,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::PowerOfTwo,
      "a power of two whose domain is its tag, such as an alignment: a checked number, which makes no claim that a "
      "grade carries"},
+    {^^::foundation::core::MarkedAddress,
+     "an address with a mark in its low bits, such as the head of a bin: an address word of its domain, and never a "
+     "value in a kernel signature"},
     {^^::foundation::core::Strict,
      "a number whose arithmetic ends the process on an overflow: a value, which makes no claim that a grade carries"},
     {^^::foundation::core::Side,
