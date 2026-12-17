@@ -2944,6 +2944,114 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace crucible::vessel::replay
 
+// ── The decisions of the C entries on own data ──────────────────────
+//
+// The C entries below read the TLS state of PyTorch and the arguments of
+// ctypes in an ABI region.  The functions here decide on the values that the
+// region reads, and they give the region the values that it writes back.
+namespace crucible::vessel::entries {
+
+// What the TLS state of PyTorch tells of the calling thread at the record of
+// one op.
+struct ThreadModes {
+    bool is_grad_enabled = false;
+    bool is_inference_mode = false;
+    // A torch dispatch mode is on the stack of the thread.
+    bool has_dispatch_mode = false;
+};
+
+// The op flags of one op of CrucibleMode, from its traits and the modes of
+// the thread, as entry_op_flags of record_kernel.h reads them.
+[[nodiscard]] static crucible::OpFlags mode_op_flags(uint8_t op_traits, ThreadModes modes) noexcept {
+    const bool is_foreach = (op_traits & CRUCIBLE_OP_TRAIT_FOREACH) != 0;
+    crucible::OpFlags flags = crucible::OpFlags{}.with_phase(derive_training_phase(is_foreach, modes.is_grad_enabled));
+    if (modes.is_inference_mode) flags = flags.with_inference_mode();
+    if (modes.is_grad_enabled) flags = flags.with_grad_enabled();
+    if ((op_traits & CRUCIBLE_OP_TRAIT_MUTABLE) != 0) flags = flags.with_mutable();
+    if ((op_traits & CRUCIBLE_OP_TRAIT_SUBCLASS) != 0 || modes.has_dispatch_mode) flags = flags.with_torch_function();
+    return flags;
+}
+
+// The arguments of crucible_dispatch_op_ex for one op of CrucibleMode.
+[[nodiscard]] static CrucibleDispatchArgs dispatch_args_of(CrucibleModeOpArgs const& block,
+                                                           crucible::OpFlags flags) noexcept {
+    return CrucibleDispatchArgs{.handle = block.handle,
+                                .schema_hash = block.schema_hash,
+                                .metas = block.metas,
+                                .scalar_values = block.scalar_values,
+                                .scalar_tags = block.scalar_tags,
+                                .scalar_roles = block.scalar_roles,
+                                .list_lengths = block.list_lengths,
+                                .n_metas = block.n_metas,
+                                .num_inputs = block.num_inputs,
+                                .num_outputs = block.num_outputs,
+                                .num_scalars = block.num_scalars,
+                                .op_flags = flags.bits(),
+                                .n_lists = block.n_lists,
+                                .pad1 = 0};
+}
+
+// The mark that an entry of a Vigil gives: the entry of a forward, or the
+// end of the step of an optimizer.
+enum class EntryMark : uint8_t {
+    forward,
+    iteration,
+};
+
+// The mark on the Vigil of the handle, and a CRUCIBLE_HANDLE_* status.  The
+// calling thread holds the Vigil, so it is the producer thread of the Vigil.
+[[nodiscard]] static uint32_t mark_entry(CrucibleHandle handle, EntryMark mark) noexcept {
+    return vigil_handles.mint_held_vigil(VigilHandle{handle})
+        .match(
+            [mark](HeldVigil held) noexcept -> uint32_t {
+                crucible::Vigil& vigil = *vigil_handles.vigil_of(held);
+                if (mark == EntryMark::forward) {
+                    vigil.mark_forward_entry(vigil.mint_producer_context());
+                } else {
+                    vigil.mark_iteration_entry(vigil.mint_producer_context());
+                }
+                return CRUCIBLE_HANDLE_LIVE;
+            },
+            [](HandleRefusal refused) noexcept { return handle_code_of(refused); });
+}
+
+// The count of the entries of the two schema tables.  Each table holds at
+// most 65536 names (crucible/SchemaTable.h), so the count fits a uint32_t.
+[[nodiscard]] static uint32_t schema_entry_count() noexcept {
+    return ::fixy::narrow<uint32_t>(crucible::global_schema_table().entries().size()
+                                    + crucible::late_schema_table().entries().size())
+        .expect("the two schema tables hold at most 2^17 names");
+}
+
+// Body on each entry of the global schema table, then on each entry of the
+// late table.  Linear in the entries.
+template <class Body>
+static void for_each_schema_entry(Body&& body) noexcept {
+    for (const crucible::SchemaEntry& entry : crucible::global_schema_table().entries())
+        body(entry);
+    for (const crucible::SchemaEntry& entry : crucible::late_schema_table().entries())
+        body(entry);
+}
+
+// The C record of one entry of a schema table: its hash, and its name as a C
+// text that the C caller reads up to its zero.  The name lives in the table,
+// so the record borrows the row of the entry.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-gives-name]: the C record of a schema entry gives ctypes its name as a C text")
+[[nodiscard]] static CrucibleSchemaEntry schema_entry_of(const crucible::SchemaEntry& entry
+                                                         CRUCIBLE_LIFETIMEBOUND) noexcept;
+static CrucibleSchemaEntry schema_entry_of(crucible::SchemaEntry&& entry) = delete(
+    "the C record borrows the name of a row of a schema table, so a temporary entry gives a name that the caller "
+    "cannot read");
+[[nodiscard]] static CrucibleSchemaEntry schema_entry_of(const crucible::SchemaEntry& entry
+                                                         CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return CrucibleSchemaEntry{.hash = entry.hash.raw(),
+                               .name =
+                                   ::foundation::core::foreign_c_str(crucible::SchemaTable::name_of(entry).value())};
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace crucible::vessel::entries
+
 // The C entries of dispatch_api.h, which is the whole C ABI of this library.
 // The layout note of the library holds the digest of their types
 // (layout_note.cpp).
@@ -3093,29 +3201,12 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
                     if (block.tensors[position] != nullptr)
                         block.metas[position] = crucible::vessel::fill_ffi_meta_at(gil, block.tensors[position]);
                 }
-                const bool grad_enabled = c10::GradMode::is_enabled();
-                crucible::OpFlags flags = crucible::OpFlags{}.with_phase(crucible::vessel::derive_training_phase(
-                    (block.op_traits & CRUCIBLE_OP_TRAIT_FOREACH) != 0, grad_enabled));
-                if (c10::InferenceMode::is_enabled()) flags = flags.with_inference_mode();
-                if (grad_enabled) flags = flags.with_grad_enabled();
-                if ((block.op_traits & CRUCIBLE_OP_TRAIT_MUTABLE) != 0) flags = flags.with_mutable();
-                if ((block.op_traits & CRUCIBLE_OP_TRAIT_SUBCLASS) != 0
-                    || c10::impl::TorchDispatchModeTLS::stack_len() > 0)
-                    flags = flags.with_torch_function();
-                const CrucibleDispatchArgs dispatch{.handle = block.handle,
-                                                    .schema_hash = block.schema_hash,
-                                                    .metas = block.metas,
-                                                    .scalar_values = block.scalar_values,
-                                                    .scalar_tags = block.scalar_tags,
-                                                    .scalar_roles = block.scalar_roles,
-                                                    .list_lengths = block.list_lengths,
-                                                    .n_metas = block.n_metas,
-                                                    .num_inputs = block.num_inputs,
-                                                    .num_outputs = block.num_outputs,
-                                                    .num_scalars = block.num_scalars,
-                                                    .op_flags = flags.bits(),
-                                                    .n_lists = block.n_lists,
-                                                    .pad1 = 0};
+                const crucible::vessel::entries::ThreadModes modes{
+                    .is_grad_enabled = c10::GradMode::is_enabled(),
+                    .is_inference_mode = c10::InferenceMode::is_enabled(),
+                    .has_dispatch_mode = c10::impl::TorchDispatchModeTLS::stack_len() > 0};
+                const CrucibleDispatchArgs dispatch = crucible::vessel::entries::dispatch_args_of(
+                    block, crucible::vessel::entries::mode_op_flags(block.op_traits, modes));
                 result.dispatch = crucible_dispatch_op_ex(&dispatch);
                 if (result.dispatch.handle_status != CRUCIBLE_HANDLE_LIVE) return uint32_t{CRUCIBLE_HANDLE_LIVE};
                 CrucibleStatus vigil_status{};
@@ -3137,30 +3228,15 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
     return result;
 }
 
-// The mark of the entry of a forward (dispatch_api.h).  The calling thread
-// holds the Vigil, so it is the producer thread of the Vigil.
+// The mark of the entry of a forward (dispatch_api.h, mark_entry).
 CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                vigil.mark_forward_entry(vigil.mint_producer_context());
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+    return crucible::vessel::entries::mark_entry(handle, crucible::vessel::entries::EntryMark::forward);
 }
 
-// The mark of the end of the step of an optimizer (dispatch_api.h).  The
-// calling thread holds the Vigil, so it is the producer thread of the Vigil.
+// The mark of the end of the step of an optimizer (dispatch_api.h,
+// mark_entry).
 CRUCIBLE_API uint32_t crucible_dispatch_mark_iteration_entry(CrucibleHandle handle) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-        .match(
-            [](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                vigil.mark_iteration_entry(vigil.mint_producer_context());
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+    return crucible::vessel::entries::mark_entry(handle, crucible::vessel::entries::EntryMark::iteration);
 }
 
 // The tensor kind i, in the order of the declarations of TensorKind of
@@ -3262,24 +3338,15 @@ CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, Crucible
         .match(
             [first, capacity, out_count](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
                 static_cast<void>(held);
-                const auto global_entries = crucible::global_schema_table().entries();
-                const auto late_entries = crucible::late_schema_table().entries();
-                const uint32_t count = ::fixy::narrow<uint32_t>(global_entries.size() + late_entries.size())
-                                           .expect("the two schema tables hold at most 2^17 names");
+                const uint32_t count = crucible::vessel::entries::schema_entry_count();
                 *out_count = count;
                 if (count > capacity) return CRUCIBLE_HANDLE_REFUSED;
                 uint32_t written = 0;
-                // The C caller reads each name as a C text up to its zero.
-                const auto write_entry = [first, &written](const crucible::SchemaEntry& entry) noexcept {
-                    first[written] = CrucibleSchemaEntry{
-                        .hash = entry.hash.raw(),
-                        .name = ::foundation::core::foreign_c_str(crucible::SchemaTable::name_of(entry).value())};
-                    ++written;
-                };
-                for (const crucible::SchemaEntry& entry : global_entries)
-                    write_entry(entry);
-                for (const crucible::SchemaEntry& entry : late_entries)
-                    write_entry(entry);
+                crucible::vessel::entries::for_each_schema_entry(
+                    [first, &written](const crucible::SchemaEntry& entry) noexcept {
+                        first[written] = crucible::vessel::entries::schema_entry_of(entry);
+                        ++written;
+                    });
                 return CRUCIBLE_HANDLE_LIVE;
             },
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
