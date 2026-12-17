@@ -6526,11 +6526,15 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
 fixy_test(test_pair_latch)
 set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 
-# The mint of an erased job admits only a body that does not throw and that
-# passes the closure check of a body that runs beside others.
+# The bind of a slot of an erased job admits only a body that does not throw
+# and that passes the closure check of a body that runs beside others.  A job
+# lives in its slot, so it does not move.
 fixy_neg_compile_test(neg_erased_job_body_writes_a_plain_int
-  "no matching function for call to .mint_erased_job"
+  "no matching function for call to .*bind"
   "ErasableJobBody")
+fixy_neg_compile_test(neg_erased_job_moves_out_of_its_slot
+  "use of deleted function .fixy::concurrent::ErasedJob<Arg>::ErasedJob\\(fixy::concurrent::ErasedJob<Arg>&&\\)"
+  "a job lives in its slot")
 # A join of a pool takes each half by move, so one mutable half named two
 # times does not compile.
 fixy_neg_compile_test(neg_pool_join_one_half_two_times
@@ -6545,7 +6549,7 @@ fixy_neg_compile_test(neg_task_scope_is_cancelled_needs_nondet
   "no matching function for call to .fixy::concurrent::TaskScope::is_cancelled\\(\\)"
   "candidate expects 1 argument, 0 provided")
 fixy_neg_compile_test(neg_erased_job_body_throws
-  "no matching function for call to .mint_erased_job"
+  "no matching function for call to .*bind"
   "ErasableJobBody")
 
 # test_worker_pool runs the pool: joins over a fib tree, a loop that runs each

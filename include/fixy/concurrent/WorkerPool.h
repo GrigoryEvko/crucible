@@ -23,8 +23,8 @@
 //
 // Join
 //   Child stealing, as rayon does.  Each worker holds a stack of kDepth frame
-//   slots in the pool, one for each depth of its joins.  join(a, b) puts the
-//   ErasedJob of b in the slot of its depth (fixy/concurrent/ErasedJob.h),
+//   slots in the pool, one for each depth of its joins.  join(a, b) binds the
+//   ErasedJob of the slot of its depth to b (fixy/concurrent/ErasedJob.h),
 //   pushes the depth on the ChaseLevDeque of the worker, and posts to the
 //   SleepRoster.  It then runs a.  A pop that gives the depth back runs b
 //   inline, with no atomic beyond the fence of the pop.  A thief that took b
@@ -51,9 +51,9 @@
 //   runs b inline, and a lost pop waits until the thief opened the latch,
 //   also when a cancel of a scope ended a and when the thief starts b late.
 //   So the body of b lives in the frame of the join until the thief ended it,
-//   which is the reason of the sendable{} statement of ErasedJob.  The joiner
-//   rearms the latch after its wait, so a slot takes its next job only after
-//   the open of its last one.
+//   and the job of b never leaves its slot.  The joiner rearms the latch
+//   after its wait, so a slot takes its next job only after the open of its
+//   last one.
 //
 // Grains
 //   for_each_grain splits by lazy binary splitting (Tzannes et al., PPoPP
@@ -129,12 +129,13 @@
 // Doors of the pool
 //   Each door of the pool that a worker calls is const, and it writes only
 //   parts that two threads can write: atomics, the deques, the latches and the
-//   handoff slots of the jobs, whose protocol gives each job to one thread at
-//   a time.  So the pool states synchronized{} (foundation/Transfer.h).  The
-//   constructor takes a PoolKey, which only PoolHost and run_worker_pool
-//   build, so no other code holds a pool.  The doors of a join take the
-//   worker of the caller, which only the pool builds, and they read its index
-//   from it, so no caller names the frame of another worker.
+//   slots of the jobs, whose protocol gives each job to one thread at a time
+//   through the keys of a frame.  So the pool states synchronized{}
+//   (foundation/Transfer.h).  The constructor takes a PoolKey, which only
+//   PoolHost and run_worker_pool build, so no other code holds a pool.  The
+//   doors of a join take the worker of the caller, which only the pool
+//   builds, and they read its index from it, so no caller names the frame of
+//   another worker.
 //
 // Gate
 //   The pool starts threads, parks and wakes them, and reads the counter of
@@ -244,8 +245,6 @@ struct FrameThief final {};
 template <class Arg, class Owner>
 class[[= ::foundation::transfer::synchronized{}]] JobFrame : ::foundation::Pinned<JobFrame<Arg, Owner>> {
 public:
-    using Job = ErasedJob<Arg>;
-
     // The key of the publisher, for one call of the joiner.
     class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] PublishKey final {
         [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
@@ -276,10 +275,13 @@ public:
 
     constexpr JobFrame() noexcept = default;
 
-    // The joiner: puts the job of b, before the push of its depth.
-    void publish(PublishKey const& /*key*/, Job&& job) noexcept {
+    // The joiner: binds the job of the frame to b, before the push of its
+    // depth.  The job lives in its slot (fixy/concurrent/ErasedJob.h).
+    template <class Body>
+        requires ErasableJobBody<Body, Arg>
+    void publish(PublishKey const& /*key*/, Body& body) noexcept {
         thief_.store_release(kNoThief);
-        job_.put(std::move(job));
+        job_.bind(body);
     }
 
     // The thief: runs the job, then opens the latch, and gives true when the
@@ -308,7 +310,7 @@ public:
     void rearm() const noexcept { done_.rearm(); }
 
 private:
-    JobSlot<Job> job_{};
+    JobSlot<Arg> job_{};
     mutable ::foundation::core::Atomic<std::uint32_t> thief_{kNoThief};
     mutable PairLatch done_{};
 };
@@ -496,7 +498,7 @@ private:
             return;
         }
         std::uint32_t const depth = depth_;
-        pool_.publish_job(*this, depth, mint_erased_job<PoolWorker>(b));
+        pool_.publish_job(*this, depth, b);
         ++depth_;
         if (end_.push_bottom(TaskIndex{depth}).is_err()) [[unlikely]]
             ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
@@ -654,9 +656,11 @@ public:
     // reads the index of the worker from it (the doors of the pool).  The
     // worker of its thread owns its deque, so the proof of the publisher of a
     // frame of the worker comes only from the worker.
-    void publish_job(Worker& self, std::uint32_t depth, ErasedJob<Worker>&& job) const noexcept {
+    template <class Body>
+        requires ErasableJobBody<Body, Worker>
+    void publish_job(Worker& self, std::uint32_t depth, Body& body) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
-        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
+        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body);
     }
     void post_from(Worker const& self) const noexcept {
         roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}));
