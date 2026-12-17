@@ -21,16 +21,25 @@
 //     at the drain of the owner.
 //   - In a child process, an address outside the window dies at the ambient
 //     free, before any allocation can give it out.
+//   - flush_thread_outbox posts each open envelope, and on a thread with no
+//     heap it changes nothing.  The count of open envelopes agrees with the
+//     keyed slots of the outbox in each census.
+//   - A wait of an event count and a park of a park word post each open
+//     envelope before they can park.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/AsymmetricFence.h>
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/ParkWord.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -387,6 +396,117 @@ void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
     pass(test, "  second_remote_free_dies_at_the_drain: PASSED\n");
 }
 
+// The context of a thread that may park on a futex.
+using ParkCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
+                               ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block,
+                               ::foundation::effects::Effect::Nondet>>;
+
+// The blocks of the tests of the flush: fewer than one envelope of each of
+// kClasses classes, so each envelope stays open until a flush.
+constexpr std::size_t kOpenBlocks = 24;
+
+// The open envelopes of the heap of the calling thread, from its census.
+[[nodiscard]] std::size_t open_envelopes_of_thread() noexcept {
+    alloc::HeapCensus const census = alloc::current_heap().census();
+    CRUCIBLE_FATAL_INVARIANT(census.open_envelopes().raw() == census.keyed_slots().raw());
+    return census.open_envelopes().raw();
+}
+
+// Frees the first kOpenBlocks blocks through the ambient free of the calling
+// thread, which opens envelopes and posts none.
+void free_open(Blocks& blocks) noexcept {
+    for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+        alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+    }
+}
+
+// flush_thread_outbox posts each open envelope of the calling thread, so its
+// count of open envelopes falls to zero and the owner holds each block.  On a
+// thread with no heap, the flush reads one word and changes nothing.
+void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_counted = on_other_thread([&blocks] noexcept {
+                alloc::OutboxFlushed const first = alloc::flush_thread_outbox();
+                static_cast<void>(first);
+                bool const was_quiet = alloc::is_sentinel(alloc::current_heap());
+                free_open(blocks);
+                bool const was_open = open_envelopes_of_thread() == kClasses;
+                alloc::OutboxFlushed const flushed = alloc::flush_thread_outbox();
+                static_cast<void>(flushed);
+                return was_quiet && was_open && open_envelopes_of_thread() == 0;
+            });
+            return is_counted && holds_each_block(heap);
+        });
+        return is_posted;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  flush_thread_outbox_posts_each_open_envelope: PASSED\n");
+}
+
+// A wait of an event count and a park of a park word flush the outbox of the
+// thread before they can park.  The condition of each one reads the count of
+// the open envelopes of its thread at its call after the flush, and holds, so
+// no thread sleeps in the test.
+void parks_post_each_open_envelope(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_flushed_by_wait = on_other_thread([&blocks] noexcept {
+                free_open(blocks);
+                ParkCtx const ctx{::foundation::effects::testing::bg()};
+                ::fixy::concurrent::EventCount events{};
+                // A spin of no time calls the condition one time, before the
+                // flush.  The next call comes after the flush.
+                std::size_t calls = 0;
+                std::size_t open_after = kClasses;
+                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                    ctx, events, [&calls, &open_after]() noexcept {
+                        ++calls;
+                        if (calls == 1) return false;
+                        open_after = open_envelopes_of_thread();
+                        return true;
+                    });
+                return calls == 2 && open_after == 0;
+            });
+            bool const is_home_after_wait = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_flushed_by_park = on_other_thread([&blocks] noexcept {
+                free_open(blocks);
+                ParkCtx const ctx{::foundation::effects::testing::bg()};
+                ::fixy::concurrent::ParkWord const word{
+                    ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_fenced_fence(ctx))};
+                std::size_t open_at_park = kClasses;
+                bool const is_kept = word.park_unless(ctx, [&open_at_park]() noexcept {
+                    open_at_park = open_envelopes_of_thread();
+                    return true;
+                });
+                return is_kept && open_at_park == 0;
+            });
+            return is_flushed_by_wait && is_home_after_wait && is_flushed_by_park && holds_each_block(heap);
+        });
+        return is_posted;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  parks_post_each_open_envelope: PASSED\n");
+}
+
 // An address outside the window of the heap, such as an address of the C
 // library or of a stack, ends the process at the ambient free.  A word that
 // reached the bin would be the next block of its class for a new owner.
@@ -418,6 +538,8 @@ int main() {
     one_way_frees_reuse_their_envelopes(test);
     second_remote_free_dies_at_the_drain(test);
     foreign_address_dies_at_the_ambient_free(test);
+    flush_thread_outbox_posts_each_open_envelope(test);
+    parks_post_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
 }

@@ -82,6 +82,7 @@
 #include <fixy/os/SpinBudget.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
@@ -353,6 +354,10 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
         if (::fixy::time::spin_until(nondet, ::fixy::time::SpinDeadline::after(nondet, Policy::budget), condition)) {
             return;
         }
+        // The thread posts its open envelopes before it parks, so no remote
+        // free waits in its outbox while it sleeps (foundation/alloc/Outbox.h).
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        static_cast<void>(flushed);
         for (;;) {
             EventWait const entry = events.prepare_wait();
             if (::foundation::linear::call_lent(condition)) return;

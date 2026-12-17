@@ -45,6 +45,7 @@
 #include <fixy/os/Futex.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 
@@ -114,6 +115,11 @@ public:
             static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
         }
     bool park_unless(Ctx const& ctx, HasWork&& has_work, Parts&... parts) const noexcept {
+        // The consumer posts its open envelopes before it can park, so no
+        // remote free waits in its outbox while it sleeps
+        // (foundation/alloc/Outbox.h).
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        static_cast<void>(flushed);
         word_.store_release(kParked);
         fence_.heavy();
         if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {

@@ -397,6 +397,12 @@ HeapCensus HeapState::census() const noexcept {
     counts.binned_blocks_ = core::ElementCount{binned};
     counts.erased_bins_ = core::ElementCount{erased_bins};
     counts.envelope_refills_ = core::ElementCount{envelope_refills_};
+    counts.open_envelopes_ = core::ElementCount{open_envelopes_};
+    std::size_t keyed = 0;
+    for (OutboxSlot const& slot : outbox_) {
+        if (slot.key != EnvelopeKey::none) ++keyed;
+    }
+    counts.keyed_slots_ = core::ElementCount{keyed};
     counts.empty_slabs_ = core::ElementCount{empty};
     counts.partial_slabs_ = core::ElementCount{partial};
     counts.full_slabs_ = core::ElementCount{full};

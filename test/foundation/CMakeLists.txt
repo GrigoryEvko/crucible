@@ -3919,6 +3919,12 @@ target_link_libraries(test_heap_scope PRIVATE fixy)
 # threads that claim one free cell at one time, one gets true.
 foundation_test(test_thread_claim)
 target_link_libraries(test_thread_claim PRIVATE fixy)
+foundation_neg_compile_test(neg_outbox_flushed_made_outside_the_flush
+  "foundation::alloc::OutboxFlushed::OutboxFlushed\\(\\).* is private within this context"
+  "neg_outbox_flushed_made_outside_the_flush\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_outbox_flushed_copied
+  "use of deleted function .foundation::alloc::OutboxFlushed::OutboxFlushed\\(const foundation::alloc::OutboxFlushed&\\)"
+  "neg_outbox_flushed_copied\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")

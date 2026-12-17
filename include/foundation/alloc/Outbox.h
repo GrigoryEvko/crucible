@@ -1,0 +1,64 @@
+#pragma once
+
+// The flush of the outbox of the heap of the calling thread, and its proof
+// (the remote free of foundation/alloc/HeapState.h).
+//
+//   flush_thread_outbox()   posts each open envelope of the outbox of the heap
+//                           of the calling thread to its owner, and gives an
+//                           OutboxFlushed
+//   OutboxFlushed           the proof that the outbox of the calling thread
+//                           held no open envelope at the end of the flush
+//
+// Open envelopes
+//   A free of a block of another heap writes the address into an open
+//   envelope of the outbox of the freeing heap.  An envelope that is not full
+//   stays open until a later event posts it.  A thread that parks or ends
+//   with open envelopes keeps up to 64 envelopes, so up to 61 blocks each,
+//   away from their owner heaps.  So a thread flushes its outbox before it
+//   parks, at a task boundary of a pool, and at the end of each batch of
+//   items of a pipeline stage.
+//
+// Cost
+//   The heap counts its open envelopes, so a flush with none open is one call,
+//   the read of the cell of the thread and one load.  A flush with open
+//   envelopes posts each one with one exchange.  No path takes a lock, waits
+//   or calls the kernel.  A thread on the sentinel heap holds no envelope.
+//
+// Proof
+//   An OutboxFlushed has no copy and no move, and only flush_thread_outbox
+//   makes one.  So a door that takes one by value, such as the park of a pool
+//   seat, gets it from a call of the flush in its argument list, and no free
+//   runs between the flush and the door.
+//
+// This header is in the layer F0_primitives of utils/rule-table.txt, so the
+// park doors of fixy include it with no header of the heap.
+// src/foundation/alloc/Remote.cpp holds the body of the flush.
+
+#include <foundation/Platform.h>
+
+namespace foundation::alloc {
+
+class OutboxFlushed;
+
+// Posts each open envelope of the outbox of the heap of the calling thread to
+// its owner (the open envelopes).  Complexity: O(1) with no open envelope,
+// else one exchange for each open envelope and O(64) slot reads.
+[[nodiscard]] OutboxFlushed flush_thread_outbox() noexcept;
+
+// The proof that the outbox of the calling thread held no open envelope at
+// the end of a flush (the proof).
+class [[nodiscard]] OutboxFlushed final {
+public:
+    OutboxFlushed(OutboxFlushed const&) = delete("a proof of a flush holds for the call that made it only");
+    OutboxFlushed& operator=(OutboxFlushed const&) = delete("a proof of a flush holds for the call that made it only");
+    // A user-provided destructor and constructor, so the proof is neither
+    // trivially copyable nor an implicit-lifetime type, and no bit_cast or
+    // start_lifetime_as builds it with no flush.
+    constexpr ~OutboxFlushed() {}
+
+private:
+    friend OutboxFlushed flush_thread_outbox() noexcept;
+    constexpr OutboxFlushed() noexcept {}
+};
+
+}  // namespace foundation::alloc

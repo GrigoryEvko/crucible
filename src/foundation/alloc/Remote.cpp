@@ -34,6 +34,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
@@ -84,10 +85,15 @@ struct RemoteDoor {
         __builtin_bit_cast(Inbox*, inbox)->push(envelope);
     }
 
+    // True when the outbox of the heap holds an open envelope: one load.
+    [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept { return heap.open_envelopes_ != 0; }
+
     // Posts the open envelope of the slot of the heap to the inbox of its
-    // owner, and leaves the slot with no envelope.  Complexity: O(1), one
-    // exchange.
-    static void post_slot(HeapState const& heap, OutboxSlot& slot) noexcept {
+    // owner, and leaves the slot with no envelope.  The heap counts one open
+    // envelope less.  Complexity: O(1), one exchange.
+    static void post_slot(HeapState& heap, OutboxSlot& slot) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(heap.open_envelopes_ != 0);
+        --heap.open_envelopes_;
         std::uint64_t const address = slot.end - sizeof(Envelope);
         Envelope& envelope = *__builtin_bit_cast(Envelope*, address);
         std::uint64_t const first = address + kEnvelopeHeaderBytes;
@@ -155,6 +161,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     slot.cursor = first + sizeof(AddressWord);
     slot.end = envelope + sizeof(Envelope);
     slot.key = envelope_key_of(owner, size_class);
+    ++open_envelopes_;
 }
 
 void HeapState::flush_outbox() noexcept {
@@ -162,6 +169,15 @@ void HeapState::flush_outbox() noexcept {
     for (OutboxSlot& slot : outbox_) {
         if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
     }
+    CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
+}
+
+OutboxFlushed flush_thread_outbox() noexcept {
+    HeapState& heap = current_heap();
+    if (detail::RemoteDoor::has_open_envelope(heap)) [[unlikely]] {
+        heap.flush_outbox();
+    }
+    return OutboxFlushed{};
 }
 
 core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {

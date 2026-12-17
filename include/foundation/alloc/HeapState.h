@@ -338,6 +338,10 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount envelope_refills() const noexcept {
         return envelope_refills_;
     }
+    // The slots of the outbox with an open envelope, and the slots whose key
+    // is not none: the two counts agree in a sound heap (the remote free).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount open_envelopes() const noexcept { return open_envelopes_; }
+    [[nodiscard]] constexpr ::foundation::core::ElementCount keyed_slots() const noexcept { return keyed_slots_; }
 
 private:
     friend class HeapState;
@@ -360,6 +364,8 @@ private:
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
     ::foundation::core::ElementCount erased_bins_{std::size_t{0}};
     ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
+    ::foundation::core::ElementCount open_envelopes_{std::size_t{0}};
+    ::foundation::core::ElementCount keyed_slots_{std::size_t{0}};
 };
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
@@ -498,7 +504,9 @@ public:
             && offsetof(HeapState, envelope_refills_) == offsetof(HeapState, spare_envelopes_) + 8
             && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8
             && offsetof(HeapState, spare_count_padding_) == offsetof(HeapState, spare_count_) + 4
-            && offsetof(HeapState, tail_spare_) == offsetof(HeapState, spare_count_padding_) + 4
+            && offsetof(HeapState, open_envelopes_) == offsetof(HeapState, spare_count_padding_) + 4
+            && offsetof(HeapState, open_envelopes_padding_) == offsetof(HeapState, open_envelopes_) + 4
+            && offsetof(HeapState, tail_spare_) == offsetof(HeapState, open_envelopes_padding_) + 4
             && offsetof(HeapState, tail_spare_) + sizeof(tail_spare_) == sizeof(HeapState);
     }
 
@@ -670,9 +678,13 @@ private:
     // The envelopes in the spare list.
     std::uint32_t spare_count_ = 0;
     std::uint32_t spare_count_padding_ = 0;
+    // The slots of the outbox that hold an open envelope, so a flush of an
+    // outbox with none open is one load (foundation/alloc/Outbox.h).
+    std::uint32_t open_envelopes_ = 0;
+    std::uint32_t open_envelopes_padding_ = 0;
     // The bytes to the end of the last cache line, so each byte of the state
     // is a named member.
-    std::uint8_t tail_spare_[40]{};
+    std::uint8_t tail_spare_[32]{};
 };
 
 // The heap of each thread before its claim (the sentinel).
