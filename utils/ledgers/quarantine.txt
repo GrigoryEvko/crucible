@@ -237,7 +237,7 @@ include/fixy/fp/ | replace-pending:<cmath> | 1 | - | -
 include/fixy/handle/ | base-std-entity | 2 | - | -
 include/fixy/handle/ | base-std-object | 1 | - | -
 include/fixy/handle/ | replace-pending:<array> | 1 | - | -
-include/fixy/os/ | base-std-entity | 14 | - | -
+include/fixy/os/ | base-std-entity | 12 | - | -
 include/fixy/os/ | base-std-object | 2 | - | -
 include/fixy/os/ | replace-pending:<array> | 1 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
@@ -429,7 +429,7 @@ test/dag_neg/ | region | 1 | PROBE[main] | -
 test/dag_neg/ | region | 1 | PROBE[raw-pointer-typed] | -
 test/dag_neg/ | region | 1 | PROBE[reads-typed-result] | -
 test/fixy/ | c-array-object | 57 | - | -
-test/fixy/ | c-library-call | 879 | - | -
+test/fixy/ | c-library-call | 877 | - | -
 test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 7 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
@@ -640,7 +640,7 @@ test/fixy/ | region | 1 | PROBE[version-holder] | An oracle of the run-time orde
 test/fixy/ | region | 1 | PROBE[write-fp-register] | the owner decision of 2026-11-15: the death test of a write of the FP register from outside the base calls fesetround of the C library, because the write of the base is private to FpScope
 test/fixy/ | replace-pending:<limits> | 20 | - | -
 test/fixy/ | replace-pending:std::bit_cast | 12 | - | -
-test/fixy/ | std-entity | 1691 | - | -
+test/fixy/ | std-entity | 1690 | - | -
 test/fixy/ | std-object | 570 | - | -
 test/fixy/neg/ | c-array-object | 25 | - | -
 test/fixy/neg/ | c-library-call | 2 | - | -
