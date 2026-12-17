@@ -983,10 +983,11 @@ witness <fixy/concurrent/ChaseLevDeque.h> private | fixy::concurrent::ChaseLevDe
 # The erased job of a join: only its slot builds the empty job, and only the
 # slot binds it, in place, to a body that the closure check admits.
 witness <fixy/concurrent/ErasedJob.h> private | fixy::concurrent::ErasedJob<int> | fixy::concurrent::ErasedJob<int>{}
-# The keys of a frame of a pool: only a proof of the publisher or of the
-# thief opens one, and only the pool mints those proofs.
+# The keys of a frame of a pool: only a proof of the publisher, of the thief
+# or of the waiter opens one, and only the pool mints those proofs.
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::PublishKey | fixy::concurrent::JobFrame<int, forge::brand>::PublishKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FramePublisher> const>()}
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameThief> const>()}
+witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameWaiter> const>()}
 # The worker of a thread of a pool: only the pool builds one, over the owner
 # end of the deque of that thread.
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}

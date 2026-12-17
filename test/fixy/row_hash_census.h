@@ -2465,6 +2465,7 @@ inline constexpr StatedZero kZeros[] = {
      "the cancel word of a loop of a pool, which a caller holds in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::FramePublisher, "the role of the proof of the publisher of a frame: it holds no value"},
     {^^::fixy::concurrent::FrameThief, "the role of the proof of the thief of a frame: it holds no value"},
+    {^^::fixy::concurrent::FrameWaiter, "the role of the proof of the waiter of a frame: it holds no value"},
     {^^::fixy::concurrent::JobFrame, "the frame of one depth of one worker of a pool, never a value"},
     {^^::fixy::concurrent::PoolWorker,
      "the worker of one thread of a pool, which a body borrows for one call, never a kernel signature argument"},

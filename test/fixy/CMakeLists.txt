@@ -6564,6 +6564,11 @@ fixy_neg_compile_test(neg_pool_join_half_gives_a_value
 fixy_neg_compile_test(neg_pool_grain_gives_a_value
   "no matching function for call to .*for_each_grain"
   "GrainBody")
+# Only the joiner of a frame waits for its latch and rearms it, so each door
+# of the wait takes the key of the waiter.
+fixy_neg_compile_test(neg_job_frame_rearm_needs_the_waiter_key
+  "no matching function for call to .*rearm\\(\\)"
+  "candidate expects 1 argument, 0 provided")
 # The member that runs a worker and the cancel of a scope are values of the
 # schedule, so each read takes the bare tag of Nondet.
 fixy_neg_compile_test(neg_pool_worker_index_needs_nondet

@@ -232,9 +232,10 @@ private:
     ::foundation::core::FixedArray<std::uint8_t, 63> const pad_{};
 };
 
-// The roles of the two proofs of a frame (the frame).
+// The roles of the three proofs of a frame (the frame).
 struct FramePublisher final {};
 struct FrameThief final {};
+struct FrameWaiter final {};
 
 // The frame of one depth of one worker (the join).  The joiner publishes the
 // job of its b, a thief runs it and opens the latch, and the joiner waits for
@@ -242,7 +243,9 @@ struct FrameThief final {};
 // part, so each door that writes it takes a key: the key of the publisher,
 // which only the proof of the one owner of the deque of the frame opens, and
 // the key of the thief, which only the proof of the winner of the steal of
-// the depth of the frame opens.  Owner mints both proofs, and only Owner
+// the depth of the frame opens.  The doors of the wait take the key of the
+// waiter, which only the proof of the joiner opens, so no other thread marks
+// the latch parked or rearms it.  Owner mints the proofs, and only Owner
 // builds a key from a proof, so its protocol keeps one holder of each at a
 // time (the doors of a synchronized class of foundation/Transfer.h).  Arg is
 // the worker that a job takes.
@@ -275,6 +278,19 @@ public:
         ~ThiefKey() = default;
     };
 
+    // The key of the waiter, for one wait of the joiner.
+    class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] WaitKey final {
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        friend Owner;
+        explicit constexpr WaitKey(::foundation::SoleWriterProof<Owner, FrameWaiter> const& /*proof*/) noexcept {}
+
+    public:
+        WaitKey(WaitKey const&) = delete("a key of the waiter lives for one wait of its frame");
+        WaitKey& operator=(WaitKey const&) = delete("a key of the waiter lives for one wait of its frame");
+        ~WaitKey() = default;
+    };
+
     static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
 
     constexpr JobFrame() noexcept = default;
@@ -302,16 +318,16 @@ public:
     [[nodiscard]] std::uint32_t thief() const noexcept { return thief_.load_acquire(); }
 
     // The joiner: true when the thief opened the latch, with acquire order.
-    [[nodiscard]] bool is_open() const noexcept { return done_.is_open(); }
+    [[nodiscard]] bool is_open(WaitKey const& /*key*/) const noexcept { return done_.is_open(); }
 
     // The joiner, before it parks in the roster of the pool: marks the latch
     // parked, and gives false when the latch is open (the park elsewhere of
     // fixy/concurrent/PairLatch.h).
-    [[nodiscard]] bool try_mark_parked() const noexcept { return done_.try_mark_parked(); }
+    [[nodiscard]] bool try_mark_parked(WaitKey const& /*key*/) const noexcept { return done_.try_mark_parked(); }
 
     // The joiner, after the open: closes the latch for the next job of the
     // frame (the life of a published job).
-    void rearm() const noexcept { done_.rearm(); }
+    void rearm(WaitKey const& /*key*/) const noexcept { done_.rearm(); }
 
 private:
     JobSlot<Arg> job_{};
@@ -686,8 +702,10 @@ public:
     }
     void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
         JobFrame const& frame = frame_(self.index_, depth);
-        if (!spin_while_helping_(self, frame) && frame.try_mark_parked()) wait_in_roster_(self, frame);
-        frame.rearm();
+        ::foundation::SoleWriterProof<WorkerPool, FrameWaiter> const proof{};
+        typename JobFrame::WaitKey const key{proof};
+        if (!spin_while_helping_(self, frame, key) && frame.try_mark_parked(key)) wait_in_roster_(self, frame, key);
+        frame.rearm(key);
     }
 
 private:
@@ -696,7 +714,9 @@ private:
     // The frame of one depth of one worker (the join).  The pool mints the
     // proof of the publisher only in publish_job, on the thread of the owner of
     // the deque of the frame, and the proof of the thief only in run_stolen_,
-    // after the steal of the depth of the frame, which one thief wins.
+    // after the steal of the depth of the frame, which one thief wins.  It
+    // mints the proof of the waiter only in wait_stolen, on the thread of the
+    // joiner of the frame.
     using JobFrame = ::fixy::concurrent::JobFrame<Worker, WorkerPool>;
 
     // A job that a search took: the victim and the depth of its frame, or the
@@ -886,10 +906,11 @@ private:
     // find_help_ gives until the latch opens, and it spins for kJoinSpin
     // between two jobs.  True when the latch opened, and false when the budget
     // passed with no job.
-    [[nodiscard]] bool spin_while_helping_(Worker& self, JobFrame const& frame) const noexcept {
+    [[nodiscard]] bool spin_while_helping_(Worker& self, JobFrame const& frame,
+                                           typename JobFrame::WaitKey const& key) const noexcept {
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
         ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
-        while (!frame.is_open()) {
+        while (!frame.is_open(key)) {
             ::foundation::core::Option<StolenJob> job = find_help_(self, frame);
             if (job.is_some()) {
                 run_stolen_(self, std::move(job).expect("a job for the joiner"));
@@ -907,14 +928,14 @@ private:
     // joiner): it searches and parks through the roster until its search
     // reads the open of the latch.  A post of new work wakes it to help, and
     // the thief wakes its slot after the open.
-    void wait_in_roster_(Worker& self, JobFrame const& frame) const noexcept {
+    void wait_in_roster_(Worker& self, JobFrame const& frame, typename JobFrame::WaitKey const& key) const noexcept {
         using Step = ::foundation::core::OneOf<StolenJob, FrameOpened>;
         while (true) {
             Step step = roster_
                             .find_work(key_, RosterWorker{self.index_},
-                                       [this, &self, &frame]() noexcept {
+                                       [this, &self, &frame, &key]() noexcept {
                                            using Answer = ::foundation::core::Option<Step>;
-                                           if (frame.is_open()) return Answer::some(Step{FrameOpened{}});
+                                           if (frame.is_open(key)) return Answer::some(Step{FrameOpened{}});
                                            return find_help_(self, frame)
                                                .match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
                                                       []() noexcept { return Answer{}; });
