@@ -3861,6 +3861,20 @@ target_link_libraries(test_alloc_heap_state PRIVATE fixy)
 # of two threads, and the bad releases of a run die in a child process.
 foundation_test(test_alloc_large_runs)
 target_link_libraries(test_alloc_large_runs PRIVATE fixy)
+# The huge spans of foundation/alloc/Spans.h: each class at the alignment of
+# 2 MiB and zero, a stacked span zero again at its address, one size mapped
+# one time over 1000 takes, the sizes past the classes, the tag of a head
+# against a stale head, eight threads on one stack, the poison of a stacked
+# span, and the mint of the source of the process.  The fixtures: a NodeSpan
+# does not copy, and a temporary NodeSpan gives no view.
+foundation_test(test_alloc_spans)
+target_link_libraries(test_alloc_spans PRIVATE fixy)
+foundation_neg_compile_test(neg_node_span_copy
+  "use of deleted function .*NodeSpan::NodeSpan\\(const foundation::alloc::NodeSpan&\\)"
+  "neg_node_span_copy\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_node_span_view_of_temporary
+  "use of deleted function .void foundation::alloc::NodeSpan::view\\(\\) &&."
+  "neg_node_span_view_of_temporary\\.cpp:[0-9]+:[0-9]+: error:")
 # The typed testing door of foundation/heap/HeapScope.h: a scope claims the
 # heap of its thread, its blocks of each slab kind lie in chunks of that heap,
 # and two scopes of one thread name one heap.  The fixtures: a block does not

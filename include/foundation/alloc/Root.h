@@ -4,7 +4,8 @@
 // (the root).
 //
 //   AllocRoot        the state word, the table of the windows, the host
-//                    window and the heap table (the heap table)
+//                    window, the heap table (the heap table) and the span
+//                    source of the process
 //   alloc_root_      the root of the process
 //   ensure_root()    initializes the root at its first use, and reads one
 //                    state word after it
@@ -20,9 +21,11 @@
 //   The root starts as zero bytes.  Its first use initializes it behind one
 //   state word: the first thread moves the word from empty to starting,
 //   reserves the host window through the window door, writes its record
-//   into the host slot of the table and the chunk map into the sentinel, and
-//   publishes the word as ready with release.  Each other thread spins with
-//   CRUCIBLE_SPIN_PAUSE until it reads ready with acquire.  The process holds
+//   into the host slot of the table and the chunk map into the sentinel,
+//   reserves the heap table and the registry of the span source
+//   (foundation/alloc/Spans.h), and publishes the word as ready with release.
+//   Each other thread spins with CRUCIBLE_SPIN_PAUSE until it reads ready
+//   with acquire.  The process holds
 //   the host window to its end: it is in an Immortal of foundation/core, so
 //   no destructor unmaps it while code at the end of the process still frees
 //   blocks.  A full window ends the process with the remedy text of the
@@ -77,6 +80,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Immortal.h>
@@ -152,6 +156,9 @@ private:
     ::foundation::core::Atomic<std::uint32_t> claimed_heaps_{0};
     ::foundation::core::Atomic<std::size_t> committed_heap_bytes_{0};
     ::foundation::core::Immortal<::foundation::os::Reservation> heap_table_{};
+    // The span source of the process: its registry and its node stacks
+    // (foundation/alloc/Spans.h).
+    ::foundation::core::Immortal<SpanSource> spans_{};
 };
 
 // The root of the process (the root).

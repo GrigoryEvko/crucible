@@ -1,0 +1,430 @@
+#pragma once
+
+// The huge spans of the allocator of the base: runs of 2 MiB units at the
+// alignment of 2 MiB, each one mapping of its own outside the window, and a
+// stack of free spans for each class on each NUMA node (the node stacks).
+//
+//   kSpanUnitBytes                 the unit of a span: 2 MiB
+//   SpanClass                      the class of a span that the stacks hold:
+//                                  2 MiB times 2^k for k of 0 to 9, so 2 MiB
+//                                  to 1 GiB
+//   span_class_of(units)           the class of a span of units units, or none
+//                                  past 1 GiB
+//   SpanRequest                    the bytes of a span and its placement
+//   SpanRecordIndex                the index of the record of a span in the
+//                                  registry of its source
+//   StackHead                      the word of the head of a node stack: a tag
+//                                  and a record
+//   SpanSource                     the registry of the records, the node
+//                                  stacks and the counts of one source
+//     source.take(request)         a NodeSpan of the request: a free span of
+//                                  its class on its node, or a fresh mapping.
+//                                  The end of the NodeSpan puts the span back
+//                                  onto the stack of its class on its node, or
+//                                  unmaps it
+//     source.counts()              the counts of the takes and the gives
+//     source.held_on(node, class)  the spans on one stack, for a test
+//     source.stack_head(node, class), source.try_take_from(node, class, head)
+//                                  the one step of a take from a stack, from
+//                                  a head that the caller read (the testing
+//                                  door of the tag)
+//   NodeSpan                       the owner of one span: the View of its
+//                                  bytes, and the give at its end
+//   mint_node_span(alloc, request) a NodeSpan of the span source of the
+//                                  process, or the AllocError of the request
+//   process_span_counts()          the counts of the span source of the
+//                                  process
+//
+// Spans
+//   A span holds whole units of 2 MiB at an address that is a whole count of
+//   2 MiB, so a huge page can map each unit.  A request of b bytes takes the
+//   class of ceil(b / 2 MiB) units, rounded up to a power of two.  A span of
+//   a class is one mapping of the bytes of the class, and the request sees
+//   only its own bytes.  A span past 1 GiB, a span of an interleaved
+//   placement, and a span of a node past the 64 nodes of a NumaNodeSet are
+//   one mapping of their own bytes, which the give unmaps.  A fresh span is a
+//   reservation at the alignment of a huge page, bound to its node, and
+//   committed with no huge page advice: a thread that maps a span runs no
+//   compaction.  A thread that may wait books huge spans (book_span of
+//   foundation/os/PageSource.h) and gives them to the same stacks.
+//
+// Node stacks
+//   Each node has one stack for each class.  A stack is a list of records,
+//   linked through the link word of each record, and its head is one 64-bit
+//   word: a tag of 32 bits and the index of the top record plus one.  A push
+//   and a pop each move the head with one compare-and-swap, and each one
+//   adds one to the tag.  So a pop that read a head, and lost the race to a
+//   pop and a push of the same record, finds the tag changed and reads the
+//   head again: the tag refuses the ABA step.  The tag wraps after 2^32 moves
+//   of one stack between the read and the swap of one pop.  No lock guards a
+//   stack, and no link lies in the memory of a span.
+//
+// Bound
+//   No byte cap bounds the stacks.  A free span of a class serves the next
+//   request of its class on its node, so the free spans of a class on a node
+//   are at most the peak of its live spans.  The purge door of the allocator
+//   gives a free span back to the kernel after the decay of 10 s.  Until it
+//   exists, a stack keeps each span that the give hands it.
+//
+// Zero and poison
+//   A fresh span reads zero: the kernel gives zero pages.  A span from a
+//   stack holds the bytes of its last owner, so the take writes zero over the
+//   bytes of the request with one memset, on the thread of the take.  A span
+//   on a stack is poisoned for AddressSanitizer (foundation/os/Poison.h), so
+//   a read through a View of a span after its end dies with a report.
+//
+// Registry
+//   A source holds one record of 128 bytes for each span that it mapped: the
+//   link, the node, the class, the state, the first byte, the mapped bytes
+//   and the reservation of the span.  A
+//   record lives for the life of its source, so a pop can read the link of
+//   each record that a stack ever held.  A span that the give unmaps gives
+//   its record to the stack of free records, and the next fresh span takes
+//   it.  The registry of the process holds kProcessSpanRecords records, a
+//   reservation of 32 MiB committed whole, whose pages commit at their first
+//   write.  So the process holds at most 2^18 spans at a time, at least
+//   512 GiB of spans.
+//
+// Threads
+//   Each thread takes and gives spans of each source.  A stack and the free
+//   records are lock-free, and each count is an atomic word.  The fields of a
+//   record other than its link have one writer: the thread that popped the
+//   record, or the thread that took it fresh, until its push.  The push
+//   publishes them with release, and the pop that wins takes them with
+//   acquire.
+//
+// This header is in the layer F0_doors of utils/rule-table.txt, beside the
+// window door.  src/foundation/alloc/Spans.cpp holds the bodies.
+
+#include <foundation/Platform.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/AllocTag.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Bits.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace foundation::alloc {
+
+// The unit of a span: 2 MiB at an address that is a whole count of 2 MiB.
+inline constexpr std::uint32_t kSpanUnitShift = 21;
+inline constexpr std::size_t kSpanUnitBytes = std::size_t{1} << kSpanUnitShift;
+
+// The classes of the node stacks: 2 MiB times 2^k, for k of 0 to 9.
+inline constexpr std::size_t kSpanClassCount = 10;
+using SpanClass = ::foundation::core::Index<kSpanClassCount>;
+
+// The bytes of the largest class: 1 GiB.
+inline constexpr std::size_t kLargestClassedSpanBytes = kSpanUnitBytes << (kSpanClassCount - 1);
+
+// The class whose span holds units units, which are above zero: the power
+// of two at or above units, or none past 1 GiB.  Complexity: O(1).
+[[nodiscard]] constexpr ::foundation::core::Option<SpanClass> span_class_of(std::size_t units) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(units != 0);
+    // The width of a count above zero lies in 1 to 64.
+    std::size_t const width =
+        units == 1 ? 0 : ::foundation::core::wrapping_narrow<std::size_t>(::foundation::core::bit_width(units - 1));
+    return SpanClass::check(width);
+}
+
+// The bytes of a span of the class.
+[[nodiscard]] constexpr ::foundation::core::ByteCount span_class_bytes(SpanClass span_class) noexcept {
+    return ::foundation::core::ByteCount{kSpanUnitBytes << span_class.raw()};
+}
+
+// The bytes of a span and its placement.  The bytes are above zero.
+struct SpanRequest final {
+    ::foundation::core::ByteCount bytes{std::size_t{0}};
+    ::foundation::os::Placement placement{};
+};
+
+// The records of the registry of the process (the registry).
+inline constexpr std::size_t kProcessSpanRecords = std::size_t{1} << 18;
+
+// The index of the record of a span: below the 2^32 - 1 records that the
+// index word of a head holds.
+struct SpanRecordTag final {};
+using SpanRecordIndex = ::foundation::core::Id<SpanRecordTag, std::uint32_t>;
+
+// The word of the head of a node stack: the tag in the high 32 bits, and the
+// index of the top record plus one in the low 32 bits, or zero for an empty
+// stack (the node stacks).
+enum class StackHead : std::uint64_t {
+};
+
+// Where the span of a take came from.
+enum class SpanOrigin : std::uint8_t {
+    // A fresh mapping, whose bytes read zero.
+    fresh,
+    // A stack of its class, whose bytes the take wrote zero.
+    stack,
+};
+
+// The state of a record.
+enum class SpanState : std::uint8_t {
+    // The record names no span: it is new, or on the stack of free records.
+    unused = 0,
+    // An owner holds the span.
+    live = 1,
+    // The span is on the stack of its class on its node.
+    held = 2,
+};
+
+// The counts of one source.  Each count rises with release, and counts()
+// reads each one with acquire.
+struct SpanCounts final {
+    // Fresh mappings, takes from a stack, gives onto a stack, and unmaps.
+    std::uint64_t fresh_maps = 0;
+    std::uint64_t stack_takes = 0;
+    std::uint64_t stack_gives = 0;
+    std::uint64_t unmaps = 0;
+};
+
+// The record of one span (the registry): two cache lines.  Only the source
+// reads and writes a record.
+class alignas(64) SpanRecord final {
+public:
+    constexpr SpanRecord() noexcept = default;
+    SpanRecord(SpanRecord const&) = delete("a record lives at its place in the registry: the stacks link it there");
+    SpanRecord& operator=(SpanRecord const&) = delete("a record lives at its place in the registry");
+
+    // True when each field is at its offset and the spare bytes fill the
+    // second line.  The check file of this header holds it.
+    [[nodiscard]] static consteval bool has_named_bytes() noexcept {
+        return offsetof(SpanRecord, link_) == 0 && offsetof(SpanRecord, node_) == 4
+            && offsetof(SpanRecord, span_class_) == 6 && offsetof(SpanRecord, state_) == 7
+            && offsetof(SpanRecord, first_) == 8 && offsetof(SpanRecord, mapped_bytes_) == 16
+            && offsetof(SpanRecord, reservation_) == 24
+            && offsetof(SpanRecord, spare_) == offsetof(SpanRecord, reservation_) + sizeof(reservation_)
+            && offsetof(SpanRecord, spare_) + sizeof(spare_) == sizeof(SpanRecord);
+    }
+
+private:
+    friend class SpanSource;
+
+    // The class of a span that no stack holds.
+    static constexpr std::uint8_t kNoClass = 0xFF;
+
+    // The index of the next record of its stack plus one, or zero.  A pop
+    // reads it while another thread can push the record, so it is atomic.
+    ::foundation::core::Atomic<std::uint32_t> link_{0U};
+    std::uint16_t node_ = 0;
+    std::uint8_t span_class_ = kNoClass;
+    SpanState state_ = SpanState::unused;
+    // The first byte and the mapped bytes of the span, and its reservation.
+    std::uintptr_t first_ = 0;
+    std::size_t mapped_bytes_ = 0;
+    ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
+    std::uint8_t spare_[128 - 24 - sizeof(::foundation::core::Option<::foundation::os::Reservation>)]{};
+};
+
+// The bytes of one record.
+inline constexpr std::size_t kSpanRecordBytes = 128;
+
+// The registry of a source of records records: one reservation, committed
+// whole, whose pages commit at their first write.  The kernel can refuse the
+// reserve or the commit.
+[[nodiscard]] ::foundation::core::Result<::foundation::os::Reservation, ::foundation::os::Errno>
+reserve_span_registry(::foundation::core::ElementCount records) noexcept;
+
+namespace detail {
+
+// The one builder of a NodeSpan: the take of a source gives it the fields of
+// the span.  The source defines it.
+struct NodeSpanDoor;
+
+}  // namespace detail
+
+class SpanSource;
+
+}  // namespace foundation::alloc
+
+namespace foundation::core::detail::owner {
+
+// The fields of a span: its source, its record, its first byte and the bytes
+// of its request, or none and zeros when it holds no span.
+struct NodeSpanState {
+    using owner_state_mark = OwnerStateMark;
+    static constexpr bool runs_element_code = false;
+
+    ::foundation::alloc::SpanSource* source = nullptr;
+    std::uint8_t* first = nullptr;
+    std::size_t bytes = 0;
+    ::foundation::alloc::SpanRecordIndex record{0U};
+
+    [[nodiscard]] static constexpr NodeSpanState emptied(NodeSpanState const& /*state*/) noexcept {
+        return NodeSpanState{};
+    }
+
+    // Gives the span back to its source (the node stacks).
+    static void release(NodeSpanState const& state) noexcept;
+};
+
+}  // namespace foundation::core::detail::owner
+
+namespace foundation::alloc {
+
+// The owner of one span (the spans).  The core of foundation/core/Owner.h
+// gives the moves and the end, and the end gives the span back to its
+// source.  The span holds the bytes of its request, each one zero at the
+// take.
+// sendable{}: a move-only owner of a span that the give of a source takes from each thread (the node stacks).
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]] NodeSpan final
+    : public ::foundation::core::OwnerCore<::foundation::core::detail::owner::NodeSpanState, NodeSpan> {
+    using State = ::foundation::core::detail::owner::NodeSpanState;
+    using Core = ::foundation::core::OwnerCore<State, NodeSpan>;
+
+public:
+    NodeSpan(NodeSpan const&) = delete("a NodeSpan owns its span alone: a copy would give it back two times");
+    NodeSpan&
+    operator=(NodeSpan const&) = delete("a NodeSpan owns its span alone: a copy would give it back two times");
+    NodeSpan(NodeSpan&&) noexcept = default;
+    NodeSpan& operator=(NodeSpan&&) noexcept = default;
+    ~NodeSpan() = default;
+
+    // The count of the bytes of the request.
+    [[nodiscard]] ::foundation::core::ByteCount size() const noexcept {
+        return ::foundation::core::ByteCount{state_.bytes};
+    }
+
+    // The first byte, as a number that holds no borrow.  It is a whole count
+    // of 2 MiB.
+    [[nodiscard]] std::uintptr_t address() const noexcept { return __builtin_bit_cast(std::uintptr_t, state_.first); }
+
+    // The View of the bytes of the request.  It borrows this span.
+    [[nodiscard]] ::foundation::core::View<std::uint8_t> view() & noexcept {
+        return ::foundation::core::View<std::uint8_t>{run_key_(), state_.first, state_.bytes};
+    }
+    [[nodiscard]] ::foundation::core::View<std::uint8_t const> view() const& noexcept {
+        return ::foundation::core::View<std::uint8_t const>{run_key_(), state_.first, state_.bytes};
+    }
+    void view() && = delete("a view of a temporary NodeSpan points into a span that the full expression gives back");
+    void
+    view() const&& = delete("a view of a temporary NodeSpan points into a span that the full expression gives back");
+
+private:
+    friend struct detail::NodeSpanDoor;
+
+    explicit NodeSpan(State const& state) noexcept : Core{state} {}
+};
+
+// The registry, the node stacks and the counts of one source (the node
+// stacks).  A source holds atomic words that other threads reach at their
+// address, so it does not move.
+class SpanSource final {
+public:
+    // A source over a registry that the caller reserved and committed whole.
+    // The registry holds its size over 64 records, at most 2^32 - 2.
+    explicit SpanSource(::foundation::os::Reservation&& registry) noexcept;
+
+    SpanSource(SpanSource const&) = delete("a source holds the one registry of its spans");
+    SpanSource& operator=(SpanSource const&) = delete("a source holds the one registry of its spans");
+    SpanSource(SpanSource&&) = delete("a source holds atomic words, which other threads reach at their address");
+    SpanSource& operator=(SpanSource&&) = delete("a source holds one registry for its life");
+    ~SpanSource() = default;
+
+    // A span of the request (the spans): a free span of its class on its
+    // node, or a fresh mapping.  The bytes of the request are above zero.
+    // Bytes past kMaxBlockBytes give layout_too_large with no call, a
+    // registry with no free record gives out_of_memory, and a reserve or a
+    // commit that the kernel refuses gives out_of_memory.  Complexity: one
+    // pop of a stack, or the calls of a fresh mapping, and the memset of the
+    // bytes of the request for a span from a stack.
+    [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take(SpanRequest request) noexcept;
+
+    // The counts of the source, each one read with acquire.
+    [[nodiscard]] SpanCounts counts() const noexcept;
+
+    // The count of the records of the stack of the class on the node, by a
+    // walk of its links.  Only a test calls it, when no other thread takes or
+    // gives a span of the stack.  Complexity: linear in the records of the
+    // stack.
+    [[nodiscard]] std::size_t held_on(::foundation::os::NumaNodeSlot node, SpanClass span_class) const noexcept;
+
+    // The head of the stack of the class on the node, read with acquire (the
+    // testing door of the tag).
+    [[nodiscard]] StackHead stack_head(::foundation::os::NumaNodeSlot node, SpanClass span_class) const noexcept;
+
+    // One step of a take from the stack of the class on the node, from a
+    // head that the caller read: the span of the top record of that head, or
+    // none when the head names no record or the stack moved since the read.
+    // The span holds the bytes of the request, which fit its class.
+    [[nodiscard]] ::foundation::core::Option<NodeSpan> try_take_from(::foundation::os::NumaNodeSlot node,
+                                                                     SpanClass span_class, StackHead observed,
+                                                                     ::foundation::core::ByteCount bytes) noexcept;
+
+private:
+    friend struct detail::NodeSpanDoor;
+
+    // The heads of the stacks of one node, on lines of their own, and the
+    // bytes to the end of the second line.
+    struct alignas(64) NodeStacks final {
+        ::foundation::core::Atomic<std::uint64_t> heads[kSpanClassCount]{};
+        std::uint8_t spare[128 - 8 * kSpanClassCount]{};
+    };
+
+    // The span of a record back onto the stack of its class on its node, or
+    // its unmap.  The end of a NodeSpan calls it.
+    void give_(SpanRecordIndex record) noexcept;
+
+    // The pieces of a take (src/foundation/alloc/Spans.cpp).
+    [[nodiscard]] SpanRecord& record_(SpanRecordIndex record) const noexcept;
+    [[nodiscard]] ::foundation::core::Option<SpanRecordIndex>
+    pop_(::foundation::core::Atomic<std::uint64_t>& head) noexcept;
+    [[nodiscard]] ::foundation::core::Option<SpanRecordIndex> pop_from_(::foundation::core::Atomic<std::uint64_t>& head,
+                                                                        StackHead observed) noexcept;
+    void push_(::foundation::core::Atomic<std::uint64_t>& head, SpanRecordIndex record) noexcept;
+    [[nodiscard]] ::foundation::core::Result<SpanRecordIndex, AllocError> fresh_record_() noexcept;
+    [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError>
+    map_fresh_(SpanRequest request, std::size_t mapped_bytes, std::uint8_t span_class, std::uint16_t node) noexcept;
+    [[nodiscard]] NodeSpan span_of_(SpanRecordIndex record, ::foundation::core::ByteCount bytes,
+                                    SpanOrigin origin) noexcept;
+
+    // The registry and its facts do not change after the construction, and
+    // each other field is atomic, so many threads share one source.
+    ::foundation::os::Reservation const registry_;
+    std::uint64_t const records_at_ = 0;
+    std::uint32_t const record_capacity_ = 0;
+    NodeStacks nodes_[::foundation::os::kNumaNodeSetBits]{};
+    alignas(64)::foundation::core::Atomic<std::uint64_t> free_records_{0U};
+    ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
+    alignas(64)::foundation::core::Atomic<std::uint64_t> fresh_maps_{0U};
+    ::foundation::core::Atomic<std::uint64_t> stack_takes_{0U};
+    ::foundation::core::Atomic<std::uint64_t> stack_gives_{0U};
+    ::foundation::core::Atomic<std::uint64_t> unmaps_{0U};
+};
+
+namespace detail {
+
+// The take of the span source of the process, out of line.  The root of the
+// allocator holds the source (foundation/alloc/Root.h).
+[[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept;
+
+}  // namespace detail
+
+// The counts of the span source of the process, each one read with acquire.
+[[nodiscard]] SpanCounts process_span_counts() noexcept;
+
+// The gate of the mint: the allocation capability.
+template <class Marker>
+concept CanMintNodeSpan = ::foundation::core::AllocationCapability<Marker>;
+
+// A span of the request from the span source of the process, or the
+// AllocError of the request (the spans).  The allocation capability comes
+// first, so each mapping shows at its call.  Complexity: the take of
+// SpanSource::take, and one test of the state of the root.
+template <class Marker>
+    requires CanMintNodeSpan<Marker>
+[[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> mint_node_span(Marker /*allocation*/,
+                                                                              SpanRequest request) noexcept {
+    return detail::take_process_span_(request);
+}
+
+}  // namespace foundation::alloc

@@ -418,8 +418,9 @@ target_link_libraries(crucible PUBLIC crucible_dialect)
 # cold path of the arena of the Ref family.  It holds the window door of the
 # allocator of the base, src/foundation/alloc/Window.cpp, the cold init and
 # claim of its root, src/foundation/alloc/Root.cpp, the slab heap,
-# src/foundation/alloc/SlabHeap.cpp, and the refill and the flush of the bins
-# of a heap, src/foundation/alloc/Refill.cpp and Flush.cpp.  foundation starts no
+# src/foundation/alloc/SlabHeap.cpp, the refill and the flush of the bins of a
+# heap, src/foundation/alloc/Refill.cpp and Flush.cpp, and the node stacks of
+# the huge spans, src/foundation/alloc/Spans.cpp.  foundation starts no
 # thread.  `fixy` is a static
 # library for the same reason: it holds the cold bodies of fixy headers, the
 # probe of the machine topology, the door that starts and joins each thread of
@@ -435,6 +436,7 @@ add_library(foundation STATIC
   src/foundation/alloc/Refill.cpp
   src/foundation/alloc/Root.cpp
   src/foundation/alloc/SlabHeap.cpp
+  src/foundation/alloc/Spans.cpp
   src/foundation/alloc/Window.cpp
   src/foundation/core/Grow.cpp
   src/foundation/core/KeyedHash.cpp

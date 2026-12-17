@@ -67,6 +67,8 @@
 //                     start_slab_meta starts
 //   ResidentSpan      bytes(): the View of     none (a move takes the map,     owns         storage_stays   agrees
 //                     its map                  whose pages keep their address)
+//   NodeSpan          view                     none (the end and the moves     none         flow_kind       agrees
+//                                              give the span back)
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -136,6 +138,7 @@
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
 #include <foundation/alloc/SpanCache.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
@@ -231,6 +234,7 @@ using Unwritten = ::foundation::UnwrittenBytes;
 using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
 using Chunks = ::foundation::alloc::ChunkSource;
 using Span = ::foundation::alloc::ResidentSpan;
+using NodeSpanOwner = ::foundation::alloc::NodeSpan;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -533,6 +537,12 @@ static_assert(GivesBytes<Span> && std::is_move_constructible_v<Span> && !std::is
 static_assert(holds_row<Span>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
                               LendRule::agrees));
 
+// A NodeSpan of the namespace foundation::alloc gives a View of its span.  No
+// named door of it gives the span back: its end and its moves do.
+static_assert(GivesView<NodeSpanOwner> && !GivesCursor<NodeSpanOwner> && !GivesElement<NodeSpanOwner>
+              && !GivesMaskedElement<NodeSpanOwner>);
+static_assert(holds_row<NodeSpanOwner>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -552,7 +562,8 @@ struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
                           KeyedHeapLine, List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique,
                           Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption, PlainResult,
-                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span>;
+                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span,
+                          NodeSpanOwner>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

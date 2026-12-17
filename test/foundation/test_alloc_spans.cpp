@@ -1,0 +1,284 @@
+// The huge spans of foundation/alloc/Spans.h: the node stacks of a span
+// source of the test, and the mint of the span source of the process.
+//
+//   - A span of each class, 2 MiB to 1 GiB, lies at a whole count of 2 MiB,
+//     holds the bytes of its request, and reads zero fresh.
+//   - A span that a stack gives again reads zero, at the address of the span
+//     that ended, and a request of 3 MiB takes the span of the 4 MiB class.
+//   - A take and an end of one size 1000 times map one time: each later take
+//     comes from the stack.
+//   - A request past kMaxBlockBytes gives layout_too_large with no mapping.
+//     A span past 1 GiB and an interleaved span are mappings of their own,
+//     and their end unmaps them.
+//   - The tag of a head refuses a stale head: a pop, a push of the same
+//     record, and one step of a take from the head of before.
+//   - Eight threads take and end spans of one class on one node at the same
+//     time: no span has two owners, and the counts agree with the takes.
+//   - A span on a stack is poisoned in a build with AddressSanitizer, so a
+//     read of it after its end dies with a report, and a take unpoisons it.
+//   - mint_node_span takes a span of the source of the process.
+
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Spans.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
+#include <foundation/os/Poison.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+
+constexpr std::size_t kTestRecords = 4096;
+constexpr std::size_t kPageBytes = 4096;
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+constexpr std::size_t kOneSizeRounds = 1000;
+constexpr std::size_t kThreadRounds = 500;
+
+// The node 0 of the host: each host has it, so a span of a test binds to it.
+constexpr os::NumaNodeSlot kNodeZero{core::StaticIndex<0>{}};
+
+[[nodiscard]] alloc::SpanRequest request_of(std::size_t bytes) noexcept {
+    return alloc::SpanRequest{core::ByteCount{bytes}, os::Placement::on_node(os::NumaNodeId{0U})};
+}
+
+[[nodiscard]] alloc::SpanClass class_at(std::size_t index) noexcept {
+    return alloc::SpanClass::check(index).expect("a class of the stacks");
+}
+
+[[nodiscard]] os::Reservation fresh_registry() noexcept {
+    return alloc::reserve_span_registry(core::ElementCount{kTestRecords}).expect("the host reserves a registry");
+}
+
+// True when the byte of each page of the view, and its last byte, read zero.
+// Complexity: one read for each page.
+[[nodiscard]] bool reads_zero(core::View<std::uint8_t> bytes) noexcept {
+    bool is_zero = true;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += kPageBytes) {
+        is_zero = is_zero && *bytes.get(offset).expect("an offset of the span") == 0;
+    }
+    return is_zero && *bytes.get(bytes.size() - 1).expect("the last byte") == 0;
+}
+
+// Writes the value at the byte of each page of the view.
+void stamp(core::View<std::uint8_t> bytes, std::uint8_t value) noexcept {
+    for (std::size_t offset = 0; offset < bytes.size(); offset += kPageBytes) {
+        *bytes.get(offset).expect("an offset of the span") = value;
+    }
+}
+
+void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    for (std::size_t index = 0; index < alloc::kSpanClassCount; ++index) {
+        std::size_t const bytes = alloc::span_class_bytes(class_at(index)).raw();
+        alloc::NodeSpan span = source.take(request_of(bytes)).expect("a span of the class");
+        CRUCIBLE_TEST_ASSERT(test, span.address() % alloc::kSpanUnitBytes == 0);
+        CRUCIBLE_TEST_ASSERT(test, span.size().raw() == bytes);
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+    }
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == alloc::kSpanClassCount && counts.stack_takes == 0);
+    CRUCIBLE_TEST_ASSERT(test, counts.stack_gives == alloc::kSpanClassCount && counts.unmaps == 0);
+    for (std::size_t index = 0; index < alloc::kSpanClassCount; ++index) {
+        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, class_at(index)) == 1);
+    }
+    pass(test, "  each_class_is_aligned_and_zero: PASSED\n");
+}
+
+void stacked_span_reads_zero(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t first_address = 0;
+    {
+        alloc::NodeSpan span = source.take(request_of(16 * kMiB)).expect("a span of 16 MiB");
+        first_address = span.address();
+        stamp(span.view(), 0xA5);
+    }
+    alloc::NodeSpan again = source.take(request_of(16 * kMiB)).expect("a span of 16 MiB");
+    CRUCIBLE_TEST_ASSERT(test, again.address() == first_address && reads_zero(again.view()));
+    // A request of 3 MiB takes the class of 4 MiB, and sees its own bytes.
+    std::uintptr_t small_address = 0;
+    {
+        alloc::NodeSpan span = source.take(request_of(4 * kMiB)).expect("a span of 4 MiB");
+        small_address = span.address();
+        stamp(span.view(), 0x5A);
+    }
+    alloc::NodeSpan part = source.take(request_of(3 * kMiB)).expect("a span of 3 MiB");
+    CRUCIBLE_TEST_ASSERT(test, part.address() == small_address && part.size().raw() == 3 * kMiB);
+    CRUCIBLE_TEST_ASSERT(test, reads_zero(part.view()));
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 2 && counts.stack_takes == 2);
+    pass(test, "  stacked_span_reads_zero: PASSED\n");
+}
+
+void one_size_maps_one_time(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    for (std::size_t round = 0; round < kOneSizeRounds; ++round) {
+        alloc::NodeSpan span = source.take(request_of(8 * kMiB)).expect("a span of 8 MiB");
+        *span.view().get(0).expect("the first byte") = 1;
+    }
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 1 && counts.stack_takes == kOneSizeRounds - 1);
+    CRUCIBLE_TEST_ASSERT(test, counts.stack_gives == kOneSizeRounds && counts.unmaps == 0);
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, class_at(2)) == 1);
+    pass(test, "  one_size_maps_one_time: PASSED\n");
+}
+
+void sizes_past_the_classes(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    core::Result<alloc::NodeSpan, alloc::AllocError> const too_large =
+        source.take(request_of(alloc::kMaxBlockBytes + 1));
+    CRUCIBLE_TEST_ASSERT(test, too_large.is_err()
+                                   && too_large.err().value_or(alloc::AllocError::out_of_memory)
+                                          == alloc::AllocError::layout_too_large);
+    CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == 0);
+    {
+        alloc::NodeSpan span = source.take(request_of(alloc::kLargestClassedSpanBytes + 1)).expect("a span past 1 GiB");
+        CRUCIBLE_TEST_ASSERT(test, span.address() % alloc::kSpanUnitBytes == 0);
+        CRUCIBLE_TEST_ASSERT(test, span.size().raw() == alloc::kLargestClassedSpanBytes + 1);
+    }
+    {
+        alloc::SpanRequest const interleaved{core::ByteCount{alloc::kSpanUnitBytes},
+                                             os::Placement::interleaved(os::NumaNodeSet{}.with(kNodeZero))};
+        alloc::NodeSpan span = source.take(interleaved).expect("an interleaved span");
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+    }
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 2 && counts.unmaps == 2 && counts.stack_gives == 0);
+    pass(test, "  sizes_past_the_classes: PASSED\n");
+}
+
+// Two spans go onto the stack.  The test reads the head, takes the top span
+// and the one below it, and gives the top span back: the head names the same
+// record again, with another tag.  One step of a take from the head of before
+// must fail, and the stack keeps the span.  With no tag, that step would swap
+// the head as if no other take and give had run.
+void tag_refuses_a_stale_head(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    alloc::SpanClass const smallest = class_at(0);
+    {
+        alloc::NodeSpan first = source.take(request_of(alloc::kSpanUnitBytes)).expect("a first span");
+        alloc::NodeSpan second = source.take(request_of(alloc::kSpanUnitBytes)).expect("a second span");
+        CRUCIBLE_TEST_ASSERT(test, first.address() != second.address());
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, smallest) == 2);
+    alloc::StackHead const stale = source.stack_head(kNodeZero, smallest);
+    std::uintptr_t top_address = 0;
+    {
+        alloc::NodeSpan top = source.take(request_of(alloc::kSpanUnitBytes)).expect("the top span");
+        alloc::NodeSpan below = source.take(request_of(alloc::kSpanUnitBytes)).expect("the span below");
+        top_address = top.address();
+        CRUCIBLE_TEST_ASSERT(test, below.address() != top_address);
+        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, smallest) == 0);
+        // The end of the scope gives below back first, then top, so top is
+        // the top again.
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, smallest) == 2);
+    CRUCIBLE_TEST_ASSERT(test, source.stack_head(kNodeZero, smallest) != stale);
+    core::Option<alloc::NodeSpan> const refused =
+        source.try_take_from(kNodeZero, smallest, stale, core::ByteCount{alloc::kSpanUnitBytes});
+    CRUCIBLE_TEST_ASSERT(test, refused.is_none());
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZero, smallest) == 2);
+    alloc::NodeSpan again = source.take(request_of(alloc::kSpanUnitBytes)).expect("the top span again");
+    CRUCIBLE_TEST_ASSERT(test, again.address() == top_address);
+    pass(test, "  tag_refuses_a_stale_head: PASSED\n");
+}
+
+// Eight threads take and end spans of 2 MiB on node 0 of the source of the
+// process.  Each take reads zero at each page, writes the stamp of its thread,
+// and reads the stamp back before its end, so a span with two owners shows a
+// wrong stamp.  No other thread of the test takes a span at that time, so the
+// counts of the process rise by the takes of the eight threads.
+void threads_share_one_stack(TestRunnerCtx const& test) {
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    auto const body_of = [](std::uint8_t stamp_value) noexcept {
+        return [stamp_value] noexcept {
+            auto const context = ::foundation::effects::testing::test();
+            bool is_sound = true;
+            for (std::size_t round = 0; round < kThreadRounds; ++round) {
+                alloc::NodeSpan span =
+                    alloc::mint_node_span(context.alloc, request_of(alloc::kSpanUnitBytes)).expect("a span of 2 MiB");
+                core::View<std::uint8_t> bytes = span.view();
+                is_sound = is_sound && reads_zero(bytes);
+                stamp(bytes, stamp_value);
+                for (std::size_t offset = 0; offset < bytes.size(); offset += kPageBytes) {
+                    is_sound = is_sound && *bytes.get(offset).expect("an offset of the span") == stamp_value;
+                }
+            }
+            return is_sound;
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, body_of(1), body_of(2), body_of(3), body_of(4),
+                                   body_of(5), body_of(6), body_of(7), body_of(8))
+            .expect("the host starts the threads of the test");
+    bool const is_each_sound = values.at(::fixy::index<0>()) && values.at(::fixy::index<1>())
+                            && values.at(::fixy::index<2>()) && values.at(::fixy::index<3>())
+                            && values.at(::fixy::index<4>()) && values.at(::fixy::index<5>())
+                            && values.at(::fixy::index<6>()) && values.at(::fixy::index<7>());
+    CRUCIBLE_TEST_ASSERT(test, is_each_sound);
+    alloc::SpanCounts const after = alloc::process_span_counts();
+    std::uint64_t const takes = 8 * kThreadRounds;
+    std::uint64_t const fresh = after.fresh_maps - before.fresh_maps;
+    CRUCIBLE_TEST_ASSERT(test, fresh + (after.stack_takes - before.stack_takes) == takes);
+    CRUCIBLE_TEST_ASSERT(test, after.stack_gives - before.stack_gives == takes);
+    CRUCIBLE_TEST_ASSERT(test, fresh <= 8 && after.unmaps == before.unmaps);
+    pass(test, "  threads_share_one_stack: PASSED\n");
+}
+
+void stacked_span_is_poisoned(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t address = 0;
+    {
+        alloc::NodeSpan span = source.take(request_of(alloc::kSpanUnitBytes)).expect("a span of 2 MiB");
+        address = span.address();
+        CRUCIBLE_TEST_ASSERT(test, !os::is_poisoned_at(address));
+    }
+    std::uintptr_t const last = address + alloc::kSpanUnitBytes - 1;
+    CRUCIBLE_TEST_ASSERT(test, os::is_poisoned_at(address) == os::kPoisonEndsAccess);
+    CRUCIBLE_TEST_ASSERT(test, os::is_poisoned_at(last) == os::kPoisonEndsAccess);
+    alloc::NodeSpan again = source.take(request_of(alloc::kSpanUnitBytes)).expect("the span again");
+    CRUCIBLE_TEST_ASSERT(test, again.address() == address && !os::is_poisoned_at(address) && !os::is_poisoned_at(last));
+    pass(test, "  stacked_span_is_poisoned: PASSED\n");
+}
+
+void mint_takes_from_the_process(TestRunnerCtx const& test) {
+    auto const context = ::foundation::effects::testing::test();
+    {
+        alloc::NodeSpan span =
+            alloc::mint_node_span(context.alloc, request_of(4 * kMiB)).expect("a span of the process");
+        CRUCIBLE_TEST_ASSERT(test, span.address() % alloc::kSpanUnitBytes == 0 && reads_zero(span.view()));
+    }
+    core::Result<alloc::NodeSpan, alloc::AllocError> const too_large =
+        alloc::mint_node_span(context.alloc, request_of(alloc::kMaxBlockBytes + 1));
+    CRUCIBLE_TEST_ASSERT(test, too_large.is_err());
+    pass(test, "  mint_takes_from_the_process: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    each_class_is_aligned_and_zero(test);
+    stacked_span_reads_zero(test);
+    one_size_maps_one_time(test);
+    sizes_past_the_classes(test);
+    tag_refuses_a_stale_head(test);
+    threads_share_one_stack(test);
+    stacked_span_is_poisoned(test);
+    mint_takes_from_the_process(test);
+    pass(test, "test_alloc_spans: PASSED\n");
+    return 0;
+}

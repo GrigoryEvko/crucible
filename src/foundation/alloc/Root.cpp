@@ -90,6 +90,14 @@ struct RootDoor {
                            "again.",
                            table_bytes.raw(), core::enum_name_text(error));
                    });
+        reserve_span_registry(core::ElementCount{kProcessSpanRecords})
+            .match([&root](os::Reservation registry) noexcept { root.spans_.fill(std::move(registry)); },
+                   [](os::Errno error) noexcept {
+                       core::fatal("foundation: the root of the allocator got no address space for the registry of "
+                                   "its spans of {} records, with {}.  Raise the address-space limit of the process "
+                                   "(ulimit -v), and start it again.",
+                                   kProcessSpanRecords, core::enum_name_text(error));
+                   });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
         root.state_.store_release(RootState::ready);
     }
@@ -181,6 +189,9 @@ struct RootDoor {
         return root.host_source_.get()->claimed_chunks();
     }
 
+    // The span source of the process, after the init.
+    [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
+
 private:
     // Ends the process for a commit of the path of a chunk that the kernel
     // refused, such as enomem under strict overcommit.
@@ -198,6 +209,11 @@ void start_window_slab_(ChunkIndex chunk, UnitIndex unit) noexcept { RootDoor::s
 
 core::ElementCount claimed_window_chunks_() noexcept { return RootDoor::claimed_chunks(alloc_root_); }
 
+core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {
+    ensure_root();
+    return RootDoor::spans(alloc_root_).take(request);
+}
+
 void start_root_() noexcept {
     AllocRoot& root = alloc_root_;
     if (RootDoor::claim_start(root)) {
@@ -212,6 +228,11 @@ void start_root_() noexcept {
 }  // namespace foundation::alloc::detail
 
 namespace foundation::alloc {
+
+SpanCounts process_span_counts() noexcept {
+    ensure_root();
+    return detail::RootDoor::spans(alloc_root_).counts();
+}
 
 HeapState& claim_thread_heap() noexcept {
     HeapState& current = current_heap();
