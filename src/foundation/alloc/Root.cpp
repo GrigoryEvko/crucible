@@ -98,8 +98,39 @@ struct RootDoor {
                                    "(ulimit -v), and start it again.",
                                    kProcessSpanRecords, core::enum_name_text(error));
                    });
+        os::reserve_read_write(core::ByteCount{kEnvelopeTableBytes}, os::ReserveAlignment::page)
+            .match([&root](os::Reservation table) noexcept { root.envelope_table_.fill(std::move(table)); },
+                   [](os::Errno error) noexcept {
+                       core::fatal("foundation: the root of the allocator got no address space for its envelope "
+                                   "table of {} bytes, with {}.  Raise the address-space limit of the process "
+                                   "(ulimit -v), and start it again.",
+                                   kEnvelopeTableBytes, core::enum_name_text(error));
+                   });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
         root.state_.store_release(RootState::ready);
+    }
+
+    // The address of a fresh envelope of the table, built in its zero bytes
+    // (the envelope table).
+    [[nodiscard]] static std::uint64_t claim_envelope(AllocRoot& root) noexcept {
+        std::uint32_t const taken = root.claimed_envelopes_.fetch_add_acq_rel(1);
+        if (taken >= kEnvelopeCount) {
+            core::fatal("foundation: the envelope table of the allocator holds {} envelopes, and the heaps hold each "
+                        "one, so a remote free gets no envelope",
+                        kEnvelopeCount);
+        }
+        os::Reservation& table = *root.envelope_table_.get();
+        std::uint64_t const address = table.address_of(table.whole()) + std::uint64_t{taken} * sizeof(Envelope);
+        ::new(__builtin_bit_cast(void*, address)) Envelope{};
+        return address;
+    }
+
+    // The address of the HeapState of the heap of an owner entry (the
+    // envelope table).
+    [[nodiscard]] static std::uint64_t heap_address(AllocRoot& root, ChunkOwner owner) noexcept {
+        HeapId const id = heap_of(owner).expect("an envelope names the heap of a chunk");
+        HeapSlot const slot = HeapSlot::check(std::size_t{id.raw()} - kFirstHeapId).expect("a heap id names a slot");
+        return static_cast<std::uint64_t>(slot_address(root, slot));
     }
 
     [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
@@ -208,6 +239,10 @@ ChunkIndex claim_window_chunk_(ChunkOwner owner) noexcept { return RootDoor::cla
 void start_window_slab_(ChunkIndex chunk, UnitIndex unit) noexcept { RootDoor::start_slab(alloc_root_, chunk, unit); }
 
 core::ElementCount claimed_window_chunks_() noexcept { return RootDoor::claimed_chunks(alloc_root_); }
+
+std::uint64_t claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
+
+std::uint64_t heap_address_of_(ChunkOwner owner) noexcept { return RootDoor::heap_address(alloc_root_, owner); }
 
 core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {
     ensure_root();

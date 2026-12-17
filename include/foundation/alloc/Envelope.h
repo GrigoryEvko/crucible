@@ -1,0 +1,123 @@
+#pragma once
+
+// The envelope of the remote free of the allocator of the base, and the slot
+// of the outbox that fills it (design 7.2).
+//
+//   Envelope           512 bytes of metadata: the link of the inbox of the
+//                      owner, the key, the count and 62 addresses of blocks
+//                      of one class of one owner heap
+//   EnvelopeKey        the owner heap and the class of an envelope, and none
+//   OutboxSlot         an open envelope of the outbox of a freeing heap: the
+//                      cursor and the end of its words, and its key
+//   outbox_slot_of     the slot of (owner, class): (owner + class) & 63
+//
+// Envelope
+//   A free of a block of another heap writes the address into the open
+//   envelope of (owner, class) in the outbox of the freeing heap.  The
+//   envelope never touches the freed block.  A full envelope goes to the
+//   inbox of the owner (the IntrusiveMpscQueue of
+//   foundation/core/IntrusiveMpscQueue.h), so 62 remote frees cost one
+//   exchange.  The owner gives the blocks back to its bins or its bitmaps.
+//   It keeps the empty envelope for its own posts while it holds fewer than
+//   kKeptEnvelopes spares.  Else it pushes the envelope back to the inbox of
+//   its origin with the key none and the count zero, and the origin keeps it
+//   (the return).  So a thread that only frees the blocks of another thread
+//   gets its envelopes back, and the envelopes of a process stay bounded by
+//   the posts in flight.  A heap with no spare drains its own inbox before
+//   it takes a fresh envelope of the table.  An envelope lives in
+//   the envelope table of the root, so no block of a heap holds one, and a
+//   write after a free cannot change an envelope.
+//
+//   The words of an envelope are raw words of the erased release, so the
+//   owner gives them back with the checks of each block.  The top bit of the
+//   key is the kind bit of the device design (kind 1: 31 pairs of an address
+//   and a mark).  The host never sets it.
+//
+// Outbox slot
+//   The slot of (owner, class) is (owner + class) & 63, so a change of the
+//   owner moves to another slot and posts no part-full envelope, as a slot of
+//   the class alone would (design 6, PF3).  A slot is 32 bytes, so its index
+//   is a shift.  The cursor and the end are addresses of the words of the
+//   open envelope, and the envelope starts sizeof(Envelope) bytes before the
+//   end.  A slot with the key none holds no envelope: each slot of a new heap
+//   and of the sentinel, so the first remote free of a slot takes the cold
+//   post.
+//
+// This header is in the layer F0_primitives of utils/rule-table.txt, so
+// foundation/alloc/HeapState.h can hold the outbox and the inbox.
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/IntrusiveMpscQueue.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace foundation::alloc {
+
+// The words of an envelope, the slots of an outbox, and the spare envelopes
+// that a heap keeps before it sends an empty envelope back to its origin.
+inline constexpr std::uint32_t kEnvelopeBlocks = 62;
+inline constexpr std::uint32_t kOutboxSlots = 64;
+inline constexpr std::uint32_t kKeptEnvelopes = 16;
+
+// The owner heap and the class of an envelope: the owner entry in the bits
+// 8 to 23 and the class in the bits 0 to 7.  The owner entry of a heap is not
+// zero, so no key of an envelope is none.
+enum class EnvelopeKey : std::uint32_t {
+    none = 0,
+};
+
+[[nodiscard]] constexpr EnvelopeKey envelope_key_of(ChunkOwner owner, SizeClass size_class) noexcept {
+    return EnvelopeKey{(std::uint32_t{static_cast<std::uint16_t>(owner)} << 8)
+                       | std::uint32_t{static_cast<std::uint8_t>(size_class)}};
+}
+
+[[nodiscard]] constexpr ChunkOwner owner_of_key(EnvelopeKey key) noexcept {
+    return ChunkOwner{static_cast<std::uint16_t>((static_cast<std::uint32_t>(key) >> 8) & 0xFFFFU)};
+}
+
+[[nodiscard]] constexpr SizeClass class_of_key(EnvelopeKey key) noexcept {
+    return SizeClass{static_cast<std::uint8_t>(static_cast<std::uint32_t>(key) & 0xFFU)};
+}
+
+// The slot of the outbox of (owner, class) (the outbox slot).
+[[nodiscard]] constexpr std::uint32_t outbox_slot_of(ChunkOwner owner, SizeClass size_class) noexcept {
+    return (std::uint32_t{static_cast<std::uint16_t>(owner)} + std::uint32_t{static_cast<std::uint8_t>(size_class)})
+         & (kOutboxSlots - 1);
+}
+
+// One envelope (the envelope): a plain record, whose fields the cold bodies
+// of src/foundation/alloc/Remote.cpp write.  The words lie at the end, so the
+// end of the words is the end of the envelope.  The link does not copy, so an
+// envelope does not copy either: it is in one queue or one outbox at a time.
+struct alignas(64) Envelope final {
+    // The link of the inbox of the owner.
+    ::foundation::core::MpscLink<Envelope> link{};
+    // The owner and the class of the words, or none for an empty envelope on
+    // its way back to its origin.
+    EnvelopeKey key{EnvelopeKey::none};
+    // The words that the freeing heap wrote, from the first: at most
+    // kEnvelopeBlocks.
+    std::uint16_t count = 0;
+    // The owner entry of the heap that posted the envelope (the origin).
+    ChunkOwner origin{ChunkOwner::none};
+    // The addresses of the freed blocks.  The first word of a spare envelope
+    // holds the address of the next spare envelope of its heap.
+    ::foundation::core::FixedArray<AddressWord, kEnvelopeBlocks> blocks{};
+};
+
+// The bytes from the start of an envelope to its first word.
+inline constexpr std::size_t kEnvelopeHeaderBytes = 16;
+
+// One slot of the outbox (the outbox slot).
+struct OutboxSlot final {
+    std::uint64_t cursor = 0;
+    std::uint64_t end = 0;
+    EnvelopeKey key{EnvelopeKey::none};
+    std::uint32_t padding = 0;
+    std::uint64_t spare = 0;
+};
+
+}  // namespace foundation::alloc

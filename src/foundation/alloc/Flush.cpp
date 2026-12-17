@@ -123,6 +123,9 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
         }
         return;
     }
+    // The envelopes of the inbox go back to their slabs first (the remote
+    // free).  The class zero names no envelope, so no word goes to a bin.
+    static_cast<void>(drain_linked_inbox_(SizeClass{}));
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - 1);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
@@ -146,6 +149,7 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
 
 void HeapState::flush_bins() noexcept {
     if (is_sentinel(*this)) return;
+    static_cast<void>(drain_linked_inbox_(SizeClass{}));
     for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
         Bin& bin = bins_[value];
         auto* const top = __builtin_bit_cast(AddressWord*, bin.head & ~detail::kErasedMark);

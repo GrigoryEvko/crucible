@@ -52,7 +52,7 @@
 //   (bin_stacks_at of foundation/alloc/HeapState.h).  A slot is 20 KiB, five
 //   pages (the decision of 2026-11-21): the stacks take 13,760 bytes, and
 //   the HeapState with the outbox and the inbox of the remote free takes
-//   3,544 to 4,056 bytes, more than the 16 KiB of the first plan.  So the
+//   4,800 bytes, more than the 16 KiB of the first plan.  So the
 //   slots of the table take 1.25 GiB of address space, and a step of 2 MiB
 //   holds 102 slots.  A slot is a whole count of pages, so no two heaps share
 //   a page, and the first touch of the owner thread puts each page of its
@@ -73,6 +73,16 @@
 //   the process with the
 //   count of the table, and a commit that the kernel refuses, such as enomem
 //   under strict overcommit, ends it with the error.
+//
+// Envelope table
+//   The root owns one reservation for the envelopes of the remote free
+//   (foundation/alloc/Envelope.h), apart from each block of a heap, so a
+//   write after a free cannot change an envelope.  The init reserves it for
+//   reads and writes.  A claim takes the next envelope with one atomic add,
+//   and builds it in its zero bytes, so the cold post of a remote free issues
+//   no system call.  A claim past the last envelope ends the process with the
+//   count of the table.  The root also gives the address of the HeapState of
+//   an owner entry, so a post finds the inbox of the owner.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Root.cpp holds the cold init.
@@ -103,6 +113,15 @@ inline constexpr std::size_t kHeapTableStepBytes = std::size_t{2} << 20;
 // The bytes of the slots of the table, a whole count of steps.
 inline constexpr std::size_t kHeapTableSlotsBytes =
     (kHeapCount * kHeapSlotBytes + (kHeapTableStepBytes - 1)) & ~(kHeapTableStepBytes - 1);
+
+// The envelopes of the envelope table (the envelope table): 2 Mi envelopes of
+// 512 bytes, 1 GiB of address space.  The init of the root reserves the
+// table for reads and writes, so a claim of an envelope issues no system
+// call, and each page commits at its first write.  A heap claims a fresh
+// envelope only when it holds no spare one, so the claimed envelopes are the
+// most that the heaps of the process held at one time.
+inline constexpr std::uint32_t kEnvelopeCount = std::uint32_t{1} << 21;
+inline constexpr std::size_t kEnvelopeTableBytes = std::size_t{kEnvelopeCount} * sizeof(Envelope);
 
 // The state word of the root (the root).
 enum class RootState : std::uint32_t {
@@ -139,6 +158,10 @@ public:
     // table).
     [[nodiscard]] std::uint32_t claimed_heaps() const noexcept { return claimed_heaps_.load_acquire(); }
 
+    // The count of the envelopes of the envelope table that claims took (the
+    // envelope table).
+    [[nodiscard]] std::uint32_t claimed_envelopes() const noexcept { return claimed_envelopes_.load_acquire(); }
+
     // The committed bytes of the slots of the heap table, from the first
     // slot (the heap table).
     [[nodiscard]] ::foundation::core::ByteCount committed_heap_bytes() const noexcept {
@@ -159,6 +182,10 @@ private:
     // The span source of the process: its registry and its node stacks
     // (foundation/alloc/Spans.h).
     ::foundation::core::Immortal<SpanSource> spans_{};
+    // The envelope table and the count of its claimed envelopes (the
+    // envelope table).
+    ::foundation::core::Atomic<std::uint32_t> claimed_envelopes_{0};
+    ::foundation::core::Immortal<::foundation::os::Reservation> envelope_table_{};
 };
 
 // The root of the process (the root).

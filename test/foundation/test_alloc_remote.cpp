@@ -1,0 +1,401 @@
+// The remote free of foundation/alloc/HeapState.h: the ambient free, the
+// envelopes of the outbox, and the drain of the inbox of the owner.
+//
+//   - 63 threads free the blocks of one heap through the ambient free, while
+//     the owner drains its inbox, and then the owner holds each block again:
+//     no slot of the heap stays taken.
+//   - The first call of a new thread is the free of a block of another heap:
+//     it claims the heap of the thread through the sentinel and sends the
+//     block home.
+//   - A full envelope of the class of a refill fills the empty bin with no
+//     bitmap work: the counter of the census rises by one, and the slots of
+//     the slabs stay taken.
+//   - Three envelopes of one class, two full and one part-full, split
+//     between the bin and the slabs, and the drain loses no word.
+//   - A free stays in the outbox of its heap until flush_outbox, and then
+//     the owner holds it.
+//   - A thread that only frees the blocks of an owner gets its empty
+//     envelopes back: over 64 rounds of 1024 blocks, the envelope table
+//     claims no envelope after the eighth round.
+//   - In a child process, a block that another thread frees two times dies
+//     at the drain of the owner.
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Envelope.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Root.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::expect_dies;
+using ::fixy::check::pass;
+
+// The freeing threads, the blocks of each one, and the classes of the blocks.
+constexpr std::uint32_t kFreeingThreads = 63;
+constexpr std::size_t kBlocksOfEachThread = 512;
+constexpr std::size_t kBlocks = std::size_t{kFreeingThreads} * kBlocksOfEachThread;
+constexpr std::uint32_t kClasses = 8;
+// The drains of the owner while the threads free.
+constexpr std::size_t kOwnerDrains = 2000;
+
+using BlockIndex = core::Index<kBlocks>;
+
+[[nodiscard]] alloc::SizeClass class_of(std::size_t value) noexcept {
+    return alloc::SizeClass{::fixy::narrow<std::uint8_t>(value).expect("a class of the test lies below 256")};
+}
+
+// The class of the block at the position: the classes 1 to kClasses in turn.
+[[nodiscard]] alloc::SizeClass class_at(std::size_t position) noexcept { return class_of(1 + position % kClasses); }
+
+// The blocks that a test takes from the owner heap.
+struct Blocks {
+    core::FixedArray<alloc::AddressWord, kBlocks> words{};
+};
+
+[[nodiscard]] BlockIndex block_at(std::size_t raw) noexcept {
+    return BlockIndex::check(raw).expect("a block of the test lies below kBlocks");
+}
+
+// The value of body, which runs on a second thread that the call joins.
+template <class Body>
+[[nodiscard]] auto on_other_thread(Body body) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body))
+                            .expect("the host starts the thread of the test");
+    return values.at(::fixy::index<0>());
+}
+
+// Takes count blocks of the class from the heap into the first words of
+// BLOCKS, then gives the other blocks of the bins back to their slabs, so
+// each bin is empty and only the blocks of the test are taken.
+void take_blocks(alloc::HeapState& heap, alloc::SizeClass size_class, std::size_t count, Blocks& blocks) noexcept {
+    for (std::size_t position = 0; position < count; ++position) {
+        blocks.words.set(block_at(position), heap.allocate(size_class));
+    }
+    heap.flush_bins();
+}
+
+// True when no slot of the heap is taken after a drain and a flush of the
+// bins, so the heap holds each block of the test again.
+[[nodiscard]] bool holds_each_block(alloc::HeapState& heap) noexcept {
+    heap.flush_bins();
+    alloc::HeapCensus const census = heap.census();
+    return census.taken_slots().raw() == 0 && census.binned_blocks().raw() == 0
+        && census.slabs_with_wrong_bitmap().raw() == 0 && census.empty_slabs().raw() == census.slabs().raw();
+}
+
+// The indexes of the freeing threads, from 0 to Count - 1, as one pack.
+// __integer_pack of GCC gives the pack, as in foundation/Simd.h.
+template <std::uint32_t... Indexes>
+struct ThreadList {};
+template <std::uint32_t Count>
+using thread_list_t = ThreadList<__integer_pack(Count)...>;
+
+// The body of the freeing thread Index: it frees the blocks Index,
+// Index + 63, Index + 126 and the rest of its stride through the ambient
+// free, then posts its open envelopes.
+template <std::uint32_t Index>
+[[nodiscard]] auto freeing_body(Blocks& blocks) noexcept {
+    return [&blocks] noexcept {
+        for (std::size_t position = Index; position < kBlocks; position += kFreeingThreads) {
+            alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+        }
+        alloc::claim_thread_heap().flush_outbox();
+    };
+}
+
+// Runs the 63 freeing threads and the owner, which drains its inbox at the
+// same time.
+template <std::uint32_t... Indexes>
+void free_on_each_thread(Blocks& blocks, alloc::HeapState& heap, ThreadList<Indexes...> /*threads*/) noexcept {
+    auto drain = [&heap] noexcept {
+        for (std::size_t round = 0; round < kOwnerDrains; ++round) {
+            heap.flush_bins();
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(
+        ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, TestRunnerCtx{::foundation::effects::testing::test()},
+        "the blocks and the owner heap under test are the state of the run", ::fixy::thread::ThreadOptions{},
+        freeing_body<Indexes>(blocks)..., std::move(drain))
+        .expect("the thread door starts the freeing threads and the owner");
+}
+
+void sixty_three_threads_free_into_one_heap(TestRunnerCtx const& test) {
+    bool const is_home = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_sound, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            for (std::size_t position = 0; position < kBlocks; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            bool const were_taken = heap.census().taken_slots().raw() >= kBlocks;
+            free_on_each_thread(blocks, heap, thread_list_t<kFreeingThreads>{});
+            return were_taken && holds_each_block(heap);
+        });
+        return is_sound;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_home);
+    pass(test, "  sixty_three_threads_free_into_one_heap: PASSED\n");
+}
+
+void first_free_of_a_foreign_block_claims_a_heap(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        alloc::HeapState& heap = alloc::claim_thread_heap();
+        alloc::AddressWord const block = heap.allocate(class_of(4));
+        heap.flush_bins();
+        bool const was_taken = heap.census().taken_slots().raw() == 1;
+        bool const is_claimed = on_other_thread([block] noexcept {
+            bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
+            alloc::current_heap().release_any(class_of(4), block);
+            alloc::HeapState& freeing = alloc::current_heap();
+            bool const has_heap = !alloc::is_sentinel(freeing) && freeing.census().taken_slots().raw() == 0;
+            freeing.flush_outbox();
+            return was_sentinel && has_heap;
+        });
+        return was_taken && is_claimed && holds_each_block(heap);
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  first_free_of_a_foreign_block_claims_a_heap: PASSED\n");
+}
+
+// The class of the tests of one envelope.  Its bin holds 128 words, so a
+// refill fills 64, and one envelope of 62 words fits.
+constexpr std::uint32_t kEnvelopeClass = 5;
+
+void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, alloc::bin_capacity(class_of(kEnvelopeClass)) / 2 >= alloc::kEnvelopeBlocks);
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_filled, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::SizeClass const size_class = class_of(kEnvelopeClass);
+            take_blocks(heap, size_class, alloc::kEnvelopeBlocks, blocks);
+            bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
+                for (std::size_t position = 0; position < alloc::kEnvelopeBlocks; ++position) {
+                    alloc::current_heap().release_any(size_class, blocks.words.at(block_at(position)));
+                }
+                alloc::current_heap().flush_outbox();
+                return !alloc::is_sentinel(alloc::current_heap());
+            });
+            std::size_t const refills_before = heap.census().envelope_refills().raw();
+            alloc::AddressWord const first = heap.allocate(size_class);
+            alloc::HeapCensus const census = heap.census();
+            bool is_one_of_them = false;
+            for (std::size_t position = 0; position < alloc::kEnvelopeBlocks; ++position) {
+                is_one_of_them = is_one_of_them || blocks.words.at(block_at(position)) == first;
+            }
+            // The slots of the 62 blocks stay taken: one block is out of the
+            // bin and 61 are in it, so the refill wrote no bitmap.
+            bool const is_from_envelope = census.envelope_refills().raw() == refills_before + 1
+                                       && census.taken_slots().raw() == alloc::kEnvelopeBlocks
+                                       && census.binned_blocks().raw() == alloc::kEnvelopeBlocks - 1;
+            heap.release(size_class, first);
+            return is_freed && is_one_of_them && is_from_envelope && holds_each_block(heap);
+        });
+        return is_filled;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  envelope_fills_the_bin_with_no_bitmap_work: PASSED\n");
+}
+
+// Two full envelopes and one of 10 words.
+constexpr std::size_t kSplitBlocks = 2 * std::size_t{alloc::kEnvelopeBlocks} + 10;
+
+void drain_splits_envelopes_between_the_bin_and_the_slabs(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_split, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::SizeClass const size_class = class_of(kEnvelopeClass);
+            take_blocks(heap, size_class, kSplitBlocks, blocks);
+            bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
+                for (std::size_t position = 0; position < kSplitBlocks; ++position) {
+                    alloc::current_heap().release_any(size_class, blocks.words.at(block_at(position)));
+                }
+                alloc::current_heap().flush_outbox();
+                return !alloc::is_sentinel(alloc::current_heap());
+            });
+            alloc::AddressWord const first = heap.allocate(size_class);
+            alloc::HeapCensus const census = heap.census();
+            // Half of the bin from the envelopes, and each other word back to
+            // its slab: the taken slots are the words of the bin and the one
+            // block out of it.
+            std::size_t const half = alloc::bin_capacity(size_class) / 2;
+            bool const is_split_right = census.taken_slots().raw() == half && census.binned_blocks().raw() == half - 1;
+            heap.release(size_class, first);
+            return is_freed && is_split_right && holds_each_block(heap);
+        });
+        return is_split;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  drain_splits_envelopes_between_the_bin_and_the_slabs: PASSED\n");
+}
+
+// The steps of the test of the outbox, which the two threads take in turn.
+enum class OutboxStep : std::uint32_t {
+    start,
+    freed,
+    counted,
+    posted,
+};
+
+void flush_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            constexpr std::size_t kFreed = 10;
+            for (std::size_t position = 0; position < kFreed; ++position) {
+                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+            }
+            heap.flush_bins();
+            core::Atomic<OutboxStep> step{OutboxStep::start};
+            bool is_kept = false;
+            auto freeing = [&blocks, &step]() noexcept {
+                for (std::size_t position = 0; position < kFreed; ++position) {
+                    alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+                }
+                step.store_release(OutboxStep::freed);
+                while (step.load_acquire() != OutboxStep::counted) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+                alloc::current_heap().flush_outbox();
+                step.store_release(OutboxStep::posted);
+            };
+            auto owner = [&heap, &step, &is_kept]() noexcept {
+                while (step.load_acquire() != OutboxStep::freed) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+                heap.flush_bins();
+                is_kept = heap.census().taken_slots().raw() == kFreed;
+                step.store_release(OutboxStep::counted);
+                while (step.load_acquire() != OutboxStep::posted) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+            };
+            ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                                 TestRunnerCtx{::foundation::effects::testing::test()},
+                                                 "the heap and the step under test are the state of the run",
+                                                 ::fixy::thread::ThreadOptions{}, std::move(freeing), std::move(owner))
+                .expect("the thread door starts the freeing thread and the owner");
+            return is_kept && holds_each_block(heap);
+        });
+        return is_posted;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  flush_outbox_posts_each_open_envelope: PASSED\n");
+}
+
+// The rounds of the test of the return, the round of its first count, and
+// the blocks of each round.
+constexpr std::size_t kReturnRounds = 64;
+constexpr std::size_t kFirstCountedRound = 8;
+constexpr std::size_t kRoundBlocks = 1024;
+
+// The thread whose turn it is in the test of the return.
+enum class ReturnTurn : std::uint32_t {
+    owner,
+    freeing,
+};
+
+void one_way_frees_reuse_their_envelopes(TestRunnerCtx const& test) {
+    bool const is_bounded = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_reused, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            core::Atomic<ReturnTurn> turn{ReturnTurn::owner};
+            std::uint32_t claimed_first = 0;
+            std::uint32_t claimed_last = 0;
+            auto owner = [&blocks, &turn, &claimed_first, &claimed_last]() noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap();
+                for (std::size_t round = 0; round < kReturnRounds; ++round) {
+                    while (turn.load_acquire() != ReturnTurn::owner) {
+                        CRUCIBLE_SPIN_PAUSE;
+                    }
+                    if (round == kFirstCountedRound) claimed_first = alloc::alloc_root_.claimed_envelopes();
+                    for (std::size_t position = 0; position < kRoundBlocks; ++position) {
+                        blocks.words.set(block_at(position), heap.allocate(class_of(1)));
+                    }
+                    turn.store_release(ReturnTurn::freeing);
+                }
+                while (turn.load_acquire() != ReturnTurn::owner) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+                claimed_last = alloc::alloc_root_.claimed_envelopes();
+                heap.flush_bins();
+            };
+            auto freeing = [&blocks, &turn]() noexcept {
+                for (std::size_t round = 0; round < kReturnRounds; ++round) {
+                    while (turn.load_acquire() != ReturnTurn::freeing) {
+                        CRUCIBLE_SPIN_PAUSE;
+                    }
+                    for (std::size_t position = 0; position < kRoundBlocks; ++position) {
+                        alloc::current_heap().release_any(class_of(1), blocks.words.at(block_at(position)));
+                    }
+                    alloc::current_heap().flush_outbox();
+                    turn.store_release(ReturnTurn::owner);
+                }
+            };
+            ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                                 TestRunnerCtx{::foundation::effects::testing::test()},
+                                                 "the blocks and the turn under test are the state of the run",
+                                                 ::fixy::thread::ThreadOptions{}, std::move(owner), std::move(freeing))
+                .expect("the thread door starts the owner and the freeing thread");
+            return claimed_first != 0 && claimed_last == claimed_first;
+        });
+        return is_reused;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_bounded);
+    pass(test, "  one_way_frees_reuse_their_envelopes: PASSED\n");
+}
+
+void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::AddressWord const block = heap.allocate(class_of(2));
+            static_cast<void>(heap.allocate(class_of(2)));
+            heap.flush_bins();
+            bool const is_freed = on_other_thread([block] noexcept {
+                alloc::current_heap().release_any(class_of(2), block);
+                alloc::current_heap().release_any(class_of(2), block);
+                alloc::current_heap().flush_outbox();
+                return !alloc::is_sentinel(alloc::current_heap());
+            });
+            if (is_freed) heap.flush_bins();
+        },
+        "a double free");
+    pass(test, "  second_remote_free_dies_at_the_drain: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    sixty_three_threads_free_into_one_heap(test);
+    first_free_of_a_foreign_block_claims_a_heap(test);
+    envelope_fills_the_bin_with_no_bitmap_work(test);
+    drain_splits_envelopes_between_the_bin_and_the_slabs(test);
+    flush_outbox_posts_each_open_envelope(test);
+    one_way_frees_reuse_their_envelopes(test);
+    second_remote_free_dies_at_the_drain(test);
+    pass(test, "test_alloc_remote: PASSED\n");
+    return 0;
+}

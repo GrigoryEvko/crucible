@@ -134,6 +134,16 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     // A bin holds at least two addresses, so the half is at least one.
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - 1);
+    // The envelopes of the inbox come first: the words of the class fill the
+    // empty bin with no bitmap work, and they are raw words of an ambient
+    // free, so the bin gets the erased mark (the remote free).
+    std::size_t const from_inbox = drain_linked_inbox_(size_class).raw();
+    if (from_inbox != 0) {
+        AddressWord* const top = empty_end - from_inbox;
+        bin.head = __builtin_bit_cast(std::uint64_t, top + 1) | detail::kErasedMark;
+        ++envelope_refills_;
+        return *top;
+    }
     auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
     AddressWord* const first = empty_end - wanted;
     if (is_large_class(size_class)) {
@@ -358,6 +368,7 @@ HeapCensus HeapState::census() const noexcept {
     counts.taken_slots_ = core::ElementCount{taken};
     counts.binned_blocks_ = core::ElementCount{binned};
     counts.erased_bins_ = core::ElementCount{erased_bins};
+    counts.envelope_refills_ = core::ElementCount{envelope_refills_};
     counts.empty_slabs_ = core::ElementCount{empty};
     counts.partial_slabs_ = core::ElementCount{partial};
     counts.full_slabs_ = core::ElementCount{full};

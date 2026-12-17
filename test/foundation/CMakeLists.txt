@@ -3931,6 +3931,13 @@ foundation_neg_compile_test(neg_scope_permission_key_outside_door
 # fixy.
 foundation_test(test_alloc_root)
 target_link_libraries(test_alloc_root PRIVATE fixy)
+# The remote free of foundation/alloc/HeapState.h: 63 threads free into one
+# heap while its owner drains, the first free of a new thread claims its
+# heap, an envelope fills a bin with no bitmap work, envelopes split between
+# a bin and the slabs, flush_outbox posts, and a second remote free of one
+# block dies at the drain in a child process.
+foundation_test(test_alloc_remote)
+target_link_libraries(test_alloc_remote PRIVATE fixy)
 foundation_test(test_core_ref)
 crucible_property_test(test_core_ref)
 # The holder of foundation/core/Immortal.h: a fill and a read through a Ref,

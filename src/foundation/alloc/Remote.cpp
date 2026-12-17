@@ -1,0 +1,195 @@
+// The cold bodies of the remote free of a heap of the allocator of the base
+// (the remote free of foundation/alloc/HeapState.h): the post of an open
+// envelope, the open of a fresh one, the post of each open envelope of the
+// outbox, and the drain of the inbox.  The take of a fresh envelope and the
+// address of the heap of an owner are doors of the root in
+// src/foundation/alloc/Root.cpp.  This file holds no variable.
+//
+// Post
+//   The cold post sends the open envelope of a slot to the inbox of its
+//   owner: it writes the count, the key and the origin, and pushes the
+//   envelope with one exchange and one release store
+//   (foundation/core/IntrusiveMpscQueue.h).  Then it opens an envelope of
+//   the new key: a spare envelope of this heap, else a spare that the drain
+//   of its own inbox gives back, else a fresh one of the envelope table, and
+//   writes the block into it.
+//
+// Drain
+//   The owner takes each linked envelope of its inbox.  At a refill, the
+//   words of an envelope of the class of the refill go into the empty bin of
+//   that class, from its end down, and the bin gets the erased mark, because
+//   each word is a raw word of an ambient free.  Each other word goes back to
+//   its slab with the checks of each block, so a word that came to the wrong
+//   heap, a word inside a slot and a second release each end the process.
+//   The drain stops at a missing link and returns, so it never waits for a
+//   producer.  An empty envelope becomes a spare of this heap while the heap
+//   holds fewer than kKeptEnvelopes spares.  Else it goes back to the inbox
+//   of its origin with the key none and no word, and the origin keeps it
+//   (the return of foundation/alloc/Envelope.h).  A returned envelope never
+//   goes back again.
+
+#include <foundation/alloc/HeapState.h>
+
+#include <foundation/Platform.h>
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Envelope.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/IntrusiveMpscQueue.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Report.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace foundation::alloc {
+
+namespace {
+
+// The fatal text of a remote free of a block whose chunk names no heap.
+[[noreturn]] CRUCIBLE_COLD void die_no_owner(AddressWord block, ChunkOwner owner) noexcept {
+    core::fatal("foundation: a release gave the address {} to the ambient free, and its chunk has the entry {}, which "
+                "names no heap.  A block goes home only to the heap of its chunk",
+                static_cast<std::uint64_t>(block), std::uint32_t{static_cast<std::uint16_t>(owner)});
+}
+
+}  // namespace
+
+namespace detail {
+
+// The cold bodies of the remote free that read the private fields of a
+// HeapState.  foundation/alloc/HeapState.h declares the door, and HeapState
+// befriends it.
+struct RemoteDoor {
+    // The inbox of a heap: the one member of a HeapState that another thread
+    // reaches.
+    using Inbox = decltype(HeapState::inbox_);
+
+    // Pushes the envelope to the inbox of the heap of the entry.  The thread
+    // reaches only the inbox member of the HeapState that the claim built in
+    // the slot, and no other field of the owner.  Complexity: O(1), one
+    // exchange.
+    static void push_to(ChunkOwner owner, Envelope& envelope) noexcept {
+        std::uint64_t const inbox = heap_address_of_(owner) + offsetof(HeapState, inbox_);
+        __builtin_bit_cast(Inbox*, inbox)->push(envelope);
+    }
+
+    // Posts the open envelope of the slot of the heap to the inbox of its
+    // owner, and leaves the slot with no envelope.  Complexity: O(1), one
+    // exchange.
+    static void post_slot(HeapState const& heap, OutboxSlot& slot) noexcept {
+        std::uint64_t const address = slot.end - sizeof(Envelope);
+        Envelope& envelope = *__builtin_bit_cast(Envelope*, address);
+        std::uint64_t const first = address + kEnvelopeHeaderBytes;
+        envelope.count = core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
+                             .expect("an envelope holds at most kEnvelopeBlocks words");
+        envelope.key = slot.key;
+        envelope.origin = heap.self_;
+        push_to(owner_of_key(slot.key), envelope);
+        slot = OutboxSlot{};
+    }
+
+    // The address of a spare envelope of the heap, else of a spare that a
+    // drain of its inbox gives back, else of a fresh one of the envelope
+    // table.  Complexity: O(1) with a spare, else the drain of the inbox.
+    [[nodiscard]] static std::uint64_t take_spare(HeapState& heap) noexcept {
+        if (heap.spare_envelopes_ == 0) static_cast<void>(heap.drain_linked_inbox_(SizeClass{}));
+        std::uint64_t const spare = heap.spare_envelopes_;
+        if (spare == 0) return claim_envelope_();
+        Envelope const& envelope = *__builtin_bit_cast(Envelope const*, spare);
+        heap.spare_envelopes_ = static_cast<std::uint64_t>(envelope.blocks.at(core::index<0>()));
+        --heap.spare_count_;
+        return spare;
+    }
+
+    // Keeps the empty envelope as a spare of the heap.
+    static void keep_spare(HeapState& heap, Envelope& envelope) noexcept {
+        envelope.key = EnvelopeKey::none;
+        envelope.count = 0;
+        envelope.blocks.set(core::index<0>(), AddressWord{heap.spare_envelopes_});
+        heap.spare_envelopes_ = __builtin_bit_cast(std::uint64_t, &envelope);
+        ++heap.spare_count_;
+    }
+
+    // Keeps the drained envelope as a spare of the heap while the heap holds
+    // fewer than kKeptEnvelopes spares, else sends it back to its origin
+    // with the key none and no word (the return).
+    static void keep_or_return(HeapState& heap, Envelope& envelope) noexcept {
+        if (heap.spare_count_ < kKeptEnvelopes || envelope.origin == heap.self_) {
+            keep_spare(heap, envelope);
+            return;
+        }
+        envelope.key = EnvelopeKey::none;
+        envelope.count = 0;
+        push_to(envelope.origin, envelope);
+    }
+};
+
+}  // namespace detail
+
+void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
+    if (is_sentinel(*this)) {
+        claim_thread_heap().release_any(size_class, block);
+        return;
+    }
+    if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
+        release(size_class, block);
+        return;
+    }
+    ChunkOwner const owner = chunk_map_.owner_of(block);
+    if (heap_of(owner).is_none()) die_no_owner(block, owner);
+    OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
+    if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
+    std::uint64_t const envelope = detail::RemoteDoor::take_spare(*this);
+    std::uint64_t const first = envelope + kEnvelopeHeaderBytes;
+    *__builtin_bit_cast(AddressWord*, first) = block;
+    slot.cursor = first + sizeof(AddressWord);
+    slot.end = envelope + sizeof(Envelope);
+    slot.key = envelope_key_of(owner, size_class);
+}
+
+void HeapState::flush_outbox() noexcept {
+    if (is_sentinel(*this)) return;
+    for (OutboxSlot& slot : outbox_) {
+        if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
+    }
+}
+
+core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
+    std::size_t filled = 0;
+    auto const give_back = [this, wanted, &filled](Envelope& envelope) noexcept {
+        // An envelope that came back from the owner of its words holds none.
+        if (envelope.key == EnvelopeKey::none) {
+            detail::RemoteDoor::keep_spare(*this, envelope);
+            return;
+        }
+        SizeClass const size_class = class_of_key(envelope.key);
+        std::size_t const count = envelope.count;
+        auto* const words =
+            __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
+        std::size_t put = 0;
+        if (size_class == wanted) {
+            // The bin of the class is empty, and its words fill from its end
+            // down to the half of the bin, as a refill does, so the next
+            // releases find room.
+            Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
+            std::size_t const room = (bin.empty_end - (bin.full_limit - 1)) / sizeof(AddressWord) / 2 - filled;
+            put = count < room ? count : room;
+            for (std::size_t index = 0; index < put; ++index) {
+                std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);
+                *__builtin_bit_cast(AddressWord*, word) = words[count - 1 - index];
+            }
+            filled += put;
+        }
+        if (count != put) {
+            give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
+        }
+        detail::RemoteDoor::keep_or_return(*this, envelope);
+    };
+    while (inbox_.take(give_back) == core::MpscTakeKind::taken) {}
+    return core::ElementCount{filled};
+}
+
+}  // namespace foundation::alloc

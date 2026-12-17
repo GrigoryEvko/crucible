@@ -166,6 +166,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/SlabHeap.h>
@@ -213,6 +214,21 @@ struct GiveBackDoor;
 // The erased mark in bit 0 of the head of a bin (the erased mark).  The words
 // of a stack are 8 bytes, so no address of a word has the bit.
 inline constexpr std::uint64_t kErasedMark = 1;
+
+// The cold bodies of the remote free (the remote free):
+// src/foundation/alloc/Remote.cpp defines it.
+struct RemoteDoor;
+
+// The doors of the root for the remote free (the remote free).
+// src/foundation/alloc/Root.cpp holds each body.  No fast path calls one.
+//   claim_envelope_()      the address of a fresh envelope of the envelope
+//                          table of the root, built in zero bytes.  A full
+//                          table ends the process
+//   heap_address_of_(owner)
+//                          the address of the HeapState of the heap of the
+//                          entry, a heap that a claim took
+[[nodiscard, gnu::cold]] std::uint64_t claim_envelope_() noexcept;
+[[nodiscard, gnu::cold]] std::uint64_t heap_address_of_(ChunkOwner owner) noexcept;
 
 // The doors of the window of a heap for the cold bodies of the refill and the
 // census.  src/foundation/alloc/Root.cpp holds each body, which reads the chunk
@@ -317,6 +333,11 @@ public:
     }
     // The bins with the erased mark (the erased mark).
     [[nodiscard]] constexpr ::foundation::core::ElementCount erased_bins() const noexcept { return erased_bins_; }
+    // The refills that an envelope of the inbox served with no bitmap work,
+    // since the claim of the heap (the remote free).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount envelope_refills() const noexcept {
+        return envelope_refills_;
+    }
 
 private:
     friend class HeapState;
@@ -338,6 +359,7 @@ private:
     ::foundation::core::ElementCount large_heap_chunks_{std::size_t{0}};
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
     ::foundation::core::ElementCount erased_bins_{std::size_t{0}};
+    ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
 };
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
@@ -392,6 +414,49 @@ public:
         bin.head = next | detail::kErasedMark;
     }
 
+    // A raw word of the class back to the heap of its chunk (the ambient
+    // free).  A block of this heap goes to the bin through release.  A block
+    // of another heap goes into the open envelope of (owner, class) in the
+    // outbox, and never touches the block.  A slot of another key and a full
+    // envelope take the cold post, which sends the open envelope to the inbox
+    // of its owner with one exchange and opens an envelope of the key.  So no
+    // path takes a lock, waits or calls the kernel.  An address outside the
+    // window reads no entry of the map: it takes the cold post, which claims
+    // a heap for the sentinel and gives any other such address to the bin,
+    // so the flush ends the process with its text.  Complexity: O(1); the
+    // window test, the owner test, then the release or the store of one word.
+    [[gnu::always_inline]] void release_any(SizeClass size_class, AddressWord block) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
+        if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_)
+            [[unlikely]] {
+            post_and_open_(size_class, block);
+            return;
+        }
+        ChunkOwner const owner = chunk_map_.owner_of(block);
+        if (owner == self_) [[likely]] {
+            release(size_class, block);
+            return;
+        }
+        OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
+        if (slot.key != envelope_key_of(owner, size_class)) [[unlikely]] {
+            post_and_open_(size_class, block);
+            return;
+        }
+        std::uint64_t const cursor = slot.cursor;
+        if (cursor == slot.end) [[unlikely]] {
+            post_and_open_(size_class, block);
+            return;
+        }
+        *__builtin_bit_cast(AddressWord*, cursor) = block;
+        slot.cursor = cursor + sizeof(AddressWord);
+    }
+
+    // Posts each open envelope of the outbox to the inbox of its owner, so
+    // no remote free stays in this heap (the remote free).  A pipeline stage
+    // or a pool worker calls it before it parks, and at a task boundary.
+    // Complexity: O(kOutboxSlots), one exchange for each open envelope.
+    [[gnu::cold, gnu::noinline]] void flush_outbox() noexcept;
+
     // The counts of the heap (the census).  Only the owner thread calls it.
     // Complexity: linear in the chunks of the window that claims took, and in
     // the slabs of the heap.
@@ -417,13 +482,43 @@ public:
             && offsetof(HeapState, empty_medium_) == offsetof(HeapState, empty_small_) + 4
             && offsetof(HeapState, large_chunks_) == offsetof(HeapState, empty_medium_) + 4
             && offsetof(HeapState, spare_) == offsetof(HeapState, large_chunks_) + 4 * kUnitsPerChunk
-            && offsetof(HeapState, spare_) + sizeof(spare_) == sizeof(HeapState);
+            && offsetof(HeapState, outbox_) == offsetof(HeapState, spare_) + sizeof(spare_)
+            && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32
+            && offsetof(HeapState, inbox_) == offsetof(HeapState, outbox_) + 32 * kOutboxSlots
+            && offsetof(HeapState, spare_envelopes_) == offsetof(HeapState, inbox_) + sizeof(inbox_)
+            && offsetof(HeapState, envelope_refills_) == offsetof(HeapState, spare_envelopes_) + 8
+            && offsetof(HeapState, spare_count_) == offsetof(HeapState, envelope_refills_) + 8;
     }
 
 private:
     friend struct detail::HeapStateDoor;
     friend class detail::LocalReleaseDoor;
     friend struct detail::GiveBackDoor;
+    friend struct detail::RemoteDoor;
+
+    // The cold post of the ambient free (Remote.cpp): claims a heap for the
+    // sentinel, else posts the open envelope of the slot of (owner, class),
+    // opens an envelope of the key and writes the block into it.
+    [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
+
+    // Gives each envelope of the inbox back (Remote.cpp).  An envelope of the
+    // class wanted fills the empty bin of the class first, with the erased
+    // mark, and gives the count of the words that it put there.  Each other
+    // word goes back to its slab with the checks of each block.  An empty
+    // envelope stays as a spare of this heap, or goes back to its origin when
+    // this heap holds kKeptEnvelopes spares (the return).  The drain stops at
+    // a missing link of the inbox and returns.  Complexity: O(n) for n words.
+    [[nodiscard]] ::foundation::core::ElementCount drain_inbox_(SizeClass wanted) noexcept;
+
+    // The drain of the inbox when it has a linked envelope, else zero with
+    // two loads and no call (the remote free).  The refill and the flush
+    // call it each time.
+    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount drain_linked_inbox_(SizeClass wanted) noexcept {
+        if (!inbox_.has_linked_node()) [[likely]] {
+            return ::foundation::core::ElementCount{std::size_t{0}};
+        }
+        return drain_inbox_(wanted);
+    }
 
     // One bin (the bins): three addresses of the bin stacks.  head is the
     // address of the next word, with the erased mark in its bit 0, which no
@@ -546,9 +641,23 @@ private:
     // units (the large runs).  Each chunk is in one slab heap as the link of
     // its unit 0, keyed by its address.
     SlabHeap large_chunks_[kUnitsPerChunk]{};
-    // The bytes to the end of the last cache line.  The outbox and the
-    // inbox of the remote free take more lines here, inside the 20 KiB slot.
+    // The bytes to the end of the cache line before the outbox.
     std::uint8_t spare_[76]{};
+    // The open envelopes of the remote frees of this heap, at the slot of
+    // (owner, class) (foundation/alloc/Envelope.h).
+    OutboxSlot outbox_[kOutboxSlots]{};
+    // The envelopes that other heaps post to this heap.  Only the owner
+    // takes, and any thread pushes.
+    ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link> inbox_{};
+    // The address of the first spare envelope of this heap, or zero.  The
+    // first word of a spare envelope holds the address of the next one.
+    std::uint64_t spare_envelopes_ = 0;
+    // The refills that an envelope of the inbox served with no bitmap work
+    // (the census).
+    std::uint64_t envelope_refills_ = 0;
+    // The envelopes in the spare list.
+    std::uint32_t spare_count_ = 0;
+    std::uint32_t spare_count_padding_ = 0;
 };
 
 // The address of the bin stacks of the heap whose slot of the heap table

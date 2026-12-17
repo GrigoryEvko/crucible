@@ -1,0 +1,47 @@
+// The compile-time checks of foundation/alloc/Envelope.h.
+
+#include <foundation/alloc/Envelope.h>
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Layout.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace foundation::alloc {
+
+// An envelope is 8 cache lines: a header of 16 bytes and 62 words.
+static_assert(sizeof(Envelope) == 512 && alignof(Envelope) == 64);
+static_assert(offsetof(Envelope, link) == 0 && offsetof(Envelope, key) == 8 && offsetof(Envelope, count) == 12
+              && offsetof(Envelope, origin) == 14);
+static_assert(kEnvelopeBlocks <= 0xFFFF);
+static_assert(offsetof(Envelope, blocks) == kEnvelopeHeaderBytes);
+static_assert(kEnvelopeHeaderBytes + kEnvelopeBlocks * sizeof(AddressWord) == sizeof(Envelope));
+
+// An envelope lives at its place in one queue or one outbox.
+static_assert(!std::is_copy_constructible_v<Envelope> && !std::is_copy_assignable_v<Envelope>);
+static_assert(std::is_trivially_destructible_v<Envelope>);
+
+// A slot of the outbox is 32 bytes, so two slots fill one cache line, and
+// the slot of a key is a mask of a power of two.
+static_assert(sizeof(OutboxSlot) == 32);
+static_assert((kOutboxSlots & (kOutboxSlots - 1)) == 0);
+
+// The key holds the owner entry and the class, and no key of a heap is none.
+static_assert(owner_of_key(envelope_key_of(ChunkOwner{std::uint16_t{0x1234}}, SizeClass{7}))
+              == ChunkOwner{std::uint16_t{0x1234}});
+static_assert(class_of_key(envelope_key_of(ChunkOwner{std::uint16_t{0x1234}}, SizeClass{7})) == SizeClass{7});
+static_assert(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass{0}) != EnvelopeKey::none);
+// The key of the last heap entry and the last class is below the kind bit 31
+// of the device design.
+static_assert(envelope_key_of(ChunkOwner{std::uint16_t{0xFFFE}}, SizeClass{64}) < EnvelopeKey{std::uint32_t{1} << 31});
+
+// The slot of (owner, class) is (owner + class) & 63, so the next owner of a
+// class takes the next slot.
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass{1}) == 2);
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{63}}, SizeClass{1}) == 0);
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{2}}, SizeClass{1})
+              != outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass{1}));
+
+}  // namespace foundation::alloc
