@@ -1478,6 +1478,8 @@ inline constexpr StatedZero kZeros[] = {
      "the error of a drop of a cyclic index with no live position: it holds nothing"},
     {^^::foundation::core::Ranged,
      "an integer whose range is its type: a number, which makes no claim that a grade carries"},
+    {^^::foundation::core::NonZeroCount,
+     "the proof that a count of elements is not zero: a number, which makes no claim that a grade carries"},
     {^^::foundation::core::FixedArray,
      "an inline array of elements: it holds storage and makes no claim about what the elements hold"},
     {^^::foundation::core::FixedArrayOwner,

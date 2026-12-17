@@ -957,6 +957,11 @@
       "constructor": "(?<!~)\\bNicheStatementPlace\\("
     },
     {
+      "name": "neg_witness_core_nonzerocount_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bNonZeroCount\\("
+    },
+    {
       "name": "neg_witness_core_optioncursor_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOptionCursor\\("
@@ -3212,6 +3217,10 @@
     {
       "type": "foundation::core::IndexCursor<4>",
       "header": "foundation/core/Index.h"
+    },
+    {
+      "type": "foundation::core::NonZeroCount",
+      "header": "foundation/core/NonZeroCount.h"
     },
     {
       "type": "foundation::core::detail::ReverseCursor<int>",

@@ -1205,6 +1205,7 @@ witness <foundation/core/Atomic.h> private | foundation::core::atomic_word_key<i
 # range.
 witness <foundation/core/Index.h> private | foundation::core::Index<4> | foundation::core::Index<4>{forge::rvalue<unsigned int>()}
 witness <foundation/core/Index.h> private | foundation::core::IndexCursor<4> | foundation::core::IndexCursor<4>{forge::rvalue<unsigned int>()}
+witness <foundation/core/NonZeroCount.h> private | foundation::core::NonZeroCount | foundation::core::NonZeroCount{forge::rvalue<std::size_t>()}
 # A cursor of an iteration verb comes only from its range or from the end of
 # that range, and a range comes only from a View, so no pointer that a caller
 # holds becomes a cursor.

@@ -5832,6 +5832,16 @@ foundation_neg_compile_test(neg_core_index_bit_road_is_private
   "of_bit_of_set_\\(std::size_t\\) \\[with long unsigned int Count = 8; std::size_t = long unsigned int\\]. is private within this context"
   "neg_core_index_bit_road_is_private\\.cpp:10:")
 
+# The proof that a count is not zero.  The constant door takes no zero, and
+# no number becomes a count with no check.
+foundation_test(test_core_non_zero_count)
+foundation_neg_compile_test(neg_core_non_zero_count_of_zero
+  "no matching function for call to .foundation::core::NonZeroCount::of<0>\\(\\)."
+  "neg_core_non_zero_count_of_zero\\.cpp:7:")
+foundation_neg_compile_test(neg_core_non_zero_count_from_number
+  "is private within this context"
+  "neg_core_non_zero_count_from_number\\.cpp:9:")
+
 # The cyclic steps of an Index and the ranges of a Ranged.  A sum whose range
 # is past std::int64_t does not compile, a Ranged<0, N> does not convert to an
 # Index<N>, and no number becomes a Ranged with no check.
