@@ -154,6 +154,13 @@
 //   check of a body of run_joined among others (joined_concurrent_policy of
 //   fixy/os/ThreadTasks.h): each borrow is Synchronized, or const and
 //   Shareable, such as a View of the inputs of a loop.
+//
+//   The claim holds for the doors of the pool and not for each body.  The
+//   closure check admits a body that borrows a shared Atomic, so a grain can
+//   take a turn with a fetch_add of it, and the order of the turns then
+//   depends on the schedule.  Such a body carries a race of its own that the
+//   gate does not see, until a join gives a proof of its end that a read of
+//   such a cell asks for.
 
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
