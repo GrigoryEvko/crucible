@@ -17,6 +17,8 @@
 //                              a pool take slots in the order of their NUMA
 //                              nodes
 //   slot_generation(slot)      the generation of a slot as the table holds it
+//   slot_generation_at(index)  the same, for the index of a slot that a
+//                              reader keeps, such as a slot of another thread
 //   live_thread_slots()        the count of the slots that a thread holds
 //
 // Table
@@ -223,11 +225,21 @@ private:
     return detail::ThreadSlotDoor::slot_of(detail::ThreadSlotDoor::own_block());
 }
 
-// The generation of a slot as the table holds it: live while a thread holds
-// the slot, free or retired after its end.  One acquire load.
-[[nodiscard]] inline core::SlotGeneration<SlotGenerationWord> slot_generation(ThreadSlot slot) noexcept {
+// The generation of the slot at index as the table holds it: live while a
+// thread holds the slot, free or retired after its end.  A reader that keeps
+// the index and the generation of a slot of another thread, such as an owner
+// token, tells with it whether that thread still holds the slot.  One
+// acquire load.
+[[nodiscard]] inline core::SlotGeneration<SlotGenerationWord>
+slot_generation_at(core::Index<kMaxThreadSlots> index) noexcept {
     return core::SlotGeneration<SlotGenerationWord>::of_own_word(
-        detail::thread_slot_table.cells[slot.raw()].generation.load_acquire());
+        detail::thread_slot_table.cells[index.raw()].generation.load_acquire());
+}
+
+// The generation of a slot as the table holds it (slot_generation_at).  One
+// acquire load.
+[[nodiscard]] inline core::SlotGeneration<SlotGenerationWord> slot_generation(ThreadSlot slot) noexcept {
+    return slot_generation_at(slot.index());
 }
 
 // The slot of the calling thread and its live generation.  The calling
