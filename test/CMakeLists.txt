@@ -3934,8 +3934,8 @@ crucible_neg_compile_test(neg_storage_nbytes_cross_tag
 # Saturated slots and differently pinned DetSafe slots cannot consume
 # the result without an explicit unwrap / retag decision.
 crucible_neg_compile_test(neg_storage_nbytes_det_raw_saturated
-  "conversion from .fixy::DetSafe<foundation::algebra::lattices::DetSafeTier::Pure, fixy::Saturated<long unsigned int> >."
-  "to non-scalar type .fixy::Saturated<long unsigned int>. requested")
+  "conversion from .fixy::DetSafe<foundation::algebra::lattices::DetSafeTier::Pure, foundation::core::Saturated<long unsigned int> >."
+  "to non-scalar type .foundation::core::Saturated<long unsigned int>. requested")
 crucible_neg_compile_test(neg_storage_nbytes_det_cross_tier
   "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>."
   "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::MonotonicClockRead>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>. requested")

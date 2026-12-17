@@ -759,7 +759,7 @@ witness <fixy/concurrent/ParkWord.h> private | fixy::concurrent::ParkSeed | fixy
 witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::AsymmetricFence | fixy::concurrent::AsymmetricFence{forge::rvalue<fixy::concurrent::FenceKind>(), forge::rvalue<foundation::core::Option<fixy::membarrier::ExpeditedBarrier>>()}
 # A Saturated value with the flag of a clamp comes only from the three checked
 # doors and the two clamped doors, so no caller states the flag.
-witness <fixy/Saturated.h> no-match | fixy::Saturated<unsigned int> | fixy::Saturated<unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<bool>()}
+witness <foundation/core/Saturated.h> no-match | foundation::core::Saturated<unsigned int> | foundation::core::Saturated<unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<bool>()}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.

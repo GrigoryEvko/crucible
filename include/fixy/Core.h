@@ -64,6 +64,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/RunSet.h>
+#include <foundation/core/Saturated.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Sealed.h>
 #include <foundation/core/SegmentList.h>
@@ -531,6 +532,13 @@ using ::foundation::core::safe_sub;
 // The primitives whose trace does not depend on their operands
 // (foundation/core/ConstantTime.h).  They keep their namespace ct.
 namespace ct = ::foundation::core::ct;
+
+// A value and the fact that its operation clamped
+// (foundation/core/Saturated.h).
+using ::foundation::core::add_sat_checked;
+using ::foundation::core::mul_sat_checked;
+using ::foundation::core::Saturated;
+using ::foundation::core::sub_sat_checked;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;

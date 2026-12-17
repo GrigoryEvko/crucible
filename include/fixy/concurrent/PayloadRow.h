@@ -73,7 +73,6 @@
 #include <fixy/Mutation.h>
 #include <fixy/Qtt.h>
 #include <fixy/Refined.h>
-#include <fixy/Saturated.h>
 #include <fixy/Secret.h>
 #include <fixy/Stale.h>
 #include <fixy/Tagged.h>
@@ -83,6 +82,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Columns.h>
+#include <foundation/core/Saturated.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/PackedWord.h>
@@ -174,7 +174,7 @@ inline constexpr std::meta::info argument_carrying_payload_families[] = {
 // the template hides no effect row, and the claim is the reason the
 // entry needs a line of its own rather than falling through.
 inline constexpr std::meta::info leaf_payload_families[] = {
-    ^^::fixy::Saturated,  // a value and a clamped flag; no row
+    ^^::foundation::core::Saturated,  // a value and a clamped flag; no row
     ^^::foundation::core::PackedWord,  // one unsigned word of bit fields; no row
     ^^::foundation::core::BumpArena,  // an arena holds storage and no effect row
     ^^::foundation::core::ForeignAddressKey,  // one word of the key of an address, with no pointer; no row

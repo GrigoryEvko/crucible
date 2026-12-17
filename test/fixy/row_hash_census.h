@@ -101,7 +101,7 @@
 #include <fixy/Reject.h>
 #include <fixy/Role.h>
 #include <fixy/Saturate.h>
-#include <fixy/Saturated.h>
+#include <foundation/core/Saturated.h>
 #include <fixy/ScopedView.h>
 #include <fixy/Secret.h>
 #include <fixy/session/Checkpoint.h>
@@ -879,7 +879,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::AtomicMonotonic, ^^::fixy::AtomicMonotonic<std::uint64_t>},
     {^^::fixy::Qtt, ^^::fixy::Linear<int>},
     {^^::fixy::Refinement, ^^::fixy::Refined<::fixy::positive, int>},
-    {^^::fixy::Saturated, ^^::fixy::Saturated<int>},
+    {^^::foundation::core::Saturated, ^^::foundation::core::Saturated<int>},
     {^^::fixy::Secret, ^^::fixy::Secret<int>},
     {^^::fixy::Stale, ^^::fixy::Stale<int>},
     {^^::fixy::EpochVersioned, ^^::fixy::EpochVersioned<int>},

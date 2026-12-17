@@ -2,7 +2,7 @@
 // value() keeps the flag of the clamp on a value that no clamp gave, so
 // the accessor gives a const reference and the write does not compile.
 
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 #include <cstdint>
 

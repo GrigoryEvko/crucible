@@ -3,7 +3,7 @@
 // the clamp they report is the end of an integer range, and a floating
 // type saturates to an infinity the builtins never signal.
 
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 int main() {
     const fixy::Saturated<float> sum = fixy::add_sat_checked(1.0f, 2.0f);

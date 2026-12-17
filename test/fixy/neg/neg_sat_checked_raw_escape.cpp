@@ -1,7 +1,7 @@
 // A checked operation returns Saturated<T>, so the clamped bit leaves the
 // arithmetic with the value.  The result must not decay to a raw T.
 
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 int main() {
     unsigned counter = ~0u;

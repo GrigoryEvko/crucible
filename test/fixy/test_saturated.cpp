@@ -1,4 +1,4 @@
-// Sentinel TU for fixy/Saturated.h: the clamped value comes from the
+// Sentinel TU for foundation/core/Saturated.h: the clamped value comes from the
 // library and the flag records that clamping happened.
 //
 // The three checked operations take their clamped value from
@@ -7,7 +7,7 @@
 // the exact result does not fit, and the value is then the end of the
 // range the exact result ran past.
 
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 #include <cstdint>
 #include <limits>

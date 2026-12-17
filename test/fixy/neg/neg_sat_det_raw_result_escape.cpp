@@ -3,7 +3,7 @@
 // drop the determinism pin have to do so explicitly.
 
 #include <fixy/Saturate.h>
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 int main() {
     fixy::Saturated<unsigned> escaped = fixy::sat::add_sat_det<unsigned>(1u, 2u);

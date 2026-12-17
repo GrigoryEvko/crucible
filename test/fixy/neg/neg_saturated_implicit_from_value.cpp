@@ -3,7 +3,7 @@
 // saturating form, which drops the fact of a clamp.  exact() states the
 // claim at the call.
 
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 #include <cstdint>
 

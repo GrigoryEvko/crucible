@@ -2706,14 +2706,14 @@ fixy_test(test_saturate)
 # on the qualified type or signature that the compiler prints, and the
 # source of the fixture never spells that form.
 fixy_neg_compile_test(neg_sat_into_const_dest
-  "no matching function for call to .add_sat_into\\(const fixy::Saturated<unsigned int>&, unsigned int\\)."
-  "add_sat_into\\(const fixy::Saturated<unsigned int>&, unsigned int\\)")
+  "no matching function for call to .add_sat_into\\(const foundation::core::Saturated<unsigned int>&, unsigned int\\)."
+  "add_sat_into\\(const foundation::core::Saturated<unsigned int>&, unsigned int\\)")
 fixy_neg_compile_test(neg_sat_checked_raw_escape
-  "cannot convert .fixy::Saturated<unsigned int>. to .unsigned int. in initialization"
-  "fixy::Saturated<unsigned int>")
+  "cannot convert .foundation::core::Saturated<unsigned int>. to .unsigned int. in initialization"
+  "foundation::core::Saturated<unsigned int>")
 fixy_neg_compile_test(neg_sat_det_raw_result_escape
   "conversion from .fixy::sat::DetSatPure<unsigned int>. \\{aka .foundation::algebra::Graded<"
-  "to non-scalar type .fixy::Saturated<unsigned int>. requested")
+  "to non-scalar type .foundation::core::Saturated<unsigned int>. requested")
 fixy_neg_compile_test(neg_sat_det_cross_tier_assignment
   "conversion from .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::Pure>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>."
   "to non-scalar type .Graded<\\[\\.\\.\\.\\],At<foundation::algebra::lattices::DetSafeTier::PhiloxRng>,\\[\\.\\.\\.\\],\\[\\.\\.\\.\\]>. requested")
@@ -2780,14 +2780,14 @@ fixy_neg_compile_test(neg_saturated_checked_op_on_float
 # through it does not compile.
 fixy_neg_compile_test(neg_saturated_value_write_after_clamp
   "assignment of read-only location"
-  "fixy::Saturated<unsigned char>::value\\(\\)")
+  "foundation::core::Saturated<unsigned char>::value\\(\\)")
 
 # No plain value converts into a Saturated.  exact() states that no clamp
-# made a value.  The witness fixture of fixy::Saturated refuses a flag that a
+# made a value.  The witness fixture of Saturated refuses a flag that a
 # caller states.
 fixy_neg_compile_test(neg_saturated_implicit_from_value
-  "conversion from .uint32_t. \\{aka .unsigned int.\\} to non-scalar type .const fixy::Saturated<unsigned int>. requested"
-  "fixy::Saturated<unsigned int>")
+  "conversion from .uint32_t. \\{aka .unsigned int.\\} to non-scalar type .const foundation::core::Saturated<unsigned int>. requested"
+  "foundation::core::Saturated<unsigned int>")
 
 # The ninth value-wrapper header.  fixy/os/Path.h holds the declarations
 # and, after them, the sanitizer that reads them.

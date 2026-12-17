@@ -1,13 +1,13 @@
-// The compile-time checks of fixy/Saturated.h.
+// The compile-time checks of foundation/core/Saturated.h.
 
-#include <fixy/Saturated.h>
+#include <foundation/core/Saturated.h>
 
 #include <foundation/core/Domain.h>
 #include <foundation/core/Number.h>
 
 #include <cstdint>
 
-namespace fixy {
+namespace foundation::core {
 
 static_assert(sizeof(Saturated<uint8_t>) == 2);
 static_assert(sizeof(Saturated<uint16_t>) == 4);
@@ -201,4 +201,4 @@ static_assert(each_signed_byte.holds(), each_signed_byte.report());
 
 }  // namespace detail::saturated_domain_checks
 
-}  // namespace fixy
+}  // namespace foundation::core

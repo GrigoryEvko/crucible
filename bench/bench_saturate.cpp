@@ -3,7 +3,7 @@
 // saturating_add, saturating_sub and saturating_mul come from
 // foundation/core/Arithmetic.h through fixy/Core.h. Each one gives the
 // exact result when no overflow occurs, and the nearest limit of the type
-// on overflow. The *_sat_checked forms of fixy/Saturated.h give the result
+// on overflow. The *_sat_checked forms of foundation/core/Saturated.h give the result
 // in a Saturated<T>, and the *_sat_into forms step a Saturated counter.
 
 #include <cstdint>

@@ -5,7 +5,7 @@
 // The plain forms that return a T are saturating_add, saturating_sub and
 // saturating_mul of the Scalar family (foundation/core/Arithmetic.h).
 // The checked forms that return a Saturated<T> are add_sat_checked,
-// sub_sat_checked and mul_sat_checked of fixy/Saturated.h.  The six below
+// sub_sat_checked and mul_sat_checked of foundation/core/Saturated.h.  The six below
 // return or step a fixy wrapper too, and the layer line keeps a fixy type
 // out of foundation.  So the six live here.
 //
@@ -22,7 +22,7 @@
 // the Pure tier at each site.
 
 #include <fixy/Bands.h>
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>

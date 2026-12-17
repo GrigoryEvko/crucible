@@ -3,7 +3,7 @@
 // These groups exercise the six helpers that return a fixy wrapper —
 // the det and into families — which live in fixy/Saturate.h, and the
 // read of a counter with no write-back, which is the checked form of
-// fixy/Saturated.h.  The plain saturating forms are the Scalar family, and
+// foundation/core/Saturated.h.  The plain saturating forms are the Scalar family, and
 // test/foundation/test_core_scalar_arith.cpp holds their tests.
 // Each check is an EXPECT, so one run reports every failure it has.  The
 // band checks use the free `relax<Tier>(band)` of fixy/Bands.h and the
@@ -11,7 +11,6 @@
 
 #include <fixy/Bands.h>
 #include <fixy/Saturate.h>
-#include <fixy/Saturated.h>
 
 #include <cstdint>
 #include <cstdio>

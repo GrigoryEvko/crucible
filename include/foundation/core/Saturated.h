@@ -31,15 +31,15 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Number.h>
+#include <foundation/core/Text.h>
 
 #include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 #include <type_traits>
 
-namespace fixy {
+namespace foundation::core {
 
 // The claims the carriers in this header make that no lattice grades.
 // foundation/diag/RowHash.h folds each identity, so every carrier here
@@ -97,8 +97,8 @@ class [[nodiscard]] Saturated {
 public:
     using value_type = T;
 
-    static constexpr std::string_view wrapper_kind() noexcept { return "structural::Saturated"; }
-    using row_discipline = ::fixy::row_discipline::saturated;
+    static constexpr TextView wrapper_kind() noexcept { return TextView{"structural::Saturated"}; }
+    using row_discipline = ::foundation::core::row_discipline::saturated;
     using row_payload = T;
 
 private:
@@ -210,4 +210,4 @@ template <::foundation::core::Integer T>
     return Saturated<T>{r, Saturated<T>::Clamp::exact};
 }
 
-}  // namespace fixy
+}  // namespace foundation::core

@@ -4,7 +4,7 @@
 
 #include <fixy/Bands.h>
 #include <fixy/Saturate.h>
-#include <fixy/Saturated.h>
+#include <fixy/Core.h>
 
 int main() {
     using Sat = fixy::Saturated<unsigned>;

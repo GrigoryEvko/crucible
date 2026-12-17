@@ -25,7 +25,6 @@
 #include <crucible/Types.h>
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
-#include <fixy/Saturated.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>

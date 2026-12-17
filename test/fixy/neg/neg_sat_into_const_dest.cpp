@@ -1,5 +1,5 @@
 // *_sat_into steps its counter.  A const counter takes the checked form of
-// fixy/Saturated.h, which writes nothing back.
+// foundation/core/Saturated.h, which writes nothing back.
 
 #include <fixy/Saturate.h>
 
