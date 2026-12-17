@@ -17,6 +17,7 @@
 
 #include <fixy/Core.h>
 #include <foundation/ThreadLocalRef.h>
+#include <foundation/SlotCell.h>
 #include <foundation/ThreadSlot.h>
 
 #include <cstdint>

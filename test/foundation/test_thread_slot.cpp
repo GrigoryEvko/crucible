@@ -24,6 +24,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/SlotCell.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>

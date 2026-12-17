@@ -7,7 +7,7 @@
 //
 // Expected diagnostic: the constraints of SlotCell are not satisfied.
 
-#include <foundation/ThreadSlot.h>
+#include <foundation/SlotCell.h>
 
 #include <cstdint>
 

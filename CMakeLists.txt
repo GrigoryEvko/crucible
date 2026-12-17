@@ -433,6 +433,7 @@ add_library(foundation STATIC
   src/foundation/DiagRuntime.cpp
   src/foundation/Platform.cpp
   src/foundation/SharedPermission.cpp
+  src/foundation/SlotCell.cpp
   src/foundation/ThreadSlot.cpp
   src/foundation/alloc/Flush.cpp
   src/foundation/alloc/Refill.cpp

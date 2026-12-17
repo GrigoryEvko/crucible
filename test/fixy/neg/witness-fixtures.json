@@ -2660,7 +2660,7 @@
     },
     {
       "type": "foundation::SlotOffset<int>",
-      "header": "foundation/ThreadSlot.h"
+      "header": "foundation/SlotCell.h"
     },
     {
       "type": "foundation::heap::HeapScope<forge::brand>",

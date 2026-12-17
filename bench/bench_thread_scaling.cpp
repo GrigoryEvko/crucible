@@ -178,7 +178,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
-#include <foundation/ThreadSlot.h>
+#include <foundation/SlotCell.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 

@@ -349,7 +349,7 @@ that the axis does not apply to the row.
 | `mint_aligned_bytes` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 10 |
 | `mint_shift_count` | `include/foundation/Simd.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_slot_offset` | `include/foundation/ThreadSlot.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_slot_offset` | `include/foundation/SlotCell.h` | Y | - | Y | Y | token | · | HS14: 2 |
 
 ## include/foundation/alloc/
 

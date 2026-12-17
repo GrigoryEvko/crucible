@@ -863,7 +863,7 @@ witness <foundation/heap/HeapScope.h> private | foundation::heap::LocalBlock<fou
 # mint_slot_offset takes.
 witness <foundation/ThreadSlot.h> private | foundation::ThreadSlot | foundation::ThreadSlot{forge::rvalue<foundation::core::Index<1024>>()}
 witness <foundation/ThreadSlot.h> private | foundation::ThreadSlotKey | foundation::ThreadSlotKey{forge::rvalue<foundation::ThreadSlot>(), forge::rvalue<foundation::core::LiveGeneration<unsigned int>>()}
-witness <foundation/ThreadSlot.h> private | foundation::SlotOffset<int> | foundation::SlotOffset<int>{forge::rvalue<unsigned int>()}
+witness <foundation/SlotCell.h> private | foundation::SlotOffset<int> | foundation::SlotOffset<int>{forge::rvalue<unsigned int>()}
 # A heap scope names the heap of the thread of its mint, and it holds the
 # permission of the owner.  Only mint_heap_scope builds one.
 witness <foundation/heap/HeapScope.h> private | foundation::heap::HeapScope<forge::brand> | foundation::heap::HeapScope<forge::brand>{forge::lvalue<foundation::alloc::HeapState>(), forge::rvalue<foundation::permissions::Permission<foundation::heap::heap_tag::Owner, forge::brand>>()}

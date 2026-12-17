@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <foundation/ThreadSlot.h>
+#include <foundation/SlotCell.h>
 
 #include <cstddef>
 #include <cstdint>

@@ -62,44 +62,15 @@
 //   each held slot is under the hook.
 //
 // Cells
-//   A sharded object is one cell at one offset of each block, as a variable
-//   of each CPU of Linux is one offset into each area.
-//
-//   mint_slot_offset<T>()        takes a run of the blocks for a cell of T,
-//                                the same run in each block.  Cold
-//   own_slot_cell(offset)        the cell of T in the block of the calling
-//                                thread, which writes it with no other writer
-//   release_slot_offset(offset)  gives the run back.  Cold
-//
-//   A process-wide map of 2048 units of 8 bytes holds the runs that an offset
-//   holds.  A mint takes the lowest free run of the size and the alignment of
-//   T with one compare-and-swap of one word of the map.  So a cell is at most
-//   512 bytes, the 64 units of one word, with an alignment of at most 64
-//   bytes.  A full map ends the process with the reason.  The cell of a new
-//   offset holds T{} in each block: T{} has a zero in each byte
-//   (ValueInitIsZeroBytes of foundation/Lifetime.h), and each free run holds
-//   zero bytes.  So a mint writes no block, and each page of a block keeps
-//   its first touch by its owner.  The cell of a slot outlives the thread:
-//   the next owner of the slot reads the value of the last owner, so a sum
-//   over the slots keeps the adds of each ended thread.
-//
-//   An offset lives for the process by default, for an object of static
-//   storage.  An object with an end gives its offset back through
-//   release_slot_offset, which zeroes the cell in each block that a thread
-//   ever held.  The release is correct only when no thread uses the cell any
-//   more, such as after a join of each writer or after the end of the last
-//   handle of the object.  The owner of the object proves it.  A release
-//   store of the map orders the zero bytes before the next mint of the run.
-//   An offset is pinned, so no copy of it outlives its release.
+//   A sharded object is one cell at one offset of each block.
+//   foundation/SlotCell.h holds the cells: the offsets, their mint and their
+//   release, and the cell of the calling thread.
 //
 // A full table ends the process with the reason.  A refusal of the C library
 // to register a hook ends it too, because a slot that no hook frees is lost
 // for good.
 
-#include <foundation/ByteSeal.h>
-#include <foundation/Lifetime.h>
 #include <foundation/Platform.h>
-#include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -108,7 +79,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 namespace foundation {
 
@@ -122,49 +92,10 @@ inline constexpr std::size_t kSlotBlockBytes = std::size_t{16} * 1024;
 // The generation word of a slot.
 using SlotGenerationWord = std::uint32_t;
 
-// The bytes of one unit of the map of the offsets: the smallest run.
-inline constexpr std::size_t kSlotUnitBytes = 8;
-
-// The largest cell and its largest alignment: a run stays in one word of 64
-// units of the map (the cells).
-inline constexpr std::size_t kMaxSlotCellBytes = 64 * kSlotUnitBytes;
-inline constexpr std::size_t kMaxSlotCellAlign = 64;
-
-// The words of the map of the offsets.
-inline constexpr std::uint32_t kSlotOffsetWords = kSlotBlockBytes / kMaxSlotCellBytes;
-
 namespace detail {
 class ThreadSlotDoor;
+class SlotCellDoor;
 }  // namespace detail
-
-// A type of a cell of the blocks: its lifetime starts over the zero bytes of a
-// free run with the value T{} (the cells), and it fits one word of the map.
-template <class T>
-concept SlotCell = ::foundation::lifetime::ValueInitIsZeroBytes<T> && !std::is_const_v<T> && !std::is_volatile_v<T>
-                && sizeof(T) <= kMaxSlotCellBytes && alignof(T) <= kMaxSlotCellAlign;
-
-// The offset of one cell of T in each block.  Only mint_slot_offset makes
-// one.  It is pinned: no copy of it outlives release_slot_offset.
-template <SlotCell T>
-class SlotOffset {
-public:
-    SlotOffset(SlotOffset const&) = delete(
-        "a slot offset has one owner, which gives it back through release_slot_offset; a copy would outlive "
-        "that release and name the cell of a later owner of the run");
-    SlotOffset& operator=(SlotOffset const&) =
-        delete("a slot offset has one owner, which gives it back through release_slot_offset");
-    ~SlotOffset() = default;
-
-    // The byte of the block where the cell starts.
-    [[nodiscard]] constexpr std::uint32_t byte_offset() const noexcept { return byte_offset_; }
-
-private:
-    friend class detail::ThreadSlotDoor;
-    constexpr explicit SlotOffset(std::uint32_t byte_offset) noexcept : byte_offset_{byte_offset} {}
-    std::uint32_t byte_offset_ = 0;
-    // A copy of bytes builds no offset (foundation/ByteSeal.h).
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
-};
 
 // The slot of one thread.  Only the doors of this header make one, so a slot
 // is always the slot of a thread at the time of its door.
@@ -198,11 +129,10 @@ private:
     core::LiveGeneration<SlotGenerationWord> generation_;
 };
 
-// The doors that read the thread storage.  The door class names them as its
-// friends, so only they reach the block of the calling thread.
+// The door that reads the thread storage.  The door class names it and the
+// door class of the cells (foundation/SlotCell.h) as its friends, so only
+// they reach the block of the calling thread.
 [[nodiscard, gnu::always_inline]] inline ThreadSlot current_thread_slot() noexcept;
-template <SlotCell T>
-[[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept;
 
 // The refusal of bind_thread_slot.
 enum class SlotBindRefusal : std::uint8_t {
@@ -247,9 +177,6 @@ struct ThreadSlotTable {
     // and each other claim waits until it is armed.  A claim in the child of
     // a fork that cut a registration makes the registration again.
     alignas(64) core::Atomic<std::uint64_t> fork_sweep{kForkSweepUnarmed};
-    // The map of the offsets: bit k of word w is the unit 64 * w + k, set
-    // while an offset holds it (the cells).
-    alignas(64) core::Atomic<std::uint64_t> taken_units[kSlotOffsetWords]{};
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit ThreadSlotTable thread_slot_table{};
@@ -276,31 +203,10 @@ public:
     }
     // Claims the slot at index for the calling thread.
     [[nodiscard]] static core::Result<ThreadSlot, SlotBindRefusal> bind(core::Index<kMaxThreadSlots> index) noexcept;
-    // Takes the lowest free run of units at a multiple of align_units, and
-    // gives its first byte.  Ends the process when the map has no such run.
-    // Cold.  Linear in the units of the map.
-    [[nodiscard, gnu::cold]] static std::uint32_t take_run(std::uint32_t units, std::uint32_t align_units) noexcept;
-    // Zeroes the run in each block that a thread ever held, and frees its
-    // units.  Cold.  Linear in the slots and the bytes of the run.
-    [[gnu::cold]] static void give_run(std::uint32_t byte_offset, std::uint32_t units) noexcept;
-
-    // The units and the alignment in units of a cell of T.
-    template <SlotCell T>
-    static constexpr std::uint32_t units_of =
-        static_cast<std::uint32_t>((sizeof(T) + kSlotUnitBytes - 1) / kSlotUnitBytes);
-    template <SlotCell T>
-    static constexpr std::uint32_t align_units_of =
-        static_cast<std::uint32_t>(alignof(T) < kSlotUnitBytes ? 1 : alignof(T) / kSlotUnitBytes);
-
-    template <SlotCell T>
-    [[nodiscard]] static SlotOffset<T> mint() noexcept {
-        return SlotOffset<T>{take_run(units_of<T>, align_units_of<T>)};
-    }
 
 private:
     friend auto ::foundation::current_thread_slot() noexcept -> ThreadSlot;
-    template <SlotCell T>
-    friend auto ::foundation::own_slot_cell(SlotOffset<T> const& offset) noexcept -> T&;
+    friend class SlotCellDoor;
 
     // Claims the lowest free slot for the calling thread, and gives its
     // block.  Cold.
@@ -357,40 +263,6 @@ bind_thread_slot(core::Index<kMaxThreadSlots> index) noexcept {
 // the slots.  It only grows.  One acquire load.
 [[nodiscard]] inline std::uint32_t thread_slot_high_water() noexcept {
     return detail::thread_slot_table.high_water.load_acquire();
-}
-
-// A new offset of a cell of T in each block, where each block holds T{} (the
-// cells).  Ends the process when the map has no free run for T.  Cold.
-// Complexity: linear in the units of the map.
-template <SlotCell T>
-[[nodiscard]] SlotOffset<T> mint_slot_offset() noexcept {
-    return detail::ThreadSlotDoor::mint<T>();
-}
-
-// The cell of T at the offset in the block of the calling thread.  The
-// calling thread is the one writer of its cell.  The first call of a thread
-// claims its slot.  The lifetime of the cell starts over its bytes at each
-// call (start_as_array of foundation/core/Array.h), so the cell holds the
-// value that the bytes hold, and the call emits no instruction for it.
-// Complexity: one load of the thread storage and one add after the claim.
-template <SlotCell T>
-[[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept {
-    detail::SlotBlock* const block = detail::ThreadSlotDoor::own_block();
-    // The mint gives a run at the alignment of T in a block that holds the
-    // run, so the checks of the start fold.
-    void* const cell = __builtin_assume_aligned(&block->bytes[offset.byte_offset()], alignof(T));
-    [[assume(cell != nullptr)]];
-    return *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char*>(cell), 1);
-}
-
-// Gives the run of the offset back: the cell holds T{} again in each block,
-// and a later mint can take the run.  Correct only after the owner of the
-// offset proves that no thread uses the cell any more (the cells).  Cold.
-// Complexity: linear in the slots that a thread ever held and in the bytes
-// of the cell.
-template <SlotCell T>
-void release_slot_offset(SlotOffset<T>&& offset) noexcept {
-    detail::ThreadSlotDoor::give_run(offset.byte_offset(), detail::ThreadSlotDoor::units_of<T>);
 }
 
 }  // namespace foundation
