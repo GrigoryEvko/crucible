@@ -97,8 +97,8 @@ struct RemoteDoor {
         std::uint64_t const address = slot.end - sizeof(Envelope);
         Envelope& envelope = *__builtin_bit_cast(Envelope*, address);
         std::uint64_t const first = address + kEnvelopeHeaderBytes;
-        envelope.count = core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
-                             .expect("an envelope holds at most kEnvelopeBlocks words");
+        envelope.count = EnvelopeWords{core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
+                                           .expect("an envelope holds at most kEnvelopeBlocks words")};
         envelope.key = slot.key;
         envelope.origin = heap.self_;
         push_to(owner_of_key(slot.key), envelope);
@@ -114,17 +114,19 @@ struct RemoteDoor {
         if (spare == 0) return claim_envelope_();
         Envelope const& envelope = *__builtin_bit_cast(Envelope const*, spare);
         heap.spare_envelopes_ = static_cast<std::uint64_t>(envelope.blocks.at(core::index<0>()));
-        --heap.spare_count_;
+        heap.spare_count_ = core::checked_sub(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
+                                .expect("a heap counts each spare envelope that it holds");
         return spare;
     }
 
     // Keeps the empty envelope as a spare of the heap.
     static void keep_spare(HeapState& heap, Envelope& envelope) noexcept {
         envelope.key = EnvelopeKey::none;
-        envelope.count = 0;
+        envelope.count = EnvelopeWords{std::uint16_t{0}};
         envelope.blocks.set(core::index<0>(), AddressWord{heap.spare_envelopes_});
         heap.spare_envelopes_ = __builtin_bit_cast(std::uint64_t, &envelope);
-        ++heap.spare_count_;
+        heap.spare_count_ = core::checked_add(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
+                                .expect("the envelope table holds fewer envelopes than a count of 32 bits");
     }
 
     // Keeps the drained envelope as a spare of the heap while the heap holds
@@ -136,7 +138,7 @@ struct RemoteDoor {
             return;
         }
         envelope.key = EnvelopeKey::none;
-        envelope.count = 0;
+        envelope.count = EnvelopeWords{std::uint16_t{0}};
         push_to(envelope.origin, envelope);
     }
 };
@@ -193,7 +195,7 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
         // tables of the classes and its count stays in its words.
         CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
         SizeClass const size_class = class_of_key(envelope.key);
-        std::size_t const count = envelope.count;
+        std::size_t const count = envelope.count.raw();
         auto* const words =
             __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
         std::size_t put = 0;

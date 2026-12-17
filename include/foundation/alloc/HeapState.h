@@ -690,7 +690,7 @@ private:
     // (the census).
     std::uint64_t envelope_refills_ = 0;
     // The envelopes in the spare list.
-    std::uint32_t spare_count_ = 0;
+    SpareEnvelopes spare_count_{std::uint32_t{0}};
     std::uint32_t spare_count_padding_ = 0;
     // The slots of the outbox that hold an open envelope, so a flush of an
     // outbox with none open is one load (foundation/alloc/Outbox.h).

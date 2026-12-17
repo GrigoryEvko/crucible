@@ -191,15 +191,15 @@ void first_free_of_a_foreign_block_claims_a_heap(TestRunnerCtx const& test) {
 constexpr std::uint32_t kEnvelopeClass = 5;
 
 void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
-    CRUCIBLE_TEST_ASSERT(test, alloc::bin_capacity(class_of(kEnvelopeClass)) / 2 >= alloc::kEnvelopeBlocks);
+    CRUCIBLE_TEST_ASSERT(test, alloc::bin_capacity(class_of(kEnvelopeClass)) / 2 >= alloc::kEnvelopeBlocks.raw());
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_filled, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap();
             alloc::SizeClass const size_class = class_of(kEnvelopeClass);
-            take_blocks(heap, size_class, alloc::kEnvelopeBlocks, blocks);
+            take_blocks(heap, size_class, alloc::kEnvelopeBlocks.raw(), blocks);
             bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
-                for (std::size_t position = 0; position < alloc::kEnvelopeBlocks; ++position) {
+                for (std::size_t position = 0; position < alloc::kEnvelopeBlocks.raw(); ++position) {
                     alloc::current_heap().release_any(size_class, blocks.words.at(block_at(position)));
                 }
                 alloc::current_heap().flush_outbox();
@@ -209,14 +209,14 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
             alloc::AddressWord const first = heap.allocate(size_class);
             alloc::HeapCensus const census = heap.census();
             bool is_one_of_them = false;
-            for (std::size_t position = 0; position < alloc::kEnvelopeBlocks; ++position) {
+            for (std::size_t position = 0; position < alloc::kEnvelopeBlocks.raw(); ++position) {
                 is_one_of_them = is_one_of_them || blocks.words.at(block_at(position)) == first;
             }
             // The slots of the 62 blocks stay taken: one block is out of the
             // bin and 61 are in it, so the refill wrote no bitmap.
             bool const is_from_envelope = census.envelope_refills().raw() == refills_before + 1
-                                       && census.taken_slots().raw() == alloc::kEnvelopeBlocks
-                                       && census.binned_blocks().raw() == alloc::kEnvelopeBlocks - 1;
+                                       && census.taken_slots().raw() == alloc::kEnvelopeBlocks.raw()
+                                       && census.binned_blocks().raw() == alloc::kEnvelopeBlocks.raw() - 1U;
             heap.release(size_class, first);
             return is_freed && is_one_of_them && is_from_envelope && holds_each_block(heap);
         });
@@ -227,7 +227,7 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
 }
 
 // Two full envelopes and one of 10 words.
-constexpr std::size_t kSplitBlocks = 2 * std::size_t{alloc::kEnvelopeBlocks} + 10;
+constexpr std::size_t kSplitBlocks = 2 * std::size_t{alloc::kEnvelopeBlocks.raw()} + 10;
 
 void drain_splits_envelopes_between_the_bin_and_the_slabs(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {

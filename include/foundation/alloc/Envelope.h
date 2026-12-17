@@ -51,6 +51,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
 #include <foundation/core/PowerOfTwo.h>
+#include <foundation/core/Quantity.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -64,11 +65,23 @@ struct OutboxSlotsTag final {};
 // is one AND.
 using OutboxSlots = core::PowerOfTwo<OutboxSlotsTag, std::uint32_t>;
 
+// The domain of the words of an envelope: the addresses of the freed blocks.
+struct EnvelopeWordTag final {};
+
+// A count of the words of an envelope.
+using EnvelopeWords = ::foundation::core::CountOf<EnvelopeWordTag, std::uint16_t>;
+
+// The domain of the spare envelopes that a heap keeps.
+struct SpareEnvelopeTag final {};
+
+// A count of the spare envelopes of a heap.
+using SpareEnvelopes = ::foundation::core::CountOf<SpareEnvelopeTag, std::uint32_t>;
+
 // The words of an envelope, the slots of an outbox, and the spare envelopes
 // that a heap keeps before it sends an empty envelope back to its origin.
-inline constexpr std::uint32_t kEnvelopeBlocks = 62;
+inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{62}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
-inline constexpr std::uint32_t kKeptEnvelopes = 16;
+inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
 
 // The owner heap and the class of an envelope: the owner entry in the bits
 // 8 to 23 and the class in the bits 0 to 7.  The owner entry of a heap is not
@@ -120,12 +133,12 @@ struct alignas(64) Envelope final {
     EnvelopeKey key{EnvelopeKey::none};
     // The words that the freeing heap wrote, from the first: at most
     // kEnvelopeBlocks.
-    std::uint16_t count = 0;
+    EnvelopeWords count{std::uint16_t{0}};
     // The owner entry of the heap that posted the envelope (the origin).
     ChunkOwner origin{ChunkOwner::none};
     // The addresses of the freed blocks.  The first word of a spare envelope
     // holds the address of the next spare envelope of its heap.
-    ::foundation::core::FixedArray<AddressWord, kEnvelopeBlocks> blocks{};
+    ::foundation::core::FixedArray<AddressWord, kEnvelopeBlocks.raw()> blocks{};
 };
 
 // The bytes from the start of an envelope to its first word.

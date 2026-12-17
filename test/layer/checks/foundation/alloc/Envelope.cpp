@@ -15,9 +15,9 @@ namespace foundation::alloc {
 static_assert(sizeof(Envelope) == 512 && alignof(Envelope) == 64);
 static_assert(offsetof(Envelope, link) == 0 && offsetof(Envelope, key) == 8 && offsetof(Envelope, count) == 12
               && offsetof(Envelope, origin) == 14);
-static_assert(kEnvelopeBlocks <= 0xFFFF);
+static_assert(sizeof(EnvelopeWords) == sizeof(std::uint16_t) && std::is_trivially_copyable_v<EnvelopeWords>);
 static_assert(offsetof(Envelope, blocks) == kEnvelopeHeaderBytes);
-static_assert(kEnvelopeHeaderBytes + kEnvelopeBlocks * sizeof(AddressWord) == sizeof(Envelope));
+static_assert(kEnvelopeHeaderBytes + kEnvelopeBlocks.raw() * sizeof(AddressWord) == sizeof(Envelope));
 
 // An envelope lives at its place in one queue or one outbox.
 static_assert(!std::is_copy_constructible_v<Envelope> && !std::is_copy_assignable_v<Envelope>);
