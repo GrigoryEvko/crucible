@@ -538,6 +538,7 @@ public:
 private:
     friend Pool;
     using Deque = typename Pool::Deque;
+    using FrameDepth = typename Pool::FrameDepth;
     using Seat = typename Pool::Seat;
 
     PoolWorker(Pool const& pool, ::foundation::effects::cap::Nondet nondet, std::uint32_t index,
@@ -547,21 +548,22 @@ private:
     // The join (the join, the life of a published job).
     template <class A, class B>
     void join_(A& a, B& b) noexcept {
-        if (depth_ >= Pool::kDepth) [[unlikely]] {
+        ::foundation::core::Option<FrameDepth> next = FrameDepth::check(depth_);
+        if (next.is_none()) [[unlikely]] {
             ::foundation::linear::call_lent(a, *this);
             ::foundation::linear::call_lent(b, *this);
             return;
         }
-        std::uint32_t const depth = depth_;
+        FrameDepth const depth = std::move(next).expect("a free frame below the depth of the deque");
         pool_.publish_job(*this, depth, b);
         ++depth_;
-        if (end_.push_bottom(TaskIndex{depth}).is_err()) [[unlikely]]
+        if (end_.push_bottom(TaskIndex{static_cast<std::uint32_t>(depth.raw())}).is_err()) [[unlikely]]
             ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
         pool_.post_from(*this);
         ::foundation::linear::call_lent(a, *this);
         bool const is_own = end_.pop_bottom().match(
             [depth](TaskIndex popped) noexcept {
-                CRUCIBLE_FATAL_INVARIANT(static_cast<std::uint32_t>(popped) == depth);
+                CRUCIBLE_FATAL_INVARIANT(static_cast<std::size_t>(popped) == depth.raw());
                 return true;
             },
             []() noexcept { return false; });
@@ -637,6 +639,8 @@ public:
 
     using Worker = PoolWorker<MaxWorkers, MaxCallers>;
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
+    // The depth of a frame of a worker: an index below the depth of its deque.
+    using FrameDepth = ::foundation::core::Index<kDepth>;
     using Seat = typename SleepRoster<kMembers>::Seat;
 
     // Takes the key of the futex call and the bare tag of Nondet from the
@@ -721,14 +725,14 @@ public:
     // frame of the worker comes only from the worker.
     template <class Body>
         requires ErasableJobBody<Body, Worker>
-    void publish_job(Worker& self, std::uint32_t depth, Body& body) const noexcept {
+    void publish_job(Worker& self, FrameDepth depth, Body& body) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
         frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body);
     }
     void post_from(Worker const& self) const noexcept {
         roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}));
     }
-    void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
+    void wait_stolen(Worker& self, FrameDepth depth) const noexcept {
         JobFrame const& frame = frame_(self.index_, depth);
         ::foundation::SoleWriterProof<WorkerPool, FrameWaiter> const proof{};
         typename JobFrame::WaitKey const key{proof};
@@ -748,7 +752,7 @@ private:
     // A job that a search took: the victim and the depth of its frame.
     struct StolenJob {
         std::uint32_t victim = 0;
-        std::uint32_t depth = 0;
+        FrameDepth depth{::foundation::core::index<0>()};
     };
 
     // The stop of the pool, which a search of a worker of the loop finds in
@@ -770,9 +774,10 @@ private:
         return deques_.at(
             ::foundation::core::Index<kMembers>::check(worker).expect("a worker of the pool has a deque"));
     }
-    [[nodiscard]] JobFrame& frame_(std::uint32_t worker, std::uint32_t depth) const noexcept {
-        return frames_.at(::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth)
-                              .expect("a frame of a worker of the pool has a slot"));
+    [[nodiscard]] JobFrame& frame_(std::uint32_t worker, FrameDepth depth) const noexcept {
+        return frames_.at(
+            ::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth.raw())
+                .expect("a frame of a worker of the pool has a slot"));
     }
 
     // The stealer end of each deque of a worker and of a caller slot, before
@@ -890,8 +895,12 @@ private:
             .steal_top()
             .match(
                 [victim, &found](TaskIndex depth) noexcept {
+                    // A deque holds only the depths that a join of its owner
+                    // pushed, each below the depth of the deque.
                     found = ::foundation::core::Option<StolenJob>::some(
-                        StolenJob{.victim = victim, .depth = static_cast<std::uint32_t>(depth)});
+                        StolenJob{.victim = victim,
+                                  .depth = FrameDepth::check(static_cast<std::size_t>(depth))
+                                               .expect("a stolen depth lies below the depth of the deque")});
                     return StealStep::stop;
                 },
                 [](StealEmpty) noexcept { return StealStep::next; },
