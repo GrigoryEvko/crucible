@@ -379,6 +379,20 @@ bool SpanCensus::is_census_of(CommittedRange const& range) const noexcept {
     return detail::PageSourceDoor::is_census_of(*this, range);
 }
 
+core::Option<SpanCensus> state_census(StatedCensusKey, CommittedRange const& range, SpanUnitSet huge) noexcept {
+    RangeStart const start = range.start();
+    std::size_t const offset = start.value().raw();
+    std::size_t const bytes = range.size().raw();
+    bool const is_whole_units = offset % core::kHugePageBytes.raw() == 0 && bytes % core::kHugePageBytes.raw() == 0;
+    if (!is_whole_units) return core::none;
+    CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / core::kHugePageBytes.raw()), core::none);
+    for (std::size_t unit = units.raw(); unit < kMaxSpanUnits; ++unit) {
+        CRUCIBLE_LET_ELSE(index, SpanUnitIndex::check(unit), core::none);
+        if (huge.test(index)) return core::none;
+    }
+    return core::some(detail::PageSourceDoor::census(range, units, huge));
+}
+
 HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseHugePage)).is_ok()

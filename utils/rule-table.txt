@@ -517,6 +517,7 @@ home owner foundation::core::GrowTextDoor include/foundation/core/Grow.h | the d
 home owner foundation::core::PathTextDoor include/foundation/os/PathText.h | the door of a PathText to the raw constructor of a CText: CText befriends it, and its one definition gives the characters of a buffer that keeps its zero only to PathText
 home owner foundation::core::RowMismatchTextDoor include/foundation/diag/RowMismatch.h | the door of the text of a block of a row mismatch to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the buffer only to char_buffer
 home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verbs.h | the door of a SurfaceVerdict to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the verdict only to SurfaceVerdict
+home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
 home owner foundation::core::RegionRefDoor include/foundation/core/Region.h | the door of the Region family to the door of a Ref: RefDoor befriends it, and its one definition lends an element of a run only to View, ViewMut, the stage and the cursor of enumerate(), and the door of SegmentList.h, gives the body of get only to the first four and to the door of Array.h, and builds the root stage of enumerate() only for View and the door of Array.h
@@ -697,6 +698,9 @@ witness <foundation/os/PageSource.h> private | foundation::os::SpanCensus | foun
 # A booked span comes only from a booking, which populated the span and
 # advised MADV_NOHUGEPAGE.
 witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foundation::os::BookedSpan{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange const>(), forge::rvalue<foundation::os::Placement>(), forge::rvalue<foundation::core::Result<foundation::os::SpanCensus, foundation::os::Errno>>()}
+# The key of a stated census comes only from the test door of
+# fixy/os/SpanCensus.h.
+witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}

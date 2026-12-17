@@ -20,6 +20,9 @@
 // a grow left ends the process, and a range of a moved reservation ends the
 // process under the old name.
 //
+// The census of a test: a census that a test states names the huge units of
+// the test, and the door refuses a range of no whole units.
+//
 // The booking: a census reads the units of a span, a booking gives a whole
 // span that reads zero, each page of the span has a frame, the census agrees
 // with the count of huge pages of the kernel, the booking keeps the placement
@@ -35,6 +38,7 @@
 #include <fixy/os/NumaCounters.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/SpanCensus.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Auxiliary.h>
@@ -796,6 +800,51 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
                         "a census reads the units of a span, names its range, and refuses a range of no whole units\n");
 }
 
+// A census that a test states names the huge units of the test, and it is the
+// census of its range and of no other range.  The door refuses a range of no
+// whole units, a range that starts inside a unit, and a huge unit past the
+// range.  The census reads no kernel, so the test runs on each host.
+void test_stated_census_reports_the_units_of_a_test(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    os::SpanUnitSet huge{};
+    huge.set(::fixy::index<0>());
+    huge.set(::fixy::index<2>());
+    os::SpanCensus const census =
+        pages::mint_test_census(test, committed, huge).expect("a test states the census of four units");
+    CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && census.huge_units() == 2 && !census.is_all_huge());
+    CRUCIBLE_TEST_ASSERT(test, census.kind_of(::fixy::index<2>()).is_some_and([](os::PageKind kind) noexcept {
+        return kind == os::PageKind::huge;
+    }) && census.kind_of(::fixy::index<1>()).is_some_and([](os::PageKind kind) noexcept {
+        return kind == os::PageKind::base;
+    }));
+    CRUCIBLE_TEST_ASSERT(test, census.is_census_of(committed));
+    os::CommittedRange const first_unit =
+        reservation.part_of(committed, start_at(0), kHugePageBytes).expect("the first unit of the span");
+    CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(first_unit));
+
+    os::SpanUnitSet each{};
+    each.set(::fixy::index<0>());
+    each.set(::fixy::index<1>());
+    each.set(::fixy::index<2>());
+    each.set(::fixy::index<3>());
+    CRUCIBLE_TEST_ASSERT(test,
+                         pages::mint_test_census(test, committed, each).is_some_and([](os::SpanCensus const& all) {
+                             return all.is_all_huge();
+                         }));
+
+    os::SpanUnitSet past{};
+    past.set(::fixy::index<4>());
+    CRUCIBLE_TEST_ASSERT(test, pages::mint_test_census(test, committed, past).is_none());
+    os::CommittedRange const inside =
+        reservation.part_of(committed, start_at(kMebibyte), kHugePageBytes).expect("a unit inside the span");
+    CRUCIBLE_TEST_ASSERT(test, pages::mint_test_census(test, inside, os::SpanUnitSet{}).is_none());
+    os::Reservation small = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+    CRUCIBLE_TEST_ASSERT(test, pages::mint_test_census(test, commit_whole(small), os::SpanUnitSet{}).is_none());
+    ::fixy::check::pass(test, "a test states the huge units of a census of its range, and the door refuses a range "
+                              "of no whole units and a unit past the range\n");
+}
+
 // The count of the units of a census whose kind is huge.  Complexity: one
 // read for each unit.
 [[nodiscard]] std::size_t count_huge_kinds(os::SpanCensus const& census) noexcept {
@@ -933,6 +982,7 @@ int main() {
     test_old_name_of_a_reservation_holds_no_range(test);
     test_end_of_a_large_reservation_writes_no_shadow(test);
     test_census_reads_each_unit(test);
+    test_stated_census_reports_the_units_of_a_test(test);
     test_booking_gives_a_whole_span(test);
     test_booking_keeps_its_placement(test);
     test_booking_arm_of_each_floor(test);

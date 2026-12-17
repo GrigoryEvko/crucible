@@ -2555,6 +2555,15 @@ fixy_neg_compile_test(neg_bands_page_backing_no_key
   "neg_bands_page_backing_no_key\\.cpp:7:[0-9]+: error: use of deleted function .B fixy::mint_band\\(band_value_t<B>\\) .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::PageBackingLattice::At<foundation::algebra::lattices::PageBackingTag::Huge>"
   "a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first")
 
+# The test door of a census of a span takes a context that owns Test, and no
+# other door states a census.
+fixy_neg_compile_test(neg_os_test_census_without_context
+  "no matching function for call to .mint_test_census\\(const foundation::os::CommittedRange&, foundation::core::BitSet<64, foundation::core::Index<64> >\\)."
+  "candidate expects 3 arguments, 2 provided")
+fixy_neg_compile_test(neg_os_test_census_context_not_test
+  "no matching function for call to .mint_test_census\\("
+  "required for the satisfaction of .CtxStatesCensus<Ctx>.")
+
 # A RecipeSpec takes its two axes at mint_recipe_spec and nowhere else.
 # Braces meet no constructor, and the door refuses a reference payload and
 # a payload that cannot move.

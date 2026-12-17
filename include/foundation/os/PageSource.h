@@ -51,7 +51,12 @@
 //   advise_huge(range)     MADV_HUGEPAGE
 //   advise_no_huge(range)  MADV_NOHUGEPAGE
 //   census(range)          PAGEMAP_SCAN with PAGE_IS_HUGE: the 2 MiB units
-//                          of the range that a huge page maps (the spans)
+//                          of the range that a huge page maps (the spans).
+//                          state_census(key, range, huge) gives a census
+//                          with the huge units that a test states, so a fake
+//                          source reports huge units on any host.  Its key
+//                          comes only from the test door of
+//                          fixy/os/SpanCensus.h
 //   collapse(range)        MADV_COLLAPSE of each whole huge page
 //   populate(range)        MADV_POPULATE_WRITE
 //   populate_by_kernel(range)
@@ -431,6 +436,34 @@ private:
     SpanUnits units_ = SpanUnits::constant<1>();
     SpanUnitSet huge_{};
 };
+
+// The door of a test to a stated census.  This layer is below the contexts,
+// so the class has no definition here.  Its one definition is in
+// fixy/os/SpanCensus.h, which the home row of utils/rule-table.txt names.  It
+// makes the key only for a context that owns Test.
+struct StatedCensusDoor;
+
+// The key of state_census.  The constructors are private, and the one friend
+// is the door of a test above.  The copy is private too, so a key that a
+// caller keeps in a variable passes to no call.
+class [[nodiscard]] StatedCensusKey final {
+    friend struct StatedCensusDoor;
+
+    constexpr StatedCensusKey() noexcept {}
+    constexpr StatedCensusKey(StatedCensusKey const&) noexcept {}
+
+public:
+    StatedCensusKey& operator=(StatedCensusKey const&) =
+        delete("a key of a stated census serves one call: make the key in the call of state_census");
+};
+
+// A census of the range with the huge units that a test states, with no
+// call: the census of a fake source of huge pages.  No value when the range
+// is not whole 2 MiB units from a whole unit of its reservation, when it
+// holds more than kMaxSpanUnits units, or when a unit of huge lies past the
+// units of the range.  O(kMaxSpanUnits).
+[[nodiscard]] core::Option<SpanCensus> state_census(StatedCensusKey key, CommittedRange const& range,
+                                                    SpanUnitSet huge) noexcept;
 
 // The owner of one range of address space (the reservation).
 class [[nodiscard]] Reservation final {
