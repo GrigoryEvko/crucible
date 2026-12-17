@@ -14,7 +14,6 @@
 // The doors: AppendOnly, the clock of HappensBeforeLattice, AffinityMask, the
 // window record of the allocator, bits_to_string, ct::eq and static_run.
 
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Mutation.h>

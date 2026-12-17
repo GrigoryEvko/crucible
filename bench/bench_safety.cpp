@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <utility>
 
-#include <fixy/ConstantTime.h>
+#include <foundation/core/ConstantTime.h>
 #include <fixy/Machine.h>
 #include <fixy/Mutation.h>
 #include <fixy/Qtt.h>
@@ -178,17 +178,17 @@ int main() {
         // the primitive. Just confirm they stay ~1-2 ns.
         bench::run("ct::select<u32>",
                    [&] {
-                       auto r = ::fixy::ct::select<uint32_t>(bit_, a, b);
+                       auto r = ::foundation::core::ct::select<uint32_t>(bit_, a, b);
                        bench::do_not_optimize(r);
                    }),
         bench::run("ct::less<u32>",
                    [&] {
-                       auto r = ::fixy::ct::less<uint32_t>(a, b);
+                       auto r = ::foundation::core::ct::less<uint32_t>(a, b);
                        bench::do_not_optimize(r);
                    }),
         bench::run("ct::is_zero<u64>",
                    [&] {
-                       auto r = ::fixy::ct::is_zero<uint64_t>(a);
+                       auto r = ::foundation::core::ct::is_zero<uint64_t>(a);
                        bench::do_not_optimize(r);
                    }),
 

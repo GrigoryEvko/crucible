@@ -11,11 +11,11 @@
 //
 // A tag leaves classification through HashForCompare: a tag is a hash of
 // the message under the key, and it does not release the key.  verify()
-// compares the tag it computes with fixy::ct::eq, which reads every byte of
+// compares the tag it computes with ct::eq, which reads every byte of
 // the two tags.  A refusal then takes the same time wherever the first
 // wrong byte is.
 
-#include <fixy/ConstantTime.h>
+#include <foundation/core/ConstantTime.h>
 #include <fixy/Secret.h>
 #include <fixy/Tags.h>
 #include <foundation/core/Record.h>
@@ -43,7 +43,7 @@ verify(Secret<::foundation::core::SipKeyBytes>&& key, ::foundation::core::View<s
        ::foundation::core::SipTag const& tag) noexcept {
     Secret<bool> matches = key.derive([message, &tag](::foundation::core::SipKeyBytes const& raw) noexcept {
         ::foundation::core::SipTag const computed = ::foundation::core::sip_hash(raw, message);
-        return ct::eq(computed.view(), tag.view());
+        return ::foundation::core::ct::eq(computed.view(), tag.view());
     });
     return {std::move(key), std::move(matches).declassify<tags::secret_policy::HashForCompare>()};
 }

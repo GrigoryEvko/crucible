@@ -2,7 +2,6 @@
 // two such Views at compile time.  Without the refusal, both Views convert
 // to the dynamic overload, and its precondition stops the mismatch only at
 // run time.
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 
 #include <cstddef>

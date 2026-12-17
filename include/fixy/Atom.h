@@ -605,7 +605,7 @@ struct as_secret final : atom_of<Axis::Security> {};
 //
 // It is a point of the Security axis and not an axis of its own, for two
 // reasons.  Constant time has a meaning only for classified data:
-// fixy/ConstantTime.h refuses public inputs for that reason.  So the claim
+// foundation/core/ConstantTime.h refuses public inputs for that reason.  So the claim
 // states the classification too, and a constant-time claim over public
 // data cannot be written.  And a new axis would add one step to the fold
 // in fixy/Fn.h that keys every binding, which moves the federation cache

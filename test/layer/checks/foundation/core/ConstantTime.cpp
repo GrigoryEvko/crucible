@@ -1,6 +1,6 @@
-// The compile-time checks of fixy/ConstantTime.h.
+// The compile-time checks of foundation/core/ConstantTime.h.
 
-#include <fixy/ConstantTime.h>
+#include <foundation/core/ConstantTime.h>
 
 #include <foundation/core/Domain.h>
 #include <foundation/core/Number.h>
@@ -9,7 +9,7 @@
 
 namespace constant_time_checks {
 
-namespace ct = ::fixy::ct;
+namespace ct = ::foundation::core::ct;
 using ::foundation::core::for_each_pair;
 using ::foundation::core::for_each_value;
 using ::foundation::core::max_of;

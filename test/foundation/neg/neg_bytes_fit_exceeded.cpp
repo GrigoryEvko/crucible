@@ -7,9 +7,9 @@
 
 consteval int nine_words_in_one_cache_line() {
     ::foundation::core::ensure_bytes_fit<
-        64, ::foundation::core::safe_struct_bytes<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t,
-                                                  std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t,
-                                                  std::uint64_t>>();
+        64,
+        ::foundation::core::safe_struct_bytes<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t,
+                                              std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>>();
     return 0;
 }
 

@@ -2569,7 +2569,7 @@ fixy_test(test_constant_time)
 # evaluation, and the expansion note names the macro inside the header.
 fixy_neg_compile_test(neg_ct_eq_length_mismatch_at_consteval
   "non-constant condition for static assertion"
-  "fixy/ConstantTime\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_FATAL_INVARIANT.")
+  "foundation/core/ConstantTime\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_FATAL_INVARIANT.")
 # Two static extents that differ reach a deleted overload, so the
 # mismatch stops the compile rather than the run.  The second regex is
 # the reason that the deleted overload states.  GCC 16 prints a parameter
@@ -2577,8 +2577,8 @@ fixy_neg_compile_test(neg_ct_eq_length_mismatch_at_consteval
 # the same type, so the first regex accepts each name.  The bindings after
 # "with" still pin the two extents.
 fixy_neg_compile_test(neg_ct_eq_static_view_extent_mismatch
-  "use of deleted function .bool fixy::ct::eq\\(foundation::core::View<[A-Za-z]+, [A-Za-z]+>, foundation::core::View<[A-Za-z]+, [A-Za-z]+>\\) .with A = const std::byte. B = const std::byte. long unsigned int N = 3. long unsigned int M = 5."
-  "fixy::ct::eq: the two views have static extents that differ, so they cannot hold one tag")
+  "use of deleted function .bool foundation::core::ct::eq\\(foundation::core::View<[A-Za-z]+, [A-Za-z]+>, foundation::core::View<[A-Za-z]+, [A-Za-z]+>\\) .with A = const std::byte. B = const std::byte. long unsigned int N = 3. long unsigned int M = 5."
+  "ct::eq: the two views have static extents that differ, so they cannot hold one tag")
 fixy_test(test_cyclic_buffer)
 
 # The ring rejects a capacity that is not a power of two.  Its cursor

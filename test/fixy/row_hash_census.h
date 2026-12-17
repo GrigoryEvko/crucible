@@ -60,7 +60,6 @@
 #include <fixy/os/Topology.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkingSet.h>
-#include <fixy/ConstantTime.h>
 #include <fixy/Corpus.h>
 #include <fixy/Ctx.h>
 #include <fixy/CyclicBuffer.h>

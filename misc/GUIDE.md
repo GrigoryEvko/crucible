@@ -69,7 +69,7 @@ The first three cost `sizeof(T)`. `test/fixy/test_wrapper_verification.cpp` chec
 - `OwnedRegion<T, Tag, Brand>` (`fixy/OwnedRegion.h`) — a pointer and a count over one buffer, with the `Permission` that proves exclusive ownership of those bytes.
 - `Pinned<T>` (`foundation/Pinned.h`) — address-stability marker (CRTP base).
 - `foundation/core/Checked.h` — the compile-time capacity gates `safe_add`, `safe_mul`, `safe_add_all` and `ensure_bytes_fit`. The `checked_*`, `wrapping_*` and `saturating_*` sets are the Scalar family of `foundation/core/Arithmetic.h`.
-- `fixy/ConstantTime.h` — `fixy::ct::select`, `eq` and `less`, branch-free primitives for crypto paths and Cipher key handling.
+- `foundation/core/ConstantTime.h` — `ct::select`, `eq` and `less`, branch-free primitives for crypto paths and Cipher key handling.
 - `foundation/Simd.h` — SIMD primitives (§VIII).
 
 Plus `WriteOnce<T>` / `WriteOnceNonNull<Ptr>` / `BoundedMonotonic<T, Max, Cmp>` / `OrderedAppendOnly<T, KeyFn, Cmp>` / `AtomicMonotonic<T, Cmp>` in `fixy/Mutation.h`. No lattice grades them. Each one declares an identity that `foundation/diag/RowHash.h` folds, and the `mint_*` function beside each class is its one door.
@@ -2638,7 +2638,7 @@ These library types make the axioms from §II true at compile time. They are in 
 | `fixy/session/Handle.h` | BorrowSafe | `SessionHandle<Proto, Resource>`: type-state protocol channels. Each `.send()` / `.recv()` returns a new type carrying the remaining protocol. Wrong order or missing step = compile error. State lives in the type; zero runtime cost. |
 | `foundation/core/Arithmetic.h` | TypeSafe, DetSafe | `checked_add` / `wrapping_add` / `saturating_add` and the other operations of the three sets, over `__builtin_*_overflow`. The trapping form of an operation is its checked form and `expect`. `foundation/core/Checked.h` holds the compile-time capacity gates `safe_*`. |
 | `fixy/Mutation.h` | MemSafe, DetSafe | `AppendOnly<T>` — no erase/resize. `Monotonic<T, Cmp>` — advance-only with contract guard on the step. |
-| `fixy/ConstantTime.h` | DetSafe (side-channel resistance) | `ct::select`, `ct::eq`, branch-free primitives for crypto paths and Cipher key handling. |
+| `foundation/core/ConstantTime.h` | DetSafe (side-channel resistance) | `ct::select`, `ct::eq`, branch-free primitives for crypto paths and Cipher key handling. |
 | `foundation/permissions/Permission.h` | BorrowSafe, ThreadSafe, MemSafe | `Permission<Tag>` — phantom-typed move-only token (sizeof = 1, EBO-collapsible) encoding CSL frame rule. The tag tree, the rows of the tags and the split manifests. `ReadView<Tag>` in `ReadView.h` for lifetime-bound borrows. Factories: `mint_permission_root`, `mint_permission_split`, `mint_permission_combine`, `mint_permission_split_n` and `mint_permission_combine_n`. |
 | `foundation/permissions/SharedPermission.h` | BorrowSafe, ThreadSafe, MemSafe | `SharedPermission<Tag>` + `SharedPermissionPool` for fractional read sharing (atomic refcount + mode upgrade), the guard of one share, `with_shared_read` and `mint_permission_share`. |
 | `foundation/permissions/FederationDoor.h` | BorrowSafe | The tag of a federation peer and `federation_admission_key`, the key of the one constructor of its token, which only the admission of `fixy/Federation.h` makes. |

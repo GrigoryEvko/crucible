@@ -22,7 +22,6 @@
 //     open for a write is refused.  When the file system has no fs-verity, the
 //     test reports a skip of that case.
 
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>

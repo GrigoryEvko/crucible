@@ -3,7 +3,6 @@
 // no constant expression, so the static_assert below has a non-constant
 // condition.  Without the check the loop runs over no bytes and eq answers
 // true, so the fixture compiles.
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 
 #include <cstddef>

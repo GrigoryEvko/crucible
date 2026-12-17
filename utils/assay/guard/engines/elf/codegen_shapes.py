@@ -4,7 +4,7 @@ Parts
     The rule reads the compile database of a build
     (assay.guard.engines.elf.runner, the build), and it has two parts:
       core           the probe pairs of test/shape/core_shapes.cpp (the pairs)
-      constant-time  the wrappers of the primitives of fixy::ct (the wrappers)
+      constant-time  the wrappers of the primitives of foundation::core::ct (the wrappers)
     The core part reads the compile of the probe unit, and the
     constant-time part reads the compile of the release unit
     test/ct/dudect.cpp.  A build with no such compile is an error.  The
@@ -156,7 +156,7 @@ Costs
 
 Wrappers
     The rule compiles one wrapper for each constant-time primitive of
-    fixy::ct and each unsigned width.  It also compiles one wrapper of the
+    foundation::core::ct and each unsigned width.  It also compiles one wrapper of the
     eq of a static extent for each length of STATIC_EQ_LENGTHS.  It compiles
     them with the flags of each variant of a kind of build, for each target
     (the targets).  In the disassembly of each wrapper it refuses:
@@ -235,7 +235,7 @@ PROBE_SOURCE = "test/shape/core_shapes.cpp"
 PROBE_CMAKE = "test/shape/CMakeLists.txt"
 RELEASE_SOURCE = "test/ct/dudect.cpp"
 CT_CMAKE = "test/ct/CMakeLists.txt"
-CT_HEADER = "include/fixy/ConstantTime.h"
+CT_HEADER = "include/foundation/core/ConstantTime.h"
 # The targets of each compile of the rule, and the words of a compile command that select a target (the targets).
 TARGETS = ("x86-64", "x86-64-v3", "x86-64-v4")
 TARGET_WORDS = ("-march=", "-mtune=", "-mcpu=")
@@ -385,7 +385,7 @@ NOT_CODE_PREFIXES = (
 # ── The constants of the constant-time part ────────────────────────
 
 WIDTHS = (("u8", "std::uint8_t"), ("u16", "std::uint16_t"), ("u32", "std::uint32_t"), ("u64", "std::uint64_t"))
-CT_NAMESPACE = "::fixy::ct"
+CT_NAMESPACE = "::foundation::core::ct"
 # 8 is the tag length of include/fixy/SipHash.h.  12 has bytes after its last word of eight bytes.  16 fills a
 # vector of SSE, and 32 fills a vector of AVX.
 STATIC_EQ_LENGTHS = (8, 12, 16, 32)
@@ -2582,7 +2582,7 @@ def wrapper_source(cases: Mapping[str, tuple[tuple[str, bool, str], ...]]) -> tu
         f"{RULE} does not wrap.  Add its wrappers and its name to COVERED_NAMES.  Then the rule reads the compiled "
         f'code of the new primitive.");'
     )
-    lines = ["#include <fixy/ConstantTime.h>", "#include <cstddef>", "#include <cstdint>", census_prelude(), coverage]
+    lines = ["#include <foundation/core/ConstantTime.h>", "#include <cstddef>", "#include <cstdint>", census_prelude(), coverage]
     for width, spelled in WIDTHS:
         specifications = (
             ("mask_from_bit", f"{spelled} b", f"return {ns}::mask_from_bit<{spelled}>(b);", spelled),

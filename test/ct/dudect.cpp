@@ -17,7 +17,6 @@
 // and the harness exits 1 when the control does not show a leak, because
 // a harness that sees nothing proves nothing.
 
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 #include <foundation/Quarantine.h>
 

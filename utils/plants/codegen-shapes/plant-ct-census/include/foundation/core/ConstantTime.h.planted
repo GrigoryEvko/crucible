@@ -1,7 +1,7 @@
 #pragma once
 
-// A planted copy of the primitives of fixy::ct, with no header of the base.  mask_from_bit tests its operand and
-// traps, so each primitive that calls it branches on a secret.
+// A planted copy of the primitives of foundation::core::ct, with no header of the base, and with one more function that no
+// wrapper covers.
 
 #include <concepts>
 #include <cstddef>
@@ -24,13 +24,10 @@ struct View<T, dynamic_extent> {
 };
 }  // namespace foundation::core
 
-namespace fixy::ct {
+namespace foundation::core::ct {
 
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T mask_from_bit(T bit01) noexcept {
-    if (bit01 > T{1}) {
-        __builtin_trap();
-    }
     return static_cast<T>(T{0} - (bit01 & T{1}));
 }
 
@@ -109,4 +106,9 @@ constexpr void cswap(T cond01, T& a, T& b) noexcept {
     b ^= d;
 }
 
-}  // namespace fixy::ct
+template <std::unsigned_integral T>
+[[nodiscard]] constexpr T leak(T x) noexcept {
+    return x;
+}
+
+}  // namespace foundation::core::ct

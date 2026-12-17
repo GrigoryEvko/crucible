@@ -32,7 +32,7 @@
 // from the policy base is not admitted, and the LengthOnly policy releases
 // a length and not the payload.
 
-#include <fixy/ConstantTime.h>
+#include <foundation/core/ConstantTime.h>
 #include <fixy/Secret.h>
 #include <fixy/session/Registry.h>
 #include <foundation/Linear.h>
@@ -191,7 +191,7 @@ private:
 // Equality whose time depends only on the size of T.
 template <class T>
 [[nodiscard]] bool eq(const CTPayload<T>& lhs, const CTPayload<T>& rhs) noexcept {
-    return ::fixy::ct::eq(lhs.bytes(), rhs.bytes());
+    return ::foundation::core::ct::eq(lhs.bytes(), rhs.bytes());
 }
 
 // The payload rules of the two carriers (fixy/session/Registry.h).  The

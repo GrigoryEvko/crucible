@@ -22,7 +22,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace fixy::ct {
+namespace foundation::core::ct {
 
 // Turns a 0 or 1 into an all-zeros or all-ones mask.  The caller owes
 // the invariant that the input really is 0 or 1.
@@ -153,7 +153,7 @@ template <std::size_t N>
 template <detail::ByteElement A, detail::ByteElement B, std::size_t N, std::size_t M>
     requires(N != ::foundation::core::dynamic_extent && M != ::foundation::core::dynamic_extent && N != M)
 bool eq(::foundation::core::View<A, N>, ::foundation::core::View<B, M>) =
-    delete("fixy::ct::eq: the two views have static extents that differ, so they cannot hold one tag.  Compare "
+    delete("ct::eq: the two views have static extents that differ, so they cannot hold one tag.  Compare "
            "views of one length.");
 
 // Returns 1 when a < b and 0 otherwise.
@@ -192,4 +192,4 @@ constexpr void cswap(T cond01, T& a, T& b) noexcept {
     b ^= d;
 }
 
-}  // namespace fixy::ct
+}  // namespace foundation::core::ct

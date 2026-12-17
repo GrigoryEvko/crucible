@@ -9,7 +9,6 @@
 #include "checks.h"
 
 #include <crucible/cntp/MtlsTransport.h>
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 #include <fixy/Secret.h>
 #include <fixy/Tags.h>

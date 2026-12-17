@@ -1,4 +1,4 @@
-// Sentinel TU for fixy/ConstantTime.h: the primitives answer the same
+// Sentinel TU for foundation/core/ConstantTime.h: the primitives answer the same
 // at compile time and at run time, and the trace does not branch on the
 // operand.
 //
@@ -10,7 +10,6 @@
 // The corner cells reach the widths and the maximal operands the
 // exhaustive ones cannot.  The anchors are the small-magnitude cases.
 
-#include <fixy/ConstantTime.h>
 #include <fixy/Core.h>
 
 #include <concepts>

@@ -1,6 +1,6 @@
 #pragma once
 
-// A planted copy of the primitives of fixy::ct, with no header of the base.
+// A planted copy of the primitives of foundation::core::ct, with no header of the base.
 
 #include <concepts>
 #include <cstddef>
@@ -23,7 +23,7 @@ struct View<T, dynamic_extent> {
 };
 }  // namespace foundation::core
 
-namespace fixy::ct {
+namespace foundation::core::ct {
 
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T mask_from_bit(T bit01) noexcept {
@@ -105,4 +105,4 @@ constexpr void cswap(T cond01, T& a, T& b) noexcept {
     b ^= d;
 }
 
-}  // namespace fixy::ct
+}  // namespace foundation::core::ct

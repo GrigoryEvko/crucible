@@ -26,6 +26,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/Checked.h>
+#include <foundation/core/ConstantTime.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
@@ -526,6 +527,10 @@ using ::foundation::core::safe_capacity;
 using ::foundation::core::safe_mul;
 using ::foundation::core::safe_struct_bytes;
 using ::foundation::core::safe_sub;
+
+// The primitives whose trace does not depend on their operands
+// (foundation/core/ConstantTime.h).  They keep their namespace ct.
+namespace ct = ::foundation::core::ct;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;
