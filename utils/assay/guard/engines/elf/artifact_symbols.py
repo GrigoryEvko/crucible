@@ -515,6 +515,7 @@ TSAN_WORD = "tsan"
 #     lookup of their names.
 DOOR_CALLS = (
     DoorCall("abort", FOUNDATION, "Abort.cpp.o"),
+    DoorCall("__cxa_thread_atexit_impl", FOUNDATION, "ThreadExit.cpp.o"),
     *(DoorCall(symbol, FOUNDATION, "Heap.cpp.o") for symbol in ("malloc", "calloc", "aligned_alloc", "free")),
     DoorCall("read", FOUNDATION, "Intercepted.cpp.o", TSAN_WORD),
     DoorCall("write", FOUNDATION, "Intercepted.cpp.o", TSAN_WORD),
