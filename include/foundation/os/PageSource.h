@@ -120,6 +120,7 @@
 // is src/foundation/os/PageSource.cpp, which issues raw_syscall.
 
 #include <foundation/NoObject.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
@@ -242,44 +243,15 @@ enum class PageKind : std::uint8_t {
 // booking makes (the spans).  128 MiB, one bit for each unit in one word.
 inline constexpr std::size_t kMaxSpanUnits = 64;
 
-// A count of the 2 MiB units of a span, from 0 to kMaxSpanUnits.  A booking
-// refuses zero with einval.
-using SpanUnits = core::Index<kMaxSpanUnits + 1>;
+// A count of the 2 MiB units of a span, from 1 to kMaxSpanUnits.  No span
+// holds zero units.
+using SpanUnits = core::Ranged<1, kMaxSpanUnits>;
 
-namespace detail {
+// A unit of a span, by its place from the first unit.
+using SpanUnitIndex = core::Index<kMaxSpanUnits>;
 
-struct PageSourceDoor;
-
-}  // namespace detail
-
-// The census of a committed range of whole 2 MiB units (the spans): the count
-// of its units, and the units that a huge page maps, one bit for each unit
-// from the first.  The kernel gave each bit at the census, and the kernel can
-// split or move a huge page later, so a census is a fact of its time.  Only
-// the door makes one.
-class SpanCensus final {
-public:
-    [[nodiscard]] constexpr SpanUnits units() const noexcept { return units_; }
-    [[nodiscard]] constexpr std::size_t huge_units() const noexcept {
-        return core::wrapping_narrow<std::size_t>(__builtin_popcountll(huge_mask_));
-    }
-    [[nodiscard]] constexpr bool is_all_huge() const noexcept { return huge_units() == units_.raw(); }
-
-    // The kind of the unit at index, or no value for an index past the
-    // units.
-    [[nodiscard]] constexpr core::Option<PageKind> kind_of(std::size_t unit) const noexcept {
-        if (unit >= units_.raw()) return core::none;
-        return core::some(((huge_mask_ >> unit) & 1U) != 0 ? PageKind::huge : PageKind::base);
-    }
-
-private:
-    friend struct detail::PageSourceDoor;
-
-    constexpr SpanCensus(SpanUnits units, std::uint64_t huge_mask) noexcept : units_{units}, huge_mask_{huge_mask} {}
-
-    SpanUnits units_{core::index<0>()};
-    std::uint64_t huge_mask_ = 0;
-};
+// A set of the units of a span, one bit for each unit.
+using SpanUnitSet = core::BitSet<kMaxSpanUnits, SpanUnitIndex>;
 
 // The result of populate (the fallbacks).
 enum class PopulateKind : std::uint8_t {
@@ -468,6 +440,39 @@ private:
     explicit CommittedRange(ReservedRange const& reserved) noexcept : reserved_{reserved} {}
 
     ReservedRange reserved_;
+};
+
+// The census of a committed range of whole 2 MiB units (the spans): the
+// Identity of its reservation and the start of the range, the count of its
+// units, and the units that a huge page maps.  The kernel gave each bit at the
+// census, and the kernel can split or move a huge page later, so a census is
+// a fact of its time.  Only the door makes one.
+class SpanCensus final {
+public:
+    [[nodiscard]] constexpr SpanUnits units() const noexcept { return units_; }
+    [[nodiscard]] constexpr std::size_t huge_units() const noexcept { return huge_.size(); }
+    [[nodiscard]] constexpr bool is_all_huge() const noexcept { return huge_units() == units_.raw(); }
+
+    // The kind of a unit, or no value for a unit past the units.
+    [[nodiscard]] constexpr core::Option<PageKind> kind_of(SpanUnitIndex unit) const noexcept {
+        if (unit.raw() >= units_.raw()) return core::none;
+        return core::some(huge_.test(unit) ? PageKind::huge : PageKind::base);
+    }
+
+    // True when the census measured the range: the range of the same
+    // reservation, at the same start, of the same units.
+    [[nodiscard]] bool is_census_of(CommittedRange const& range) const noexcept;
+
+private:
+    friend struct detail::PageSourceDoor;
+
+    SpanCensus(core::Identity owner, RangeStart start, SpanUnits units, SpanUnitSet huge) noexcept
+        : owner_{owner}, start_{start}, units_{units}, huge_{huge} {}
+
+    core::Identity owner_;
+    RangeStart start_;
+    SpanUnits units_ = SpanUnits::constant<1>();
+    SpanUnitSet huge_{};
 };
 
 // The owner of one range of address space (the reservation).
@@ -713,9 +718,8 @@ struct BookedSpan {
 // OOM killer of the cgroup, for a store and for a populate alike, so only a
 // booking inside the headroom of the cgroup is safe from it.  The calling
 // thread pays each compaction, so a thread that records or replays never calls
-// it.  Zero units give einval, and a refused reserve or commit gives its
-// error.  Complexity: one write for each page of the base size, and one
-// census.
+// it.  A refused reserve or commit gives its error.  Complexity: one write for
+// each page of the base size, and one census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
 
 // The time of CLOCK_MONOTONIC in nanoseconds, for the age of a released span

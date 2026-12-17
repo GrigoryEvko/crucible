@@ -37,8 +37,15 @@ struct PageSourceDoor {
 
     [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept { return CommittedRange{range}; }
 
-    [[nodiscard]] static SpanCensus census(SpanUnits units, std::uint64_t huge_mask) noexcept {
-        return SpanCensus{units, huge_mask};
+    [[nodiscard]] static SpanCensus census(CommittedRange const& range, SpanUnits units, SpanUnitSet huge) noexcept {
+        return SpanCensus{range.reserved_.owner_, range.start(), units, huge};
+    }
+
+    [[nodiscard]] static bool is_census_of(SpanCensus const& census, CommittedRange const& range) noexcept {
+        RangeStart const start = range.start();
+        bool const is_same_start = census.start_.value().raw() == start.value().raw();
+        bool const is_same_size = census.units_.raw() * kPageSourceHugePageBytes == range.size().raw();
+        return census.owner_ == range.reserved_.owner_ && is_same_start && is_same_size;
     }
 };
 
@@ -322,7 +329,7 @@ core::Result<SpanCensus, Errno> Reservation::census(CommittedRange const& range)
     std::uintptr_t const start = word_of(first);
     std::size_t const bytes = range.size().raw();
     bool const is_whole_units = start % kPageSourceHugePageBytes == 0 && bytes % kPageSourceHugePageBytes == 0;
-    if (!is_whole_units || bytes == 0) return core::err(Errno::einval);
+    if (!is_whole_units) return core::err(Errno::einval);
     CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / kPageSourceHugePageBytes), core::err(Errno::einval));
     if (judge_flag(KernelFlag::pagemap_scan, running_kernel()) != FlagVerdict::admitted) {
         return core::err(Errno::enosys);
@@ -343,16 +350,21 @@ core::Result<SpanCensus, Errno> Reservation::census(CommittedRange const& range)
         raw_syscall(key_of<Syscall::ioctl>(), descriptor, kPagemapScan, static_cast<void const*>(&scan));
     static_cast<void>(raw_syscall(key_of<Syscall::close>(), descriptor));
     CRUCIBLE_TRY(count, result_of(answer));
-    std::uint64_t mask = 0;
+    SpanUnitSet huge{};
     for (std::uint64_t run = 0; run < count && run < kMaxSpanUnits; ++run) {
         std::uint64_t const run_first =
             (runs[run].start - start + kPageSourceHugePageBytes - 1) / kPageSourceHugePageBytes;
         std::uint64_t const run_end = (runs[run].end - start) / kPageSourceHugePageBytes;
-        for (std::uint64_t unit = run_first; unit < run_end && unit < kMaxSpanUnits; ++unit) {
-            mask |= std::uint64_t{1} << unit;
+        for (std::uint64_t unit = run_first; unit < run_end && unit < units.raw(); ++unit) {
+            CRUCIBLE_LET_ELSE(index, SpanUnitIndex::check(unit), core::err(Errno::einval));
+            huge.set(index);
         }
     }
-    return detail::PageSourceDoor::census(units, mask);
+    return detail::PageSourceDoor::census(range, units, huge);
+}
+
+bool SpanCensus::is_census_of(CommittedRange const& range) const noexcept {
+    return detail::PageSourceDoor::is_census_of(*this, range);
 }
 
 HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
@@ -492,7 +504,6 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // faults under the lock of its own mapping on Linux 6.10 or later, and under
 // the mmap lock for one fault on an older kernel.
 core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept {
-    if (units.raw() == 0) return core::err(Errno::einval);
     std::size_t const bytes = units.raw() * kPageSourceHugePageBytes;
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
     ReservedRange const whole = reservation.whole();

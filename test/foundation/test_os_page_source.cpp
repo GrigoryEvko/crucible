@@ -758,15 +758,30 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, reservation.populate(committed).is_ok());
     os::SpanCensus const census = reservation.census(committed).expect("the census reads a span of four units");
     CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && census.huge_units() == 0);
-    CRUCIBLE_TEST_ASSERT(test, census.kind_of(3).is_some_and([](os::PageKind kind) noexcept {
+    CRUCIBLE_TEST_ASSERT(test, census.kind_of(::fixy::index<3>()).is_some_and([](os::PageKind kind) noexcept {
         return kind == os::PageKind::base;
-    }) && census.kind_of(4).is_none());
+    }) && census.kind_of(::fixy::index<4>()).is_none());
 
+    // The census names the range that it measured, and no other range.
+    CRUCIBLE_TEST_ASSERT(test, census.is_census_of(committed));
+    os::CommittedRange const first_unit =
+        reservation.part_of(committed, start_at(0), ByteCount{kUnitBytes}).expect("the first unit of the span");
+    os::CommittedRange const last_unit = reservation.part_of(committed, start_at(3 * kUnitBytes), ByteCount{kUnitBytes})
+                                             .expect("the last unit of the span");
+    CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(first_unit) && !census.is_census_of(last_unit));
+    os::SpanCensus const last_census = reservation.census(last_unit).expect("the census reads one unit");
+    CRUCIBLE_TEST_ASSERT(test, last_census.is_census_of(last_unit) && !last_census.is_census_of(first_unit));
+    os::Reservation other = reserve_or_end(ByteCount{4 * kUnitBytes}, os::ReserveAlignment::huge_page);
+    CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(commit_whole(other)));
+
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::SpanUnits::check(0).is_none() && os::SpanUnits::check(os::kMaxSpanUnits + 1).is_none());
     os::Reservation small = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
     os::CommittedRange const part = commit_whole(small);
     CRUCIBLE_TEST_ASSERT(
         test, small.census(part).is_err_and([](os::Errno error) noexcept { return error == os::Errno::einval; }));
-    ::fixy::check::pass(test, "a census reads the units of a span, and refuses a range of no whole units\n");
+    ::fixy::check::pass(test,
+                        "a census reads the units of a span, names its range, and refuses a range of no whole units\n");
 }
 
 // The count of the units of a census whose kind is huge.  Complexity: one
@@ -774,8 +789,9 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
 [[nodiscard]] std::size_t count_huge_kinds(os::SpanCensus const& census) noexcept {
     std::size_t count = 0;
     for (std::size_t unit = 0; unit < census.units().raw(); ++unit) {
+        os::SpanUnitIndex const index = os::SpanUnitIndex::check(unit).expect("a unit of a census");
         bool const is_huge =
-            census.kind_of(unit).is_some_and([](os::PageKind kind) noexcept { return kind == os::PageKind::huge; });
+            census.kind_of(index).is_some_and([](os::PageKind kind) noexcept { return kind == os::PageKind::huge; });
         count += is_huge ? 1 : 0;
     }
     return count;
@@ -791,9 +807,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
 void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::MappingRecord;
     constexpr std::size_t kSpanBytes = 4 * kUnitBytes;
-    CRUCIBLE_TEST_ASSERT(test, os::book_span(os::SpanUnits{::fixy::index<0>()}, os::Placement::unknown())
-                                   .is_err_and([](os::Errno error) noexcept { return error == os::Errno::einval; }));
-    os::BookedSpan span = os::book_span(os::SpanUnits{::fixy::index<4>()}, os::Placement::unknown())
+    os::BookedSpan span = os::book_span(os::SpanUnits::constant<4>(), os::Placement::unknown())
                               .expect("the host books a span of four units");
     CRUCIBLE_TEST_ASSERT(test, span.range.size().raw() == kSpanBytes);
     CRUCIBLE_TEST_ASSERT(test, reads_zero(span.reservation.bytes_of(span.range)));
@@ -857,7 +871,7 @@ void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, plain.advise_no_huge(whole) == os::HugePageAdvice::advised);
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::no_huge);
 
-    os::BookedSpan const span = os::book_span(os::SpanUnits{::fixy::index<2>()}, os::Placement::unknown())
+    os::BookedSpan const span = os::book_span(os::SpanUnits::constant<2>(), os::Placement::unknown())
                                     .expect("the host books a span of two units");
     std::uint64_t const span_first = span.reservation.address_of(span.reservation.whole());
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, span_first) == MappingAdvice::no_huge);

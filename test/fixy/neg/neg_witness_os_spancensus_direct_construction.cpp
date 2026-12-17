@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::os::SpanCensus{forge::rvalue<foundation::os::SpanUnits>(), forge::rvalue<std::uint64_t>()};
+    [[maybe_unused]] auto forged = foundation::os::SpanCensus{forge::rvalue<foundation::core::Identity>(), forge::rvalue<foundation::os::RangeStart>(), forge::rvalue<foundation::os::SpanUnits>(), forge::rvalue<foundation::os::SpanUnitSet>()};
     return 0;
 }
