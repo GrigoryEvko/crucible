@@ -211,11 +211,15 @@ public:
     // parties or its seat was claimed before.  A claim door: one exchange of
     // the claim word of the slot makes the seat, and only the thread of the
     // seat arrives for it after it.
-    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) noexcept {
+    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) & noexcept {
         if (slot.raw() >= shape_.parties()) return ::foundation::core::none;
         if (claimed_[slot.raw()].exchange_acq_rel(1) != 0) return ::foundation::core::none;
         return ::foundation::core::Option<Seat>::some(Seat{*this, shape_.shard_of(slot.raw()), 0});
     }
+    // A seat binds its phaser, so a phaser that is a temporary gives no seat:
+    // it ends at the end of the full expression, before an arrival.
+    void claim_seat(BarrierSlot slot) && = delete("a seat of a temporary phaser dangles at the end of the full "
+                                                  "expression");
 
     // The phase that the phaser is in, with acquire order.
     [[nodiscard]] std::uint32_t phase() const noexcept { return phase_.phase.load_acquire(); }

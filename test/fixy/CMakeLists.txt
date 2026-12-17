@@ -6649,6 +6649,17 @@ fixy_neg_compile_test(neg_event_count_commit_wait_on_another_count
 fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
   "use of deleted function .void fixy::concurrent::EventWait::commit_wait\\("
   "the sleep of a temporary entry skips the test of the condition between the entry and the sleep")
+# The entry of a waiter, a seat of a barrier and a seat of a phaser hold the
+# address of their owner, so a temporary owner gives none of them.
+fixy_neg_compile_test(neg_event_count_prepare_wait_of_a_temporary
+  "use of deleted function .void fixy::concurrent::EventCount::prepare_wait\\(\\) &&"
+  "the entry of a temporary event count dangles")
+fixy_neg_compile_test(neg_barrier_claim_seat_of_a_temporary
+  "use of deleted function .void fixy::concurrent::TreeBarrier<Policy, MaxParticipants>::claim_seat\\("
+  "a seat of a temporary barrier dangles")
+fixy_neg_compile_test(neg_phaser_claim_seat_of_a_temporary
+  "use of deleted function .void fixy::concurrent::Phaser<Policy, MaxParties>::claim_seat\\("
+  "a seat of a temporary phaser dangles")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

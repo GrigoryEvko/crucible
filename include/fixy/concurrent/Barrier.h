@@ -326,11 +326,15 @@ public:
     // or a seat of it was claimed before (the seats).  A claim door: one
     // exchange of the claim word of the slot makes the seat, and only the
     // thread of the seat arrives at its slot after it.
-    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) noexcept {
+    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) & noexcept {
         if (slot.raw() >= shape_.participants()) return ::foundation::core::none;
         if (arrival_[slot.raw()].is_claimed.exchange_acq_rel(1) != 0) return ::foundation::core::none;
         return ::foundation::core::Option<Seat>::some(Seat{*this, slot});
     }
+    // A seat binds its barrier, so a barrier that is a temporary gives no
+    // seat: it ends at the end of the full expression, before an arrival.
+    void claim_seat(BarrierSlot slot) && = delete("a seat of a temporary barrier dangles at the end of the full "
+                                                  "expression");
 
 private:
     // True when each child of the slot arrived in the episode.

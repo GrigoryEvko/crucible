@@ -162,13 +162,16 @@ class alignas(64) EventCount : ::foundation::Pinned<EventCount> {
 public:
     constexpr EventCount() noexcept = default;
 
-    // Step 1 of a waiter: the entry in the count, with the epoch.
-    [[nodiscard]] EventWait prepare_wait() noexcept {
+    // Step 1 of a waiter: the entry in the count, with the epoch.  The entry
+    // holds the address of the count, so a count that is a temporary has no
+    // entry: it ends at the end of the full expression, before the wait.
+    [[nodiscard]] EventWait prepare_wait() & noexcept {
         static_cast<void>(waiters_.fetch_add_acq_rel(1));
         std::uint32_t const epoch = epoch_.load_acquire();
         ::foundation::core::fence_seq_cst();
         return EventWait{*this, epoch};
     }
+    void prepare_wait() && = delete("the entry of a temporary event count dangles at the end of the full expression");
 
     // Wakes at most one waiter, after the store of the condition of the
     // caller.  With no waiter, the call is one fence and one load.
