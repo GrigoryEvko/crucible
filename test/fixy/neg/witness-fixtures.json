@@ -47,6 +47,11 @@
       "constructor": "(?<!~)\\bBiasedChunkMap\\("
     },
     {
+      "name": "neg_witness_alloc_dirtyspan_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bDirtySpan\\("
+    },
+    {
       "name": "neg_witness_alloc_layout_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bLayout\\("
@@ -55,6 +60,16 @@
       "name": "neg_witness_alloc_metadatalayout_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bMetadataLayout\\("
+    },
+    {
+      "name": "neg_witness_alloc_pagearray_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPageArray\\("
+    },
+    {
+      "name": "neg_witness_alloc_pagebox_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPageBox\\("
     },
     {
       "name": "neg_witness_alloc_reservedring_direct_construction",
@@ -950,6 +965,11 @@
       "name": "neg_witness_core_ownercore_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOwnerCore\\("
+    },
+    {
+      "name": "neg_witness_core_pagearraycountdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bPageArrayCountDoor\\("
     },
     {
       "name": "neg_witness_core_pairproof_direct_construction",
@@ -3052,6 +3072,22 @@
     {
       "type": "foundation::core::ReservedRingDoor",
       "header": "foundation/alloc/ReservedRing.h"
+    },
+    {
+      "type": "foundation::core::PageArrayCountDoor",
+      "header": "foundation/alloc/PageOwners.h"
+    },
+    {
+      "type": "foundation::alloc::PageArray<int, 4>",
+      "header": "foundation/alloc/PageOwners.h"
+    },
+    {
+      "type": "foundation::alloc::PageBox<int>",
+      "header": "foundation/alloc/PageOwners.h"
+    },
+    {
+      "type": "foundation::alloc::DirtySpan",
+      "header": "foundation/alloc/SpanCache.h"
     },
     {
       "type": "foundation::core::SortRunDoor",

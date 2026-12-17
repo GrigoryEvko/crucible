@@ -65,6 +65,8 @@
 //   ChunkSource       the Ref of a record that none (no move, no assignment)   owns         storage_stays   agrees
 //                     start_chunk_meta or
 //                     start_slab_meta starts
+//   ResidentSpan      bytes(): the View of     none (a move takes the map,     owns         storage_stays   agrees
+//                     its map                  whose pages keep their address)
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -133,6 +135,7 @@
 #include <foundation/Brand.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/alloc/SpanCache.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
@@ -227,6 +230,7 @@ using Parcel = ArenaParcel<Family, int>;
 using Unwritten = ::foundation::UnwrittenBytes;
 using KeyedBlock = ::foundation::KeyedBytes<RowBrand>;
 using Chunks = ::foundation::alloc::ChunkSource;
+using Span = ::foundation::alloc::ResidentSpan;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -519,6 +523,16 @@ static_assert(!std::is_move_constructible_v<Chunks> && !std::is_move_assignable_
 static_assert(holds_row<Chunks>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
                                 LendRule::agrees));
 
+// A ResidentSpan of the namespace foundation::alloc gives the View of the map
+// that it owns.  It moves with its reservation, whose pages keep their
+// address, and no member of it ends the map before the end of the span, which
+// its storage mark states.
+template <class Owner>
+concept GivesBytes = requires(Owner& owner) { owner.bytes(); };
+static_assert(GivesBytes<Span> && std::is_move_constructible_v<Span> && !std::is_copy_constructible_v<Span>);
+static_assert(holds_row<Span>(LendClass::gives_out, StorageMark::owns_its_storage, LendStep::storage_stays,
+                              LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -538,7 +552,7 @@ struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
                           KeyedHeapLine, List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique,
                           Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption, PlainResult,
-                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks>;
+                          OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
@@ -586,7 +600,7 @@ template <std::meta::info Home, class... Owners>
 }
 static_assert(count_marked_classes_with_no_row<^^::foundation::core>(Roster{}) == 0);
 static_assert(count_marked_classes_with_no_row<^^::foundation::alloc>(Roster{}) == 0);
-static_assert(count_marked_classes_with_no_row<^^::foundation::alloc>(LendRoster<>{}) == 1);
+static_assert(count_marked_classes_with_no_row<^^::foundation::alloc>(LendRoster<>{}) == 2);
 
 // The two walks find a gap: a roster with no owner leaves each state of the
 // home with no row.

@@ -28,6 +28,12 @@ inline constexpr std::uint32_t kFutexWakePrivate = 1U | 128U;
 // The bitset of a wait that each wake matches (FUTEX_BITSET_MATCH_ANY).
 inline constexpr std::uint32_t kFutexBitsetMatchAny = 0xFFFFFFFFU;
 
+// The clock that does not jump and that counts from the boot
+// (CLOCK_MONOTONIC), for a deadline and for the age of a released span.  The
+// test test/foundation/test_alloc_span_cache.cpp compares it with <time.h>,
+// which the rule table keeps for the clock door of fixy.
+inline constexpr std::uint32_t kClockMonotonic = 1U;
+
 // An absolute time of a clock, in the layout of struct __kernel_timespec.
 struct KernelTimespec {
     std::int64_t seconds = 0;

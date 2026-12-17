@@ -3813,6 +3813,25 @@ foundation_neg_compile_test(neg_alloc_reserved_ring_of_records_with_destructor
 foundation_neg_compile_test(neg_alloc_reserved_ring_window_outside_the_owner
   "is private within this context"
   "ReservedRing<.*>::window")
+# The cache of released spans and the owners of pages: the limits of the
+# cache, the reuse of a span after the end of an owner, and the zero bytes of
+# a mint over a dirty span.
+foundation_test(test_alloc_span_cache)
+target_link_libraries(test_alloc_span_cache PRIVATE fixy)
+# The zero mint takes only an element whose T{} is zero bytes, and the box
+# mint only a build of its own type and an object with no destructor.
+foundation_neg_compile_test(neg_alloc_zero_page_array_of_a_nonzero_default
+  "no matching function for call to .mint_zero_page_array<.anonymous.::CountFromSeven, 64>"
+  "required for the satisfaction of .CanMintZeroPageArray<T, N>.")
+foundation_neg_compile_test(neg_alloc_zero_page_array_of_padded_rows
+  "no matching function for call to .mint_zero_page_array<.anonymous.::TagThenCount, 64>"
+  "required for the satisfaction of .CanMintZeroPageArray<T, N>.")
+foundation_neg_compile_test(neg_alloc_page_box_of_another_type
+  "no matching function for call to .mint_page_box<uint64_t>"
+  "required for the satisfaction of .CanMintPageBox<T, Build>.")
+foundation_neg_compile_test(neg_alloc_page_box_with_a_destructor
+  "no matching function for call to .mint_page_box<.anonymous.::EndsWithAReport>"
+  "required for the satisfaction of .PageObject<T>.")
 # One window has one set of the commit words: a source takes its window by
 # move, it does not copy, and a window alone has no door that claims a chunk.
 foundation_neg_compile_test(neg_alloc_chunk_source_of_a_borrowed_window

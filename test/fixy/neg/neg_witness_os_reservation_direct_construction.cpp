@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>()};
+    [[maybe_unused]] auto forged = foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>(), forge::rvalue<foundation::os::ReserveAccess>()};
     return 0;
 }

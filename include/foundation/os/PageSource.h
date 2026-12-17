@@ -14,6 +14,11 @@
 //   reserve(bytes, alignment, cap) refuses with enomem each request above
 //   the cap and issues no call, so a caller can run the path of a refused
 //   reserve in each build.
+//   reserve_read_write(bytes, alignment) maps the bytes for reads and writes
+//   at once, for an owner that commits its whole range at once.  Its commit
+//   changes no access, so it neither splits the area of the map nor merges
+//   it with a neighbor area.  A merge holds the lock of the neighbor area, and
+//   each fault in that area waits for the lock of the whole map then.
 //
 // Ranges
 //   A ReservedRange is a part of one reservation: an offset from its first
@@ -32,8 +37,9 @@
 //   place then ends the process at its next use.
 //
 // Calls
-//   commit(range)          mprotect to read and write.  The pages fault in
-//                          at their first touch, and each reads zero
+//   commit(range)          mprotect to read and write, and no call for a
+//                          reservation of reserve_read_write.  The pages
+//                          fault in at their first touch, and each reads zero
 //   part_of(range, start, bytes)
 //                          a part of a committed range, with no call
 //   decommit(range, kind)  MADV_DONTNEED or MADV_FREE, and
@@ -165,6 +171,13 @@ inline constexpr std::size_t kPageSourceHugePageBytes = std::size_t{2} << 20;
 enum class ReserveAlignment : std::uint8_t {
     page,
     huge_page,
+};
+
+// The access of a reservation at its map: none, as reserve gives, or reads
+// and writes, as reserve_read_write gives.
+enum class ReserveAccess : std::uint8_t {
+    none,
+    read_write,
 };
 
 // The largest count of bytes of a reserve that a caller permits (the
@@ -463,7 +476,8 @@ public:
           first_{other.first_},
           bytes_{other.bytes_},
           page_bytes_{other.page_bytes_},
-          alignment_{other.alignment_} {
+          alignment_{other.alignment_},
+          access_{other.access_} {
         other.first_ = nullptr;
         other.bytes_ = 0;
     }
@@ -508,7 +522,9 @@ public:
     [[nodiscard]] core::View<std::uint8_t> bytes_of(CommittedRange const& range) & noexcept;
     void bytes_of(CommittedRange const&) && = delete("a View of a temporary reservation points into an unmapped range");
 
-    // Gives the range read and write access (the calls).
+    // Gives the range read and write access (the calls).  A reservation that
+    // reserve_read_write mapped has that access already, so its commit issues
+    // no call.
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
     // The part of bytes at start of a committed range, which has the access of
@@ -592,12 +608,14 @@ public:
 private:
     friend struct detail::PageSourceDoor;
 
-    Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment) noexcept
+    Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment,
+                ReserveAccess access) noexcept
         : identity_{core::mint_identity()},
           first_{first},
           bytes_{bytes},
           page_bytes_{page_bytes},
-          alignment_{alignment} {}
+          alignment_{alignment},
+          access_{access} {}
 
     // A range of this reservation at offset of bytes.
     [[nodiscard]] ReservedRange range_at_(std::size_t offset, std::size_t bytes) const noexcept;
@@ -615,10 +633,15 @@ private:
     std::size_t bytes_ = 0;
     std::size_t page_bytes_ = 0;
     ReserveAlignment alignment_ = ReserveAlignment::page;
+    ReserveAccess access_ = ReserveAccess::none;
 };
 
 // Reserves bytes of address space at the alignment (the reservation).
 [[nodiscard]] core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept;
+
+// The same reserve, mapped for reads and writes at once.  A commit of its
+// range changes no access.
+[[nodiscard]] core::Result<Reservation, Errno> reserve_read_write(ByteCount bytes, ReserveAlignment alignment) noexcept;
 
 // The same reserve, refused with enomem and with no call for a count of
 // bytes above the cap.
@@ -659,5 +682,11 @@ struct BookedSpan {
 // a refused reserve or commit gives its error.  Complexity: one write for each
 // page of the base size, and one census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
+
+// The time of CLOCK_MONOTONIC in nanoseconds, for the age of a released span
+// of foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
+// no page of the vDSO, so it costs a system call: a read for the cold path
+// only.  A kernel that refuses the read gives zero.
+[[nodiscard]] std::uint64_t monotonic_nanoseconds() noexcept;
 
 }  // namespace foundation::os

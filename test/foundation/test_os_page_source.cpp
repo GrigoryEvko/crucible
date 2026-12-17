@@ -602,6 +602,24 @@ void test_reserved_page_faults(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a read of a reserved page that no commit opened faults\n");
 }
 
+// A read-write reservation reads zero before a commit, at the alignment that
+// it asks for, and its commit gives the zero bytes.  It refuses an empty
+// count, as a reserve does.
+void test_read_write_reserve(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = os::reserve_read_write(ByteCount{6 * kMebibyte}, os::ReserveAlignment::huge_page)
+                                      .expect("the host maps a read-write reservation");
+    std::uintptr_t const first = reservation.address_of(reservation.whole());
+    CRUCIBLE_TEST_ASSERT(test, first % os::kPageSourceHugePageBytes == 0);
+    CRUCIBLE_TEST_ASSERT(test, read_reserved_byte(first) == 0 && read_reserved_byte(first + 6 * kMebibyte - 1) == 0);
+    os::CommittedRange const committed = commit_whole(reservation);
+    ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
+    CRUCIBLE_TEST_ASSERT(test, bytes.size() == 6 * kMebibyte && *bytes.get(0).expect("the range holds a byte") == 0);
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::reserve_read_write(ByteCount{0}, os::ReserveAlignment::page).err().value_or(os::Errno::eio)
+                             == os::Errno::einval);
+    ::fixy::check::pass(test, "a read-write reservation reads zero before its commit, at its alignment\n");
+}
+
 void test_range_of_another_reservation_dies(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -791,6 +809,7 @@ int main() {
     test_grow_keeps_each_byte(test);
     test_grow_refusals(test);
     test_reserved_page_faults(test);
+    test_read_write_reserve(test);
     test_range_of_another_reservation_dies(test);
     test_old_name_of_a_reservation_holds_no_range(test);
     test_end_of_a_large_reservation_writes_no_shadow(test);

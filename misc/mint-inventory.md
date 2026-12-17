@@ -355,7 +355,9 @@ that the axis does not apply to the row.
 |---|---|---|---|---|---|---|---|---|
 | `mint_alignment` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 11 |
+| `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_reserved_ring` | `include/foundation/alloc/ReservedRing.h` | Y | - | Y | Y | token | · | HS14: 3 |
+| `mint_zero_page_array` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
 
 ## include/foundation/core/
 
@@ -471,4 +473,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 222 | 87 | 131 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 224 | 87 | 133 | 4 | 0 | 0 |
