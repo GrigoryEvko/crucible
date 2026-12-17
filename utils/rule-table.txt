@@ -976,7 +976,12 @@ witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int,
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameThief> const>()}
 # The worker of a thread of a pool: only the pool builds one, over the owner
 # end of the deque of that thread.
-witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}
+witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>()}
+# The key of the constructor of a pool: only the host and the scoped run of
+# run_worker_pool build one, so no other code holds a pool, and a pool takes
+# its key first.
+witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolKey<8, 2> | fixy::concurrent::PoolKey<8, 2>{}
+witness <fixy/concurrent/WorkerPool.h> no-match | fixy::concurrent::WorkerPool<8, 2> | fixy::concurrent::WorkerPool<8, 2>{forge::lvalue<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet>> const>(), forge::lvalue<fixy::concurrent::WorkerPlan<8> const>()}
 # The keys of a host of a pool: only the mint of a host builds the key of
 # the host, and only the host builds the key of a seat, so each seat holds
 # the pool of the host that ends after it.  A host and a seat take their key

@@ -2478,6 +2478,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::SeatBrand, "the brand of the Ref of the pool that a seat holds: it holds no value"},
     {^^::fixy::concurrent::SeatKey, "the key of the constructor of a seat, which only the host builds, never a value"},
     {^^::fixy::concurrent::HostKey, "the key of the constructor of a host, which only its mint builds, never a value"},
+    {^^::fixy::concurrent::PoolKey,
+     "the key of the constructor of a pool, which only the host and the scoped run build, never a value"},
     {^^::fixy::concurrent::WorkerSeat,
      "the seat of one worker of a host, which owns the thread of the worker in place, never a value"},
     {^^::fixy::concurrent::RefusedSeats,

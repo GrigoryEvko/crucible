@@ -318,7 +318,7 @@ private:
     template <class Ctx, std::size_t... Is>
     PoolHost(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options, WorkerPlan<MaxWorkers> const& plan,
              std::index_sequence<Is...> /*seats*/) noexcept
-        : pool_{ctx, plan},
+        : pool_{PoolKey<MaxWorkers, MaxCallers>{}, ctx, plan},
           seats_{Seat{SeatKey<MaxWorkers, MaxCallers>{}, lend_pool_(pool_), static_cast<std::uint32_t>(Is), ctx,
                       seat_options(plan, options, static_cast<std::uint32_t>(Is)), plan.count()}...} {}
 

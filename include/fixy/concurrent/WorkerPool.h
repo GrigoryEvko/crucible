@@ -130,7 +130,11 @@
 //   Each door of the pool that a worker calls is const, and it writes only
 //   parts that two threads can write: atomics, the deques, the latches and the
 //   handoff slots of the jobs, whose protocol gives each job to one thread at
-//   a time.  So the pool states synchronized{} (foundation/Transfer.h).
+//   a time.  So the pool states synchronized{} (foundation/Transfer.h).  The
+//   constructor takes a PoolKey, which only PoolHost and run_worker_pool
+//   build, so no other code holds a pool.  The doors of a join take the
+//   worker of the caller, which only the pool builds, and they read its index
+//   from it, so no caller names the frame of another worker.
 //
 // Gate
 //   The pool starts threads, parks and wakes them, and reads the counter of
@@ -173,6 +177,7 @@
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -311,6 +316,26 @@ private:
 template <std::size_t MaxWorkers, std::size_t MaxCallers>
 class WorkerPool;
 
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
+class PoolHost;
+
+namespace detail {
+struct ScopedPoolRun;
+}  // namespace detail
+
+// The key of the constructor of a pool (the doors of the pool): only the two
+// owners of a pool build one, PoolHost of fixy/concurrent/PoolHost.h and the
+// scoped run of run_worker_pool.  So no other code holds a pool, and each
+// door of the pool that takes a worker takes one that the pool built.
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
+class PoolKey final {
+    friend class PoolHost<MaxWorkers, MaxCallers>;
+    friend struct detail::ScopedPoolRun;
+    constexpr PoolKey() noexcept = default;
+
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
 // A context that runs a pool: it starts threads, may use the futex, owns
 // Nondet for the spins, and owns Alloc for the frames of the threads.
 template <class Ctx>
@@ -408,7 +433,7 @@ public:
             ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "for_each_grain");
         static_assert(verdict.is_admitted(), verdict);
         run_grains_(scope, 0, plan.grain_count(), body);
-        if (scope.is_cancelled(pool_.nondet())) return ::foundation::core::err(Cancelled::by_scope);
+        if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
 
@@ -443,7 +468,7 @@ public:
                 [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
         };
         run_grains_(scope, 0, grains, write);
-        if (scope.is_cancelled(pool_.nondet())) return Answer{::foundation::core::err(Cancelled::by_scope)};
+        if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
         ::foundation::core::FixedArray<Value, MaxGrains> values{};
         for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
             if (at.raw() >= grains) break;
@@ -458,8 +483,9 @@ private:
     friend Pool;
     using Deque = typename Pool::Deque;
 
-    PoolWorker(Pool const& pool, std::uint32_t index, typename Deque::OwnerEnd& end) noexcept
-        : pool_{pool}, end_{end}, index_{index} {}
+    PoolWorker(Pool const& pool, ::foundation::effects::cap::Nondet nondet, std::uint32_t index,
+               typename Deque::OwnerEnd& end) noexcept
+        : pool_{pool}, end_{end}, nondet_{nondet}, index_{index} {}
 
     // The join (the join, the life of a published job).
     template <class A, class B>
@@ -470,11 +496,11 @@ private:
             return;
         }
         std::uint32_t const depth = depth_;
-        pool_.publish_job(index_, depth, mint_erased_job<PoolWorker>(b));
+        pool_.publish_job(*this, depth, mint_erased_job<PoolWorker>(b));
         ++depth_;
         if (end_.push_bottom(TaskIndex{depth}).is_err()) [[unlikely]]
             ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
-        pool_.post_from(index_);
+        pool_.post_from(*this);
         ::foundation::linear::call_lent(a, *this);
         bool const is_own = end_.pop_bottom().match(
             [depth](TaskIndex popped) noexcept {
@@ -497,8 +523,8 @@ private:
     template <class Body>
     void run_grains_(TaskScope& scope, std::size_t first, std::size_t end, Body const& body) noexcept {
         while (end - first > 1) {
-            if (scope.is_cancelled(pool_.nondet())) return;
-            if (depth_ < Pool::kDepth && end_.empty_approx(pool_.nondet())) {
+            if (scope.is_cancelled(nondet_)) return;
+            if (depth_ < Pool::kDepth && end_.empty_approx(nondet_)) {
                 std::size_t const middle = first + (end - first) / 2;
                 auto left = [&scope, &body, first, middle](PoolWorker& worker) noexcept {
                     worker.run_grains_(scope, first, middle, body);
@@ -512,11 +538,14 @@ private:
             ::foundation::linear::call_lent(body, *this, first);
             ++first;
         }
-        if (first < end && !scope.is_cancelled(pool_.nondet())) ::foundation::linear::call_lent(body, *this, first);
+        if (first < end && !scope.is_cancelled(nondet_)) ::foundation::linear::call_lent(body, *this, first);
     }
 
     Pool const& pool_;
     typename Deque::OwnerEnd& end_;
+    // The bare tag of Nondet of the pool, for the snapshots of the deque and
+    // the reads of the scope.
+    ::foundation::effects::cap::Nondet const nondet_;
     std::uint32_t index_ = 0;
     // The count of the frames that this worker pushed and did not finish.
     std::uint32_t depth_ = 0;
@@ -551,9 +580,10 @@ public:
 
     // Takes the key of the futex call and the bare tag of Nondet from the
     // context (the gate), and a copy of the plan of the workers (the plan).
+    // Only an owner of a pool builds the key (the doors of the pool).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
-    WorkerPool(Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
+    WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
         : plan_{plan},
           roster_{roster_of_(plan_)},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
@@ -576,7 +606,7 @@ public:
     // The life of the thread of a worker other than the caller (the workers).
     void serve_worker(std::uint32_t index) const noexcept {
         auto ends = mint_chase_lev_ends(deque_(index));
-        Worker self{*this, index, ends.owner};
+        Worker self{*this, nondet_, index, ends.owner};
         serve_(self);
         ::foundation::linear::drop(std::move(ends.owner));
     }
@@ -619,22 +649,23 @@ public:
     // the frame of a depth of the worker, on the thread of the worker, which
     // owns the deque of the frame.  post_from posts the push of the worker to
     // the roster.  wait_stolen helps and waits until the thief of the frame
-    // opened its latch (the wait of a joiner), then rearms the latch.
-    void publish_job(std::uint32_t worker, std::uint32_t depth, ErasedJob<Worker>&& job) const noexcept {
+    // opened its latch (the wait of a joiner), then rearms the latch.  Each
+    // door takes the worker of its caller, which only the pool builds, and
+    // reads the index of the worker from it (the doors of the pool).  The
+    // worker of its thread owns its deque, so the proof of the publisher of a
+    // frame of the worker comes only from the worker.
+    void publish_job(Worker& self, std::uint32_t depth, ErasedJob<Worker>&& job) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
-        frame_(worker, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
+        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
     }
-    void post_from(std::uint32_t worker) const noexcept {
-        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{worker}));
+    void post_from(Worker const& self) const noexcept {
+        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}));
     }
     void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
         JobFrame const& frame = frame_(self.index_, depth);
         if (!spin_while_helping_(self, frame) && frame.try_mark_parked()) wait_in_roster_(self, frame);
         frame.rearm();
     }
-
-    // The bare tag of Nondet of the pool, for the snapshot of a deque.
-    [[nodiscard]] ::foundation::effects::cap::Nondet nondet() const noexcept { return nondet_; }
 
 private:
     static constexpr std::uint32_t kStop = ~std::uint32_t{0};
@@ -691,7 +722,7 @@ private:
     template <class Body>
     [[nodiscard]] auto run_as_member_(std::uint32_t index, Body& body) const noexcept {
         auto ends = mint_chase_lev_ends(deque_(index));
-        Worker self{*this, index, ends.owner};
+        Worker self{*this, nondet_, index, ends.owner};
         auto result = ::foundation::linear::call_lent(body, self);
         std::move(ends.owner).release();
         return result;
@@ -705,7 +736,7 @@ private:
     [[nodiscard]] auto run_alone_(Body& body) const noexcept {
         Deque alone{};
         auto ends = mint_chase_lev_ends(alone);
-        Worker self{*this, kAlone, ends.owner};
+        Worker self{*this, nondet_, kAlone, ends.owner};
         self.depth_ = static_cast<std::uint32_t>(kDepth);
         auto result = ::foundation::linear::call_lent(body, self);
         ::foundation::linear::drop(std::move(ends.owner));
@@ -914,6 +945,29 @@ private:
     std::uint32_t const workers_ = 0;
 };
 
+namespace detail {
+
+// The scoped run of run_worker_pool, the one owner of a pool other than
+// PoolHost (the doors of the pool).  It is the friend of PoolKey, so it holds
+// static members only.
+struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
+    // The pool lives in the frame of the call, which joins each worker
+    // before it returns.
+    template <std::size_t MaxWorkers, class Ctx, class Body>
+    [[nodiscard]] static auto run(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
+                                  WorkerPlan<MaxWorkers> const& plan, Body& body) noexcept {
+        WorkerPool<MaxWorkers, 0> const pool{PoolKey<MaxWorkers, 0>{}, ctx, plan};
+        auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
+        auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
+        return ::fixy::thread::run_beside_each(
+            ctx, options,
+            ::fixy::thread::BesideCount<MaxWorkers>::check(plan.count() - 1).expect("a plan holds at most MaxWorkers"),
+            worker, caller);
+    }
+};
+
+}  // namespace detail
+
 // Runs body(caller) with a pool of the workers of the plan, the caller as
 // worker 0, and gives the value of the body (the workers).  The workers start
 // one time with the options, and the call joins them before it returns (the
@@ -924,13 +978,7 @@ template <std::size_t MaxWorkers, class Ctx, class Body>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                    WorkerPlan<MaxWorkers> const& plan, Body&& body) noexcept {
     ::foundation::linear::lend_kept(body);
-    WorkerPool<MaxWorkers, 0> const pool{ctx, plan};
-    auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
-    auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
-    return ::fixy::thread::run_beside_each(
-        ctx, options,
-        ::fixy::thread::BesideCount<MaxWorkers>::check(plan.count() - 1).expect("a plan holds at most MaxWorkers"),
-        worker, caller);
+    return detail::ScopedPoolRun::run<MaxWorkers>(ctx, options, plan, body);
 }
 
 }  // namespace fixy::concurrent
