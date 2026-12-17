@@ -667,7 +667,7 @@ struct BookedSpan {
 //   2. advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
 //      takes a huge page under the lock of the mapping of the span alone, and
 //      its compaction runs on the calling thread and holds no lock of another
-//      thread.  A kernel below 6.4 has no such lock of one mapping
+//      thread.  A kernel below 6.10 has no such lock of one mapping
 //      (per_vma_anonymous_fault), and there the booking advises nothing.
 //   3. advise MADV_NOHUGEPAGE, so no later fault of the span compacts
 //   4. write one byte of each page of the base size, so each page that the

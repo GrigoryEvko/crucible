@@ -489,7 +489,7 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // The booking fills the span with stores and not with MADV_POPULATE_WRITE.  A
 // populate holds the mmap lock of the process for reading until its last page,
 // so each thread that maps or unmaps waits for the whole populate.  A store
-// faults under the lock of its own mapping on Linux 6.4 or later, and under
+// faults under the lock of its own mapping on Linux 6.10 or later, and under
 // the mmap lock for one fault on an older kernel.
 core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept {
     if (units.raw() == 0) return core::err(Errno::einval);

@@ -237,8 +237,9 @@ enum class KernelFlag : std::uint8_t {
     // door of foundation/os/PageSource.h.
     pagemap_scan,
     // The lock of one mapping that an anonymous fault takes in place of the
-    // mmap lock.  The booking of a span of the page source faults huge pages
-    // in only under it, so its compaction holds no lock of another thread.
+    // mmap lock, also the first fault of a mapping with no anon_vma.  The
+    // booking of a span of the page source faults huge pages in only under
+    // it, so its compaction holds no lock of another thread.
     per_vma_anonymous_fault,
 };
 
@@ -309,8 +310,17 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .need = FlagNeed::fallback,
                              .word = "PAGEMAP_SCAN, PAGE_IS_HUGE",
                              .fallback = "The census of a span gives enosys, and no span is known to hold huge pages."};
+        // Linux 6.4 takes the lock of one mapping for an anonymous fault, but
+        // lock_vma_under_rcu refuses a mapping with no anon_vma, so the first
+        // fault of a fresh mapping, the fault of a booking, retries under the
+        // mmap lock.  Linux 6.10 prepares the anon_vma under the lock of the
+        // mapping: a373baed5a9d ("mm: delay the check for a NULL anon_vma")
+        // moves the check into vmf_anon_prepare, and 737019cf6ac5 ("mm:
+        // optimise vmf_anon_prepare() for VMAs without an anon_vma") runs
+        // __anon_vma_prepare there under a read trylock of the mmap lock, in
+        // place of a retry of the whole fault.
         case KernelFlag::per_vma_anonymous_fault:
-            return FlagFloor{.release = {6, 4, 0},
+            return FlagFloor{.release = {6, 10, 0},
                              .need = FlagNeed::fallback,
                              .word = "the lock of one mapping of an anonymous fault",
                              .fallback = "The booking of a span advises no huge page, so no fault of it compacts under "

@@ -328,6 +328,18 @@ void test_judges_each_flag_above_the_floor() {
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::close_descriptor_range, KernelVersion{5, 9, 0})
                              == FlagVerdict::admitted);
+    // Linux 6.4 to 6.9 retry the first anonymous fault of a fresh mapping
+    // under the mmap lock, so the lock of one mapping counts from 6.10.
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::per_vma_anonymous_fault, KernelVersion{6, 4, 0})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::per_vma_anonymous_fault, KernelVersion{6, 9, 12})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::per_vma_anonymous_fault, KernelVersion{6, 10, 0})
+                             == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::pagemap_scan, KernelVersion{6, 6, 30})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::pagemap_scan, KernelVersion{6, 7, 0})
+                             == FlagVerdict::admitted);
     // The release of the BPF atomics is 5.12 on x86-64 and 5.18 on aarch64.
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::bpf_atomics, KernelVersion{5, 11, 22})
                              == FlagVerdict::fallback);
