@@ -72,13 +72,17 @@
 //   The counts come from the timed loops of the Release code of this file,
 //   the loop of the first window from rdtsc to rdtscp in each Run::measure,
 //   with each compare and its branch as one macro-op:
-//     pair           13 instructions, 10 macro-ops, 4 loads, 3 stores: the
-//                    memory operations give the floor, 2.33 cycles
-//     pair, scope    16 instructions, 12 macro-ops, 4 loads, 3 stores, with the
-//                    test of the block at its release: 2.33 cycles
-//     warm allocate  10 instructions, 8 macro-ops, 3 loads, 2 stores: 1.67
+//     pair           19 instructions, 16 macro-ops, 5 loads, 3 stores, with
+//                    the and of the erased mark on each path and its or on
+//                    the release: dispatch and memory give the floor, 2.67
 //                    cycles
-//     warm release   10 instructions, 8 macro-ops, 3 loads, 2 stores: 1.67
+//     pair, scope    19 instructions, 15 macro-ops, 4 loads, 3 stores, with the
+//                    test of the block at its release and the and of the
+//                    erased mark on each path: dispatch gives the floor, 2.50
+//                    cycles
+//     warm allocate  11 instructions, 9 macro-ops, 3 loads, 2 stores: 1.67
+//                    cycles
+//     warm release   12 instructions, 10 macro-ops, 3 loads, 2 stores: 1.67
 //                    cycles
 //     floor          4 instructions, 3 macro-ops, no memory operation: the
 //                    taken branch, 1 cycle
@@ -88,9 +92,12 @@
 //   pair.
 //   The rows of the stream subtract their warm rows: the refill and the flush
 //   of each block.  The refill loop is 9 instructions a block, with 6 ALU
-//   operations at 4 a cycle (section 2.9.8): 1.5 cycles.  The flush loop is
-//   23 instructions, 19 macro-ops a block (a bt and its jb do not fuse): 3.17
-//   cycles of dispatch.  The fixed work of one refill or flush adds the rest.
+//   operations at 4 a cycle (section 2.9.8): 1.5 cycles.  The rows release
+//   through the erased release, so each flush checks each block: its loop is
+//   22 instructions, 18 macro-ops a block (a bt and its jb do not fuse), 3.00
+//   cycles of dispatch.  The flush of a bin of blocks of a scope skips the
+//   checks of each block: 16 instructions, 13 macro-ops, 2.17 cycles.  The
+//   fixed work of one refill or flush adds the rest.
 //
 // Command
 //   python3 utils/bin/loop bench bench_alloc_fast_paths
@@ -227,10 +234,10 @@ struct LoopShape {
     return cycles;
 }
 
-constexpr LoopShape kPairShape{.macro_ops = 10.0, .loads = 4.0, .stores = 3.0};
-constexpr LoopShape kScopePairShape{.macro_ops = 12.0, .loads = 4.0, .stores = 3.0};
-constexpr LoopShape kWarmAllocateShape{.macro_ops = 8.0, .loads = 3.0, .stores = 2.0};
-constexpr LoopShape kWarmReleaseShape{.macro_ops = 8.0, .loads = 3.0, .stores = 2.0};
+constexpr LoopShape kPairShape{.macro_ops = 16.0, .loads = 5.0, .stores = 3.0};
+constexpr LoopShape kScopePairShape{.macro_ops = 15.0, .loads = 4.0, .stores = 3.0};
+constexpr LoopShape kWarmAllocateShape{.macro_ops = 9.0, .loads = 3.0, .stores = 2.0};
+constexpr LoopShape kWarmReleaseShape{.macro_ops = 10.0, .loads = 3.0, .stores = 2.0};
 // The pair through two calls: four taken branches with a bubble for each call
 // and each return (section 2.8.1.2, page 21).
 constexpr double kCallPairFloorCycles = 8.0;

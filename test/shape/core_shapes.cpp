@@ -1149,7 +1149,8 @@ namespace {
 }
 
 // The fast paths of a bin of the heap state of the allocator: the load of
-// head, one compare with a branch to the cold refill or flush, and the
+// head, one compare with a branch to the cold refill or flush, the and that
+// clears the erased mark of head, the or that sets it on the release, and the
 // load or store of the block and of head.
 [[gnu::used]] foundation::alloc::AddressWord heap_allocate(foundation::alloc::HeapState& heap) noexcept {
     return heap.allocate(foundation::alloc::SizeClass{1});
@@ -2833,13 +2834,14 @@ struct ImmortalRaw final {
 
 [[gnu::used]] std::uint32_t immortal_read_raw(ImmortalRaw& holder) noexcept { return holder.object->value; }
 
-// The raw form of the bins of a heap: three pointers into a stack of words,
-// at the offsets of the bins of a HeapState, and the cold bodies of an empty
+// The raw form of the bins of a heap: three addresses of a stack of words, at
+// the offsets of the bins of a HeapState, with the erased mark in bit 0 of
+// head and full_begin + 1 as the full limit, and the cold bodies of an empty
 // and of a full bin.
 struct RawBinStack final {
-    std::uint64_t* head = nullptr;
-    std::uint64_t* empty_end = nullptr;
-    std::uint64_t* full_begin = nullptr;
+    std::uint64_t head = 0;
+    std::uint64_t empty_end = 0;
+    std::uint64_t full_limit = 0;
 };
 
 struct RawHeapState final {
@@ -2848,32 +2850,32 @@ struct RawHeapState final {
 };
 
 [[gnu::noipa, gnu::cold]] std::uint64_t raw_refill(RawHeapState& heap, std::uint32_t size_class) noexcept {
-    return heap.bins[size_class].head == nullptr ? 0 : 1;
+    return heap.bins[size_class].head == 0 ? 0 : 1;
 }
 
 [[gnu::noipa, gnu::cold]] void raw_flush(RawHeapState& heap, std::uint32_t size_class, std::uint64_t block) noexcept {
-    heap.bins[size_class].head = heap.bins[size_class].full_begin + (block & 1);
+    heap.bins[size_class].head = heap.bins[size_class].full_limit + (block & 1);
 }
 
 [[gnu::used]] std::uint64_t heap_allocate_raw(RawHeapState& heap) noexcept {
     RawBinStack& bin = heap.bins[1];
-    std::uint64_t* const head = bin.head;
-    if (head == bin.empty_end) [[unlikely]]
+    std::uint64_t const head = bin.head;
+    if (head >= bin.empty_end) [[unlikely]]
         return raw_refill(heap, 1);
-    bin.head = head + 1;
-    return *head;
+    bin.head = head + 8;
+    return *__builtin_bit_cast(std::uint64_t*, head & ~std::uint64_t{1});
 }
 
 [[gnu::used]] void heap_release_raw(RawHeapState& heap, std::uint64_t block) noexcept {
     RawBinStack& bin = heap.bins[1];
-    std::uint64_t* head = bin.head;
-    if (head == bin.full_begin) [[unlikely]] {
+    std::uint64_t const head = bin.head;
+    if (head <= bin.full_limit) [[unlikely]] {
         raw_flush(heap, 1, block);
         return;
     }
-    --head;
-    *head = block;
-    bin.head = head;
+    std::uint64_t const next = head - 8;
+    *__builtin_bit_cast(std::uint64_t*, next & ~std::uint64_t{1}) = block;
+    bin.head = next | 1;
 }
 
 // The raw form of a loop of pairs on the heap of the thread: the cell read by

@@ -132,6 +132,29 @@ class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
 
 }  // namespace foundation::core
 
+namespace foundation::alloc::detail {
+
+// The door of a HeapScope to the local release of a HeapState (the erased
+// mark of foundation/alloc/HeapState.h).  Its one member is private, and
+// HeapScope is its one friend.  The invariant: a HeapScope gives back only
+// the address of a LocalBlock of its brand, which an allocation of the heap
+// of the scope gave with the class of the block, and the move of the block
+// into the frame of the release empties each other name of it.  So the word
+// is the first byte of a slot of its class, released one time, and the bin
+// needs no erased mark.  A home owner row of utils/rule-table.txt keeps this
+// definition in this header.
+class LocalReleaseDoor final : ::foundation::NoObject<LocalReleaseDoor> {
+    template <::foundation::brand::IsBrand Brand>
+    friend class ::foundation::heap::HeapScope;
+
+    // The block back into the bin of its class, with no erased mark.
+    [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
+        heap.release_local_(size_class, block);
+    }
+};
+
+}  // namespace foundation::alloc::detail
+
 namespace foundation::heap {
 
 // One block of a class of the heap from the heap of the scope of Brand (THE
@@ -192,7 +215,7 @@ public:
     ~HeapScope() = default;
 
     // One block of the class from the bin of the class.  Complexity: O(1),
-    // the six instructions of the fast path of the allocation of
+    // the seven instructions of the fast path of the allocation of
     // foundation/alloc/HeapState.h.
     template <::foundation::alloc::SizeClass Class>
         requires HeapSizeClass<Class>
@@ -209,12 +232,15 @@ public:
     // pairs keeps head in a register, and no code reads the bin before it.  The
     // test also stays after an inlined allocation.  The release of a HeapState
     // takes each raw word, and only a flush checks it, so a word of a bin is no
-    // proof that its block is not 0.  Complexity: O(1), the six instructions of
-    // the fast path of the release, and one test with one branch.
+    // proof that its block is not 0.  The release is the local release, which
+    // sets no erased mark (LocalReleaseDoor), so a flush of a bin of blocks of
+    // scopes skips the checks of each block.  Complexity: O(1), the seven
+    // instructions of the fast path of the release, and one test with one
+    // branch.
     template <::foundation::alloc::SizeClass Class>
     [[gnu::always_inline]] void release(LocalBlock<Class, Brand>&& block) noexcept {
         LocalBlock<Class, Brand> held{std::move(block)};
-        heap_->release(Class, held.address_);
+        ::foundation::alloc::detail::LocalReleaseDoor::release_(*heap_, Class, held.address_);
         CRUCIBLE_FATAL_INVARIANT(held.address_ != ::foundation::alloc::AddressWord{});
         ::foundation::linear::drop(std::move(held));
     }

@@ -21,7 +21,9 @@ Claims
             refusal.  One product gives the slot of a block and the check of
             its first byte (the slot of an offset of
             foundation/alloc/Metadata.h), so the loop holds at most
-            FLUSH_BLOCK_MULTIPLIES multiplies.
+            FLUSH_BLOCK_MULTIPLIES multiplies.  give_back_run_ has two
+            instances, one for each set of checks of a block (the erased mark
+            of foundation/alloc/HeapState.h), and each holds these claims.
 
 Compile
     Each source compiles with its own command of the compile database of the
@@ -66,6 +68,8 @@ REFILL_BLOCK_LIMIT = 10
 # The loop of one block of the flush: one multiply of 64 by 64 bits for the
 # slot and the check of its first byte.
 FLUSH_BLOCK_MULTIPLIES = 1
+# The instances of the flush: the checks of each slab, and of each block.
+FLUSH_INSTANCES = 2
 MULTIPLY_MNEMONICS = ("imul", "mul", "mulx")
 DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARANTINE_ACTIVE")
 STEADY_LEVELS = ("-O2", "-O3")
@@ -123,18 +127,20 @@ def loop_runs(flow, include_jmp: bool) -> list[tuple[int, int]]:
     return sorted(set(runs), key=lambda run: run[1] - run[0])
 
 
-def function_flow(build: Path, source: str, copy: Path | None, part: str):
-    """Compile one source and return the flow of the one function whose name holds part."""
+def function_flows(build: Path, source: str, copy: Path | None, part: str, count: int) -> list:
+    """Compile one source and return the flows of the count functions whose names hold part, in name order."""
     from assay.guard.engines.elf import codegen_shapes as shapes
 
     with tempfile.TemporaryDirectory(prefix="alloc-loops-") as scratch:
         obj = Path(scratch) / "unit.o"
         compile_source(build, source, copy, obj)
         codes = shapes.codes_of(shapes.disassembled(obj))
-    names = [name for name in codes if part in name]
-    if len(names) != 1:
-        raise RuntimeError(f"the object of {source} holds {len(names)} functions named {part}, and the check reads one")
-    return shapes.flow_of(codes[names[0]])
+    names = sorted(name for name in codes if part in name)
+    if len(names) != count:
+        raise RuntimeError(
+            f"the object of {source} holds {len(names)} functions named {part}, and the check reads {count}"
+        )
+    return [shapes.flow_of(codes[name]) for name in names]
 
 
 def check_refill(flow) -> list[str]:
@@ -226,15 +232,17 @@ def main(arguments: list[str]) -> int:
     sys.path.insert(0, str(root / "utils"))
     sys.path.insert(0, str(root / "test" / "shape"))
     try:
-        refill = function_flow(build, REFILL_SOURCE, copies.get(REFILL_SOURCE), REFILL_PART)
-        flush = function_flow(build, FLUSH_SOURCE, copies.get(FLUSH_SOURCE), FLUSH_PART)
+        (refill,) = function_flows(build, REFILL_SOURCE, copies.get(REFILL_SOURCE), REFILL_PART, 1)
+        flushes = function_flows(build, FLUSH_SOURCE, copies.get(FLUSH_SOURCE), FLUSH_PART, FLUSH_INSTANCES)
     except Skip as reason:
         print(f"check_alloc_loops: SKIPPED: {reason}")
         return SKIPPED
     except RuntimeError as problem:
         print(f"check_alloc_loops: {problem}")
         return 1
-    problems = check_refill(refill) + check_flush(flush)
+    problems = check_refill(refill)
+    for flush in flushes:
+        problems += check_flush(flush)
     for problem in problems:
         print(f"check_alloc_loops: {problem}")
     if problems:

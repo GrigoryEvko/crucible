@@ -25,21 +25,47 @@
 //
 // Bins
 //   A bin is a stack of the addresses of free blocks of one class: three
-//   pointers into the bin stacks of the heap.  The stack of a bin is the run
+//   addresses of the bin stacks of the heap.  The stack of a bin is the run
 //   [full_begin, empty_end), and its blocks are the run [head, empty_end).
 //   An allocation takes the block at head and moves head up.  A release
 //   moves head down and writes the block there.  So the bin is empty when
-//   head is empty_end, and full when head is full_begin.  A bin holds
-//   bin_capacity(c) addresses (foundation/alloc/Layout.h): 128 for each
-//   class to 128 bytes, then the slots of 16 KiB, and at least two.  The
-//   stacks of the classes 1 to 64 hold 1,720 addresses, 13,760 bytes.
-//   The words of a stack are AddressWords: no path reads through one.
+//   head is empty_end, and full when head is full_begin.  The bin keeps
+//   full_begin + 1 (full_limit) and its mark in bit 0 of head (the erased
+//   mark below), so the bin is empty when head is at or past empty_end, and
+//   full when head is at or below full_limit, with and without the mark.  A
+//   bin holds bin_capacity(c) addresses (foundation/alloc/Layout.h): 128 for
+//   each class to 128 bytes, then the slots of 16 KiB, and at least two.  The
+//   stacks of the classes 1 to 64 hold 1,720 addresses, 13,760 bytes.  The
+//   words of a stack are AddressWords: no path reads through one.
+//
+// Erased mark
+//   release() takes a raw word that no type proves: the erased release of a
+//   door of a raw pointer, and of the tests of the engine.  The typed door of
+//   foundation/heap/HeapScope.h gives back only a LocalBlock through the
+//   local release: a block of the bin of its class from the heap of its
+//   scope, at the first byte of its slot, released one time.  So each bin
+//   holds a mark, true while the bin can hold a word of the erased release:
+//   bit 0 of head, which no address of a word has.  The erased release sets
+//   it with an or in the store of head that each release makes, so the mark
+//   costs no store.  The price is one and on each path that reads or writes
+//   a word through head.  A full bin of the erased release sets the mark in
+//   the flush, after its test of the sentinel, so no thread writes a byte of
+//   the sentinel.  A store of a mark byte on each erased release costs more:
+//   the warm release went from 1.75 to 2.45 cycles.  The flush of a bin
+//   with no mark skips the two checks of each block, the first byte of a
+//   slot and the second release, and it keeps the checks of the window, the
+//   chunk and the class of each slab.  A flush keeps the newer half of the
+//   bin, which can still hold a word of the erased release, so it keeps the
+//   mark.  The refill runs on an empty bin, so it clears the mark, and so
+//   does flush_bins.  A bad word of the erased release that an allocation
+//   takes out of the bin before a flush escapes each check, as without the
+//   mark, and so does its later release through the typed door.
 //
 //   The bin stacks sit in the slot of the heap in the heap table, after the
 //   HeapState (the decision of 2026-11-20).  bin_stacks_at is the one door
 //   that gives their address from the address of the slot, so a change of
 //   their place is a change of one function.  A claim writes the HeapState
-//   and the three pointers of each bin, and no word of a stack: the pages of
+//   and the three addresses of each bin, and no word of a stack: the pages of
 //   the stacks stay the zero pages of the kernel until the first refill or
 //   release of their class.
 //
@@ -47,9 +73,11 @@
 //   Each fast path is inline, with one compare for each branch, because
 //   -fharden-compares doubles a compound condition (design 6, PF2):
 //     allocate  load head, compare it with empty_end, branch to the cold
-//               refill, load the block, add 8, store head
-//     release   load head, compare it with full_begin, branch to the cold
-//               flush, store the block at head minus 8, store head
+//               refill, add 8, store head, clear the mark of head, load the
+//               block
+//     release   load head, compare it with full_limit, branch to the cold
+//               flush, subtract 8, clear the mark, store the block there,
+//               store head.  The erased release sets the mark in that head
 //   No fast path takes an atomic, a lock or a system call.  The class of a
 //   typed door is a constant, so the offset of its bin folds into each load.
 //
@@ -65,9 +93,10 @@
 //   the process when an address is outside the window of the heap, when its
 //   chunk has another owner, when its slab holds another class, when it is
 //   not the first byte of a slot, and when its slot is free already (a
-//   second release).  These checks see only an address that reaches a
-//   flush.  The types of the typed door forbid each of these releases, and
-//   the checked mode finds each one at the release itself (design 12).
+//   second release).  The last two checks run only for a bin with the erased
+//   mark.  These checks see only an address that reaches a flush.  The types
+//   of the typed door forbid each of these releases, and the checked mode
+//   finds each one at the release itself (design 12).
 //
 //   A slab with no live block goes to the empty slabs of its kind at once,
 //   so each slab heap holds only the slabs of its state.  A chunk with no
@@ -95,10 +124,10 @@
 //   census() walks the chunks of the window that the heap owns, and the
 //   slabs of each, and it counts the live slots, the empty, partial and full
 //   slabs, the slabs of each slab heap and the blocks in the bins.  It also
-//   counts the chunks of large runs, their live runs, and the chunks whose
-//   runs and unit map do not agree.  A test reads it after each step.  It
-//   writes nothing, and only the owner thread calls it.  It reads the map
-//   entry of each claimed chunk with a plain
+//   counts the chunks of large runs, their live runs, the chunks whose runs
+//   and unit map do not agree, and the bins with the erased mark.  A test
+//   reads it after each step.  It writes nothing, and only the owner thread
+//   calls it.  It reads the map entry of each claimed chunk with a plain
 //   load, also an entry that another heap writes, so its counts hold only
 //   when no other thread takes a chunk during the call.
 //
@@ -114,8 +143,8 @@
 //
 // Sentinel
 //   The sentinel starts as zero bytes: no chunk map, the owner entry none,
-//   which no chunk holds, and three null pointers in each bin, so each bin
-//   is empty and full at once.  The first allocation and the first release
+//   which no chunk holds, and three zero words in each bin, so each bin is
+//   empty and full at once.  The first allocation and the first release
 //   of a thread thus take a cold path, with no test of null on a fast path,
 //   and the cold path claims a heap and runs the call again on it.  The init
 //   of the root writes the chunk map of the host window into the sentinel
@@ -156,6 +185,34 @@ namespace detail {
 // The one writer of the fields of a new HeapState.  src/foundation/alloc/Root.cpp
 // defines it.
 struct HeapStateDoor;
+
+// The one caller of the local release of a HeapState (the erased mark): the
+// typed door of foundation/heap/HeapScope.h defines it, for the release of a
+// LocalBlock.
+class LocalReleaseDoor;
+
+// The kind of a release that reaches the flush of a full bin (the erased
+// mark): a local release sets no mark, and an erased release sets it.
+enum class ReleaseKind : std::uint8_t {
+    local,
+    erased,
+};
+
+// The checks of a give-back of a run (the erased mark): each_slab checks the
+// window, the chunk and the class of each slab, and each_block also checks
+// the first byte of a slot and the second release of each block.
+enum class BlockChecks : std::uint8_t {
+    each_slab,
+    each_block,
+};
+
+// The give-back of a run of the flush, with one instance for each value of
+// BlockChecks: src/foundation/alloc/Flush.cpp defines it.
+struct GiveBackDoor;
+
+// The erased mark in bit 0 of the head of a bin (the erased mark).  The words
+// of a stack are 8 bytes, so no address of a word has the bit.
+inline constexpr std::uint64_t kErasedMark = 1;
 
 // The doors of the window of a heap for the cold bodies of the refill and the
 // census.  src/foundation/alloc/Root.cpp holds each body, which reads the chunk
@@ -258,6 +315,8 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks_with_wrong_map() const noexcept {
         return large_chunks_with_wrong_map_;
     }
+    // The bins with the erased mark (the erased mark).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount erased_bins() const noexcept { return erased_bins_; }
 
 private:
     friend class HeapState;
@@ -278,6 +337,7 @@ private:
     ::foundation::core::ElementCount large_chunks_with_free_units_{std::size_t{0}};
     ::foundation::core::ElementCount large_heap_chunks_{std::size_t{0}};
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
+    ::foundation::core::ElementCount erased_bins_{std::size_t{0}};
 };
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
@@ -297,36 +357,39 @@ public:
     [[nodiscard]] constexpr ChunkOwner self() const noexcept { return self_; }
 
     // One block of a class with a slab, from the bin of the class (the fast
-    // paths).  Complexity: O(1), six instructions with a constant class.  An
+    // paths).  Complexity: O(1), seven instructions with a constant class.  An
     // empty bin takes the cold refill.  The check of the class is a fatal
     // invariant, because the cold bodies of the static library call the fast
     // paths, and it folds away for a constant class.
     [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-        AddressWord* const head = bin.head;
-        if (head == bin.empty_end) [[unlikely]] {
+        std::uint64_t const head = bin.head;
+        if (head >= bin.empty_end) [[unlikely]] {
             return refill_(size_class);
         }
-        bin.head = head + 1;
-        return *head;
+        bin.head = head + sizeof(AddressWord);
+        return *__builtin_bit_cast(AddressWord*, head & ~detail::kErasedMark);
     }
 
-    // A block of the class back into the bin of the class (the fast paths).
-    // The block came from allocate of this heap with the same class.
-    // Complexity: O(1), six instructions with a constant class.  A full bin
-    // takes the cold flush.
+    // A raw word of the class back into the bin of the class (the fast paths,
+    // the erased release).  The word came from allocate of this heap with the
+    // same class, and only a flush checks that.  The release sets the erased
+    // mark of the bin in the store of head, so the flush checks each block of
+    // the bin (the erased mark).  Complexity: O(1), eight instructions with a
+    // constant class.  A full bin takes the flush, which sets the mark after
+    // its sentinel test.
     [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-        AddressWord* head = bin.head;
-        if (head == bin.full_begin) [[unlikely]] {
-            flush_(size_class, block);
+        std::uint64_t const head = bin.head;
+        if (head <= bin.full_limit) [[unlikely]] {
+            flush_(size_class, block, detail::ReleaseKind::erased);
             return;
         }
-        --head;
-        *head = block;
-        bin.head = head;
+        std::uint64_t const next = head - sizeof(AddressWord);
+        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = block;
+        bin.head = next | detail::kErasedMark;
     }
 
     // The counts of the heap (the census).  Only the owner thread calls it.
@@ -334,9 +397,9 @@ public:
     // the slabs of the heap.
     [[nodiscard, gnu::cold, gnu::noinline]] HeapCensus census() const noexcept;
 
-    // Gives each block of each bin back to its slab, with each check of a
-    // flush, and leaves each bin empty.  Complexity: linear in the blocks of
-    // the bins.
+    // Gives each block of each bin back to its slab, with the checks of a
+    // flush, and leaves each bin empty and with no mark.  Complexity: linear
+    // in the blocks of the bins.
     [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
 
     // True when each field is at the offset of its design, and the spare
@@ -348,7 +411,8 @@ public:
             && offsetof(HeapState, window_base_) == 24 && offsetof(HeapState, window_bytes_) == 32
             && offsetof(HeapState, slab_records_) == 40 && offsetof(HeapState, chunk_records_) == 48
             && offsetof(HeapState, header_spare_) == 56 && sizeof(header_spare_) == 8
-            && offsetof(HeapState, bins_) == 64 && offsetof(HeapState, partial_) == 64 + 24 * (kSizeClassCount + 1)
+            && offsetof(HeapState, bins_) == 64 && sizeof(Bin) == 24
+            && offsetof(HeapState, partial_) == 64 + 24 * (kSizeClassCount + 1)
             && offsetof(HeapState, empty_small_) == offsetof(HeapState, partial_) + 4 * (kLastMediumClass + 1)
             && offsetof(HeapState, empty_medium_) == offsetof(HeapState, empty_small_) + 4
             && offsetof(HeapState, large_chunks_) == offsetof(HeapState, empty_medium_) + 4
@@ -358,26 +422,51 @@ public:
 
 private:
     friend struct detail::HeapStateDoor;
+    friend class detail::LocalReleaseDoor;
+    friend struct detail::GiveBackDoor;
 
-    // One bin (the bins).  The three pointers of a new bin are null, so it
-    // is empty and full at once.
+    // One bin (the bins): three addresses of the bin stacks.  head is the
+    // address of the next word, with the erased mark in its bit 0, which no
+    // address of a word holds.  full_limit is full_begin + 1, so the test of a
+    // full bin holds with and without the mark.  The three words of a new bin
+    // are zero, so it is empty and full at once, and it has no mark.
     struct Bin final {
-        AddressWord* head = nullptr;
-        AddressWord* empty_end = nullptr;
-        AddressWord* full_begin = nullptr;
+        std::uint64_t head = 0;
+        std::uint64_t empty_end = 0;
+        std::uint64_t full_limit = 0;
     };
 
+    // A block of a LocalBlock back into the bin of its class (the fast paths,
+    // the local release).  The type of the block proves each check of a
+    // flush that the erased mark names, so the release keeps the mark as it
+    // is.  Only LocalReleaseDoor calls it.  Complexity: O(1), seven
+    // instructions with a constant class.
+    [[gnu::always_inline]] void release_local_(SizeClass size_class, AddressWord block) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
+        Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        std::uint64_t const head = bin.head;
+        if (head <= bin.full_limit) [[unlikely]] {
+            flush_(size_class, block, detail::ReleaseKind::local);
+            return;
+        }
+        std::uint64_t const next = head - sizeof(AddressWord);
+        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = block;
+        bin.head = next;
+    }
+
     // The cold body of an empty bin: claims a heap for the sentinel, or
-    // takes half a bin from the slabs of the class (Refill.cpp).
+    // takes half a bin from the slabs of the class (Refill.cpp).  The bin is
+    // empty, so the refill clears its mark.
     [[nodiscard, gnu::cold, gnu::noinline]] AddressWord refill_(SizeClass size_class) noexcept;
 
     // The body of a full bin: claims a heap for the sentinel, or gives back
-    // the older half of the bin and pushes the block (Flush.cpp).  A stream
-    // of releases runs it once for each half bin, so it is speed code with no
-    // cold mark: a cold body is code for size, and its copy of the newer half
-    // takes two branches for each word.  The fast path calls it on an
-    // unlikely branch.
-    [[gnu::noinline]] void flush_(SizeClass size_class, AddressWord block) noexcept;
+    // the older half of the bin and pushes the block (Flush.cpp).  The mark
+    // of the bin chooses the checks of the give-back, and an erased release
+    // sets the mark after it.  A stream of releases runs it once for each
+    // half bin, so it is speed code with no cold mark: a cold body is code for
+    // size, and its copy of the newer half takes two branches for each word.
+    // The fast path calls it on an unlikely branch.
+    [[gnu::noinline]] void flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
 
     // Takes up to wanted free slots of the partial slab of the class,
     // lowest first, into the words from first, and gives the count.  The
@@ -396,10 +485,19 @@ private:
     [[nodiscard]] SlabLink start_small_unit_() noexcept;
     [[nodiscard]] SlabLink start_medium_chunk_() noexcept;
 
-    // Gives the count blocks of the class from first back to their slabs, one
-    // slab at a time, with the checks of the fast paths, and uses the words
-    // of the run as scratch (the give-back of a run of Flush.cpp).
-    void give_back_run_(SizeClass size_class, AddressWord* first, ::foundation::core::ElementCount count) noexcept;
+    // Gives the count blocks of the class from first back to their slabs or
+    // to their chunks of large runs, with the checks that the erased mark of
+    // the bin names, and uses the words of the run as scratch (the give-back
+    // of a run of Flush.cpp, and the erased mark).  The slabs take the blocks
+    // through GiveBackDoor, one slab at a time.
+    void give_back_marked_(detail::BlockChecks checks, SizeClass size_class, AddressWord* first,
+                           ::foundation::core::ElementCount count) noexcept;
+
+    // The checks of a give-back of the bin: each_block while it has the
+    // erased mark.
+    [[nodiscard]] static detail::BlockChecks checks_of_(Bin const& bin) noexcept {
+        return (bin.head & detail::kErasedMark) != 0 ? detail::BlockChecks::each_block : detail::BlockChecks::each_slab;
+    }
 
     // One run of a class of the large runs: the lowest run of its units in
     // the lowest chunk of large runs that holds one, or in a fresh chunk

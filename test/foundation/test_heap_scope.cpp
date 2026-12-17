@@ -6,6 +6,10 @@
 //     after the release of each block and a flush of the bins, no slot of the
 //     heap is taken.
 //   - Two scopes of the thread, one after the other, name the same heap.
+//   - A local release sets no erased mark, an erased release sets it, and the
+//     refill of the empty bin and a flush of the bins clear it.
+//   - In a child process, a bad word of the erased release among local blocks
+//     survives the flush that keeps it, and the next flush ends the process.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -19,6 +23,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -222,6 +227,95 @@ void moved_block_releases(TestRunnerCtx const& test) {
     pass(test, "  moved_block_releases: PASSED\n");
 }
 
+// The raw words that a test holds at one time: more than one bin of the
+// class 4 and one block.
+constexpr std::size_t kMostWords = 256;
+
+// The erased mark of a bin (the erased mark of foundation/alloc/HeapState.h):
+// a local release sets no mark, an erased release sets it, the refill of the
+// empty bin clears it, and a flush of the bins clears it.
+void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        return heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+            constexpr alloc::SizeClass kClass{4};
+            alloc::HeapState& state = alloc::current_heap();
+            auto block = scope.template allocate<kClass>();
+            scope.release(std::move(block));
+            bool const local_sets_none = scope.census().erased_bins().raw() == 0;
+            state.release(kClass, state.allocate(kClass));
+            bool const erased_sets_one = scope.census().erased_bins().raw() == 1;
+            // The class 4 is the one class of the heap of this thread, so the
+            // bin holds each block of the census.  One more allocation than
+            // the bin holds takes the refill of the empty bin.
+            std::size_t const binned = scope.census().binned_blocks().raw();
+            ::fixy::FixedList<alloc::AddressWord, kMostWords> words{};
+            for (std::size_t step = 0; step <= binned; ++step) {
+                static_cast<void>(words.append(state.allocate(kClass)).expect("the list holds each word"));
+            }
+            bool const refill_clears = scope.census().erased_bins().raw() == 0;
+            for (alloc::AddressWord const word : words.view()) {
+                state.release(kClass, word);
+            }
+            bool const erased_sets_again = scope.census().erased_bins().raw() == 1;
+            scope.flush_bins();
+            bool const flush_clears = scope.census().erased_bins().raw() == 0;
+            return local_sets_none && erased_sets_one && refill_clears && erased_sets_again && flush_clears;
+        });
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  erased_mark_follows_the_releases: PASSED\n");
+}
+
+// The class of the chain of local blocks, its bin capacity, and the local
+// releases of the chain: one bin and a half, so the second flush gives back
+// the half that the first flush kept.
+constexpr alloc::SizeClass kChainClass{2};
+constexpr std::size_t kChainCapacity = alloc::bin_capacity(kChainClass);
+constexpr std::size_t kChainBlocks = 3 * kChainCapacity / 2;
+
+// The state of the releases of a chain: the local releases so far, and the
+// bad word that the erased release gives after kChainCapacity / 2 of them.
+struct ChainReleases {
+    std::size_t released = 0;
+    alloc::AddressWord bad_word{};
+};
+
+// Holds depth local blocks of the chain class in the frames of the calls,
+// then releases them, the deepest first.  After half a bin of local
+// releases, the erased release gives the bad word, so the word lies in the
+// newer half of the bin at the first flush, and in the older half at the
+// second one.  Complexity: depth frames.
+template <class Scope>
+void release_chain(Scope& scope, std::size_t depth, ChainReleases& releases) noexcept {
+    auto block = scope.template allocate<kChainClass>();
+    if (depth > 1) release_chain(scope, depth - 1, releases);
+    if (releases.released == kChainCapacity / 2) alloc::current_heap().release(kChainClass, releases.bad_word);
+    scope.release(std::move(block));
+    ++releases.released;
+}
+
+// A bad word of the erased release among local blocks: the bin keeps its
+// mark through the flush that keeps the word, and the next flush checks the
+// word and ends the process.  The word lies 16 bytes inside a block of 32
+// bytes that the test holds.
+void erased_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            static_cast<void>(
+                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+                    alloc::AddressWord const held = alloc::current_heap().allocate(kChainClass);
+                    scope.flush_bins();
+                    ChainReleases releases{.released = 0,
+                                           .bad_word = alloc::AddressWord{static_cast<std::uint64_t>(held) + 16}};
+                    release_chain(scope, kChainBlocks, releases);
+                    return 0;
+                }));
+        },
+        "which is not the first byte of a slot");
+    pass(test, "  erased_word_among_local_blocks_dies_at_a_flush: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -231,6 +325,8 @@ int main() {
     moved_block_releases(test);
     old_name_of_a_block_ends_the_process(test);
     block_at_address_zero_ends_the_process(test);
+    erased_mark_follows_the_releases(test);
+    erased_word_among_local_blocks_dies_at_a_flush(test);
     pass(test, "test_heap_scope: PASSED\n");
     return 0;
 }

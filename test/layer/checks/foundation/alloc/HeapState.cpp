@@ -12,8 +12,9 @@ namespace foundation::alloc {
 
 // A heap state is 32 cache lines: the map word at offset 0 and the own entry
 // at offset 8, the shape of the free test of the design probe, then the
-// facts of the window, the bins, the slab heaps, the slab heaps of the large
-// runs, and the spare bytes to the end of the last line.
+// facts of the window, the bins with their erased marks in bit 0 of head,
+// the slab heaps, the slab heaps of the large runs, and the spare bytes to
+// the end of the last line.
 static_assert(sizeof(HeapState) == 2048 && alignof(HeapState) == 64);
 static_assert(HeapState::has_probe_shape());
 

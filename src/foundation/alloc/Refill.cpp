@@ -132,8 +132,10 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     }
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.
-    auto const wanted = static_cast<std::size_t>(bin.empty_end - bin.full_begin) / 2;
-    AddressWord* const first = bin.empty_end - wanted;
+    auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
+    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - 1);
+    auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
+    AddressWord* const first = empty_end - wanted;
     if (is_large_class(size_class)) {
         for (std::size_t filled = 0; filled < wanted; ++filled) {
             first[filled] = take_run_(size_class);
@@ -152,7 +154,9 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
             filled += take_slots_(size_class, slab, first + filled, wanted_now).raw();
         }
     }
-    bin.head = first + 1;
+    // The bin was empty, so it holds no word of an erased release, and the
+    // new head has no mark.
+    bin.head = __builtin_bit_cast(std::uint64_t, first + 1);
     return *first;
 }
 
@@ -335,8 +339,11 @@ HeapCensus HeapState::census() const noexcept {
         if (has_taken) ++chunks_with_taken;
     }
     std::size_t binned = 0;
+    std::size_t erased_bins = 0;
     for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        binned += static_cast<std::size_t>(bins_[value].empty_end - bins_[value].head);
+        std::uint64_t const head = bins_[value].head;
+        binned += (bins_[value].empty_end - (head & ~detail::kErasedMark)) / sizeof(AddressWord);
+        if ((head & detail::kErasedMark) != 0) ++erased_bins;
     }
     std::size_t partial_heaps = 0;
     for (std::uint32_t value = 1; value <= kLastMediumClass; ++value) {
@@ -350,6 +357,7 @@ HeapCensus HeapState::census() const noexcept {
     counts.slabs_ = core::ElementCount{slabs};
     counts.taken_slots_ = core::ElementCount{taken};
     counts.binned_blocks_ = core::ElementCount{binned};
+    counts.erased_bins_ = core::ElementCount{erased_bins};
     counts.empty_slabs_ = core::ElementCount{empty};
     counts.partial_slabs_ = core::ElementCount{partial};
     counts.full_slabs_ = core::ElementCount{full};

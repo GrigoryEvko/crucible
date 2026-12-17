@@ -30,7 +30,7 @@ struct HeapStateDoor {
     static void set_chunk_map(HeapState& heap, BiasedChunkMap chunk_map) noexcept { heap.chunk_map_ = chunk_map; }
 
     // Builds the state of a heap at the first byte of its committed slot,
-    // with the facts of its window and the three pointers of each bin into
+    // with the facts of its window and the three addresses of each bin into
     // the bin stacks of the slot (the bins of foundation/alloc/HeapState.h).
     // It writes the HeapState, and no word of the stacks.
     [[nodiscard]] static HeapState& start(AddressWord slot, HeapId id, ChunkSource const& source) noexcept {
@@ -46,8 +46,8 @@ struct HeapStateDoor {
         auto* const stacks = __builtin_bit_cast(AddressWord*, static_cast<std::uint64_t>(bin_stacks_at(slot)));
         for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
             HeapState::Bin& bin = heap->bins_[value];
-            bin.full_begin = stacks + detail::kBinStacks.first[value];
-            bin.empty_end = stacks + detail::kBinStacks.first[value + 1];
+            bin.full_limit = __builtin_bit_cast(std::uint64_t, stacks + detail::kBinStacks.first[value]) + 1;
+            bin.empty_end = __builtin_bit_cast(std::uint64_t, stacks + detail::kBinStacks.first[value + 1]);
             bin.head = bin.empty_end;
         }
         return *heap;
