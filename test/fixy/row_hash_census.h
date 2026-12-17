@@ -1810,7 +1810,7 @@ inline constexpr StatedZero kZeros[] = {
      "its caller and never a kernel signature argument"},
     {^^::fixy::concurrent::SpscSplitBrand,
      "the brand of the Ref of an end: an empty class that is never a value, and the end folds it"},
-    {^^::fixy::concurrent::MarkedLink,
+    {^^::foundation::core::MarkedLink,
      "the word of a slot that two threads share: empty, a mark or a link, the value of an atomic cell of a channel "
      "and never a kernel signature argument"},
     {^^::fixy::concurrent::ParkedChannel,

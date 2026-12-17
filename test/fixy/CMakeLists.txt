@@ -6610,19 +6610,19 @@ fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
 fixy_test(test_marked_link)
 set_tests_properties(test_marked_link PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_post_and_wait_temporary
-  "use of deleted function .void fixy::concurrent::post_and_wait\\("
+  "use of deleted function .void foundation::core::post_and_wait\\("
   "a posted link of a temporary names an object that ends at the end of the full expression")
 fixy_neg_compile_test(neg_post_and_wait_storing_wait
   "no matching function for call to .post_and_wait"
   "required for the satisfaction of .PostWait<")
 fixy_neg_compile_test(neg_marked_link_unbranded
-  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class fixy::concurrent::MarkedLink."
+  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
   "required for the satisfaction of .IsBranded<T>. \\[with T = <unnamed>::Request\\]")
 fixy_neg_compile_test(neg_marked_link_marks_above_alignment
-  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class fixy::concurrent::MarkedLink."
+  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
   "the expression .\\(enum_count<Mark>\\) < alignof \\(T\\) \\[with Mark = <unnamed>::TwoMarks. T = <unnamed>::Request\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_marked_link_of_temporary
-  "use of deleted function .static fixy::concurrent::MarkedLink<T, Mark> fixy::concurrent::MarkedLink<T, Mark>::of\\(const T&&\\)"
+  "use of deleted function .static foundation::core::MarkedLink<T, Mark> foundation::core::MarkedLink<T, Mark>::of\\(const T&&\\)"
   "a link of a temporary names an object that ends at the end of the full expression")
 
 # ── The snapshot and the single-writer many-reader channel ────────────

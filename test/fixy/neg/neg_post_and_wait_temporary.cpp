@@ -1,8 +1,7 @@
 // A posted temporary ends at the end of the full expression, before the reader
 // takes the link from the slot.  The deleted twin of post_and_wait
-// (fixy/concurrent/MarkedLink.h) refuses it.
+// (foundation/core/MarkedLink.h) refuses it.
 #include <fixy/Core.h>
-#include <fixy/concurrent/MarkedLink.h>
 #include <foundation/core/Atomic.h>
 
 #include <cstdint>
@@ -15,12 +14,12 @@ struct Request {
     std::uint64_t question = 0;
 };
 
-using Link = ::fixy::concurrent::MarkedLink<Request, ::fixy::concurrent::NoMark>;
+using Link = ::foundation::core::MarkedLink<Request, ::foundation::core::NoMark>;
 
 }  // namespace
 
 int main() {
     ::foundation::core::Atomic<Link> slot{Link{}};
-    static_cast<void>(::fixy::concurrent::post_and_wait(slot, Link{}, Request{}, [] noexcept {}));
+    static_cast<void>(::foundation::core::post_and_wait(slot, Link{}, Request{}, [] noexcept {}));
     return 0;
 }

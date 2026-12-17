@@ -59,7 +59,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace fixy::concurrent {
+namespace foundation::core {
 
 // The mark type of a slot that holds a link or no value.
 enum class NoMark : std::uint8_t {
@@ -100,18 +100,14 @@ template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>
 class MarkedLink;
 
-}  // namespace fixy::concurrent
-
-namespace foundation::core {
-
 // The door of a marked link to the door of a Ref: RefDoor befriends it, and
 // its one definition lends the object of the word of a link only to
 // MarkedLink.  A home owner row of utils/rule-table.txt keeps this definition
 // in this header.
 class MarkedLinkRefDoor final : ::foundation::NoObject<MarkedLinkRefDoor> {
     template <class T, class Mark>
-        requires ::fixy::concurrent::MarkedLinkTarget<T, Mark>
-    friend class ::fixy::concurrent::MarkedLink;
+        requires MarkedLinkTarget<T, Mark>
+    friend class MarkedLink;
 
     // The object of a word that of() stored, as a Ref of the brand of T.
     template <::foundation::brand::IsBrand Brand, RefTarget T>
@@ -119,10 +115,6 @@ class MarkedLinkRefDoor final : ::foundation::NoObject<MarkedLinkRefDoor> {
         return detail::RefDoor::lend<Brand>(object);
     }
 };
-
-}  // namespace foundation::core
-
-namespace fixy::concurrent {
 
 template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>
@@ -236,4 +228,4 @@ void post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, Marked
                                                            "the end of the full expression: post an object of the "
                                                            "frame of the caller");
 
-}  // namespace fixy::concurrent
+}  // namespace foundation::core

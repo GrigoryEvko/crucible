@@ -1,5 +1,5 @@
 // The marked link of a slot and the wait door of one posted link
-// (fixy/concurrent/MarkedLink.h).  Each state of the word goes to its own arm
+// (foundation/core/MarkedLink.h).  Each state of the word goes to its own arm
 // of match, and each mark word is below the alignment of its target.  A
 // compare-and-swap moves the slot from a mark to a link and back.  A reader
 // thread takes a posted link, writes the answer through it, clears the slot
@@ -10,7 +10,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <fixy/concurrent/MarkedLink.h>
+#include <foundation/core/MarkedLink.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -22,7 +22,7 @@
 namespace {
 
 namespace core = ::foundation::core;
-namespace cc = ::fixy::concurrent;
+namespace cc = ::foundation::core;
 
 // A request of the frame of the poster.  The reader holds a const borrow of
 // it, so the answer and the end are mutable atomic cells.  A request states

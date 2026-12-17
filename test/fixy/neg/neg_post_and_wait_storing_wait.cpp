@@ -1,9 +1,8 @@
-// A wait body of post_and_wait (fixy/concurrent/MarkedLink.h) passes the gates
+// A wait body of post_and_wait (foundation/core/MarkedLink.h) passes the gates
 // of a frame body.  This body stores a View of a list into a View of the
 // caller through a capture by reference, so it stores a borrow outside the
 // frame, and PostWait refuses it.
 #include <fixy/Core.h>
-#include <fixy/concurrent/MarkedLink.h>
 #include <foundation/core/Atomic.h>
 
 #include <cstdint>
@@ -16,7 +15,7 @@ struct Request {
     std::uint64_t question = 0;
 };
 
-using Link = ::fixy::concurrent::MarkedLink<Request, ::fixy::concurrent::NoMark>;
+using Link = ::foundation::core::MarkedLink<Request, ::foundation::core::NoMark>;
 
 }  // namespace
 
@@ -26,6 +25,6 @@ int main() {
     ::fixy::FixedList<int, 2> const list{};
     ::fixy::View<int const> kept{};
     auto const storing = [&kept, &list] noexcept { kept = list.view(); };
-    static_cast<void>(::fixy::concurrent::post_and_wait(slot, Link{}, request, storing));
+    static_cast<void>(::foundation::core::post_and_wait(slot, Link{}, request, storing));
     return 0;
 }

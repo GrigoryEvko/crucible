@@ -53,6 +53,7 @@
 #include <foundation/core/Link.h>
 #include <foundation/core/List.h>
 #include <foundation/core/LiveList.h>
+#include <foundation/core/MarkedLink.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Owner.h>
@@ -543,6 +544,13 @@ using ::foundation::core::sub_sat_checked;
 
 // A flag word whose bits one scoped enum names (foundation/core/FlagBits.h).
 using ::foundation::core::Bits;
+
+// The marked link of a slot that two threads share, and the wait door of one
+// posted link (foundation/core/MarkedLink.h).
+using ::foundation::core::MarkedLink;
+using ::foundation::core::MarkedLinkTarget;
+using ::foundation::core::NoMark;
+using ::foundation::core::post_and_wait;
 
 using ::foundation::core::as_const;
 using ::foundation::core::exchange;

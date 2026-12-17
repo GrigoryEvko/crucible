@@ -27,7 +27,6 @@
 #include <fixy/Tags.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
-#include <fixy/concurrent/MarkedLink.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
@@ -1096,7 +1095,7 @@ public:
     // job writes done through it, so done is mutable.  Each write of done is
     // atomic.  A job states the brand of each job of the mailbox, so a link of
     // a job names an object of this class (MarkedLink of
-    // fixy/concurrent/MarkedLink.h).  A CallRef has no empty value, so each
+    // foundation/core/MarkedLink.h).  A CallRef has no empty value, so each
     // job holds the call of its caller, and no OwnerJob is built with no call.
     struct OwnerJobBrand {};
     struct OwnerJob {
@@ -1244,7 +1243,7 @@ private:
         while (true) {
             const JobLink seen = owner_mailbox_.load_acquire();
             if (seen.is_empty()) {
-                if (::fixy::concurrent::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
+                if (::fixy::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
                     return;
                 }
                 continue;
@@ -1874,7 +1873,7 @@ private:
     // job inline.  No job is claimed twice, because each side claims it by
     // one compare-and-swap on this word.  A job lives in the frame of its
     // caller, and the mailbox holds it on the brand of a job (OwnerJobBrand).
-    using JobLink = ::fixy::concurrent::MarkedLink<OwnerJob, MailboxMark>;
+    using JobLink = ::fixy::MarkedLink<OwnerJob, MailboxMark>;
 
     alignas(64)::fixy::Atomic<JobLink> owner_mailbox_{JobLink::mark(MailboxMark::closed)};
 

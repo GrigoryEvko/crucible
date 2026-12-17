@@ -1,9 +1,9 @@
-// The mark words of a marked link (fixy/concurrent/MarkedLink.h) are 1 to N,
+// The mark words of a marked link (foundation/core/MarkedLink.h) are 1 to N,
 // and each must be below the alignment of the target, so no address of an
 // object equals a mark word.  A target of alignment 2 holds one mark, and a
 // Mark of two enumerators would give the word 2, which an object can hold as
 // its address.  The constraint MarkedLinkTarget refuses it.
-#include <fixy/concurrent/MarkedLink.h>
+#include <foundation/core/MarkedLink.h>
 
 #include <cstdint>
 
@@ -23,6 +23,6 @@ enum class TwoMarks : std::uint8_t {
 }  // namespace
 
 int main() {
-    [[maybe_unused]] ::fixy::concurrent::MarkedLink<Request, TwoMarks> const link{};
+    [[maybe_unused]] ::foundation::core::MarkedLink<Request, TwoMarks> const link{};
     return 0;
 }
