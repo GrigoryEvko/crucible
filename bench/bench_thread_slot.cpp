@@ -37,7 +37,7 @@ using ReferenceCell = ::foundation::ThreadLocalRef<bench_thread_slot::ReferenceT
 
 // A time in nanoseconds, as the nearest count of picoseconds.
 [[nodiscard]] std::uint64_t picoseconds(double nanoseconds) noexcept {
-    return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
+    return ::fixy::saturating_narrow<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
 }
 
 // Writes one line: the name of the operation and the percentiles of its
@@ -45,14 +45,15 @@ using ReferenceCell = ::foundation::ThreadLocalRef<bench_thread_slot::ReferenceT
 void print_row(fixy::TextView name, bench::Report const& measured) noexcept {
     bench::print("{}  p50={} ps  p99={} ps  p99.9={} ps  max={} ps  cv={} permille\n", name,
                  picoseconds(measured.pct.p50), picoseconds(measured.pct.p99), picoseconds(measured.pct.p99_9),
-                 picoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
+                 picoseconds(measured.pct.max),
+                 ::fixy::saturating_narrow<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
 }
 
 // Writes the ratio of the median of an operation to the median of the
 // reference, in thousandths.
 void print_ratio(fixy::TextView name, bench::Report const& measured, bench::Report const& reference) noexcept {
     bench::print("{}  ratio to ThreadLocalRef::peek: {} permille\n", name,
-                 static_cast<std::uint64_t>(measured.pct.p50 * 1000.0 / reference.pct.p50 + 0.5));
+                 ::fixy::saturating_narrow<std::uint64_t>(measured.pct.p50 * 1000.0 / reference.pct.p50 + 0.5));
 }
 
 }  // namespace
