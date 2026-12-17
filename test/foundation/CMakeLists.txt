@@ -6483,6 +6483,10 @@ crucible_property_test(test_core_bit_set)
 # that claim or take at the same time.
 foundation_test(test_core_atomic_bit_set)
 target_link_libraries(test_core_atomic_bit_set PRIVATE fixy)
+# A SharedRow gives a reference that names its object for the life of the
+# row, and four threads count in the objects of one row at the same time.
+foundation_test(test_core_shared_row)
+target_link_libraries(test_core_shared_row PRIVATE fixy)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)

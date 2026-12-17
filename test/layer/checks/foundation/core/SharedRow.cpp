@@ -1,0 +1,50 @@
+// The compile-time checks of foundation/core/SharedRow.h.
+
+#include <foundation/core/SharedRow.h>
+
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Verbs.h>
+
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace foundation::core {
+
+namespace detail::shared_row_checks {
+
+// An object that two threads use at the same time: its one part is an atomic.
+struct Counter final {
+    Atomic<std::uint64_t> count{0};
+};
+
+// An object with a plain part, which two threads cannot write at once.
+struct Tally final {
+    std::uint64_t count = 0;
+};
+
+static_assert(SharedRowObject<Counter>);
+static_assert(!SharedRowObject<Tally>);
+static_assert(!SharedRowObject<int>);
+
+// A row holds its objects and nothing more, and it does not copy or move.
+static_assert(sizeof(SharedRow<Counter, 4>) == 4 * sizeof(Counter));
+static_assert(!std::is_copy_constructible_v<SharedRow<Counter, 4>>);
+static_assert(!std::is_move_constructible_v<SharedRow<Counter, 4>>);
+
+// A row gives a reference only at an Index of its count, and only of a named
+// row.
+static_assert(std::is_same_v<decltype(std::declval<SharedRow<Counter, 4>&>().at(Index<4>::check(0).expect("an index"))),
+                             Counter&>);
+static_assert(
+    std::is_same_v<decltype(std::declval<SharedRow<Counter, 4> const&>().at(Index<4>::check(0).expect("an index"))),
+                   Counter const&>);
+static_assert(!requires(SharedRow<Counter, 4>& row) { row.at(Index<5>::check(0).expect("an index")); });
+static_assert(!requires(SharedRow<Counter, 4>& row) { row.at(std::size_t{0}); });
+
+inline constexpr TextView shared_row_names{""};
+CRUCIBLE_CLOSED_SURFACE(shared_row_names, SharedRow<Counter, 4>);
+
+}  // namespace detail::shared_row_checks
+
+}  // namespace foundation::core
