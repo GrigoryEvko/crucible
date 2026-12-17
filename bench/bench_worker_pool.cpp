@@ -1,0 +1,245 @@
+// Bench of the pool of fixy/concurrent/WorkerPool.h: an empty loop of grains
+// and a parallel walk, for 1, 2, 4 and 8 workers.
+//
+// One pool for each count
+//   Each count of workers runs its rows inside one run_worker_pool, so the
+//   workers start one time and each sample holds no thread start.  The walk
+//   of mint_parallel_for in bench/bench_parallel_pointwise.cpp starts and
+//   joins its threads in each call, so the two benches set the pool against
+//   that start: run both on one claim and compare the ratio of each walk to
+//   its raw loop.
+//
+// Rows
+//   empty      a loop over 1024 grains with an empty body.  It gives the cost
+//              of the splits, the steals and the joins of one parallel loop
+//   walk       a reduce over the grains of two planes of 1024 x 1024 floats,
+//              8 MiB in the L3 cache of one group: each grain of 16384 floats
+//              sums left + right in 8 lanes, and the tree of the grains gives
+//              the result.  The pool of this bench has no door that splits a
+//              region to write, so the walk reads its two planes and writes
+//              no third one
+//   raw        the same sum as one loop on the measuring core, the reference
+//              of the walk
+//   grain      the sum of each grain in a plain loop on the measuring core,
+//              so a gap between raw and walk at 1 worker shows in the kernel
+//              of a grain or in the pool
+//   Each line gives the p50, the p99 and the most time of the samples in
+//   nanoseconds.  A walk line also gives raw p50 / walk p50: 1.0 or more is a
+//   walk at least as fast as one core.
+//
+// Cores
+//   The main thread is worker 0 on the CPU of slot 0 of the spread of the run.
+//   The other workers start with the placement OneCpuEach over the CPUs of
+//   slots 1 to N - 1, so each worker has a core of its own.  With no claim,
+//   the workers keep the affinity of the process, and the bench marks its rows
+//   as noisy.
+//
+// Command
+//       python3 utils/bin/loop bench --cores 9 bench_worker_pool
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/WorkerPool.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Philox.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstdint>
+
+#include "bench_harness.h"
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace cc = ::fixy::concurrent;
+
+// A context that runs a pool.
+using PoolCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+
+constexpr std::size_t kMostWorkers = 64;
+using Worker = cc::PoolWorker<kMostWorkers>;
+
+constexpr std::size_t kSide = 1024;
+constexpr std::size_t kUnits = kSide * kSide;
+constexpr std::size_t kGrain = 16384;
+constexpr std::size_t kWalkGrains = kUnits / kGrain;
+constexpr std::size_t kEmptyGrains = 1024;
+constexpr std::size_t kEmptySamples = 2000;
+constexpr std::size_t kWalkSamples = 200;
+constexpr std::size_t kLanes = 8;
+
+using Samples = ::fixy::FixedList<std::uint64_t, kEmptySamples>;
+
+// The value of rank in the samples (as in bench_sleep_roster).  Complexity:
+// O(n^2) for the n samples.
+[[nodiscard]] std::uint64_t value_of_rank(::fixy::View<std::uint64_t const> samples, std::size_t rank) noexcept {
+    for (std::uint64_t const value : samples) {
+        std::size_t below = 0;
+        std::size_t at_or_below = 0;
+        for (std::uint64_t const other : samples) {
+            below += other < value ? 1 : 0;
+            at_or_below += other <= value ? 1 : 0;
+        }
+        if (below <= rank && at_or_below > rank) return value;
+    }
+    return 0;
+}
+
+[[nodiscard]] std::uint64_t median_of(Samples const& samples) noexcept {
+    return value_of_rank(samples.view(), samples.size() / 2);
+}
+
+void print_row(::fixy::TextView name, std::uint64_t workers, Samples const& samples) noexcept {
+    ::fixy::View<std::uint64_t const> const view = samples.view();
+    std::size_t const size = view.size();
+    bench::print("pool {} workers {}  p50={} ns  p99={} ns  max={} ns\n", workers, name, value_of_rank(view, size / 2),
+                 value_of_rank(view, size * 99 / 100), value_of_rank(view, size - 1));
+}
+
+// The sum of left + right over [first, first + count), in kLanes lanes and
+// then in lane order.
+[[nodiscard]] float sum_run(::fixy::View<float const> left, ::fixy::View<float const> right, std::size_t first,
+                            std::size_t count) noexcept {
+    ::fixy::View<float const> const lefts = left.window(first, count).expect("a run of the plane");
+    ::fixy::View<float const> const rights = right.window(first, count).expect("a run of the plane");
+    ::fixy::FixedArray<float, kLanes> lanes{};
+    for (std::size_t base = 0; base < count; base += kLanes) {
+        for (::fixy::Index<kLanes> const lane : ::foundation::core::IndexRange<kLanes>{}) {
+            float const sum = *lefts.get(base + lane.raw()).expect("a float of the run")
+                            + *rights.get(base + lane.raw()).expect("a float of the run");
+            lanes.set(lane, lanes.at(lane) + sum);
+        }
+    }
+    float total = 0.0F;
+    for (float const lane : lanes) {
+        total += lane;
+    }
+    return total;
+}
+
+// A plane of floats of one Philox stream.
+[[nodiscard]] ::fixy::HeapArray<float> plane_of(std::uint64_t seed) noexcept {
+    return ::fixy::mint_heap_array_with<float>(
+        eff::testing::test().alloc, ::fixy::ElementCount{kUnits}, [seed](std::size_t position) noexcept {
+            ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(position, seed);
+            std::uint32_t const word = block.at(::foundation::core::index<0>());
+            return static_cast<float>(word >> 8) * 0x1p-24F;
+        });
+}
+
+// The options of the workers of a pool of count workers: the CPUs of slots 1
+// to count - 1, one for each worker, or the affinity of the process with no
+// claim (the cores).
+[[nodiscard]] ::fixy::thread::ThreadOptions options_of(bench::Spread const& spread, std::size_t count) noexcept {
+    if (spread.source() != bench::SpreadSource::Claim || count < 2) return ::fixy::thread::ThreadOptions{};
+    ::fixy::AffinityMask mask{};
+    for (std::uint32_t slot = 1; slot < count; ++slot) {
+        ::fixy::CpuIndex const cpu = spread.of_slot(bench::ThreadSlot{slot}).expect("a slot of the claim");
+        mask = ::fixy::AffinityLattice::join(
+            mask, ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a claim has a mask"));
+    }
+    return ::fixy::thread::ThreadOptions{.affinity = mask, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
+}
+
+// The places of count workers in one group of one node.
+[[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
+    return ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers>{};
+}
+
+// The rows of one count of workers.
+struct PoolRows {
+    Samples empty{};
+    Samples walk{};
+    float sum = 0.0F;
+};
+
+[[nodiscard]] PoolRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
+                                ::fixy::View<float const> right) noexcept {
+    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
+    return cc::run_worker_pool<kMostWorkers>(
+               PoolCtx{eff::testing::bg()}, options_of(spread, count),
+               places.view().window(0, count).expect("a count of at most kMostWorkers"),
+               [left, right](Worker& caller) noexcept {
+                   PoolRows rows{};
+                   cc::TaskScope scope{};
+                   auto const empty = [](std::size_t /*grain*/) noexcept {};
+                   for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
+                       std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                       static_cast<void>(caller.for_each_grain(
+                           scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty));
+                       std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+                       static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
+                   }
+                   auto const map = [left, right](std::size_t grain) noexcept {
+                       return sum_run(left, right, grain * kGrain, kGrain);
+                   };
+                   auto const combine = [](float first, float second) noexcept { return first + second; };
+                   for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+                       std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                       float const sum =
+                           caller
+                               .reduce_grains<kWalkGrains>(
+                                   scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}}, map,
+                                   combine)
+                               .expect("a walk with no cancel ends")
+                               .expect("a walk has grains");
+                       std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+                       rows.sum = sum;
+                       static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
+                   }
+                   return rows;
+               })
+        .expect("the bench starts the workers of the pool");
+}
+
+}  // namespace
+
+int main() {
+    bench::Spread const spread = bench::Spread::of_calling_thread();
+    if (spread.source() != bench::SpreadSource::Claim) {
+        bench::print("  no claimed core: other work can use the CPUs of the workers, so each row is noisy\n");
+    } else {
+        bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{0}).expect("a claim has slot 0"))
+            .expect("the pin of the main thread to slot 0");
+    }
+    ::fixy::HeapArray<float> const left = plane_of(11);
+    ::fixy::HeapArray<float> const right = plane_of(13);
+    Samples raw{};
+    float raw_sum = 0.0F;
+    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        raw_sum = sum_run(left.view(), right.view(), 0, kUnits);
+        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+        static_cast<void>(raw.append(ended_ns - started_ns).expect("a row of samples"));
+    }
+    bench::do_not_optimize(raw_sum);
+    print_row("raw  ", 1, raw);
+    Samples grains{};
+    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        float sum = 0.0F;
+        for (std::size_t grain = 0; grain < kWalkGrains; ++grain) {
+            sum += sum_run(left.view(), right.view(), grain * kGrain, kGrain);
+        }
+        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+        bench::do_not_optimize(sum);
+        static_cast<void>(grains.append(ended_ns - started_ns).expect("a row of samples"));
+    }
+    print_row("grain", 1, grains);
+    std::uint64_t const raw_median = median_of(raw);
+    std::size_t const slots = spread.count();
+    for (std::size_t const count : ::fixy::FixedArray<std::size_t, 4>{1u, 2u, 4u, 8u}) {
+        if (count > slots) break;
+        PoolRows const rows = run_rows(count, spread, left.view(), right.view());
+        bench::do_not_optimize(rows.sum);
+        print_row("empty", count, rows.empty);
+        print_row("walk ", count, rows.walk);
+        std::uint64_t const walk_median = median_of(rows.walk);
+        bench::print("pool {} workers walk ratio to raw={} permille\n", std::uint64_t{count},
+                     walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
+    }
+    return 0;
+}
