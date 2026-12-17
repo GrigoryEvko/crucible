@@ -61,12 +61,10 @@ void a_thread_keeps_its_slot(TestRunnerCtx const& test) {
     pass(test, "  a_thread_keeps_its_slot: PASSED\n");
 }
 
-// The slots that the threads of one round hold at the same time: each thread
-// marks its slot and waits for each other thread of the round to mark its
-// own, so no thread ends before each slot is marked.
+// The count of the threads of one round that marked their slot, and the
+// count of the marks of a slot that a thread of the round marked before.
 constinit core::Atomic<std::uint32_t> marked{0};
 constinit core::Atomic<std::uint32_t> twice{0};
-constinit core::Atomic<std::uint32_t> marks[::foundation::kMaxThreadSlots]{};
 
 // The most threads of one call of the counted thread door in this test.
 // A count of the threads is below the bound of the index of the count.
@@ -87,14 +85,18 @@ void on_threads(std::uint32_t count, Body body) {
                           .expect("the host starts the threads of the test"));
 }
 
+// The slots that the threads of one round hold at the same time: each thread
+// marks its slot and waits for each other thread of the round to mark its
+// own, so no thread ends before each slot is marked.
 void live_threads_hold_different_slots(TestRunnerCtx const& test, std::uint32_t threads) {
     marked.store_release(0);
     twice.store_release(0);
-    for (core::Atomic<std::uint32_t>& mark : marks)
-        mark.store_release(0);
-    on_threads(threads, [threads](::fixy::thread::BesideIndex /*index*/) noexcept {
+    ::fixy::FixedArray<core::Atomic<std::uint32_t>, ::foundation::kMaxThreadSlots> marks{};
+    on_threads(threads, [threads, &marks](::fixy::thread::BesideIndex /*index*/) noexcept {
         ThreadSlot const slot = ::foundation::current_thread_slot();
-        if (marks[slot.raw()].fetch_add_acq_rel(1) != 0) static_cast<void>(twice.fetch_add_acq_rel(1));
+        std::uint32_t const before = marks.with_element(
+            slot.index(), [](core::Atomic<std::uint32_t>& mark) noexcept { return mark.fetch_add_acq_rel(1); });
+        if (before != 0) static_cast<void>(twice.fetch_add_acq_rel(1));
         static_cast<void>(marked.fetch_add_acq_rel(1));
         while (marked.load_acquire() < threads) {
             CRUCIBLE_SPIN_PAUSE;
@@ -166,7 +168,7 @@ void a_full_table_ends_the_process(TestRunnerCtx const& test) {
 
 // A cell of one cache line, at the largest alignment of a cell.
 struct alignas(64) LineCell {
-    std::uint64_t words[8]{};
+    ::fixy::FixedArray<std::uint64_t, 8> words{};
 };
 
 // The offset of a counter of the tests of the cells, minted at its first use.
@@ -186,12 +188,12 @@ void offsets_hold_disjoint_aligned_runs(TestRunnerCtx const& test) {
                          line.byte_offset() + 64 <= word.byte_offset() || word.byte_offset() + 8 <= line.byte_offset());
     // A new cell holds T{}, and a write of one cell leaves each other cell.
     CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(word) == 0);
-    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words[7] == 0);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words.at(core::index<7>()) == 0);
     ::foundation::own_slot_cell(word) = 41;
-    ::foundation::own_slot_cell(line).words[7] = 43;
+    ::foundation::own_slot_cell(line).words.set(core::index<7>(), std::uint64_t{43});
     ::foundation::own_slot_cell(counter_offset()) = 47;
     CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(word) == 41);
-    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words[7] == 43);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(line).words.at(core::index<7>()) == 43);
     CRUCIBLE_TEST_ASSERT(test, ::foundation::own_slot_cell(counter_offset()) == 47);
     pass(test, "  offsets_hold_disjoint_aligned_runs: PASSED\n");
 }

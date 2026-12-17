@@ -109,11 +109,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dlsym-finds-entry]: dlsym finds each entry po
 [[gnu::visibility("default")]] int process_wide_sentinel_holds_host_map() noexcept;
 [[gnu::visibility("default")]] void process_wide_claim_heap() noexcept;
 [[gnu::visibility("default")]] std::uint16_t process_wide_heap_id() noexcept;
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // Defined in the two libraries, for the dense slot of a thread
 // (foundation/ThreadSlot.h): the slot of the calling thread, which the first
 // call of the thread claims, and the fork epoch of the process
 // (foundation/os/Fork.h).
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dlsym-finds-slot]: dlsym finds the slot and fork entries of a test library by name")
 [[gnu::visibility("default")]] std::uint32_t process_wide_thread_slot() noexcept;
 [[gnu::visibility("default")]] std::uint64_t process_wide_fork_epoch() noexcept;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
