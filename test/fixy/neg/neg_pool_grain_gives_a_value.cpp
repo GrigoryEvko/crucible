@@ -28,7 +28,7 @@ int main() {
             PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, cc::WorkerPlan<2>::flat(cc::WorkerCount{2}),
             [](Worker& caller) noexcept -> bool {
                 cc::TaskScope scope{};
-                auto const body = [](Worker& /*worker*/, std::size_t grain) noexcept { return grain; };
+                auto const body = [](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept { return grain; };
                 return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{64}}, body)
                     .is_ok();
             })

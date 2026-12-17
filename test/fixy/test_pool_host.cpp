@@ -135,7 +135,7 @@ void test_nested_work_runs_on_the_worker_of_the_grain() {
     RunCtx const ctx{eff::testing::bg()};
     bool const is_complete = host->run(ctx, [&leaves](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const grain = [&leaves](Worker& worker, std::size_t /*grain*/) noexcept {
+        auto const grain = [&leaves](Worker& worker, ::foundation::core::GrainId /*grain*/) noexcept {
             count_fib_leaves(worker, 15, leaves);
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
@@ -163,7 +163,8 @@ template <std::size_t Slots>
     RunCtx const ctx{eff::testing::bg()};
     bool const is_complete = shared.run(ctx, [&shared, &mismatches](NestedWorker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const grain = [&shared, &mismatches](NestedWorker& /*worker*/, std::size_t /*grain*/) noexcept {
+        auto const grain = [&shared, &mismatches](NestedWorker& /*worker*/,
+                                                  ::foundation::core::GrainId /*grain*/) noexcept {
             RunCtx const inner{eff::testing::bg()};
             Atomic<std::uint64_t> leaves{0};
             std::uint64_t const counted = shared.run(inner, [&leaves](NestedWorker& visitor) noexcept {
@@ -224,10 +225,10 @@ void test_each_seat_takes_one_cpu_of_the_mask() {
 
 // The sum of the 256 doubles of one grain of a Philox stream, in a plain
 // loop, so a sum of grains in another order gives other bits.
-[[nodiscard]] double grain_sum(std::size_t grain) noexcept {
+[[nodiscard]] double grain_sum(::foundation::core::GrainId grain) noexcept {
     double sum = 0.0;
     for (std::uint64_t position = 0; position < 256; ++position) {
-        ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(grain * 256 + position, 7);
+        ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(grain.raw() * 256 + position, 7);
         std::uint32_t const word = block.at(::foundation::core::index<0>());
         sum += static_cast<double>(word) * 0x1p-32 - 0.5;
     }
@@ -329,7 +330,8 @@ void test_each_seat_runs_on_its_cpu_of_the_plan() {
     RunCtx const ctx{eff::testing::bg()};
     bool const is_complete = host->run(ctx, [&plan, &on_seats, &mismatches](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const grain = [&plan, &on_seats, &mismatches](Worker& worker, std::size_t /*grain*/) noexcept {
+        auto const grain = [&plan, &on_seats, &mismatches](Worker& worker,
+                                                           ::foundation::core::GrainId /*grain*/) noexcept {
             Atomic<std::uint64_t> leaves{0};
             count_fib_leaves(worker, 12, leaves);
             std::uint32_t const member = worker.index(kSnapshot);

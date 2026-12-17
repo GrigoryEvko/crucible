@@ -84,9 +84,9 @@ void test_each_grain_runs_one_time() {
     Atomic<std::uint64_t> duplicates{0};
     bool const is_complete = run_pool(8, [&marks, &duplicates](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const mark = [&marks, &duplicates](Worker& /*worker*/, std::size_t grain) noexcept {
+        auto const mark = [&marks, &duplicates](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
             bool const was_marked =
-                marks.with_element(::fixy::Index<kGrains>::check(grain).expect("a grain of the plan"),
+                marks.with_element(::fixy::Index<kGrains>::check(grain.raw()).expect("a grain of the plan"),
                                    [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
             if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
         };
@@ -103,10 +103,10 @@ void test_each_grain_runs_one_time() {
 
 // The sum of the 256 doubles of one grain of a Philox stream, in a plain
 // loop, so a sum of grains in another order gives other bits.
-[[nodiscard]] double grain_sum(std::size_t grain) noexcept {
+[[nodiscard]] double grain_sum(::foundation::core::GrainId grain) noexcept {
     double sum = 0.0;
     for (std::uint64_t position = 0; position < 256; ++position) {
-        ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(grain * 256 + position, 7);
+        ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(grain.raw() * 256 + position, 7);
         std::uint32_t const word = block.at(::foundation::core::index<0>());
         sum += static_cast<double>(word) * 0x1p-32 - 0.5;
     }
@@ -188,9 +188,9 @@ void test_a_cancel_stops_the_grains_that_did_not_start() {
     Atomic<std::uint64_t> ran{0};
     bool const was_cancelled = run_pool(4, [&ran](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        auto const count = [&ran, &scope](Worker& /*worker*/, std::size_t grain) noexcept {
+        auto const count = [&ran, &scope](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(1));
-            if (grain == 100) scope.cancel();
+            if (grain.raw() == 100) scope.cancel();
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, count)
             .is_err();

@@ -32,9 +32,9 @@ int main() {
             [](Worker& caller) noexcept -> std::uint64_t {
                 int written = 0;
                 cc::TaskScope scope{};
-                auto const map = [&written](std::size_t grain) noexcept -> std::uint64_t {
+                auto const map = [&written](::foundation::core::GrainId grain) noexcept -> std::uint64_t {
                     ++written;
-                    return grain;
+                    return grain.raw();
                 };
                 return caller
                     .reduce_grains<64>(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{64}}, map,

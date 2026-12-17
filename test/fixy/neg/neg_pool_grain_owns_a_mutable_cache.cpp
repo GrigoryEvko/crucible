@@ -37,7 +37,9 @@ int main() {
             [](Worker& caller) noexcept -> bool {
                 Cache const cache{};
                 cc::TaskScope scope{};
-                auto const grain = [cache](Worker& /*worker*/, std::size_t /*grain*/) noexcept { ++cache.hits; };
+                auto const grain = [cache](Worker& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {
+                    ++cache.hits;
+                };
                 return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{64}}, grain)
                     .is_ok();
             })

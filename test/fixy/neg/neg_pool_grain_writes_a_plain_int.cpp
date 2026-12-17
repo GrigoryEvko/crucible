@@ -30,7 +30,9 @@ int main() {
             [](Worker& caller) noexcept -> int {
                 int written = 0;
                 cc::TaskScope scope{};
-                auto const grain = [&written](Worker& /*worker*/, std::size_t /*grain*/) noexcept { ++written; };
+                auto const grain = [&written](Worker& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {
+                    ++written;
+                };
                 static_cast<void>(
                     caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{64}}, grain));
                 return written;

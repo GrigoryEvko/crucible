@@ -1496,9 +1496,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         worker_frame_<Loop> const base{&loop, 0, threads};
         bool const has_run = parts.run(ctx, [&base](Worker& caller) noexcept {
             ::fixy::concurrent::TaskScope scope{};
-            auto const work = [&base](Worker& /*worker*/, std::size_t worker) noexcept {
+            // Grain w is the work of worker w of the loop.
+            auto const work = [&base](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
                 worker_frame_<Loop> frame = base;
-                frame.worker = worker;
+                frame.worker = grain.raw();
                 Work(frame);
             };
             return caller

@@ -185,7 +185,7 @@ struct PoolRows {
                [left, right](Worker& caller) noexcept {
                    PoolRows rows{};
                    cc::TaskScope scope{};
-                   auto const empty = [](Worker& /*worker*/, std::size_t /*grain*/) noexcept {};
+                   auto const empty = [](Worker& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {};
                    for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
                        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
                        static_cast<void>(caller.for_each_grain(
@@ -193,8 +193,8 @@ struct PoolRows {
                        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
                        static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
                    }
-                   auto const map = [left, right](std::size_t grain) noexcept {
-                       return sum_run(left, right, grain * kGrain, kGrain);
+                   auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+                       return sum_run(left, right, grain.raw() * kGrain, kGrain);
                    };
                    auto const combine = [](float first, float second) noexcept { return first + second; };
                    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
@@ -227,7 +227,7 @@ struct PoolRows {
                 cc::WorkerCount{::fixy::narrow<std::uint32_t>(count - 1).expect("a count of at most kHostSeats")}))
             .expect("the bench starts each seat of the host");
     PoolRows rows{};
-    auto const empty = [](Visitor& /*worker*/, std::size_t /*grain*/) noexcept {};
+    auto const empty = [](Visitor& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {};
     for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
         bool const has_ended = host->run(ctx, [&empty](Visitor& caller) noexcept {
@@ -240,7 +240,9 @@ struct PoolRows {
         bench::do_not_optimize(has_ended);
         static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
     }
-    auto const map = [left, right](std::size_t grain) noexcept { return sum_run(left, right, grain * kGrain, kGrain); };
+    auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+        return sum_run(left, right, grain.raw() * kGrain, kGrain);
+    };
     for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
         float const sum = host->run(ctx, [&map](Visitor& caller) noexcept {

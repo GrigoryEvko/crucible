@@ -407,14 +407,14 @@ concept PoolRunBody =
     std::is_nothrow_invocable_v<Body&, Worker&>
     && ::foundation::core::FrameResult<std::invoke_result_t<Body&, Worker&>, ::foundation::brand::DefaultBrand>;
 
-// A body of a grain: it takes the worker that runs the grain and the index of
-// the grain, and it gives no value, because the loop would drop it.  A grain
-// that has parallel work of its own runs it through that worker, with its
-// join and its loops, and claims no caller slot.  A grain that gives a value
-// is a map of reduce_grains.
+// A body of a grain: it takes the worker that runs the grain and the GrainId
+// of the grain (foundation/core/Reduce.h), and it gives no value, because the
+// loop would drop it.  A grain that has parallel work of its own runs it
+// through that worker, with its join and its loops, and claims no caller
+// slot.  A grain that gives a value is a map of reduce_grains.
 template <class Body, class Worker>
-concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, std::size_t>
-                 && std::is_void_v<std::invoke_result_t<Body const&, Worker&, std::size_t>>;
+concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, ::foundation::core::GrainId>
+                 && std::is_void_v<std::invoke_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
 
 // The policy of a body of a grain and of a map of a reduce (the gate): the
 // workers call the one object of the body at the same time, many times each
@@ -500,11 +500,11 @@ public:
     // 4 or 8 bytes: each grain stores its slot with release order, and the join
     // of the loop orders the stores before the reads of the caller.
     template <std::size_t MaxGrains, std::size_t Grain, class Map, class Combine>
-        requires std::is_nothrow_invocable_v<Map const&, std::size_t>
-              && GrainValue<std::remove_cvref_t<std::invoke_result_t<Map const&, std::size_t>>>
+        requires std::is_nothrow_invocable_v<Map const&, ::foundation::core::GrainId>
+              && GrainValue<std::remove_cvref_t<std::invoke_result_t<Map const&, ::foundation::core::GrainId>>>
     [[nodiscard]] auto reduce_grains(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
                                      Combine combine) noexcept {
-        using Value = std::remove_cvref_t<std::invoke_result_t<Map const&, std::size_t>>;
+        using Value = std::remove_cvref_t<std::invoke_result_t<Map const&, ::foundation::core::GrainId>>;
         using Word = GrainWord<Value>;
         using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
         ::foundation::linear::lend_kept(map);
@@ -517,10 +517,10 @@ public:
         // A copy of the map, so a map that is a function becomes a pointer to
         // it, which each thread can read.
         std::decay_t<Map> const mapper{map};
-        auto const write = [&slots, mapper](PoolWorker& /*worker*/, std::size_t grain) noexcept {
+        auto const write = [&slots, mapper](PoolWorker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
             Word const bits = ::foundation::core::bit_cast<Word>(::foundation::linear::call_lent(mapper, grain));
             slots.with_element(
-                ::foundation::core::Index<MaxGrains>::check(grain).expect("a grain of the plan has a slot"),
+                ::foundation::core::Index<MaxGrains>::check(grain.raw()).expect("a grain of the plan has a slot"),
                 [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
         };
         run_grains_(scope, 0, grains, write);
@@ -592,10 +592,12 @@ private:
                 join_(left, right);
                 return;
             }
-            ::foundation::linear::call_lent(body, *this, first);
+            ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{first});
             ++first;
         }
-        if (first < end && !scope.is_cancelled(nondet_)) ::foundation::linear::call_lent(body, *this, first);
+        if (first < end && !scope.is_cancelled(nondet_)) {
+            ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{first});
+        }
     }
 
     Pool const& pool_;
