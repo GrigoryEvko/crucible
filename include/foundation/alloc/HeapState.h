@@ -169,6 +169,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/MarkedAddress.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
 
@@ -209,9 +210,20 @@ enum class BlockChecks : std::uint8_t {
 // BlockChecks: src/foundation/alloc/Flush.cpp defines it.
 struct GiveBackDoor;
 
-// The erased mark in bit 0 of the head of a bin (the erased mark).  The words
-// of a stack are 8 bytes, so no address of a word has the bit.
-inline constexpr std::uint64_t kErasedMark = 1;
+// The mark of the head of a bin (the erased mark): erased while the bin can
+// hold a word of the erased release.
+enum class BinMark : std::uint8_t {
+    none,
+    erased,
+};
+
+// The domain of the head of a bin.
+struct BinHeadTag final {};
+
+// The head of a bin: the address of its next word, with the erased mark in
+// bit 0.  The words of a stack are 8 bytes, so no address of a word has the
+// bit.
+using BinHead = ::foundation::core::MarkedAddress<BinHeadTag, BinMark>;
 
 // The cold bodies of the remote free (the remote free):
 // src/foundation/alloc/Remote.cpp defines it.
@@ -392,12 +404,12 @@ public:
     [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-        std::uint64_t const head = bin.head;
-        if (head >= bin.empty_end) [[unlikely]] {
+        detail::BinHead const head = bin.head;
+        if (head.word() >= bin.empty_end) [[unlikely]] {
             return refill_(size_class);
         }
-        bin.head = head + sizeof(AddressWord);
-        return *__builtin_bit_cast(AddressWord*, head & ~detail::kErasedMark);
+        bin.head = head.advanced(sizeof(AddressWord));
+        return *__builtin_bit_cast(AddressWord*, head.address());
     }
 
     // A raw word of the class back into the bin of the class (the fast paths,
@@ -414,14 +426,14 @@ public:
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         AddressWord const word = strip_tag(block);
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-        std::uint64_t const head = bin.head;
-        if (head <= bin.full_limit) [[unlikely]] {
+        detail::BinHead const head = bin.head;
+        if (head.word() <= bin.full_limit) [[unlikely]] {
             flush_(size_class, word, detail::ReleaseKind::erased);
             return;
         }
-        std::uint64_t const next = head - sizeof(AddressWord);
-        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = word;
-        bin.head = next | detail::kErasedMark;
+        detail::BinHead const next = head.retreated(sizeof(AddressWord));
+        *__builtin_bit_cast(AddressWord*, next.address()) = word;
+        bin.head = next.with_mark(detail::BinMark::erased);
     }
 
     // A raw word of the class back to the heap of its chunk (the ambient
@@ -540,13 +552,14 @@ private:
         return drain_inbox_(wanted);
     }
 
-    // One bin (the bins): three addresses of the bin stacks.  head is the
-    // address of the next word, with the erased mark in its bit 0, which no
-    // address of a word holds.  full_limit is full_begin + 1, so the test of a
-    // full bin holds with and without the mark.  The three words of a new bin
-    // are zero, so it is empty and full at once, and it has no mark.
+    // One bin (the bins): three addresses of the bin stacks.  head is a
+    // BinHead: the address of the next word, with the erased mark in its bit
+    // 0, which no address of a word holds.  full_limit is full_begin plus the
+    // mark mask of a BinHead, so the test of a full bin holds with and
+    // without the mark.  The three words of a new bin are zero, so it is
+    // empty and full at once, and it has no mark.
     struct Bin final {
-        std::uint64_t head = 0;
+        detail::BinHead head{};
         std::uint64_t empty_end = 0;
         std::uint64_t full_limit = 0;
     };
@@ -559,13 +572,13 @@ private:
     [[gnu::always_inline]] void release_local_(SizeClass size_class, AddressWord block) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-        std::uint64_t const head = bin.head;
-        if (head <= bin.full_limit) [[unlikely]] {
+        detail::BinHead const head = bin.head;
+        if (head.word() <= bin.full_limit) [[unlikely]] {
             flush_(size_class, block, detail::ReleaseKind::local);
             return;
         }
-        std::uint64_t const next = head - sizeof(AddressWord);
-        *__builtin_bit_cast(AddressWord*, next & ~detail::kErasedMark) = block;
+        detail::BinHead const next = head.retreated(sizeof(AddressWord));
+        *__builtin_bit_cast(AddressWord*, next.address()) = block;
         bin.head = next;
     }
 
@@ -611,7 +624,8 @@ private:
     // The checks of a give-back of the bin: each_block while it has the
     // erased mark.
     [[nodiscard]] static detail::BlockChecks checks_of_(Bin const& bin) noexcept {
-        return (bin.head & detail::kErasedMark) != 0 ? detail::BlockChecks::each_block : detail::BlockChecks::each_slab;
+        return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
+                                                          : detail::BlockChecks::each_slab;
     }
 
     // One run of a class of the large runs: the lowest run of its units in

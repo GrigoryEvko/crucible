@@ -202,7 +202,8 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
             // down to the half of the bin, as a refill does, so the next
             // releases find room.
             Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
-            std::size_t const room = (bin.empty_end - (bin.full_limit - 1)) / sizeof(AddressWord) / 2 - filled;
+            std::size_t const room =
+                (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2 - filled;
             put = count < room ? count : room;
             for (std::size_t index = 0; index < put; ++index) {
                 std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);

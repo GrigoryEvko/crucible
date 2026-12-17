@@ -141,14 +141,17 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
-    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - 1);
+    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     // The envelopes of the inbox come first: the words of the class fill the
     // empty bin with no bitmap work, and they are raw words of an ambient
     // free, so the bin gets the erased mark (the remote free).
     std::size_t const from_inbox = drain_linked_inbox_(size_class).raw();
     if (from_inbox != 0) {
         AddressWord* const top = empty_end - from_inbox;
-        bin.head = __builtin_bit_cast(std::uint64_t, top + 1) | detail::kErasedMark;
+        bin.head =
+            core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, top + 1))
+                .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
+                .with_mark(detail::BinMark::erased);
         ++envelope_refills_;
         return *top;
     }
@@ -176,7 +179,9 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     }
     // The bin was empty, so it holds no word of an erased release, and the
     // new head has no mark.
-    bin.head = __builtin_bit_cast(std::uint64_t, first + 1);
+    bin.head =
+        core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, first + 1))
+            .expect("a word of a bin stack is 8 bytes, so its address has no mark bit");
     return *first;
 }
 
@@ -379,9 +384,9 @@ HeapCensus HeapState::census() const noexcept {
     std::size_t binned = 0;
     std::size_t erased_bins = 0;
     for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        std::uint64_t const head = bins_[value].head;
-        binned += (bins_[value].empty_end - (head & ~detail::kErasedMark)) / sizeof(AddressWord);
-        if ((head & detail::kErasedMark) != 0) ++erased_bins;
+        detail::BinHead const head = bins_[value].head;
+        binned += (bins_[value].empty_end - head.address()) / sizeof(AddressWord);
+        if (head.mark() == detail::BinMark::erased) ++erased_bins;
     }
     std::size_t partial_heaps = 0;
     for (std::uint32_t value = 1; value <= kLastMediumClass; ++value) {

@@ -132,7 +132,7 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     // free).  The class zero names no envelope, so no word goes to a bin.
     static_cast<void>(drain_linked_inbox_(SizeClass{}));
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
-    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - 1);
+    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
     std::size_t const given = capacity / 2;
@@ -149,7 +149,9 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     // The newer half keeps each word of an erased release that it held, so
     // the mark stays, and an erased block sets it.
     bool const has_mark = checks == detail::BlockChecks::each_block || kind == detail::ReleaseKind::erased;
-    bin.head = __builtin_bit_cast(std::uint64_t, head) | (has_mark ? detail::kErasedMark : 0);
+    bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, head))
+                   .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
+                   .with_mark(has_mark ? detail::BinMark::erased : detail::BinMark::none);
 }
 
 void HeapState::flush_bins() noexcept {
@@ -157,14 +159,15 @@ void HeapState::flush_bins() noexcept {
     static_cast<void>(drain_linked_inbox_(SizeClass{}));
     for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
         Bin& bin = bins_[value];
-        auto* const top = __builtin_bit_cast(AddressWord*, bin.head & ~detail::kErasedMark);
+        auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         auto const count = static_cast<std::size_t>(empty_end - top);
         if (count != 0)
             give_back_marked_(checks_of_(bin), SizeClass{static_cast<std::uint8_t>(value)}, top,
                               core::ElementCount{count});
         // The bin is empty, and its head has no mark.
-        bin.head = bin.empty_end;
+        bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(bin.empty_end)
+                       .expect("the end of a bin stack is 8 bytes past a word, so it has no mark bit");
     }
 }
 
