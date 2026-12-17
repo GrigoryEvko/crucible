@@ -747,6 +747,49 @@ struct ExtractionResult {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 };
 
+// What the modes of the thread and the operator tell of one op, which the
+// flags of its entry hold.  An ABI region reads them from PyTorch.
+struct OpModes {
+    crucible::TrainingPhase phase{};
+    bool is_inference_mode = false;
+    bool is_grad_enabled = false;
+    bool is_mutable = false;
+    // The op runs under a torch function or a torch dispatch mode, or on a
+    // subclass of a tensor.
+    bool has_torch_function = false;
+};
+
+// The five bits of per-op context of an entry: the phase, then the inference
+// mode, the gradient mode, the mutation and the torch function.
+[[nodiscard]] static crucible::OpFlags op_flags_of(OpModes modes) noexcept {
+    crucible::OpFlags flags = crucible::OpFlags{}.with_phase(modes.phase);
+    if (modes.is_inference_mode) flags = flags.with_inference_mode();
+    if (modes.is_grad_enabled) flags = flags.with_grad_enabled();
+    if (modes.is_mutable) flags = flags.with_mutable();
+    if (modes.has_torch_function) flags = flags.with_torch_function();
+    return flags;
+}
+
+// The trace entry of one op of the boxed fallback, from its schema hash, its
+// flags, its extraction and the records of its inputs.  The flags go in
+// before the scalar slots, because the slots write the tag of slot 4 into
+// op_flags.  The guard word reads the scalar slots and the counts.  Linear in
+// the inputs and the scalars.
+template <class Brand>
+[[nodiscard]] static crucible::TraceRing::Entry
+boxed_entry_of(crucible::SchemaHash schema_hash, crucible::OpFlags flags, ExtractionResult const& extracted,
+               MetaSlots<Brand> const& metas, crucible::OpDepth depth, crucible::EntryMarks marks) noexcept {
+    crucible::TraceRing::Entry built{};
+    built.schema_hash = schema_hash;
+    built.num_inputs = extracted.counts.inputs;
+    built.num_outputs = extracted.counts.outputs;
+    built.op_flags = flags;
+    crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.overflow);
+    built.shape_hash =
+        compute_shape_hash(first_records(metas, extracted.counts.inputs), built, depth, marks, extracted.scalars.lists);
+    return built;
+}
+
 // The two extractions below read the boxed stack of PyTorch, so they are in
 // an ABI region.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-reads-boxed]: the extraction reads the boxed stack of an operator of PyTorch")
@@ -946,14 +989,13 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
 
     // -- Build TraceRing::Entry ---------------------------------------
     //
-    // The flags of the op: five fields of per-op context.  The flags go in
-    // before the scalar slots, because the slots write the tag of slot 4 into
-    // op_flags.
-    crucible::OpFlags flags = crucible::OpFlags{}.with_phase(training_phase_now(is_foreach));
-    if (c10::InferenceMode::is_enabled()) flags = flags.with_inference_mode();
-    if (c10::GradMode::is_enabled()) flags = flags.with_grad_enabled();
-    if (is_mutable) flags = flags.with_mutable();
-    if (dispatch_keys.has(c10::DispatchKey::Python)) flags = flags.with_torch_function();
+    // The flags of the op: five fields of per-op context (op_flags_of).
+    const crucible::OpFlags flags =
+        op_flags_of(OpModes{.phase = training_phase_now(is_foreach),
+                            .is_inference_mode = c10::InferenceMode::is_enabled(),
+                            .is_grad_enabled = c10::GradMode::is_enabled(),
+                            .is_mutable = is_mutable,
+                            .has_torch_function = dispatch_keys.has(c10::DispatchKey::Python)});
 
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The ops that the redispatch ran reached the Vigil before
@@ -965,17 +1007,8 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // inputs as they were before the redispatch, and no operation of the
     // redispatch wrote them.
     const crucible::TraceRing::SealedEntry entry{
-        ::fixy::build_sealed, [&]() noexcept {
-            crucible::TraceRing::Entry built{};
-            built.schema_hash = schema_hash;
-            built.num_inputs = counts.inputs;
-            built.num_outputs = counts.outputs;
-            built.op_flags = flags;
-            crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.overflow);
-            built.shape_hash =
-                compute_shape_hash(first_records(metas, counts.inputs), built, depth, marks, extracted.scalars.lists);
-            return built;
-        }};
+        ::fixy::build_sealed,
+        [&]() noexcept { return boxed_entry_of(schema_hash, flags, extracted, metas, depth, marks); }};
 
     // -- Scope hash from TLS (set by Python module hooks) -------------
     const auto scope_hash = crucible::ScopeHash{state.scope_hash()};
@@ -2964,12 +2997,12 @@ struct ThreadModes {
 // the thread, as entry_op_flags of record_kernel.h reads them.
 [[nodiscard]] static crucible::OpFlags mode_op_flags(uint8_t op_traits, ThreadModes modes) noexcept {
     const bool is_foreach = (op_traits & CRUCIBLE_OP_TRAIT_FOREACH) != 0;
-    crucible::OpFlags flags = crucible::OpFlags{}.with_phase(derive_training_phase(is_foreach, modes.is_grad_enabled));
-    if (modes.is_inference_mode) flags = flags.with_inference_mode();
-    if (modes.is_grad_enabled) flags = flags.with_grad_enabled();
-    if ((op_traits & CRUCIBLE_OP_TRAIT_MUTABLE) != 0) flags = flags.with_mutable();
-    if ((op_traits & CRUCIBLE_OP_TRAIT_SUBCLASS) != 0 || modes.has_dispatch_mode) flags = flags.with_torch_function();
-    return flags;
+    return op_flags_of(
+        OpModes{.phase = derive_training_phase(is_foreach, modes.is_grad_enabled),
+                .is_inference_mode = modes.is_inference_mode,
+                .is_grad_enabled = modes.is_grad_enabled,
+                .is_mutable = (op_traits & CRUCIBLE_OP_TRAIT_MUTABLE) != 0,
+                .has_torch_function = (op_traits & CRUCIBLE_OP_TRAIT_SUBCLASS) != 0 || modes.has_dispatch_mode});
 }
 
 // The arguments of crucible_dispatch_op_ex for one op of CrucibleMode.
