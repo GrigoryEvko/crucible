@@ -333,6 +333,10 @@ public:
 private:
     JobSlot<Arg> job_{};
     mutable ::foundation::core::Atomic<std::uint32_t> thief_{kNoThief};
+    // The bytes before the latch, which starts a cache line of its own, so
+    // the frame holds no padding byte.
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(JobSlot<Arg>)
+                                                     - sizeof(::foundation::core::Atomic<std::uint32_t>)> const pad_{};
     mutable PairLatch done_{};
 };
 
@@ -1002,13 +1006,16 @@ private:
     mutable Deque deques_[kMembers]{};
     mutable JobFrame frames_[kMembers * kDepth]{};
     ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> const stealers_;
+    // The parts that only the constructor writes, before the lines of the
+    // counters, so a write of a counter or of a claim moves no line that a
+    // search or a post reads them from.
+    ::fixy::futex::FutexKey const key_;
+    ::foundation::effects::cap::Nondet const nondet_;
+    std::uint32_t const workers_ = 0;
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
     alignas(64) mutable ::foundation::core::Atomic<bool> is_stopping_{false};
     // Bit s is set while a caller holds caller slot s (the caller slots).
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> claimed_slots_{0};
-    ::fixy::futex::FutexKey const key_;
-    ::foundation::effects::cap::Nondet const nondet_;
-    std::uint32_t const workers_ = 0;
 };
 
 namespace detail {
