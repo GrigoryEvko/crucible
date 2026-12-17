@@ -172,6 +172,7 @@
 //   gate does not see, until a join gives a proof of its end that a read of
 //   such a cell asks for.
 
+#include <fixy/Mutation.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
 #include <fixy/concurrent/PairLatch.h>
@@ -213,24 +214,25 @@ enum class Cancelled : std::uint8_t {
     by_scope,
 };
 
-// The scope of the work of a loop: one cancel word on its own cache line.
+// The scope of the work of a loop: one cancel mark on its own cache line.
 class alignas(64) TaskScope : ::foundation::Pinned<TaskScope> {
 public:
     constexpr TaskScope() noexcept = default;
 
-    // Stops each grain that did not start.  Any thread can cancel.
-    void cancel() noexcept { is_cancelled_.store_release(true); }
+    // Stops each grain that did not start.  Any thread can cancel, and a
+    // second cancel changes nothing.
+    void cancel() noexcept { static_cast<void>(cancel_mark_.try_advance(1)); }
 
     // True when a thread cancelled the scope.  A cancel from another thread
     // can land at each instruction, so the read takes the bare tag of Nondet.
     [[nodiscard]] bool is_cancelled(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
-        return is_cancelled_.load_acquire();
+        return cancel_mark_.get() != 0;
     }
 
 private:
-    ::foundation::core::Atomic<bool> is_cancelled_{false};
-    // The bytes after the word, so the scope holds no padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 63> const pad_{};
+    // 0 until the first cancel, then 1 for good: the mark only moves
+    // forward, so no write ends a cancel.
+    ::fixy::AtomicMonotonic<std::uint64_t> cancel_mark_ = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);
 };
 
 // The roles of the three proofs of a frame (the frame).
@@ -692,7 +694,7 @@ public:
     // Stops each worker: a worker that ends its job finds the stop in its
     // next search.  A second stop does nothing more.
     void stop() const noexcept {
-        is_stopping_.store_release(true);
+        static_cast<void>(stop_mark_.try_advance(1));
         roster_.wake_each(key_);
     }
 
@@ -854,7 +856,7 @@ private:
     // One search of the worker of the index in the loop: the stop, a job of a
     // victim, or no value.
     [[nodiscard]] ::foundation::core::Option<StolenJob> search_(std::uint32_t searcher) const noexcept {
-        if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
+        if (stop_mark_.get() != 0) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
         return search_jobs_(searcher);
     }
 
@@ -1013,7 +1015,9 @@ private:
     ::foundation::effects::cap::Nondet const nondet_;
     std::uint32_t const workers_ = 0;
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
-    alignas(64) mutable ::foundation::core::Atomic<bool> is_stopping_{false};
+    // 0 until the first stop, then 1 for good: the mark only moves forward,
+    // so no write ends a stop.  The mark holds a cache line of its own.
+    mutable ::fixy::AtomicMonotonic<std::uint64_t> stop_mark_ = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);
     // Bit s is set while a caller holds caller slot s (the caller slots).
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> claimed_slots_{0};
 };
