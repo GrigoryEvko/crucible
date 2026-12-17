@@ -85,11 +85,16 @@ void touch_each_page(fixy::View<std::byte> bytes) {
     }
 }
 
-// The sum of the pages on each concrete node of the census.
+// The node of a number below the count of the nodes.
+[[nodiscard]] fixy::NumaNodeId node_at(std::uint32_t index) {
+    return fixy::NumaNodeId::check(index).expect("a number below the count of the nodes names a node");
+}
+
+// The sum of the pages on each node of the census.
 [[nodiscard]] std::size_t pages_on_each_node(fixy::numa::PageNodeCensus const& census) {
     std::size_t total = 0;
-    for (int index = 0; index < 254; ++index) {
-        total += census.pages_on(fixy::numa::concrete_numa_node(index).expect("an index below 254 names a node"));
+    for (std::uint32_t index = 0; index < fixy::kMaxNumaNodes; ++index) {
+        total += census.pages_on(node_at(index));
     }
     return total;
 }
@@ -113,14 +118,12 @@ void test_census_of_a_written_range() {
     CRUCIBLE_TEST_ASSERT(kTest, census.pages_without_node() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, pages_on_each_node(census) == 4);
     std::size_t largest = 0;
-    for (int index = 0; index < 254; ++index) {
-        fixy::NumaNodeId const node = fixy::numa::concrete_numa_node(index).expect("an index below 254 names a node");
+    for (std::uint32_t index = 0; index < fixy::kMaxNumaNodes; ++index) {
+        fixy::NumaNodeId const node = node_at(index);
         CRUCIBLE_TEST_ASSERT(kTest, census.pages_on(node) + census.pages_off(node) == 4);
         if (census.pages_on(node) > largest) largest = census.pages_on(node);
     }
     CRUCIBLE_TEST_ASSERT(kTest, largest > 0);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         census.pages_on(fixy::NumaNodeId::None) == 0 && census.pages_on(fixy::NumaNodeId::Any) == 0);
     ::fixy::check::pass(kTest, "  test_census_of_a_written_range: PASSED\n");
 }
 
@@ -140,8 +143,7 @@ void test_census_of_untouched_and_read_ranges() {
     fixy::numa::PageNodeCensus const untouched_census =
         std::move(untouched_queried).expect("the kernel gives the node of each page");
     CRUCIBLE_TEST_ASSERT(kTest, untouched_census.pages() == 3 && untouched_census.pages_without_node() == 3);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         !untouched_census.is_all_on(fixy::numa::concrete_numa_node(0).expect("node 0 has an id")));
+    CRUCIBLE_TEST_ASSERT(kTest, !untouched_census.is_all_on(fixy::NumaNodeId::constant<0>()));
 
     auto read_region = map_pages(ctx, owner, 2 * page_bytes());
     fixy::View<std::byte const> read_bytes = read_region.view<std::byte const>().expect("a mapping holds bytes");
@@ -163,7 +165,7 @@ void test_census_of_empty_and_unaligned_ranges() {
     fixy::numa::PageNodeCensus const empty =
         fixy::numa::census_page_nodes(ctx, fixy::View<std::byte const>{}).expect("an empty range needs no query");
     CRUCIBLE_TEST_ASSERT(kTest, empty.pages() == 0 && empty.pages_without_node() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, !empty.is_all_on(fixy::numa::concrete_numa_node(0).expect("node 0 has an id")));
+    CRUCIBLE_TEST_ASSERT(kTest, !empty.is_all_on(fixy::NumaNodeId::constant<0>()));
 
     auto const owner = perm::mint_permission_root<ScratchRegion>();
     auto region = map_pages(ctx, owner, 3 * page_bytes());
@@ -196,7 +198,8 @@ void test_counters_of_a_node_of_this_host() {
     IoBlockCtx const ctx{eff::testing::test()};
     fixy::InitLoadCtx const startup{eff::testing::init()};
     fixy::topology::Topology const host = fixy::topology::Topology::load(startup);
-    fixy::NumaNodeId const node = host.numa_node_of_cpu(fixy::topology::CpuIndex{0}).value_or(fixy::NumaNodeId{0});
+    fixy::NumaNodeId const node =
+        host.numa_node_of_cpu(fixy::topology::CpuIndex{0}).value_or(fixy::NumaNodeId::constant<0>());
     auto first_read = fixy::numa::read_allocation_counters(ctx, node);
     if (first_read.is_err()) {
         fixy::numa::NumaQueryError const error = first_read.err().expect("the read failed");
@@ -216,20 +219,11 @@ void test_counters_of_a_node_of_this_host() {
     ::fixy::check::pass(kTest, "  test_counters_of_a_node_of_this_host: PASSED\n");
 }
 
-// A sentinel names no counter file, and a concrete node that the host lacks
-// has no file to open.
+// A node that the host lacks has no file to open.
 void test_counters_of_nodes_with_no_file() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fixy::numa::NumaQueryError const none_error =
-        fixy::numa::read_allocation_counters(ctx, fixy::NumaNodeId::None).err().expect("None has no counters");
-    fixy::numa::NumaQueryError const any_error =
-        fixy::numa::read_allocation_counters(ctx, fixy::NumaNodeId::Any).err().expect("Any has no counters");
-    CRUCIBLE_TEST_ASSERT(kTest, none_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete
-                                    && none_error.error == foundation::os::Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, any_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete
-                                    && any_error.error == foundation::os::Errno{});
     fixy::numa::NumaQueryError const missing =
-        fixy::numa::read_allocation_counters(ctx, fixy::numa::concrete_numa_node(253).expect("node 253 has an id"))
+        fixy::numa::read_allocation_counters(ctx, fixy::NumaNodeId::constant<253>())
             .err()
             .expect("no shipped host has node 253");
     CRUCIBLE_TEST_ASSERT(kTest, missing.step == fixy::numa::NumaQueryStep::CounterRead

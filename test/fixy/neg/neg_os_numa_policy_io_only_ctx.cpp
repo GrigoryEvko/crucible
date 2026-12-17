@@ -14,8 +14,7 @@ struct Region final {};
 using AnonRegion = fixy::NumaBindableRegion<Region, fixy::mmap::prot::WriteCopy>;
 using IoOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO>>;
 
-[[maybe_unused]] void attempt(IoOnlyCtx const& ctx, fixy::Linear<AnonRegion>&& region,
-                              fixy::NumaNodeMask const& nodes) {
+[[maybe_unused]] void attempt(IoOnlyCtx const& ctx, fixy::Linear<AnonRegion>&& region, fixy::NumaNodeSet const& nodes) {
     [[maybe_unused]] auto refused =
         fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, std::move(region), nodes);
 }

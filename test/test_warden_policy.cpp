@@ -320,7 +320,7 @@ void test_topology_refuses_a_cpu_past_the_capacity() {
           "the summary names the refusal");
 }
 
-// A sysfs tree that names a node at or past numa_node_capacity gives a
+// A sysfs tree that names a node at or past kMaxNumaNodes gives a
 // topology with the source NodePastCapacity and no node, and never a node with
 // a cut id.  node254 is the first number past the field, and node1023 the
 // largest node of the kernel.
@@ -334,7 +334,7 @@ void test_topology_refuses_a_node_past_the_capacity() {
               "the probe refuses a tree with a node past the capacity");
         bool is_fallback_node = planted.numa_node_ids().size() == 1;
         for (::fixy::topology::NumaNodeId const node : planted.numa_node_ids()) {
-            is_fallback_node = is_fallback_node && node == ::fixy::topology::NumaNodeId{0};
+            is_fallback_node = is_fallback_node && node == ::fixy::topology::NumaNodeId::constant<0>();
         }
         CHECK(is_fallback_node, "the refused tree keeps the one fallback node 0, and no node of the tree");
         CHECK(planted.cache_clusters().size() == 0, "the refused tree gives no cache cluster");
@@ -476,13 +476,13 @@ void test_choice_reads_the_node_of_the_lent_topology() {
     sel.prefer_p_core = false;
     sel.avoid_smt_sibling = false;
     sel.avoid_cpu0 = false;
-    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{3});
+    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId::constant<3>());
     auto const allowed_side = ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed);
     auto const no_exclusion = ::fixy::side_as<crucible::warden::side::ExcludedCpus>(::fixy::AffinityMask{});
     CHECK(
         is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 4),
         "the hint of node 3 picks CPU 4, the lowest CPU of node 3");
-    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId{2});
+    sel.numa_hint = ::fixy::some(::fixy::topology::NumaNodeId::constant<2>());
     CHECK(
         is_cpu(detail::select_hot_cpu_of(kTest.cap().io, kTest.cap().block, allowed_side, lent, sel, no_exclusion), 0),
         "a hint of a node that the topology does not name gives no bonus");

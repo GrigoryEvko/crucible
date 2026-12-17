@@ -2315,7 +2315,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::FileIdentity, kPayload},
     {^^::fixy::fs::CheckedRegularOpen, kDescriptor},
     {^^::fixy::numa::PageNodeCensus, kPayload},
-    {^^::fixy::NumaNodeMask, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},
     {^^::fixy::numa::NumaQueryError, kPayload},
     {^^::fixy::numa::ThreadMemoryPolicy, kPayload},

@@ -44,7 +44,7 @@ struct NodeAllocationCounters {
 
 namespace detail {
 
-// The counters in the numastat file of a concrete node.  The file door takes
+// The counters in the numastat file of a node.  The file door takes
 // the tags of the context of the caller.
 [[nodiscard]] Result<NodeAllocationCounters, NumaQueryError>
 read_allocation_counters_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
@@ -61,9 +61,6 @@ template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
 [[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters(Ctx const& ctx,
                                                                                       NumaNodeId node) noexcept {
-    if (!is_concrete_numa_node(node)) {
-        return err(NumaQueryError{NumaQueryStep::NodeNotConcrete, ::foundation::os::Errno{}});
-    }
     return detail::read_allocation_counters_(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), node);

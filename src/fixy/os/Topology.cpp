@@ -46,7 +46,7 @@
 //   AffinityMask::kMaxCore.  A CPU directory past it, and each list of the
 //   tree that names a CPU past it (an L3 cache, a node, the SMT siblings, the
 //   isolated and the nohz_full CPUs), refuses the tree with the source
-//   CpuPastCapacity.  A node id is a concrete NumaNodeId, from 0 to 253, and a
+//   CpuPastCapacity.  A node id is a NumaNodeId, from 0 to 253, and a
 //   node directory past it refuses the tree with the source
 //   NodePastCapacity.  The probe reads each list before it writes a fact, so
 //   a refused tree keeps the fallback values, and no fact of it is cut.
@@ -461,11 +461,10 @@ enum class CpuListingRefusal : std::uint8_t {
 }
 
 // The numbers of the NUMA nodes of a node directory, in ascending order.
-using NodeNumbers = base_core::FixedList<std::uint8_t, numa_node_capacity>;
+using NodeNumbers = base_core::FixedList<std::uint8_t, kMaxNumaNodes>;
 
 // Why the entries of a node directory give no list: the listing failed, or an
-// entry names a node at or past numa_node_capacity, which no NumaNodeId holds
-// (254 and 255 are None and Any).
+// entry names a node at or past kMaxNumaNodes, which no NumaNodeId holds.
 enum class NodeListingRefusal : std::uint8_t {
     Unlisted,
     NodePastCapacity,
@@ -482,7 +481,7 @@ enum class NodeListingRefusal : std::uint8_t {
     auto visit_entry = [&numbers, &is_past_capacity](base_core::CText name) noexcept {
         for (int const id : id_of_entry(name, "node")) {
             base_core::Option<std::uint8_t> number = base_core::narrow<std::uint8_t>(id);
-            is_past_capacity = number.is_none() || id >= int{numa_node_capacity};
+            is_past_capacity = number.is_none() || id >= int{kMaxNumaNodes};
             if (is_past_capacity) break;
             std::uint8_t const node = std::move(number).value_or(0);
             std::size_t position = 0;
@@ -490,10 +489,10 @@ enum class NodeListingRefusal : std::uint8_t {
                 if (held >= node) break;
                 ++position;
             }
-            // Each number is below numa_node_capacity and the list holds each
+            // Each number is below kMaxNumaNodes and the list holds each
             // number one time, so the list has room and the position fits.
-            bool const is_inserted = base_core::Index<numa_node_capacity>::check(position).match(
-                [&numbers, node](base_core::Index<numa_node_capacity> at) noexcept {
+            bool const is_inserted = base_core::Index<kMaxNumaNodes>::check(position).match(
+                [&numbers, node](base_core::Index<kMaxNumaNodes> at) noexcept {
                     return numbers.insert(at, node).is_ok();
                 },
                 [] noexcept { return false; });
@@ -970,14 +969,14 @@ struct NumaTables {
     std::size_t const count = nodes.size();
     if (count == 0) return tables;
 
-    tables.node_ids = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::None);
+    tables.node_ids = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::constant<0>());
     tables.cores_on_node = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
     tables.distance = base_core::mint_heap_array(alloc, base_core::ElementCount{count * count}, kRemoteDistance);
 
     std::size_t position = 0;
     for (std::uint8_t const node : nodes.view()) {
         PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(node);
-        tables.node_ids.set(position, NumaNodeId{node});
+        tables.node_ids.set(position, NumaNodeId::check(node).expect("a listed node lies below the count"));
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
         AffinityMask const cpus_on_node = cpus_or_refusal(text_of(cpulist_text.text()), refusal);
         tables.cores_on_node.set(position, cpus_on_node);
@@ -1120,17 +1119,17 @@ template <class Slot>
 [[nodiscard]] LevelOrder level_order_of(Alloc alloc, base_core::View<CpuFacts const> facts,
                                         AffinityMask const& cpus) noexcept {
     SlotOfCpu node_of_l3 = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot);
-    SlotOfCpu l3_of_node =
-        base_core::mint_heap_array(alloc, base_core::ElementCount{numa_node_capacity}, CpuFacts::kNoSlot);
+    SlotOfCpu l3_of_node = base_core::mint_heap_array(alloc, base_core::ElementCount{kMaxNumaNodes}, CpuFacts::kNoSlot);
     bool is_l3_in_node = true;
     bool is_node_in_l3 = true;
     for (CpuIndex const cpu : cpus) {
         CpuFacts const& one = *facts.get(cpu.raw()).expect("a CPU of a mask has facts");
-        if (one.node() == NumaNodeId::None) continue;
-        std::uint16_t const node = static_cast<std::uint8_t>(one.node());
-        for (L3Slot const l3 : one.l3()) {
-            is_l3_in_node = keeps_first(node_of_l3, l3.raw(), node) && is_l3_in_node;
-            is_node_in_l3 = keeps_first(l3_of_node, node, l3.raw()) && is_node_in_l3;
+        for (NumaNodeId const held : one.node()) {
+            std::uint16_t const node = base_core::wrapping_narrow<std::uint16_t>(held.raw());
+            for (L3Slot const l3 : one.l3()) {
+                is_l3_in_node = keeps_first(node_of_l3, l3.raw(), node) && is_l3_in_node;
+                is_node_in_l3 = keeps_first(l3_of_node, node, l3.raw()) && is_node_in_l3;
+            }
         }
     }
     if (is_l3_in_node) return LevelOrder::L3InNode;
@@ -1160,9 +1159,10 @@ template <class Slot>
                     PackageSlot{base_core::wrapping_narrow<std::uint16_t>(position)});
             }
         }
-        NumaNodeId node = NumaNodeId::None;
+        base_core::Option<NumaNodeId> node{};
         for (std::uint16_t const position : slot_at(node_position_of, cpu)) {
-            node = *node_ids.get(position).expect("the node ids hold an entry for each node");
+            node = base_core::Option<NumaNodeId>::some(
+                *node_ids.get(position).expect("the node ids hold an entry for each node"));
         }
         map.facts.set(cpu.raw(),
                       CpuFacts{typed_slot_at<CoreSlot>(cores.slot_of_cpu, cpu), typed_slot_at<L3Slot>(l3_of, cpu),
@@ -1200,7 +1200,7 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     // One node with id 0, the conventional distance from a node to itself,
     // and the first CPUs of the host, as many as a mask holds.
     std::size_t const last_cpu = ::foundation::core::min(cores_, AffinityMask::kBits) - 1;
-    numa_node_ids_ = mint_heap_array(alloc, ElementCount{1}, NumaNodeId{0});
+    numa_node_ids_ = mint_heap_array(alloc, ElementCount{1}, NumaNodeId::constant<0>());
     cores_on_node_ =
         mint_heap_array(alloc, ElementCount{1},
                         AffinityMask::range(0, ::foundation::core::narrow<std::uint16_t>(last_cpu).value_or(0)));
@@ -1211,7 +1211,8 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     online_ = *cores_on_node_.view().get(0).expect("the fallback holds one node");
     facts_ = mint_heap_array(alloc, ElementCount{::foundation::algebra::lattices::cpu_capacity}, CpuFacts{});
     for (CpuIndex const cpu : online_) {
-        facts_.set(cpu.raw(), CpuFacts{none, none, none, NumaNodeId{0}, Isolation::Shared, Tick::Periodic});
+        facts_.set(cpu.raw(), CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<0>()),
+                                       Isolation::Shared, Tick::Periodic});
     }
 
     probe_linux_(alloc, io, block, sysfs_root);
@@ -1292,7 +1293,7 @@ AffinityMask Topology::cores_on_node(NumaNodeId node) const noexcept {
 
 Option<NumaNodeId> Topology::numa_node_of_cpu(CpuIndex cpu) const noexcept {
     for (CpuFacts const& facts : facts_of(cpu)) {
-        if (facts.node() != NumaNodeId::None) return Option<NumaNodeId>::some(facts.node());
+        return facts.node();
     }
     return none;
 }
@@ -1339,7 +1340,7 @@ CpuDistance Topology::distance_of(CpuIndex from, CpuIndex to) const noexcept {
     CpuFacts const two = Option<CpuFacts>{right}.expect("the test above found the facts");
     if (is_same_slot(one.core(), two.core())) return CpuDistance::Sibling;
     bool const is_same_l3 = is_same_slot(one.l3(), two.l3());
-    bool const is_same_node = one.node() != NumaNodeId::None && one.node() == two.node();
+    bool const is_same_node = one.node().is_some() && one.node() == two.node();
     if (level_order_ == LevelOrder::L3InNode) {
         if (is_same_l3) return CpuDistance::L3Group;
         if (is_same_node) return CpuDistance::Node;
@@ -1491,9 +1492,11 @@ template <class Slot>
 }
 
 // The field of a node, or the field of no fact.
-[[nodiscard]] LevelField field_of_node(NumaNodeId node) noexcept {
-    if (node == NumaNodeId::None) return LevelField{};
-    return LevelField{.value = static_cast<std::uint8_t>(node), .is_known = true};
+[[nodiscard]] LevelField field_of_node(Option<NumaNodeId> node) noexcept {
+    for (NumaNodeId const held : node) {
+        return LevelField{.value = wrapping_narrow<std::uint8_t>(held.raw()), .is_known = true};
+    }
+    return LevelField{};
 }
 
 // The fields of the levels of one worker, from coarse to fine.

@@ -14,7 +14,6 @@
 // enum and its two bounds, and it derives from the template to give its own
 // name:
 //
-//   NumaNodeLattice      NumaNodeId::None     NumaNodeId::Any
 //   VendorLattice        VendorBackend::None  VendorBackend::Portable
 //   RecipeFamilyLattice  RecipeFamily::None   RecipeFamily::Any
 //

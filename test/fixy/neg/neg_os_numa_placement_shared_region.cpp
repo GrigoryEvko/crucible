@@ -15,7 +15,8 @@ using SharedRegion = fixy::OwnedMmap<Region, fixy::mmap::prot::ReadWrite, fixy::
 using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 [[maybe_unused]] void attempt(IoBlockCtx const& ctx, fixy::Linear<SharedRegion>&& region) {
-    [[maybe_unused]] auto refused = fixy::numa::mint_numa_placement(ctx, std::move(region), fixy::NumaNodeId{0});
+    [[maybe_unused]] auto refused =
+        fixy::numa::mint_numa_placement(ctx, std::move(region), fixy::NumaNodeId::constant<0>());
 }
 }  // namespace
 

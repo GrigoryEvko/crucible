@@ -262,7 +262,7 @@ public:
     template <NumaPolicy Policy, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsRegionPolicy<Ctx, Share>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    set_memory_policy(Ctx const& ctx, NumaNodeMask const& nodes) & noexcept {
+    set_memory_policy(Ctx const& ctx, NumaNodeSet const& nodes) & noexcept {
         return ::fixy::detail::set_range_policy_<Policy>(
             ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx), mapping_.data(), mapping_.size(),
             nodes);

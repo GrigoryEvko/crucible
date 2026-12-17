@@ -242,14 +242,14 @@ namespace os = ::foundation::os;
 // no node.
 [[nodiscard]] os::NumaNodeId node_of_thread() noexcept {
     return os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
-                                    [](os::Errno) noexcept { return os::NumaNodeId{0U}; });
+                                    [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); });
 }
 
-// The set of one node, or the empty set for a node past a NumaNodeSet.
+// The set of one node.
 [[nodiscard]] os::NumaNodeSet set_of(os::NumaNodeId node) noexcept {
-    return os::numa_node_slot(node)
-        .map([](os::NumaNodeSlot slot) noexcept { return os::NumaNodeSet{}.with(slot); })
-        .value_or(os::NumaNodeSet{});
+    os::NumaNodeSet nodes{};
+    nodes.set(node);
+    return nodes;
 }
 
 // The request of a span of the bytes on the node of the calling thread.

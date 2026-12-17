@@ -63,16 +63,17 @@ constexpr std::uint64_t kSecond = 1000000000ULL;
         reservation.commit(reservation.whole()).expect("the host commits a small span");
     static_cast<void>(reservation.populate(committed));
     os::NumaNodeId const node = reservation.node_of_first_page(committed).match(
-        [](os::NumaNodeId placed) noexcept { return placed; }, [](os::Errno) noexcept { return os::NumaNodeId{0}; });
+        [](os::NumaNodeId placed) noexcept { return placed; },
+        [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); });
     return alloc::ResidentSpan{std::move(reservation), committed,
                                alloc::SpanShape{.bytes = bytes, .alignment = os::ReserveAlignment::page, .node = node}};
 }
 
 // The spans that the search of Count spans on one node mints at most: with at
-// most kNumaNodeSetBits nodes, the next span after kNumaNodeSetBits * (Count
-// - 1) spans puts Count spans on one node.
+// most kMaxNumaNodes nodes, the next span after kMaxNumaNodes * (Count - 1)
+// spans puts Count spans on one node.
 template <std::size_t Count>
-inline constexpr std::size_t kSearchSpans = std::size_t{os::kNumaNodeSetBits} * (Count - 1) + 1;
+inline constexpr std::size_t kSearchSpans = os::kMaxNumaNodes * (Count - 1) + 1;
 
 // Count spans of pages pages on one node, in the order of their mint.  The
 // kernel places each span, and when the node of the thread is low on free
@@ -220,26 +221,25 @@ struct Filler {
 // none, as the key of a mint reads it.
 [[nodiscard]] os::NumaNodeId node_of_thread() noexcept {
     return os::current_node().match([](os::NumaNodeId node) noexcept { return node; },
-                                    [](os::Errno) noexcept { return os::NumaNodeId{0}; });
+                                    [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); });
 }
 
 // A span of the cache of the process and the node of its key.
 struct HeldSpan {
-    os::NumaNodeId node{0U};
+    os::NumaNodeId node = os::NumaNodeId::constant<0>();
     ::fixy::Option<alloc::DirtySpan> span{};
 };
 
 // The newest span of the bytes at the alignment of a page in the cache of
 // the process, from a take with the key of each node, or no span.
-// Complexity: at most kNumaNodeSetBits takes.
+// Complexity: at most kMaxNumaNodes takes.
 [[nodiscard]] HeldSpan take_on_any_node(std::size_t bytes) noexcept {
-    for (std::uint32_t node = 0; node < os::kNumaNodeSetBits; ++node) {
-        alloc::SpanShape const key{
-            .bytes = bytes, .alignment = os::ReserveAlignment::page, .node = os::NumaNodeId{node}};
+    for (std::uint32_t raw = 0; raw < os::kMaxNumaNodes; ++raw) {
+        os::NumaNodeId const node = os::NumaNodeId::check(raw).expect("a number below the count of the nodes");
+        alloc::SpanShape const key{.bytes = bytes, .alignment = os::ReserveAlignment::page, .node = node};
         ::fixy::Option<alloc::DirtySpan> span = alloc::take_released_span(key);
         if (span.is_some()) {
-            return HeldSpan{.node = os::NumaNodeId{node},
-                            .span = static_cast<::fixy::Option<alloc::DirtySpan>&&>(span)};
+            return HeldSpan{.node = node, .span = static_cast<::fixy::Option<alloc::DirtySpan>&&>(span)};
         }
     }
     return HeldSpan{};

@@ -66,9 +66,11 @@
 
 namespace fixy {
 
-using ::foundation::algebra::lattices::is_concrete_numa_node;
-using ::foundation::algebra::lattices::NumaNodeId;
+using ::foundation::algebra::lattices::NumaNodeClaim;
 using ::foundation::algebra::lattices::NumaNodeLattice;
+using ::foundation::os::kMaxNumaNodes;
+using ::foundation::os::NumaNodeId;
+using ::foundation::os::NumaNodeSet;
 
 // The claim a NumaPlacement makes that no lattice grades.
 // foundation/diag/RowHash.h folds the identity, so the proof takes a
@@ -90,68 +92,12 @@ class NumaPlacement;
 template <typename Tag, typename Prot, typename Brand = ::foundation::brand::DefaultBrand>
 using NumaBindableRegion = OwnedMmap<Tag, Prot, mmap::share::Anonymous, Brand>;
 
-// The count of the concrete nodes: NumaNodeId names the nodes 0 thru 253.
-inline constexpr std::size_t numa_concrete_node_count = static_cast<std::size_t>(NumaNodeId::None);
-
-// A set of concrete NUMA nodes: the node mask of a memory policy of mbind(2).
-// A sentinel node, None or Any, names no node of the machine, so the mask
-// holds none, and insert refuses it with einval.  The slot of a node is its
-// id, so a walk of slots() gives the nodes in the order of their ids.
-class NumaNodeMask final {
-public:
-    using Slot = Index<numa_concrete_node_count>;
-
-    // The empty mask.
-    constexpr NumaNodeMask() noexcept = default;
-
-    // Puts node into the mask.  A sentinel node gives einval and changes
-    // nothing.
-    [[nodiscard]] constexpr Result<Unit, ::foundation::os::Errno> insert(NumaNodeId node) & noexcept {
-        for (Slot const slot : Slot::check(static_cast<std::size_t>(node))) {
-            slots_.set(slot);
-            return Unit{};
-        }
-        return err(::foundation::os::Errno::einval);
-    }
-
-    // True when the mask holds node.  A sentinel node is never in a mask.
-    [[nodiscard]] constexpr bool contains(NumaNodeId node) const noexcept {
-        for (Slot const slot : Slot::check(static_cast<std::size_t>(node))) {
-            return slots_.test(slot);
-        }
-        return false;
-    }
-
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return slots_.size(); }
-    [[nodiscard]] constexpr bool is_empty() const noexcept { return slots_.is_empty(); }
-
-    // A copy of the slots of the nodes of the mask.  numa_node_of_slot gives
-    // the node of a slot.  The copy is 32 bytes, and no reference to the
-    // storage of the mask goes out.
-    [[nodiscard]] constexpr BitSet<numa_concrete_node_count> slots() const noexcept { return slots_; }
-
-    [[nodiscard]] friend constexpr bool operator==(NumaNodeMask const& left, NumaNodeMask const& right) noexcept {
-        return left.slots_ == right.slots_;
-    }
-
-private:
-    BitSet<numa_concrete_node_count> slots_{};
-};
-
-// The node of a slot of a NumaNodeMask.  A slot is below the count of the
-// concrete nodes, so its node is concrete.
-[[nodiscard]] constexpr NumaNodeId numa_node_of_slot(NumaNodeMask::Slot slot) noexcept {
-    return static_cast<NumaNodeId>(slot.raw());
-}
-
-// The mask of the one given node, or no value for a sentinel node.  The
-// function is not a member of NumaNodeMask, because an Option of a class
-// needs the whole class.
-[[nodiscard]] constexpr Option<NumaNodeMask> make_numa_node_mask(NumaNodeId node) noexcept {
-    NumaNodeMask mask{};
-    return mask.insert(node).match(
-        [&mask](Unit) noexcept -> Option<NumaNodeMask> { return Option<NumaNodeMask>::some(mask); },
-        [](::foundation::os::Errno) noexcept -> Option<NumaNodeMask> { return none; });
+// The set of the one given node: the node mask of a memory policy of
+// mbind(2) over one node.
+[[nodiscard]] constexpr NumaNodeSet numa_node_set_of(NumaNodeId node) noexcept {
+    NumaNodeSet nodes{};
+    nodes.set(node);
+    return nodes;
 }
 
 // The memory policy of a range (mbind(2)), over a node mask.
@@ -194,7 +140,7 @@ template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foun
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_policy(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
-                 NumaNodeMask const& nodes) noexcept;
+                 NumaNodeSet const& nodes) noexcept;
 
 }  // namespace numa
 
@@ -223,7 +169,7 @@ inline constexpr std::size_t numa_mask_word_bits = sizeof(unsigned long) * CHAR_
 // nothing else builds one.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 mbind_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
-          NumaPolicy policy, NumaNodeMask const& nodes) noexcept;
+          NumaPolicy policy, NumaNodeSet const& nodes) noexcept;
 
 // Sets the policy Policy over nodes for the range, as mbind_sys does.  An
 // empty mask and a preferred policy over more than one node give einval, and
@@ -232,7 +178,7 @@ mbind_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* a
 template <NumaPolicy Policy>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_range_policy_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
-                  NumaNodeMask const& nodes) noexcept {
+                  NumaNodeSet const& nodes) noexcept {
     bool const is_one_node_policy = Policy == NumaPolicy::preferred;
     if (nodes.is_empty() || (is_one_node_policy && nodes.size() != 1)) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
@@ -251,10 +197,11 @@ public:
 
 private:
     region_type region_;
-    NumaNodeId node_ = NumaNodeId::None;
+    Option<NumaNodeId> node_{};
 
     // The only constructor that builds a proof, and it is private.
-    NumaPlacement(region_type region, NumaNodeId node) noexcept : region_{std::move(region)}, node_{node} {}
+    NumaPlacement(region_type region, NumaNodeId node) noexcept
+        : region_{std::move(region)}, node_{Option<NumaNodeId>::some(node)} {}
 
     // The sole friend, and the whole gate.  It builds a proof only after
     // detail::mbind_sys succeeded for this region and this node.
@@ -278,34 +225,40 @@ public:
     // User-provided, so the class is neither trivially copyable nor an
     // implicit-lifetime type, and the source of a move covers no node.
     NumaPlacement(NumaPlacement&& other) noexcept
-        : region_{std::move(other.region_)}, node_{std::exchange(other.node_, NumaNodeId::None)} {}
+        : region_{std::move(other.region_)}, node_{::foundation::core::exchange(other.node_, Option<NumaNodeId>{})} {}
 
     NumaPlacement& operator=(NumaPlacement&& other) noexcept {
         if (this != &other) {
             region_ = std::move(other.region_);
-            node_ = std::exchange(other.node_, NumaNodeId::None);
+            node_ = ::foundation::core::exchange(other.node_, Option<NumaNodeId>{});
         }
         return *this;
     }
 
     ~NumaPlacement() = default;
 
-    // The node that the kernel bound the region to.  None after a move.
-    [[nodiscard]] NumaNodeId node() const noexcept { return node_; }
+    // The node that the kernel bound the region to.  No node after a move.
+    [[nodiscard]] Option<NumaNodeId> node() const noexcept { return node_; }
 
     // A borrow.  The proof keeps the region, so the caller must not unmap
     // the returned address.
     [[nodiscard]] void* data() const noexcept { return region_.data(); }
     [[nodiscard]] std::size_t size() const noexcept { return region_.size(); }
 
-    // True when this binding covers the requested node: the request is
-    // the node itself, or None, which asks for no node.
-    [[nodiscard]] bool admits(NumaNodeId request) const noexcept { return NumaNodeLattice::leq(request, node_); }
+    // True when this binding covers the requested claim: the claim of its
+    // node, or the claim of no node.  A proof after a move claims no node.
+    [[nodiscard]] bool admits(NumaNodeClaim request) const noexcept {
+        Option<NumaNodeId> node = node_;
+        NumaNodeClaim const held = std::move(node)
+                                       .map([](NumaNodeId bound) noexcept { return NumaNodeClaim::of(bound); })
+                                       .value_or(NumaNodeClaim::none());
+        return NumaNodeLattice::leq(request, held);
+    }
 
     // Gives the region back and ends the claim.  The kernel keeps the
     // policy on the range, but no proof states it after this call.
     [[nodiscard]] Linear<region_type> consume() && noexcept {
-        node_ = NumaNodeId::None;
+        node_ = Option<NumaNodeId>{};
         return mint_linear<region_type>(std::move(region_));
     }
 };
@@ -333,10 +286,10 @@ public:
 
 private:
     region_type region_;
-    NumaNodeMask nodes_{};
+    NumaNodeSet nodes_{};
 
     // The only constructor that builds a proof, and it is private.
-    NumaPolicyPlacement(region_type region, NumaNodeMask const& nodes) noexcept
+    NumaPolicyPlacement(region_type region, NumaNodeSet const& nodes) noexcept
         : region_{std::move(region)}, nodes_{nodes} {}
 
     // The sole friend, and the whole gate.  It builds a proof only after
@@ -348,7 +301,7 @@ private:
         requires ::fixy::numa::CtxFitsNumaBind<FriendCtx>
     friend auto ::fixy::numa::mint_numa_policy(
         FriendCtx const&, ::fixy::Linear<::fixy::NumaBindableRegion<FriendTag, FriendProt, FriendBrand>>&&,
-        NumaNodeMask const&) noexcept
+        NumaNodeSet const&) noexcept
         -> ::foundation::core::Result<::fixy::NumaPolicyPlacement<FriendPolicy, FriendTag, FriendProt, FriendBrand>,
                                       ::foundation::os::Errno>;
 
@@ -363,12 +316,12 @@ public:
     // User-provided, so the class is neither trivially copyable nor an
     // implicit-lifetime type, and the source of a move covers no node.
     NumaPolicyPlacement(NumaPolicyPlacement&& other) noexcept
-        : region_{std::move(other.region_)}, nodes_{::foundation::core::exchange(other.nodes_, NumaNodeMask{})} {}
+        : region_{std::move(other.region_)}, nodes_{::foundation::core::exchange(other.nodes_, NumaNodeSet{})} {}
 
     NumaPolicyPlacement& operator=(NumaPolicyPlacement&& other) noexcept {
         if (this != &other) {
             region_ = std::move(other.region_);
-            nodes_ = ::foundation::core::exchange(other.nodes_, NumaNodeMask{});
+            nodes_ = ::foundation::core::exchange(other.nodes_, NumaNodeSet{});
         }
         return *this;
     }
@@ -376,7 +329,7 @@ public:
     ~NumaPolicyPlacement() = default;
 
     // A copy of the nodes of the policy.  The empty mask after a move.
-    [[nodiscard]] NumaNodeMask nodes() const noexcept { return nodes_; }
+    [[nodiscard]] NumaNodeSet nodes() const noexcept { return nodes_; }
 
     // A borrow.  The proof keeps the region, so the caller must not unmap
     // the returned address.
@@ -386,7 +339,7 @@ public:
     // Gives the region back and ends the claim.  The kernel keeps the
     // policy on the range, but no proof states it after this call.
     [[nodiscard]] Linear<region_type> consume() && noexcept {
-        nodes_ = NumaNodeMask{};
+        nodes_ = NumaNodeSet{};
         return mint_linear<region_type>(std::move(region_));
     }
 };
@@ -400,16 +353,15 @@ mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Ta
                     NumaNodeId node) noexcept {
     // The region leaves the Linear first, so each exit below ends its
     // life exactly one time: a refusal unmaps it, and success moves it
-    // into the proof.  A node that is not concrete and a region with no
-    // mapping give einval, and the mint makes no system call.
+    // into the proof.  A region with no mapping gives einval, and the mint
+    // makes no system call.
     ::fixy::NumaBindableRegion<Tag, Prot, Brand> owned = std::move(region).consume();
-    CRUCIBLE_TRY(nodes, make_numa_node_mask(node).ok_or(::foundation::os::Errno::einval));
     if (!owned.is_mapped()) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const bound =
         ::fixy::detail::mbind_sys(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx), owned.data(),
-                                  owned.size(), NumaPolicy::bind, nodes);
+                                  owned.size(), NumaPolicy::bind, numa_node_set_of(node));
     for (::foundation::os::Errno const error : bound.err()) {
         return ::foundation::core::err(error);
     }
@@ -426,7 +378,7 @@ template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foun
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_policy(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
-                 NumaNodeMask const& nodes) noexcept {
+                 NumaNodeSet const& nodes) noexcept {
     // The region leaves the Linear first, as in mint_numa_placement.
     ::fixy::NumaBindableRegion<Tag, Prot, Brand> owned = std::move(region).consume();
     if (!owned.is_mapped()) {
@@ -449,7 +401,6 @@ enum class NumaQueryStep : std::uint8_t {
     CounterPath = 1,  // the counter file of the node has no valid path
     CounterRead = 2,  // the file door does not read the counter file: the open or a read failed
     CounterFormat = 3,  // the counter file does not hold each counter
-    NodeNotConcrete = 4,  // the node is None or Any, which name no counter file
     AllowedRead = 5,  // the file door does not read /proc/self/status
     AllowedFormat = 6,  // the status holds no node list of the allowed nodes
 };
@@ -461,16 +412,6 @@ struct NumaQueryError {
     NumaQueryStep step = NumaQueryStep::PageQuery;
     ::foundation::os::Errno error{};
 };
-
-// The concrete node that the index names, or no value for an index that
-// no NumaNodeId names.  fixy::topology::Topology names a node by an
-// int, so a caller that has a node of the topology gets its id here.
-[[nodiscard]] constexpr Option<NumaNodeId> concrete_numa_node(int index) noexcept {
-    if (index < 0 || index >= static_cast<int>(std::to_underlying(NumaNodeId::None))) {
-        return none;
-    }
-    return Option<NumaNodeId>::some(static_cast<NumaNodeId>(index));
-}
 
 class PageNodeCensus;
 
@@ -508,13 +449,8 @@ public:
     // The count of the pages that hold a byte of the range.
     [[nodiscard]] constexpr std::size_t pages() const noexcept { return pages_; }
 
-    // The count of the pages on the node.  0 for None and Any.
-    [[nodiscard]] constexpr std::size_t pages_on(NumaNodeId node) const noexcept {
-        for (NodeSlot const slot : NodeSlot::check(std::to_underlying(node))) {
-            return on_node_.at(slot);
-        }
-        return 0;
-    }
+    // The count of the pages on the node.
+    [[nodiscard]] constexpr std::size_t pages_on(NumaNodeId node) const noexcept { return on_node_.at(node.index()); }
 
     // The count of the pages on a node other than the node.
     [[nodiscard]] constexpr std::size_t pages_off(NumaNodeId node) const noexcept {
@@ -539,21 +475,15 @@ private:
     constexpr void count_page_(int status) noexcept {
         ++pages_;
         if (status >= 0) {
-            for (NodeSlot const slot : NodeSlot::check(static_cast<std::size_t>(status))) {
-                on_node_.set(slot, on_node_.at(slot) + 1);
+            for (NumaNodeId const node : NumaNodeId::check(static_cast<std::uint64_t>(status))) {
+                on_node_.set(node.index(), on_node_.at(node.index()) + 1);
                 return;
             }
         }
         ++without_node_;
     }
 
-    static constexpr std::size_t concrete_node_count_ = std::to_underlying(NumaNodeId::None);
-
-    // The slot of a concrete node: an index below the count of the
-    // concrete nodes.
-    using NodeSlot = Index<concrete_node_count_>;
-
-    FixedArray<std::size_t, concrete_node_count_> on_node_{};
+    FixedArray<std::size_t, kMaxNumaNodes> on_node_{};
     std::size_t without_node_ = 0;
     std::size_t pages_ = 0;
 };
@@ -597,8 +527,8 @@ template <typename T, std::size_t Extent, ::foundation::effects::IsCtx Ctx>
 // or the first newline.  An empty list, a part that is no number, a range
 // that runs backward and a node past 253 give no value.  Complexity: linear
 // in the text and in the nodes of its ranges.
-[[nodiscard]] constexpr Option<NumaNodeMask> parse_numa_node_list(TextView text) noexcept {
-    NumaNodeMask nodes{};
+[[nodiscard]] constexpr Option<NumaNodeSet> parse_numa_node_list(TextView text) noexcept {
+    NumaNodeSet nodes{};
     std::size_t value = 0;
     std::size_t range_first = 0;
     bool has_digit = false;
@@ -607,12 +537,12 @@ template <typename T, std::size_t Extent, ::foundation::effects::IsCtx Ctx>
     // Puts the part that a comma or the end closes into the mask.
     auto const put_part = [&]() noexcept {
         std::size_t const first = is_range ? range_first : value;
-        if (!has_digit || first > value || value >= numa_concrete_node_count) {
+        if (!has_digit || first > value || value >= kMaxNumaNodes) {
             is_refused = true;
             return;
         }
         for (std::size_t node = first; node <= value; ++node) {
-            nodes.insert(static_cast<NumaNodeId>(node)).expect("a node below 254 is concrete");
+            nodes.set(NumaNodeId::check(node).expect("a node below the count of the nodes"));
         }
         value = 0;
         has_digit = false;
@@ -625,7 +555,7 @@ template <typename T, std::size_t Extent, ::foundation::effects::IsCtx Ctx>
         if (character >= '0' && character <= '9') {
             value = value * 10 + static_cast<std::size_t>(character - '0');
             has_digit = true;
-            is_refused = value >= numa_concrete_node_count;
+            is_refused = value >= kMaxNumaNodes;
         } else if (character == '-' && has_digit && !is_range) {
             range_first = value;
             value = 0;
@@ -643,14 +573,14 @@ template <typename T, std::size_t Extent, ::foundation::effects::IsCtx Ctx>
     if (is_refused) {
         return none;
     }
-    return Option<NumaNodeMask>::some(nodes);
+    return Option<NumaNodeSet>::some(nodes);
 }
 
 // The nodes of the line Mems_allowed_list of the text of /proc/self/status:
 // the nodes that the cpuset of the process allows.  A status with no such
 // line, or with a list that parse_numa_node_list refuses, gives no value.
 // Complexity: linear in the text.
-[[nodiscard]] constexpr Option<NumaNodeMask> allowed_numa_nodes_of_status(TextView status) noexcept {
+[[nodiscard]] constexpr Option<NumaNodeSet> allowed_numa_nodes_of_status(TextView status) noexcept {
     constexpr TextView key{"\nMems_allowed_list:"};
     for (std::size_t const at : find(status, key)) {
         TextView rest =
@@ -671,7 +601,7 @@ namespace detail {
 // Mems_allowed_list, or the step that failed.  The body is in
 // src/fixy/os/NumaPlacement.cpp.  read_allowed_numa_nodes is its caller, and
 // it gives the tags of its context to the file door.
-[[nodiscard]] Result<NumaNodeMask, numa::NumaQueryError>
+[[nodiscard]] Result<NumaNodeSet, numa::NumaQueryError>
 read_allowed_numa_nodes_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block) noexcept;
 
 }  // namespace detail
@@ -684,7 +614,7 @@ namespace numa {
 // and synthesizes no authority.  The gate is the gate of the other queries.
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
-[[nodiscard]] Result<NumaNodeMask, NumaQueryError> read_allowed_numa_nodes(Ctx const& ctx) noexcept {
+[[nodiscard]] Result<NumaNodeSet, NumaQueryError> read_allowed_numa_nodes(Ctx const& ctx) noexcept {
     return ::fixy::detail::read_allowed_numa_nodes_(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx));
@@ -717,7 +647,7 @@ enum class ThreadPolicyKind : std::uint8_t {
 // no nodes, and each other kind has at least one.
 struct ThreadMemoryPolicy final {
     ThreadPolicyKind kind = ThreadPolicyKind::first_touch;
-    NumaNodeMask nodes{};
+    NumaNodeSet nodes{};
 
     [[nodiscard]] friend constexpr bool operator==(ThreadMemoryPolicy const& left,
                                                    ThreadMemoryPolicy const& right) noexcept {
@@ -792,7 +722,7 @@ enum class RangePolicyKind : std::uint8_t {
 // no nodes, and each other kind has at least one.
 struct RangeMemoryPolicy final {
     RangePolicyKind kind = RangePolicyKind::follows_thread;
-    NumaNodeMask nodes{};
+    NumaNodeSet nodes{};
 
     [[nodiscard]] friend constexpr bool operator==(RangeMemoryPolicy const& left,
                                                    RangeMemoryPolicy const& right) noexcept {

@@ -61,7 +61,7 @@ namespace foundation::alloc {
 struct SpanShape {
     std::size_t bytes = 0;
     os::ReserveAlignment alignment = os::ReserveAlignment::page;
-    os::NumaNodeId node{0U};
+    os::NumaNodeId node = os::NumaNodeId::constant<0>();
 
     [[nodiscard]] constexpr bool operator==(SpanShape const&) const noexcept = default;
 };

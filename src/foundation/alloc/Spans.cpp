@@ -51,18 +51,19 @@ constexpr std::size_t kMostRecords = 0xFFFFFFFEULL;
 // placement takes the node of the calling thread, and node 0 on a host that
 // tells no node.
 struct NodeOfRequest final {
-    core::Option<os::NumaNodeSlot> slot{};
+    core::Option<NodeStackIndex> slot{};
     os::Placement placement{};
 };
 
 [[nodiscard]] NodeOfRequest node_of(os::Placement placement) noexcept {
     if (placement.kind() == os::PlacementKind::node) {
-        return NodeOfRequest{os::numa_node_slot(placement.node()), placement};
+        return NodeOfRequest{node_stack_of(placement.node()), placement};
     }
     if (placement.kind() == os::PlacementKind::interleaved) return NodeOfRequest{core::none, placement};
-    os::NumaNodeId const node = os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
-                                                         [](os::Errno) noexcept { return os::NumaNodeId{0U}; });
-    return NodeOfRequest{os::numa_node_slot(node), os::Placement::on_node(node)};
+    os::NumaNodeId const node =
+        os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
+                                 [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); });
+    return NodeOfRequest{node_stack_of(node), os::Placement::on_node(node)};
 }
 
 [[nodiscard]] std::uint8_t* bytes_at(std::uintptr_t address) noexcept {
@@ -201,7 +202,7 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
     bool const is_classed = span_class.is_some() && node.slot.is_some();
     if (!is_classed) return map_fresh_(placed, units * unit_bytes, SpanRecord::kNoClass, 0);
     SpanClass const chosen = std::move(span_class).expect("a classed request has a class");
-    os::NumaNodeSlot const slot = std::move(node.slot).expect("a classed request has a node");
+    NodeStackIndex const slot = std::move(node.slot).expect("a classed request has a node");
     core::Option<SpanBuilt> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);
     if (popped.is_some()) {
         static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
@@ -239,7 +240,7 @@ SpanCounts SpanSource::counts() const noexcept {
                       unmaps_.load_acquire(), next_record_.load_acquire()};
 }
 
-std::size_t SpanSource::held_on(os::NumaNodeSlot node, SpanClass span_class) const noexcept {
+std::size_t SpanSource::held_on(NodeStackIndex node, SpanClass span_class) const noexcept {
     std::size_t count = 0;
     core::Option<SpanBuilt> next = nodes_[node.raw()].heads[span_class.raw()].load_acquire().link().built();
     while (next.is_some()) {
@@ -250,11 +251,11 @@ std::size_t SpanSource::held_on(os::NumaNodeSlot node, SpanClass span_class) con
     return count;
 }
 
-StackHead SpanSource::stack_head(os::NumaNodeSlot node, SpanClass span_class) const noexcept {
+StackHead SpanSource::stack_head(NodeStackIndex node, SpanClass span_class) const noexcept {
     return nodes_[node.raw()].heads[span_class.raw()].load_acquire();
 }
 
-core::Option<NodeSpan> SpanSource::try_take_from(os::NumaNodeSlot node, SpanClass span_class, StackHead observed,
+core::Option<NodeSpan> SpanSource::try_take_from(NodeStackIndex node, SpanClass span_class, StackHead observed,
                                                  core::ByteCount bytes) noexcept {
     CRUCIBLE_FATAL_INVARIANT(bytes.raw() != 0 && bytes.raw() <= span_class_bytes(span_class).raw());
     core::Option<SpanBuilt> popped = pop_from_(nodes_[node.raw()].heads[span_class.raw()], observed);

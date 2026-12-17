@@ -15,7 +15,7 @@ using AnonRegion = fixy::NumaBindableRegion<Region, fixy::mmap::prot::WriteCopy>
 using ForegroundCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 [[maybe_unused]] void attempt(ForegroundCtx const& ctx, fixy::Linear<AnonRegion>&& region,
-                              fixy::NumaNodeMask const& nodes) {
+                              fixy::NumaNodeSet const& nodes) {
     [[maybe_unused]] auto refused =
         fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, std::move(region), nodes);
 }

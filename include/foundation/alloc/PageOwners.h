@@ -293,10 +293,11 @@ struct PageOwnerBuild {
     // The shape of a mint of bytes on the node of the calling thread.  A host
     // that tells no node gives the node zero.
     [[nodiscard]] static SpanShape key_of(std::size_t bytes, os::ReserveAlignment alignment) noexcept {
-        return SpanShape{.bytes = bytes,
-                         .alignment = alignment,
-                         .node = os::current_node().match([](os::NumaNodeId node) noexcept { return node; },
-                                                          [](os::Errno) noexcept { return os::NumaNodeId{0}; })};
+        return SpanShape{
+            .bytes = bytes,
+            .alignment = alignment,
+            .node = os::current_node().match([](os::NumaNodeId node) noexcept { return node; },
+                                             [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); })};
     }
 
     // The write that makes the pages of a new span resident.

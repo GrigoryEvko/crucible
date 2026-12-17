@@ -133,6 +133,7 @@
 #include <foundation/core/Side.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/NumaNode.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -263,49 +264,6 @@ enum class PopulateKind : std::uint8_t {
     deferred,
 };
 
-// A NUMA node of the host.
-struct NumaNodeTag final {};
-using NumaNodeId = core::Id<NumaNodeTag, std::uint32_t>;
-
-// A set of at most kNumaNodeSetBits NUMA nodes, one bit for each node.
-inline constexpr std::uint32_t kNumaNodeSetBits = 64;
-
-// The slot of a node in a set: a node below kNumaNodeSetBits, which the type
-// of the index proves.
-using NumaNodeSlot = core::Index<kNumaNodeSetBits>;
-
-// The slot of a node, or none for a node at kNumaNodeSetBits or above.
-[[nodiscard]] constexpr core::Option<NumaNodeSlot> numa_node_slot(NumaNodeId node) noexcept {
-    return NumaNodeSlot::check(node.raw());
-}
-
-class NumaNodeSet final {
-public:
-    // The empty set.
-    constexpr NumaNodeSet() noexcept = default;
-
-    // This set and the node of a slot.
-    [[nodiscard]] constexpr NumaNodeSet with(NumaNodeSlot node) const noexcept {
-        NumaNodeSet set = *this;
-        set.bits_ |= std::uint64_t{1} << node.raw();
-        return set;
-    }
-
-    [[nodiscard]] constexpr bool contains(NumaNodeId node) const noexcept {
-        return node.raw() < kNumaNodeSetBits && ((bits_ >> node.raw()) & 1U) != 0;
-    }
-
-    [[nodiscard]] constexpr bool is_empty() const noexcept { return bits_ == 0; }
-
-    // The word of the set, bit k for node k, as mbind reads its mask.
-    [[nodiscard]] constexpr std::uint64_t mask_word() const noexcept { return bits_; }
-
-    friend constexpr bool operator==(NumaNodeSet, NumaNodeSet) noexcept = default;
-
-private:
-    std::uint64_t bits_ = 0;
-};
-
 // The kind of a placement.
 enum class PlacementKind : std::uint8_t {
     // No policy of the door: the pages take the policy of the thread that
@@ -358,7 +316,7 @@ public:
 
 private:
     PlacementKind kind_ = PlacementKind::unknown;
-    NumaNodeId node_{0};
+    NumaNodeId node_ = NumaNodeId::constant<0>();
     NumaNodeSet nodes_{};
 };
 
@@ -598,7 +556,8 @@ public:
 
     // The node of the first page of the range, by move_pages with no target
     // node, which moves no page.  A page with no frame gives the error of the
-    // kernel for that page, such as enoent.
+    // kernel for that page, such as enoent.  A node at or past kMaxNumaNodes
+    // of foundation/os/NumaNode.h gives eoverflow.
     [[nodiscard]] core::Result<NumaNodeId, Errno> node_of_first_page(CommittedRange const& range) noexcept;
 
     // Grows the whole reservation to bytes, rounded up to a whole count of
@@ -655,7 +614,8 @@ private:
                                                        ReserveCap cap) noexcept;
 
 // The node of the CPU of the calling thread at the call.  The thread can
-// move to another CPU at once after the call.
+// move to another CPU at once after the call.  A node at or past
+// kMaxNumaNodes gives eoverflow.
 [[nodiscard]] core::Result<NumaNodeId, Errno> current_node() noexcept;
 
 // The arm of a booking (book_span).

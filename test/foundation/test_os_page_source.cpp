@@ -391,15 +391,15 @@ void test_bind_falls_back(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{2 * kMebibyte}, os::ReserveAlignment::page);
     os::ReservedRange const whole = reservation.whole();
     CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, os::Placement::unknown()) == os::Placement::unknown());
-    // No host of the tree has 63 nodes, so the kernel refuses the node, and
-    // a node past the set issues no call.
-    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, os::Placement::on_node(os::NumaNodeId{62}))
+    // No host of the tree has node 62 or node 200, so the kernel refuses each
+    // of them.  The bit of node 200 is in the fourth word of the mask.
+    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, os::Placement::on_node(os::NumaNodeId::constant<62>()))
                                    == os::Placement::unknown());
-    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, os::Placement::on_node(os::NumaNodeId{64}))
+    CRUCIBLE_TEST_ASSERT(test, reservation.bind(whole, os::Placement::on_node(os::NumaNodeId::constant<200>()))
                                    == os::Placement::unknown());
     // Node 0 is on each host.  A kernel with no NUMA, as qemu user mode can
     // be, refuses each bind, and the door then gives the unknown placement.
-    os::Placement const first = os::Placement::on_node(os::NumaNodeId{0});
+    os::Placement const first = os::Placement::on_node(os::NumaNodeId::constant<0>());
     os::Placement const got = reservation.bind(whole, first);
     CRUCIBLE_TEST_ASSERT(test, got == first || got == os::Placement::unknown());
     ::fixy::check::pass(test, "a bind to a node that the host does not have keeps the policy of the thread\n");
@@ -408,7 +408,7 @@ void test_bind_falls_back(::fixy::TestRunnerCtx const& test) {
 // The counters of node 1 (fixy/os/NumaCounters.h).
 [[nodiscard]] ::fixy::Option<::fixy::numa::NodeAllocationCounters>
 counters_of_node_one(::fixy::TestRunnerCtx const& test) noexcept {
-    return ::fixy::numa::read_allocation_counters(test, ::fixy::NumaNodeId{1}).ok();
+    return ::fixy::numa::read_allocation_counters(test, ::fixy::NumaNodeId::constant<1>()).ok();
 }
 
 // The growth of numa_hit and numa_foreign of node 1 over the write of a range.
@@ -419,10 +419,10 @@ struct NodeOneGrowth {
 
 // What the bind case saw: the node of the first page, the count of the pages
 // of the write, and the growth of the counters of node 1, which has no value
-// when a read of the counters failed.  An Id has no empty value, so the node
+// when a read of the counters failed.  A node has no default, so the node
 // starts at node 0, and each observation names its node.
 struct FirstPageSeen {
-    os::NumaNodeId node{0};
+    os::NumaNodeId node = os::NumaNodeId::constant<0>();
     std::uint64_t pages = 0;
     ::fixy::Option<NodeOneGrowth> growth{};
 };
@@ -446,7 +446,7 @@ enum class FirstPageVerdict : std::uint8_t {
 // first page off node 1 is a fallback of the kernel only when numa_foreign
 // grew.
 [[nodiscard]] FirstPageVerdict judge_first_page(FirstPageSeen const& seen) noexcept {
-    if (seen.node == os::NumaNodeId{1}) return FirstPageVerdict::on_node_one;
+    if (seen.node == os::NumaNodeId::constant<1>()) return FirstPageVerdict::on_node_one;
     return seen.growth.match(
         [&seen](NodeOneGrowth const& growth) noexcept {
             if (growth.hit + growth.foreign < seen.pages) return FirstPageVerdict::uncounted;
@@ -466,17 +466,19 @@ void test_first_page_verdict(::fixy::TestRunnerCtx const& test) {
     ::fixy::Option<NodeOneGrowth> const no_fallback =
         ::fixy::Option<NodeOneGrowth>::some(NodeOneGrowth{.hit = kPages, .foreign = 0});
     ::fixy::Option<NodeOneGrowth> const nothing_counted = ::fixy::Option<NodeOneGrowth>::some(NodeOneGrowth{});
-    CRUCIBLE_TEST_ASSERT(test, judge_first_page({.node = os::NumaNodeId{1}, .pages = kPages})
+    CRUCIBLE_TEST_ASSERT(test, judge_first_page({.node = os::NumaNodeId::constant<1>(), .pages = kPages})
                                    == FirstPageVerdict::on_node_one);
-    CRUCIBLE_TEST_ASSERT(test,
-                         judge_first_page({.node = os::NumaNodeId{0}, .pages = kPages, .growth = counted_fallback})
-                             == FirstPageVerdict::fell_back);
-    CRUCIBLE_TEST_ASSERT(test, judge_first_page({.node = os::NumaNodeId{0}, .pages = kPages, .growth = no_fallback})
-                                   == FirstPageVerdict::misplaced);
-    CRUCIBLE_TEST_ASSERT(test, judge_first_page({.node = os::NumaNodeId{0}, .pages = kPages, .growth = nothing_counted})
+    CRUCIBLE_TEST_ASSERT(
+        test, judge_first_page({.node = os::NumaNodeId::constant<0>(), .pages = kPages, .growth = counted_fallback})
+                  == FirstPageVerdict::fell_back);
+    CRUCIBLE_TEST_ASSERT(
+        test, judge_first_page({.node = os::NumaNodeId::constant<0>(), .pages = kPages, .growth = no_fallback})
+                  == FirstPageVerdict::misplaced);
+    CRUCIBLE_TEST_ASSERT(
+        test, judge_first_page({.node = os::NumaNodeId::constant<0>(), .pages = kPages, .growth = nothing_counted})
+                  == FirstPageVerdict::uncounted);
+    CRUCIBLE_TEST_ASSERT(test, judge_first_page({.node = os::NumaNodeId::constant<0>(), .pages = kPages})
                                    == FirstPageVerdict::uncounted);
-    CRUCIBLE_TEST_ASSERT(test,
-                         judge_first_page({.node = os::NumaNodeId{0}, .pages = kPages}) == FirstPageVerdict::uncounted);
     ::fixy::check::pass(test, "the first page off node 1 passes only with a counted fallback\n");
 }
 
@@ -489,7 +491,7 @@ void test_first_page_verdict(::fixy::TestRunnerCtx const& test) {
 // with one node refuses the bind, and the test skips.
 void test_bind_places_the_pages(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{2 * kMebibyte}, os::ReserveAlignment::page);
-    os::Placement const second = os::Placement::on_node(os::NumaNodeId{1});
+    os::Placement const second = os::Placement::on_node(os::NumaNodeId::constant<1>());
     if (reservation.bind(reservation.whole(), second) != second) {
         ::fixy::check::pass(test, "  [skipped] the host has one node\n");
         return;
@@ -523,9 +525,9 @@ void test_bind_places_the_pages(::fixy::TestRunnerCtx const& test) {
                        "  [fallback] the first page is on node {}, and numa_foreign of node 1 grew\n", node.raw());
     }
     CRUCIBLE_TEST_ASSERT(test, verdict != FirstPageVerdict::misplaced);
-    os::NumaNodeSet const both = os::NumaNodeSet{}
-                                     .with(os::numa_node_slot(os::NumaNodeId{0}).expect("node 0 has a slot"))
-                                     .with(os::numa_node_slot(os::NumaNodeId{1}).expect("node 1 has a slot"));
+    os::NumaNodeSet both{};
+    both.set(os::NumaNodeId::constant<0>());
+    both.set(os::NumaNodeId::constant<1>());
     os::Reservation interleaved = reserve_or_end(ByteCount{2 * kMebibyte}, os::ReserveAlignment::page);
     CRUCIBLE_TEST_ASSERT(test, interleaved.bind(interleaved.whole(), os::Placement::interleaved(both))
                                    == os::Placement::interleaved(both));
@@ -534,7 +536,7 @@ void test_bind_places_the_pages(::fixy::TestRunnerCtx const& test) {
 
 void test_current_node(::fixy::TestRunnerCtx const& test) {
     os::NumaNodeId const node = os::current_node().expect("getcpu gives the node of the calling thread");
-    CRUCIBLE_TEST_ASSERT(test, node.raw() < os::kNumaNodeSetBits);
+    CRUCIBLE_TEST_ASSERT(test, node.raw() < os::kMaxNumaNodes);
     ::fixy::check::pass(test, "getcpu gives the node of the calling thread\n");
 }
 
@@ -854,11 +856,11 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
 // placement on a kernel with no NUMA.  A node that the host does not have
 // gives the unknown placement.
 void test_booking_keeps_its_placement(::fixy::TestRunnerCtx const& test) {
-    os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId{0});
+    os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
     os::BookedSpan const placed = book_or_end(test, os::SpanUnits::constant<1>(), node_zero);
     CRUCIBLE_TEST_ASSERT(test, placed.placement() == node_zero || placed.placement() == os::Placement::unknown());
     os::BookedSpan const refused =
-        book_or_end(test, os::SpanUnits::constant<1>(), os::Placement::on_node(os::NumaNodeId{62}));
+        book_or_end(test, os::SpanUnits::constant<1>(), os::Placement::on_node(os::NumaNodeId::constant<62>()));
     CRUCIBLE_TEST_ASSERT(test, refused.placement() == os::Placement::unknown());
     ::fixy::check::pass(test, "a booking keeps the placement that its bind gave\n");
 }

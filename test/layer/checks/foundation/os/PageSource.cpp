@@ -32,25 +32,20 @@ static_assert(!std::is_constructible_v<CommittedRange, std::uintptr_t, std::size
 static_assert(!std::is_convertible_v<std::size_t, ByteCount>);
 static_assert(!std::is_convertible_v<std::size_t, ReserveCap>);
 
-// A node below kNumaNodeSetBits has a slot, and a set holds one bit for the
-// node of each slot.
-static_assert(numa_node_slot(NumaNodeId{0}).is_some());
-static_assert(numa_node_slot(NumaNodeId{63}).is_some());
-static_assert(numa_node_slot(NumaNodeId{64}).is_none());
-static_assert(NumaNodeSet{}.is_empty());
-static_assert(NumaNodeSet{}.with(core::index<3>()).mask_word() == 0x8);
-static_assert(NumaNodeSet{}.with(core::index<1>()).with(core::index<2>()).contains(NumaNodeId{2}));
-static_assert(!NumaNodeSet{}.with(core::index<1>()).contains(NumaNodeId{2}));
-static_assert(!NumaNodeSet{}.contains(NumaNodeId{70}));
-
 // A placement of an empty set is the unknown placement, and each kind keeps
 // its node or its set.
+consteval NumaNodeSet set_of_node_one() {
+    NumaNodeSet nodes{};
+    nodes.set(NumaNodeId::constant<1>());
+    return nodes;
+}
 static_assert(Placement::interleaved(NumaNodeSet{}) == Placement::unknown());
 static_assert(Placement::unknown().kind() == PlacementKind::unknown);
-static_assert(Placement::on_node(NumaNodeId{5}).kind() == PlacementKind::node);
-static_assert(Placement::on_node(NumaNodeId{5}).node() == NumaNodeId{5});
-static_assert(Placement::on_node(NumaNodeId{5}) != Placement::on_node(NumaNodeId{6}));
-static_assert(Placement::interleaved(NumaNodeSet{}.with(core::index<1>())).kind() == PlacementKind::interleaved);
+static_assert(Placement::on_node(NumaNodeId::constant<5>()).kind() == PlacementKind::node);
+static_assert(Placement::on_node(NumaNodeId::constant<5>()).node() == NumaNodeId::constant<5>());
+static_assert(Placement::on_node(NumaNodeId::constant<5>()) != Placement::on_node(NumaNodeId::constant<6>()));
+static_assert(Placement::interleaved(set_of_node_one()).kind() == PlacementKind::interleaved);
+static_assert(Placement::interleaved(set_of_node_one()).nodes() == set_of_node_one());
 static_assert(Placement{} == Placement::unknown());
 
 }  // namespace foundation::os

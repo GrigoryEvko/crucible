@@ -18,12 +18,23 @@ static_assert(::foundation::algebra::lattices::cpu_capacity * sizeof(CpuFacts) =
 // The facts of no file have no value, and a slot below the sentinel keeps its
 // position.
 static_assert(CpuFacts{}.core().is_none() && CpuFacts{}.l3().is_none() && CpuFacts{}.package().is_none());
-static_assert(CpuFacts{}.node() == NumaNodeId::None && CpuFacts{}.isolation() == Isolation::Shared
+static_assert(CpuFacts{}.node().is_none() && CpuFacts{}.isolation() == Isolation::Shared
               && CpuFacts{}.tick() == Tick::Periodic);
-static_assert(CpuFacts{Option<CoreSlot>::some(CoreSlot{CpuFacts::kNoSlot - 1}), none, none, NumaNodeId{253},
-                       Isolation::Isolated, Tick::NohzFull}
+static_assert(CpuFacts{Option<CoreSlot>::some(CoreSlot{CpuFacts::kNoSlot - 1}), none, none,
+                       Option<NumaNodeId>::some(NumaNodeId::constant<253>()), Isolation::Isolated, Tick::NohzFull}
                   .core()
                   .is_some_and([](CoreSlot const& slot) noexcept { return slot.raw() == CpuFacts::kNoSlot - 1; }));
-static_assert(CpuFacts{none, none, none, NumaNodeId{3}, Isolation::Isolated, Tick::NohzFull}.tick() == Tick::NohzFull);
+static_assert(CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<3>()), Isolation::Isolated,
+                       Tick::NohzFull}
+                  .tick()
+              == Tick::NohzFull);
+
+// The byte of the node keeps each node below kMaxNumaNodes, and the facts of
+// no node read no node.
+static_assert(CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<253>()), Isolation::Shared,
+                       Tick::Periodic}
+                  .node()
+                  .is_some_and([](NumaNodeId node) noexcept { return node == NumaNodeId::constant<253>(); }));
+static_assert(CpuFacts{none, none, none, none, Isolation::Shared, Tick::Periodic}.node().is_none());
 
 }  // namespace fixy::topology

@@ -89,9 +89,14 @@ void test_parse_size_suffix(::fixy::TestRunnerCtx const& test) {
     return got.is_some_and([want](NumaDistance const& distance) noexcept { return distance.raw() == want; });
 }
 
+// The node of a number of the test, below the count of the nodes.
+[[nodiscard]] NumaNodeId node_of(std::uint32_t number) noexcept {
+    return NumaNodeId::check(number).expect("a node of the test lies below the count of the nodes");
+}
+
 // True when the topology gave the node.
 [[nodiscard]] bool is_node(::fixy::Option<NumaNodeId> const& got, std::uint8_t want) noexcept {
-    return got.is_some_and([want](NumaNodeId const& node) noexcept { return node == NumaNodeId{want}; });
+    return got.is_some_and([want](NumaNodeId const& node) noexcept { return node == node_of(want); });
 }
 
 void test_parse_cpu_list(::fixy::TestRunnerCtx const& test) {
@@ -373,17 +378,14 @@ void test_numa_distance_out_of_range(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
     NumaNodeId const first = *t.numa_node_ids().first().expect("the topology holds a node");
     // No host of the tree has 254 nodes, so node 253 names no node.
-    NumaNodeId const missing{253};
-    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(NumaNodeId::None, first).is_none());
-    CRUCIBLE_TEST_ASSERT(test, t.numa_distance(first, NumaNodeId::Any).is_none());
+    NumaNodeId const missing = NumaNodeId::constant<253>();
     CRUCIBLE_TEST_ASSERT(test, t.numa_distance(missing, first).is_none());
     CRUCIBLE_TEST_ASSERT(test, t.numa_distance(first, missing).is_none());
 }
 
 void test_cores_on_node_out_of_range(::fixy::TestRunnerCtx const& test) {
     auto& t = host();
-    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(NumaNodeId::None) == AffinityMask{});
-    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(NumaNodeId{253}) == AffinityMask{});
+    CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(NumaNodeId::constant<253>()) == AffinityMask{});
 }
 
 // The count of the CPUs and the number of a node of a fake sysfs tree.
@@ -542,8 +544,8 @@ private:
 
 // True when the topology names the nodes first and second, in that order.
 [[nodiscard]] bool are_node_ids(::fixy::View<NumaNodeId const> got, std::uint8_t first, std::uint8_t second) noexcept {
-    return got.size() == 2 && *got.get(0).expect("two nodes") == NumaNodeId{first}
-        && *got.get(1).expect("two nodes") == NumaNodeId{second};
+    return got.size() == 2 && *got.get(0).expect("two nodes") == node_of(first)
+        && *got.get(1).expect("two nodes") == node_of(second);
 }
 
 // A host with node0 and node2 and no node1.  Each accessor takes the id,
@@ -563,14 +565,14 @@ void test_sparse_numa_node_ids(::fixy::TestRunnerCtx const& test) {
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
     CRUCIBLE_TEST_ASSERT(test, topo.numa_nodes() == 2);
-    NumaNodeId const node0{0};
-    NumaNodeId const node1{1};
-    NumaNodeId const node2{2};
+    NumaNodeId const node0 = NumaNodeId::constant<0>();
+    NumaNodeId const node1 = NumaNodeId::constant<1>();
+    NumaNodeId const node2 = NumaNodeId::constant<2>();
     CRUCIBLE_TEST_ASSERT(test, are_node_ids(topo.numa_node_ids(), 0, 2));
     CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node0) == AffinityMask::range(0, 1));
     CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node2) == AffinityMask::range(2, 3));
     CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(node1) == AffinityMask{});
-    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId{3}) == AffinityMask{});
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId::constant<3>()) == AffinityMask{});
 
     CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node0, node0), 10));
     CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(node0, node2), 21));
@@ -605,9 +607,12 @@ void test_malformed_distance_row_reads_conventional(::fixy::TestRunnerCtx const&
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
 
-    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{2}, NumaNodeId{2}), 10));
-    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{2}, NumaNodeId{0}), 20));
-    CRUCIBLE_TEST_ASSERT(test, is_distance(topo.numa_distance(NumaNodeId{0}, NumaNodeId{2}), 20));
+    CRUCIBLE_TEST_ASSERT(test,
+                         is_distance(topo.numa_distance(NumaNodeId::constant<2>(), NumaNodeId::constant<2>()), 10));
+    CRUCIBLE_TEST_ASSERT(test,
+                         is_distance(topo.numa_distance(NumaNodeId::constant<2>(), NumaNodeId::constant<0>()), 20));
+    CRUCIBLE_TEST_ASSERT(test,
+                         is_distance(topo.numa_distance(NumaNodeId::constant<0>(), NumaNodeId::constant<2>()), 20));
 }
 
 // A CPU with no cache directory keeps the fallback cache sizes, and the
@@ -624,7 +629,7 @@ void test_missing_cache_directory_still_reads_nodes(::fixy::TestRunnerCtx const&
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
     CRUCIBLE_TEST_ASSERT(test, topo.num_smt_threads() == 2);
-    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId{0}) == AffinityMask::range(0, 1));
+    CRUCIBLE_TEST_ASSERT(test, topo.cores_on_node(NumaNodeId::constant<0>()) == AffinityMask::range(0, 1));
     CRUCIBLE_TEST_ASSERT(test, topo.largest_l3_group_cpus() == 2);
 }
 
@@ -682,25 +687,25 @@ void test_split_l3_group_refuses_the_packages() {
 }
 
 // The CPU mask of a node of the planted tree of two sockets: the CPUs of the
-// node that the affinity mask holds.  The node 2 is not in the tree, and a
-// sentinel node names no node, so each gives the empty mask.
+// node that the affinity mask holds.  The node 2 is not in the tree, so it
+// gives the empty mask.
 void test_node_cpu_mask_of_two_sockets() {
     using ::foundation::algebra::lattices::AffinityMask;
-    using ::foundation::algebra::lattices::NumaNodeId;
+    using ::foundation::os::NumaNodeId;
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
     AffinityMask const every_cpu = AffinityMask::range(0, 7);
 
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId{0}, every_cpu)
+    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::constant<0>(), every_cpu)
                              == AffinityMask::range(0, 1));
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId{3}, every_cpu)
+    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::constant<3>(), every_cpu)
                              == AffinityMask::range(4, 5));
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId{1}, AffinityMask::single(3))
+    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::constant<1>(), AffinityMask::single(3))
                              == AffinityMask::single(3));
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId{1}, AffinityMask::single(0))
+    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::constant<1>(), AffinityMask::single(0))
                              == AffinityMask{});
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId{2}, every_cpu) == AffinityMask{});
-    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::None, every_cpu) == AffinityMask{});
+    CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::constant<2>(), every_cpu)
+                             == AffinityMask{});
 }
 
 // A text of the files of a planted tree.
@@ -810,7 +815,7 @@ void test_map_of_the_scaled_host() {
     }));
     CRUCIBLE_TEST_ASSERT(kTest, topo.facts_of(CpuIndex{0}).is_some_and([](CpuFacts const& facts) noexcept {
         return facts.isolation() == Isolation::Shared && facts.tick() == Tick::Periodic && facts.core().is_some()
-            && facts.l3().is_some() && facts.package().is_some() && facts.node() == NumaNodeId{0};
+            && facts.l3().is_some() && facts.package().is_some() && is_node(facts.node(), 0);
     }));
     CRUCIBLE_TEST_ASSERT(kTest, is_node(topo.numa_node_of_cpu(CpuIndex{5}), 1)
                                     && is_node(topo.numa_node_of_cpu(CpuIndex{38}), 2)

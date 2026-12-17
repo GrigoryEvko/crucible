@@ -2,75 +2,71 @@
 
 #include <foundation/algebra/lattices/NumaNodeLattice.h>
 
-#include <foundation/core/Scalar.h>
-
-#include <cstdint>
+#include <type_traits>
 
 namespace foundation::algebra::lattices {
 
-static_assert(numa_node_id_sentinel_count == ::foundation::reflect::enum_count<NumaNodeId>,
-              "NumaNodeId must hold exactly the sentinels that numa_node_id_sentinel_count counts.  A third one "
-              "needs a value that does not collide with the concrete node identifiers, a place in leq, join "
-              "and meet, and an update to the initializer of numa_node_id_sentinel_count.");
-static_assert(std::to_underlying(NumaNodeId::None) == 254, "NumaNodeId::None must stay 254: every value below it "
-                                                           "is a concrete node.");
-static_assert(std::to_underlying(NumaNodeId::Any) == 255, "NumaNodeId::Any must stay 255: every value below "
-                                                          "None is a concrete node.");
-
 namespace detail::numa_node_lattice_self_test {
+
+using ::foundation::os::NumaNodeId;
 
 static_assert(Lattice<NumaNodeLattice>);
 static_assert(BoundedLattice<NumaNodeLattice>);
 static_assert(!UnboundedLattice<NumaNodeLattice>);
 static_assert(!Semiring<NumaNodeLattice>);
 
-static_assert(sizeof(NumaNodeId) == 1);
+// A claim is no node: a door that takes one node takes no claim, and a
+// claim comes only from none(), any() and of(node).
+static_assert(!std::is_convertible_v<NumaNodeClaim, NumaNodeId>);
+static_assert(!std::is_constructible_v<NumaNodeId, NumaNodeClaim>);
+static_assert(!std::is_convertible_v<NumaNodeId, NumaNodeClaim>);
+static_assert(!std::is_default_constructible_v<NumaNodeClaim>);
 
-// NumaNodeId is open: each byte is a node or a sentinel, so decode and
-// enum_from give each number, and bit_cast makes it with no check.
-static_assert(::foundation::core::OpenEnumeration<NumaNodeId> && ::foundation::core::BitValid<NumaNodeId>);
-static_assert(::foundation::core::enum_from<NumaNodeId>(7) == NumaNodeId{7});
-static_assert(::foundation::core::enum_from<NumaNodeId>(254) == NumaNodeId::None);
-static_assert(::foundation::core::decode<NumaNodeId>(std::uint8_t{7}).value_or(NumaNodeId::None) == NumaNodeId{7});
+consteval NumaNodeClaim claim_of(std::uint32_t raw) {
+    return NumaNodeClaim::of(NumaNodeId::check(raw).expect("a node below the count"));
+}
 
-static_assert(is_concrete_numa_node(NumaNodeId{0}) && is_concrete_numa_node(NumaNodeId{253}));
-static_assert(!is_concrete_numa_node(NumaNodeId::None) && !is_concrete_numa_node(NumaNodeId::Any),
-              "a sentinel names no single node, so no memory binds to it");
+// Only the claim of one node gives a node.
+static_assert(claim_of(7).node().is_some_and([](NumaNodeId node) { return node == NumaNodeId::constant<7>(); }));
+static_assert(NumaNodeClaim::none().node().is_none() && NumaNodeClaim::any().node().is_none());
+static_assert(claim_of(7) == claim_of(7) && claim_of(7) != claim_of(8));
+static_assert(NumaNodeClaim::none() != claim_of(0) && NumaNodeClaim::any() != claim_of(0));
 
-static_assert(NumaNodeLattice::leq(NumaNodeId::None, NumaNodeId{0}));
-static_assert(NumaNodeLattice::leq(NumaNodeId{42}, NumaNodeId::Any));
-static_assert(NumaNodeLattice::leq(NumaNodeId{42}, NumaNodeId{42}));
-static_assert(!NumaNodeLattice::leq(NumaNodeId{0}, NumaNodeId{1})
-                  && !NumaNodeLattice::leq(NumaNodeId{1}, NumaNodeId{0}),
-              "two concrete nodes are siblings: neither covers the other");
-static_assert(!NumaNodeLattice::leq(NumaNodeId::Any, NumaNodeId{0}));
+static_assert(NumaNodeLattice::leq(NumaNodeClaim::none(), claim_of(0)));
+static_assert(NumaNodeLattice::leq(claim_of(42), NumaNodeClaim::any()));
+static_assert(NumaNodeLattice::leq(claim_of(42), claim_of(42)));
+static_assert(!NumaNodeLattice::leq(claim_of(0), claim_of(1)) && !NumaNodeLattice::leq(claim_of(1), claim_of(0)),
+              "two claims of one node each are siblings: neither covers the other");
+static_assert(!NumaNodeLattice::leq(NumaNodeClaim::any(), claim_of(0)));
 
-static_assert(NumaNodeLattice::join(NumaNodeId{0}, NumaNodeId{1}) == NumaNodeId::Any);
-static_assert(NumaNodeLattice::join(NumaNodeId{0}, NumaNodeId::None) == NumaNodeId{0});
-static_assert(NumaNodeLattice::meet(NumaNodeId{0}, NumaNodeId{1}) == NumaNodeId::None);
-static_assert(NumaNodeLattice::meet(NumaNodeId{0}, NumaNodeId::Any) == NumaNodeId{0});
+static_assert(NumaNodeLattice::join(claim_of(0), claim_of(1)) == NumaNodeClaim::any());
+static_assert(NumaNodeLattice::join(claim_of(0), NumaNodeClaim::none()) == claim_of(0));
+static_assert(NumaNodeLattice::meet(claim_of(0), claim_of(1)) == NumaNodeClaim::none());
+static_assert(NumaNodeLattice::meet(claim_of(0), NumaNodeClaim::any()) == claim_of(0));
 
 // Three siblings with one top and one bottom are M3.  The distributive
 // law fails on them, and this witness pins that shape.  It is why no
 // distributivity check appears below, and a product lattice over this
 // one inherits the failure.
 [[nodiscard]] consteval bool is_not_distributive() noexcept {
-    const NumaNodeId first{0};
-    const NumaNodeId second{1};
-    const NumaNodeId third{2};
-    const NumaNodeId lhs = NumaNodeLattice::meet(first, NumaNodeLattice::join(second, third));
-    const NumaNodeId rhs =
+    NumaNodeClaim const first = claim_of(0);
+    NumaNodeClaim const second = claim_of(1);
+    NumaNodeClaim const third = claim_of(2);
+    NumaNodeClaim const lhs = NumaNodeLattice::meet(first, NumaNodeLattice::join(second, third));
+    NumaNodeClaim const rhs =
         NumaNodeLattice::join(NumaNodeLattice::meet(first, second), NumaNodeLattice::meet(first, third));
-    return lhs == NumaNodeId{0} && rhs == NumaNodeId::None;
+    return lhs == claim_of(0) && rhs == NumaNodeClaim::none();
 }
 static_assert(is_not_distributive(), "NumaNodeLattice must keep its M3 shape.  If this fires, join or meet "
                                      "changed, and the order is no longer siblings between one bottom and one top.");
 
-static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeId::None, NumaNodeId{2}, NumaNodeId::Any));
-static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeId{0}, NumaNodeId{1}, NumaNodeId{2}));
-static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeId{42}, NumaNodeId{42}, NumaNodeId{43}));
-static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeId::None, NumaNodeId::None, NumaNodeId::Any));
-static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeId{253}, NumaNodeId::Any, NumaNodeId{0}));
+static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeClaim::none(), claim_of(2),
+                                                                NumaNodeClaim::any()));
+static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(claim_of(0), claim_of(1), claim_of(2)));
+static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(claim_of(42), claim_of(42), claim_of(43)));
+static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(NumaNodeClaim::none(), NumaNodeClaim::none(),
+                                                                NumaNodeClaim::any()));
+static_assert(verify_bounded_lattice_axioms_at<NumaNodeLattice>(claim_of(253), NumaNodeClaim::any(), claim_of(0)));
 
 }  // namespace detail::numa_node_lattice_self_test
 

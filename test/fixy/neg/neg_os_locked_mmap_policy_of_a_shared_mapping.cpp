@@ -28,7 +28,7 @@ int main() {
                                                                   memory.ref(), foundation::core::ByteCount{4096})
                       .expect("a shared mapping of the memory");
     fixy::Option<bool> const is_set = locked->with_write(ctx, [ctx](auto& region) noexcept -> bool {
-        return region.template set_memory_policy<fixy::NumaPolicy::bind>(ctx, fixy::NumaNodeMask{}).is_ok();
+        return region.template set_memory_policy<fixy::NumaPolicy::bind>(ctx, fixy::NumaNodeSet{}).is_ok();
     });
     return is_set.is_some() ? 0 : 1;
 }

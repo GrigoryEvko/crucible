@@ -260,7 +260,7 @@ void a_body_gets_a_view_of_a_range() {
 // the region of the object.
 template <::fixy::NumaPolicy Policy, class Locked>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> set_policy(Locked& locked,
-                                                                               ::fixy::NumaNodeMask const& nodes) {
+                                                                               ::fixy::NumaNodeSet const& nodes) {
     return locked
         .with_write(kCtx,
                     [nodes](auto& region) noexcept { return region.template set_memory_policy<Policy>(kCtx, nodes); })
@@ -289,8 +289,7 @@ template <class Locked>
 template <class Locked>
 [[nodiscard]] bool bind_page_to_node(Locked& locked, ::fixy::NumaNodeId node) {
     CRUCIBLE_TEST_ASSERT(kTest, locked.template advise_release_aware<DontNeed>(kCtx).is_ok());
-    auto const set = set_policy<::fixy::NumaPolicy::bind>(
-        locked, ::fixy::make_numa_node_mask(node).expect("an allowed node is concrete"));
+    auto const set = set_policy<::fixy::NumaPolicy::bind>(locked, ::fixy::numa_node_set_of(node));
     if (set.err() == ::fixy::some(::foundation::os::Errno::enosys)
         || set.err() == ::fixy::some(::foundation::os::Errno::eperm)) {
         return false;
@@ -309,21 +308,20 @@ void a_write_body_sets_a_memory_policy() {
         mmap::mint_locked_mmap_anon<WriteCopy, Anonymous>(kCtx, kAlloc, perm::mint_permission_root<PageRegion>(), kPage)
             .expect("an anonymous mapping of one page");
     locked = ::fixy::with_mut(std::move(locked), [](auto& object) noexcept {
-        ::fixy::NumaNodeMask two_nodes{};
-        CRUCIBLE_TEST_ASSERT(kTest, two_nodes.insert(::fixy::NumaNodeId{0}).is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, two_nodes.insert(::fixy::NumaNodeId{1}).is_ok());
-        auto const empty_mask = set_policy<::fixy::NumaPolicy::bind>(object, ::fixy::NumaNodeMask{});
+        ::fixy::NumaNodeSet two_nodes{};
+        two_nodes.set(::fixy::NumaNodeId::constant<0>());
+        two_nodes.set(::fixy::NumaNodeId::constant<1>());
+        auto const empty_mask = set_policy<::fixy::NumaPolicy::bind>(object, ::fixy::NumaNodeSet{});
         auto const two_preferred = set_policy<::fixy::NumaPolicy::preferred>(object, two_nodes);
         CRUCIBLE_TEST_ASSERT(kTest, empty_mask.err() == ::fixy::some(::foundation::os::Errno::einval));
         CRUCIBLE_TEST_ASSERT(kTest, two_preferred.err() == ::fixy::some(::foundation::os::Errno::einval));
 
-        ::fixy::NumaNodeMask const allowed =
+        ::fixy::NumaNodeSet const allowed =
             ::fixy::numa::read_allowed_numa_nodes(kCtx).expect("the status of the process holds its allowed nodes");
-        auto const slots = allowed.slots();
-        CRUCIBLE_TEST_ASSERT(kTest, slots.size() > 0);
-        bool const is_each_policy_set = slots.with_keys([&object](auto const& keys) noexcept {
-            for (::fixy::NumaNodeMask::Slot const slot : keys) {
-                if (!bind_page_to_node(object, ::fixy::numa_node_of_slot(slot))) return false;
+        CRUCIBLE_TEST_ASSERT(kTest, allowed.size() > 0);
+        bool const is_each_policy_set = allowed.with_keys([&object](auto const& keys) noexcept {
+            for (::fixy::NumaNodeId const node : keys) {
+                if (!bind_page_to_node(object, node)) return false;
             }
             return true;
         });
@@ -333,15 +331,14 @@ void a_write_body_sets_a_memory_policy() {
     });
 }
 
-// The first node that the cpuset of the process allows, or None.
-[[nodiscard]] ::fixy::NumaNodeId first_allowed_node() {
-    ::fixy::NumaNodeMask const allowed =
+// The first node that the cpuset of the process allows, or no node.
+[[nodiscard]] ::fixy::Option<::fixy::NumaNodeId> first_allowed_node() {
+    ::fixy::NumaNodeSet const allowed =
         ::fixy::numa::read_allowed_numa_nodes(kCtx).expect("the status of the process holds its allowed nodes");
-    auto const slots = allowed.slots();
-    return slots.with_keys([](auto const& keys) noexcept {
-        for (::fixy::NumaNodeMask::Slot const slot : keys)
-            return ::fixy::numa_node_of_slot(slot);
-        return ::fixy::NumaNodeId::None;
+    return allowed.with_keys([](auto const& keys) noexcept -> ::fixy::Option<::fixy::NumaNodeId> {
+        for (::fixy::NumaNodeId const node : keys)
+            return ::fixy::Option<::fixy::NumaNodeId>::some(node);
+        return ::fixy::none;
     });
 }
 
@@ -405,12 +402,14 @@ void an_end_gives_the_mapping_and_the_exclusive() {
     });
 
     // A kernel that sets no memory policy refuses the placement.
-    ::fixy::NumaNodeId const node = first_allowed_node();
+    ::fixy::NumaNodeId const node = first_allowed_node().expect("the cpuset of the process allows a node");
     auto placed =
         ::fixy::numa::mint_numa_placement(kCtx, ::fixy::mint_linear<decltype(region)>(std::move(region)), node);
     bool const is_placed = std::move(placed).match(
         [node](auto placement) noexcept {
-            bool const is_on_node = placement.node() == node && placement.size() == kPageBytes;
+            bool const is_on_node = placement.node().is_some_and([node](::fixy::NumaNodeId bound) noexcept {
+                return bound == node;
+            }) && placement.size() == kPageBytes;
             drop(std::move(placement).consume());
             return is_on_node;
         },

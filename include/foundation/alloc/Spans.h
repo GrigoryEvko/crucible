@@ -38,17 +38,16 @@
 // Spans
 //   A span holds whole units of 2 MiB (core::kHugePageBytes) at an address
 //   that is a whole count of 2 MiB, so a huge page can map each unit.  A
-//   request of b bytes takes the
-//   class of ceil(b / 2 MiB) units, rounded up to a power of two.  A span of
-//   a class is one mapping of the bytes of the class, and the request sees
-//   only its own bytes.  A span past 1 GiB, a span of an interleaved
-//   placement, and a span of a node past the 64 nodes of a NumaNodeSet are
-//   one mapping of their own bytes, which the give unmaps.  A fresh span is a
-//   reservation at the alignment of a huge page, bound to its node, committed,
-//   and advised MADV_NOHUGEPAGE: no fault of a client in the span compacts,
-//   and khugepaged does not collapse it.  A thread that may wait books huge
-//   spans (book_span of foundation/os/PageSource.h) and gives them to the same
-//   stacks.
+//   request of b bytes takes the class of ceil(b / 2 MiB) units, rounded up
+//   to a power of two.  A span of a class is one mapping of the bytes of the
+//   class, and the request sees only its own bytes.  A span past 1 GiB, a
+//   span of an interleaved placement, and a span of a node past the
+//   kNodeStackCount nodes with stacks are one mapping of their own bytes,
+//   which the give unmaps.  A fresh span is a reservation at the alignment of
+//   a huge page, bound to its node, committed, and advised MADV_NOHUGEPAGE: no
+//   fault of a client in the span compacts, and khugepaged does not collapse
+//   it.  A thread that may wait books huge spans (book_span of
+//   foundation/os/PageSource.h) and gives them to the same stacks.
 //
 // Node stacks
 //   Each node has one stack for each class.  A stack is a list of records,
@@ -122,6 +121,20 @@ namespace foundation::alloc {
 // The classes of the node stacks: 2 MiB times 2^k, for k of 0 to 9.
 inline constexpr std::size_t kSpanClassCount = 10;
 using SpanClass = ::foundation::core::Index<kSpanClassCount>;
+
+// The nodes with stacks of their own: the nodes 0 to 63.  A span of a node
+// past them is a mapping of its own.
+inline constexpr std::size_t kNodeStackCount = 64;
+
+// The position of the stacks of a node in a source: the number of a node
+// below kNodeStackCount.
+using NodeStackIndex = ::foundation::core::Index<kNodeStackCount>;
+
+// The position of the stacks of a node, or none for a node past them.
+[[nodiscard]] constexpr ::foundation::core::Option<NodeStackIndex>
+node_stack_of(::foundation::os::NumaNodeId node) noexcept {
+    return NodeStackIndex::check(node.raw());
+}
 
 // The bytes of the largest class: 1 GiB.
 inline constexpr std::size_t kLargestClassedSpanBytes = ::foundation::core::kHugePageBytes.raw()
@@ -373,18 +386,18 @@ public:
     // walk of its links.  Only a test calls it, when no other thread takes or
     // gives a span of the stack.  Complexity: linear in the records of the
     // stack.
-    [[nodiscard]] std::size_t held_on(::foundation::os::NumaNodeSlot node, SpanClass span_class) const noexcept;
+    [[nodiscard]] std::size_t held_on(NodeStackIndex node, SpanClass span_class) const noexcept;
 
     // The head of the stack of the class on the node, read with acquire (the
     // testing door of the tag).
-    [[nodiscard]] StackHead stack_head(::foundation::os::NumaNodeSlot node, SpanClass span_class) const noexcept;
+    [[nodiscard]] StackHead stack_head(NodeStackIndex node, SpanClass span_class) const noexcept;
 
     // One step of a take from the stack of the class on the node, from a
     // head that the caller read: the span of the top record of that head, or
     // none when the head names no record or the stack moved since the read.
     // The span holds the bytes of the request, which fit its class.
-    [[nodiscard]] ::foundation::core::Option<NodeSpan> try_take_from(::foundation::os::NumaNodeSlot node,
-                                                                     SpanClass span_class, StackHead observed,
+    [[nodiscard]] ::foundation::core::Option<NodeSpan> try_take_from(NodeStackIndex node, SpanClass span_class,
+                                                                     StackHead observed,
                                                                      ::foundation::core::ByteCount bytes) noexcept;
 
 private:
@@ -415,7 +428,7 @@ private:
     // records and the counts, each one atomic.
     ::foundation::os::Reservation registry_;
     RecordTable<SpanRecord, SpanRegistryTag> const records_;
-    NodeStacks nodes_[::foundation::os::kNumaNodeSetBits]{};
+    NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
     alignas(64)::foundation::core::Atomic<std::uint64_t> fresh_maps_{0U};

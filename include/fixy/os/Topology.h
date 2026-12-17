@@ -28,9 +28,9 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
-#include <foundation/algebra/lattices/NumaNodeLattice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/NumaNode.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -39,7 +39,8 @@ namespace fixy::topology {
 
 using ::foundation::algebra::lattices::AffinityMask;
 using ::foundation::algebra::lattices::CpuIndex;
-using ::foundation::algebra::lattices::NumaNodeId;
+using ::foundation::os::kMaxNumaNodes;
+using ::foundation::os::NumaNodeId;
 
 // The distance between two NUMA nodes, as the kernel writes it in the
 // distance file of a node: 10 from a node to itself, and more for a node
@@ -47,12 +48,9 @@ using ::foundation::algebra::lattices::NumaNodeId;
 struct NumaDistanceTag final {};
 using NumaDistance = ::foundation::core::Id<NumaDistanceTag, std::uint8_t>;
 
-// The largest count of NUMA nodes that a distance row names: one row entry
-// for each concrete NumaNodeId.
-inline constexpr std::size_t numa_node_capacity = 254;
-
-// One distance row of a node, with one entry for each node of the host.
-using NumaDistanceRow = FixedList<NumaDistance, numa_node_capacity>;
+// One distance row of a node, with one entry for each node of the host: at
+// most kMaxNumaNodes entries, one for each NumaNodeId.
+using NumaDistanceRow = FixedList<NumaDistance, kMaxNumaNodes>;
 
 // The position of a core in the table of the SMT groups of a topology, of an
 // L3 group in l3_groups(), and of a package in packages().  A slot is a
@@ -87,12 +85,12 @@ public:
 
     constexpr CpuFacts() noexcept = default;
 
-    constexpr CpuFacts(Option<CoreSlot> core, Option<L3Slot> l3, Option<PackageSlot> package, NumaNodeId node,
+    constexpr CpuFacts(Option<CoreSlot> core, Option<L3Slot> l3, Option<PackageSlot> package, Option<NumaNodeId> node,
                        Isolation isolation, Tick tick) noexcept
         : core_{raw_of_(std::move(core))},
           l3_{raw_of_(std::move(l3))},
           package_{raw_of_(std::move(package))},
-          node_{static_cast<std::uint8_t>(node)},
+          node_{node_raw_of_(std::move(node))},
           flags_{wrapping_narrow<std::uint8_t>((isolation == Isolation::Isolated ? kIsolatedBit : 0U)
                                                | (tick == Tick::NohzFull ? kNohzFullBit : 0U))} {}
 
@@ -100,8 +98,8 @@ public:
     [[nodiscard]] constexpr Option<L3Slot> l3() const noexcept { return slot_of_<L3Slot>(l3_); }
     [[nodiscard]] constexpr Option<PackageSlot> package() const noexcept { return slot_of_<PackageSlot>(package_); }
 
-    // The node of the CPU, or NumaNodeId::None when no node lists it.
-    [[nodiscard]] constexpr NumaNodeId node() const noexcept { return NumaNodeId{node_}; }
+    // The node of the CPU, or no node when no node lists it.
+    [[nodiscard]] constexpr Option<NumaNodeId> node() const noexcept { return NumaNodeId::check(node_); }
 
     [[nodiscard]] constexpr Isolation isolation() const noexcept {
         return (flags_ & kIsolatedBit) != 0 ? Isolation::Isolated : Isolation::Shared;
@@ -134,10 +132,23 @@ private:
         return Option<Slot>::some(Slot{raw});
     }
 
+    // A node keeps its number below kMaxNumaNodes, so a node never reads as
+    // no node.
+    [[nodiscard]] static constexpr std::uint8_t node_raw_of_(Option<NumaNodeId> node) noexcept {
+        std::uint8_t raw = kNoNode;
+        for (NumaNodeId const held : node) {
+            raw = wrapping_narrow<std::uint8_t>(held.raw());
+        }
+        return raw;
+    }
+
+    // The byte of no node: kMaxNumaNodes, which no node holds.
+    static constexpr std::uint8_t kNoNode = static_cast<std::uint8_t>(kMaxNumaNodes);
+
     std::uint16_t core_ = kNoSlot;
     std::uint16_t l3_ = kNoSlot;
     std::uint16_t package_ = kNoSlot;
-    std::uint8_t node_ = static_cast<std::uint8_t>(NumaNodeId::None);
+    std::uint8_t node_ = kNoNode;
     std::uint8_t flags_ = 0;
 };
 
@@ -200,7 +211,7 @@ public:
     // foundation/algebra/lattices/AffinityLattice.h: the topology then holds
     // the fallback values and no CPU, and never a cut set of the CPUs.
     // NodePastCapacity is the same refusal of a tree that names a node at or
-    // past numa_node_capacity, which no NumaNodeId holds: no id is cut.
+    // past kMaxNumaNodes, which no NumaNodeId holds: no id is cut.
     enum class Source : std::uint8_t {
         Sysfs,
         Fallback,
@@ -698,9 +709,9 @@ order_steals(::foundation::effects::cap::Alloc alloc, Topology const& topology, 
 // The CPUs of the given node of the topology that the affinity mask allowed
 // holds.  apply_affinity_to_mask of fixy/os/Sched.h pins a thread to the
 // result, so the thread runs on the whole node, and on no CPU that its
-// cpuset refuses.  A sentinel node and a node that the topology does not
-// name add no CPU, and an empty result asks apply_affinity_to_mask for no
-// pin.  Complexity: linear in the nodes, on the cold path of a pin.
+// cpuset refuses.  A node that the topology does not name adds no CPU, and
+// an empty result asks apply_affinity_to_mask for no pin.  Complexity: linear
+// in the nodes, on the cold path of a pin.
 [[nodiscard]] inline AffinityMask node_cpu_mask(Topology const& topology, NumaNodeId node,
                                                 AffinityMask allowed) noexcept {
     return ::foundation::algebra::lattices::AffinityLattice::meet(allowed, topology.cores_on_node(node));

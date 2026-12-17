@@ -858,25 +858,28 @@ void affinity_lattice_runs_at_run_time() {
     [[maybe_unused]] auto vp = v.peek();
 }
 
-// The node order at run time: two siblings join to the wildcard and meet
-// at None, and a graded value carries a concrete node.
+// The node order at run time: two siblings join to the claim of each node
+// and meet at the claim of no node, and a graded value carries the claim of
+// one node.
 void numa_node_lattice_runs_at_run_time() {
     using namespace fa;
     using namespace fl;
-    NumaNodeId const first{0};
-    NumaNodeId const second{1};
-    CRUCIBLE_TEST_ASSERT(kTest, NumaNodeLattice::join(first, second) == NumaNodeId::Any);
-    CRUCIBLE_TEST_ASSERT(kTest, NumaNodeLattice::meet(first, second) == NumaNodeId::None);
+    using ::foundation::os::NumaNodeId;
+    NumaNodeClaim const first = NumaNodeClaim::of(NumaNodeId::constant<0>());
+    NumaNodeClaim const second = NumaNodeClaim::of(NumaNodeId::constant<1>());
+    CRUCIBLE_TEST_ASSERT(kTest, NumaNodeLattice::join(first, second) == NumaNodeClaim::any());
+    CRUCIBLE_TEST_ASSERT(kTest, NumaNodeLattice::meet(first, second) == NumaNodeClaim::none());
     CRUCIBLE_TEST_ASSERT(kTest, NumaNodeLattice::leq(NumaNodeLattice::bottom(), first));
     CRUCIBLE_TEST_ASSERT(kTest, !NumaNodeLattice::leq(NumaNodeLattice::top(), first));
-    CRUCIBLE_TEST_ASSERT(kTest, is_concrete_numa_node(second) && !is_concrete_numa_node(NumaNodeId::Any));
+    CRUCIBLE_TEST_ASSERT(kTest, second.node().is_some() && NumaNodeClaim::any().node().is_none());
 
-    // A claim that covers more nodes is the stronger claim.  A stored node
-    // grades through the order dual, and weaken() narrows it to None.
+    // A claim that covers more nodes is the stronger claim.  A stored claim
+    // grades through the order dual, and weaken() narrows it to no node.
     using NumaGraded = Graded<ModalityKind::Absolute, DualLattice<NumaNodeLattice>, int>;
-    NumaGraded const value{test_authority::key(), 42, NumaNodeId{2}};
-    CRUCIBLE_TEST_ASSERT(kTest, value.grade() == NumaNodeId{2} && value.peek() == 42);
-    CRUCIBLE_TEST_ASSERT(kTest, value.weaken(NumaNodeId::None).grade() == NumaNodeId::None);
+    NumaNodeClaim const third = NumaNodeClaim::of(NumaNodeId::constant<2>());
+    NumaGraded const value{test_authority::key(), 42, third};
+    CRUCIBLE_TEST_ASSERT(kTest, value.grade() == third && value.peek() == 42);
+    CRUCIBLE_TEST_ASSERT(kTest, value.weaken(NumaNodeClaim::none()).grade() == NumaNodeClaim::none());
 }
 
 void scheduler_policy_lattice_runs_at_run_time() {

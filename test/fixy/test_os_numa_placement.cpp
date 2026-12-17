@@ -54,7 +54,12 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 // A case that the machine cannot run returns this, and main skips the
 // cases that need a binding.  The fixy tests skip by a message and exit 0.
 inline constexpr int kSkip = -1;
-inline constexpr fixy::NumaNodeId kNodeZero{0};
+inline constexpr fixy::NumaNodeId kNodeZero = fixy::NumaNodeId::constant<0>();
+
+// True when the proof states node 0.
+[[nodiscard]] bool is_on_node_zero(fixy::Option<fixy::NumaNodeId> node) noexcept {
+    return node.is_some_and([](fixy::NumaNodeId held) noexcept { return held == kNodeZero; });
+}
 
 // True when the test runs under the emulator of a cross build, qemu user mode
 // (test/fixy/CMakeLists.txt sets the definition).
@@ -115,7 +120,7 @@ template <typename Region>
 [[nodiscard]] int check_bound_region(BgCtx const& ctx, Region& region) {
     fixy::View<std::byte> const bytes = region.template view<std::byte>().expect("the region is whole pages");
     fixy::fill(bytes, std::byte{0x5a});
-    fixy::NumaNodeMask const node_zero = fixy::make_numa_node_mask(kNodeZero).expect("node 0 is concrete");
+    fixy::NumaNodeSet const node_zero = fixy::numa_node_set_of(kNodeZero);
     fixy::numa::RangeMemoryPolicy const bound{.kind = fixy::numa::RangePolicyKind::bind, .nodes = node_zero};
     if (!reads_back(ctx, bytes, bound, fixy::TextView{"bound"})) return 1;
     fixy::numa::PageNodeCensus const census =
@@ -141,7 +146,7 @@ template <typename Region>
         return 1;
     }
     auto placement = std::move(placed).expect("the binding succeeded");
-    if (placement.node() != kNodeZero || placement.size() != 2 * page_bytes()) {
+    if (!is_on_node_zero(placement.node()) || placement.size() != 2 * page_bytes()) {
         fixy::report(fixy::Sink::Err, "the proof states a node or a length that the mint was not given\n");
         drop(std::move(placement).consume());
         return 1;
@@ -154,11 +159,11 @@ template <typename Region>
 // moved placement after the checks, on each path.
 template <typename Placement>
 [[nodiscard]] int check_moved_claim(Placement const& moved, Placement const& source) {
-    if (moved.node() != kNodeZero || !moved.admits(kNodeZero)) {
+    if (!is_on_node_zero(moved.node()) || !moved.admits(fixy::NumaNodeClaim::of(kNodeZero))) {
         std::fprintf(stderr, "a move did not carry the binding\n");
         return 1;
     }
-    if (source.admits(kNodeZero) || source.node() != fixy::NumaNodeId::None) {
+    if (source.admits(fixy::NumaNodeClaim::of(kNodeZero)) || source.node().is_some()) {
         std::fprintf(stderr, "the source of a move still claims a node\n");
         return 1;
     }
@@ -172,11 +177,12 @@ template <typename Placement>
     auto placement = std::move(placed).expect("the binding succeeded");
 
     int status = 0;
-    if (!placement.admits(kNodeZero) || !placement.admits(fixy::NumaNodeId::None)) {
+    if (!placement.admits(fixy::NumaNodeClaim::of(kNodeZero)) || !placement.admits(fixy::NumaNodeClaim::none())) {
         std::fprintf(stderr, "a proof over node 0 does not admit node 0\n");
         status = 1;
     }
-    if (placement.admits(fixy::NumaNodeId{1}) || placement.admits(fixy::NumaNodeId::Any)) {
+    if (placement.admits(fixy::NumaNodeClaim::of(fixy::NumaNodeId::constant<1>()))
+        || placement.admits(fixy::NumaNodeClaim::any())) {
         std::fprintf(stderr, "a proof over node 0 admits a request that it does not cover\n");
         status = 1;
     }
@@ -205,18 +211,6 @@ template <typename Placement>
     return status;
 }
 
-[[nodiscard]] int the_mint_refuses_a_sentinel_node() {
-    BgCtx ctx{eff::testing::bg()};
-    for (fixy::NumaNodeId const sentinel : {fixy::NumaNodeId::None, fixy::NumaNodeId::Any}) {
-        auto const placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), sentinel);
-        if (error_of(placed) != Errno::einval) {
-            std::fprintf(stderr, "the mint did not refuse a sentinel node with EINVAL\n");
-            return 1;
-        }
-    }
-    return 0;
-}
-
 [[nodiscard]] int the_mint_refuses_an_empty_region() {
     BgCtx ctx{eff::testing::bg()};
     auto empty = fixy::mint_linear<fixy::NumaBindableRegion<BoundRegion, fixy::mmap::prot::WriteCopy>>();
@@ -228,11 +222,12 @@ template <typename Placement>
     return 0;
 }
 
-// Node 253 is concrete, and no shipped machine has it.  The kernel refuses
-// it, and the mint gives back the kernel's error and no proof.
+// Node 253 is the last node that a NumaNodeId names, and no shipped machine
+// has it.  The kernel refuses it, and the mint gives back the kernel's error
+// and no proof.
 [[nodiscard]] int the_mint_refuses_a_node_the_machine_lacks() {
     BgCtx ctx{eff::testing::bg()};
-    auto const placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), fixy::NumaNodeId{253});
+    auto const placed = fixy::numa::mint_numa_placement(ctx, map_two_pages(ctx), fixy::NumaNodeId::constant<253>());
     if (placed.is_ok()) {
         std::fprintf(stderr, "the mint built a proof over node 253\n");
         return 1;
@@ -242,10 +237,10 @@ template <typename Placement>
 
 // The nodes that the cpuset of the process allows.  Each process may use one
 // node at least.
-[[nodiscard]] fixy::NumaNodeMask allowed_nodes(BgCtx const& ctx) noexcept {
+[[nodiscard]] fixy::NumaNodeSet allowed_nodes(BgCtx const& ctx) noexcept {
     return fixy::numa::read_allowed_numa_nodes(ctx).match(
-        [](fixy::NumaNodeMask nodes) noexcept { return nodes; },
-        [](fixy::numa::NumaQueryError) noexcept { return fixy::NumaNodeMask{}; });
+        [](fixy::NumaNodeSet nodes) noexcept { return nodes; },
+        [](fixy::numa::NumaQueryError) noexcept { return fixy::NumaNodeSet{}; });
 }
 
 // The sums of numa_hit and numa_foreign over some nodes (fixy/os/NumaCounters.h).
@@ -256,19 +251,17 @@ struct CounterSums {
 
 // The sums over the nodes of a mask, or no value when the read of a node
 // fails.  Complexity: one read of a file for each node of the mask.
-[[nodiscard]] fixy::Option<CounterSums> sum_counters(BgCtx const& ctx, fixy::NumaNodeMask const& nodes) noexcept {
+[[nodiscard]] fixy::Option<CounterSums> sum_counters(BgCtx const& ctx, fixy::NumaNodeSet const& nodes) noexcept {
     CounterSums sums{};
     bool is_whole = true;
-    auto const slots = nodes.slots();
-    slots.with_keys([&ctx, &sums, &is_whole](auto const& keys) noexcept {
-        for (fixy::NumaNodeMask::Slot const slot : keys) {
-            fixy::numa::read_allocation_counters(ctx, fixy::numa_node_of_slot(slot))
-                .match(
-                    [&sums](fixy::numa::NodeAllocationCounters counters) noexcept {
-                        sums.hit += counters.hit;
-                        sums.foreign += counters.foreign;
-                    },
-                    [&is_whole](fixy::numa::NumaQueryError) noexcept { is_whole = false; });
+    nodes.with_keys([&ctx, &sums, &is_whole](auto const& keys) noexcept {
+        for (fixy::NumaNodeId const node : keys) {
+            fixy::numa::read_allocation_counters(ctx, node).match(
+                [&sums](fixy::numa::NodeAllocationCounters counters) noexcept {
+                    sums.hit += counters.hit;
+                    sums.foreign += counters.foreign;
+                },
+                [&is_whole](fixy::numa::NumaQueryError) noexcept { is_whole = false; });
         }
     });
     if (!is_whole) return fixy::none;
@@ -325,7 +318,7 @@ struct TouchedRegion {
 };
 
 template <class Proof>
-[[nodiscard]] TouchedRegion touch_region(BgCtx const& ctx, Proof&& placement, fixy::NumaNodeMask const& counted,
+[[nodiscard]] TouchedRegion touch_region(BgCtx const& ctx, Proof&& placement, fixy::NumaNodeSet const& counted,
                                          fixy::numa::RangeMemoryPolicy const& asked, fixy::TextView policy) noexcept {
     auto region = std::move(placement).consume().consume();
     fixy::View<std::byte> const bytes = region.template view<std::byte>().expect("the region is whole pages");
@@ -412,12 +405,11 @@ template <class Proof>
 // The count of the pages of a census on the nodes of a mask.  Complexity:
 // linear in the nodes of the mask.
 [[nodiscard]] std::size_t pages_on_nodes(fixy::numa::PageNodeCensus const& census,
-                                         fixy::NumaNodeMask const& nodes) noexcept {
-    auto const slots = nodes.slots();
-    return slots.with_keys([&census](auto const& keys) noexcept {
+                                         fixy::NumaNodeSet const& nodes) noexcept {
+    return nodes.with_keys([&census](auto const& keys) noexcept {
         std::size_t pages = 0;
-        for (fixy::NumaNodeMask::Slot const slot : keys) {
-            pages += census.pages_on(fixy::numa_node_of_slot(slot));
+        for (fixy::NumaNodeId const node : keys) {
+            pages += census.pages_on(node);
         }
         return pages;
     });
@@ -429,7 +421,7 @@ template <class Proof>
 // nodes, because the kernel takes no page of a node that the cpuset refuses.
 [[nodiscard]] int an_interleaved_region_spreads_over_its_nodes() {
     BgCtx ctx{eff::testing::bg()};
-    fixy::NumaNodeMask const nodes = allowed_nodes(ctx);
+    fixy::NumaNodeSet const nodes = allowed_nodes(ctx);
     auto placed = fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), nodes);
     if (placed.is_err()) {
         if (is_machine_refusal(error_of(placed))) return kSkip;
@@ -445,11 +437,10 @@ template <class Proof>
     fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::interleave, .nodes = nodes};
     TouchedRegion const touched = touch_region(ctx, std::move(placement), nodes, asked, fixy::TextView{"interleaved"});
     if (!touched.holds_policy) return 1;
-    auto const slots = nodes.slots();
-    std::size_t const nodes_with_a_page = slots.with_keys([&touched](auto const& keys) noexcept {
+    std::size_t const nodes_with_a_page = nodes.with_keys([&touched](auto const& keys) noexcept {
         std::size_t count = 0;
-        for (fixy::NumaNodeMask::Slot const slot : keys) {
-            if (touched.census.pages_on(fixy::numa_node_of_slot(slot)) != 0) ++count;
+        for (fixy::NumaNodeId const node : keys) {
+            if (touched.census.pages_on(node) != 0) ++count;
         }
         return count;
     });
@@ -475,22 +466,21 @@ template <class Proof>
 // is off the allowed nodes.
 [[nodiscard]] int a_preferred_region_is_on_its_node() {
     BgCtx ctx{eff::testing::bg()};
-    fixy::NumaNodeMask const allowed = allowed_nodes(ctx);
+    fixy::NumaNodeSet const allowed = allowed_nodes(ctx);
     if (allowed.is_empty()) return 1;
-    auto const allowed_slots = allowed.slots();
-    fixy::NumaNodeId const node = allowed_slots.with_keys([](auto const& keys) noexcept {
-        fixy::NumaNodeId last = fixy::NumaNodeId::None;
-        for (fixy::NumaNodeMask::Slot const slot : keys) {
-            last = fixy::numa_node_of_slot(slot);
+    fixy::NumaNodeId const node = allowed.with_keys([](auto const& keys) noexcept {
+        fixy::NumaNodeId last = fixy::NumaNodeId::constant<0>();
+        for (fixy::NumaNodeId const held : keys) {
+            last = held;
         }
         return last;
     });
-    fixy::NumaNodeMask const one_node = fixy::make_numa_node_mask(node).expect("an allowed node is concrete");
+    fixy::NumaNodeSet const one_node = fixy::numa_node_set_of(node);
     auto placed = fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), one_node);
     if (placed.is_err()) {
         if (is_machine_refusal(error_of(placed))) return kSkip;
-        fixy::report(fixy::Sink::Err, "a preferred policy over node {} failed (errno {})\n",
-                     std::size_t{std::to_underlying(node)}, foundation::os::error_number_of(placed));
+        fixy::report(fixy::Sink::Err, "a preferred policy over node {} failed (errno {})\n", node.raw(),
+                     foundation::os::error_number_of(placed));
         return 1;
     }
     fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::preferred, .nodes = one_node};
@@ -508,7 +498,7 @@ template <class Proof>
         fixy::report(fixy::Sink::Err,
                      "a preferred region has {} of its {} pages off node {}, and numa_foreign of the node counts no "
                      "fallback\n",
-                     census.pages_off(node), census.pages(), std::size_t{std::to_underlying(node)});
+                     census.pages_off(node), census.pages(), node.raw());
     }
     return result_of_verdict(verdict, fixy::TextView{"preferred"});
 }
@@ -518,10 +508,10 @@ template <class Proof>
 [[nodiscard]] int the_policy_mint_refuses_a_bad_mask() {
     BgCtx ctx{eff::testing::bg()};
     auto const empty =
-        fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), fixy::NumaNodeMask{});
-    fixy::NumaNodeMask two_nodes{};
-    two_nodes.insert(fixy::NumaNodeId{0}).expect("node 0 is concrete");
-    two_nodes.insert(fixy::NumaNodeId{1}).expect("node 1 is concrete");
+        fixy::numa::mint_numa_policy<fixy::NumaPolicy::interleave>(ctx, map_two_pages(ctx), fixy::NumaNodeSet{});
+    fixy::NumaNodeSet two_nodes{};
+    two_nodes.set(fixy::NumaNodeId::constant<0>());
+    two_nodes.set(fixy::NumaNodeId::constant<1>());
     auto const preferred =
         fixy::numa::mint_numa_policy<fixy::NumaPolicy::preferred>(ctx, map_two_pages(ctx), two_nodes);
     if (error_of(empty) != Errno::einval || error_of(preferred) != Errno::einval) {
@@ -538,16 +528,16 @@ template <class Proof>
     using fixy::numa::ThreadMemoryPolicy;
     using fixy::numa::ThreadPolicyKind;
     BgCtx ctx{eff::testing::bg()};
-    fixy::NumaNodeMask two_nodes{};
-    two_nodes.insert(fixy::NumaNodeId{0}).expect("node 0 is concrete");
-    two_nodes.insert(fixy::NumaNodeId{1}).expect("node 1 is concrete");
-    fixy::NumaNodeMask const one_node = fixy::make_numa_node_mask(fixy::NumaNodeId{0}).expect("node 0 is concrete");
+    fixy::NumaNodeSet two_nodes{};
+    two_nodes.set(fixy::NumaNodeId::constant<0>());
+    two_nodes.set(fixy::NumaNodeId::constant<1>());
+    fixy::NumaNodeSet const one_node = fixy::numa_node_set_of(fixy::NumaNodeId::constant<0>());
     auto const touch = fixy::numa::set_thread_memory_policy(
         ctx, ThreadMemoryPolicy{.kind = ThreadPolicyKind::first_touch, .nodes = one_node});
     auto const preferred = fixy::numa::set_thread_memory_policy(
         ctx, ThreadMemoryPolicy{.kind = ThreadPolicyKind::preferred, .nodes = two_nodes});
     auto const empty = fixy::numa::set_thread_memory_policy(
-        ctx, ThreadMemoryPolicy{.kind = ThreadPolicyKind::interleave, .nodes = fixy::NumaNodeMask{}});
+        ctx, ThreadMemoryPolicy{.kind = ThreadPolicyKind::interleave, .nodes = fixy::NumaNodeSet{}});
     if (error_of(touch) != Errno::einval || error_of(preferred) != Errno::einval || error_of(empty) != Errno::einval) {
         fixy::report(fixy::Sink::Err, "the thread policy door did not refuse a policy that the kernel refuses\n");
         return 1;
@@ -687,10 +677,9 @@ read_raw_range(BgCtx const& ctx, void const* first, std::size_t bytes) noexcept 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 int main() {
-    int const refusals = the_mint_refuses_a_sentinel_node() + the_mint_refuses_an_empty_region()
-                       + the_mint_refuses_a_node_the_machine_lacks() + the_policy_mint_refuses_a_bad_mask()
-                       + the_allowed_nodes_are_not_empty() + the_thread_policy_door_refuses_a_bad_policy()
-                       + the_verdict_accepts_only_a_counted_fallback();
+    int const refusals = the_mint_refuses_an_empty_region() + the_mint_refuses_a_node_the_machine_lacks()
+                       + the_policy_mint_refuses_a_bad_mask() + the_allowed_nodes_are_not_empty()
+                       + the_thread_policy_door_refuses_a_bad_policy() + the_verdict_accepts_only_a_counted_fallback();
     if (refusals != 0) return 1;
     int const thread_policy = the_thread_policy_reads_back_as_set();
     if (thread_policy != 0 && thread_policy != kSkip) return 1;

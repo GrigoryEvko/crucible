@@ -122,7 +122,7 @@ Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters_(::found
                                                                          ::foundation::effects::cap::Block block,
                                                                          NumaNodeId node) noexcept {
     ::foundation::os::AbsolutePathText<counter_path_capacity> path{"/sys/devices/system/node/node"};
-    for (::foundation::os::Errno const error : path.append_decimal(std::to_underlying(node)).err()) {
+    for (::foundation::os::Errno const error : path.append_decimal(node.raw()).err()) {
         return err(kernel_error(NumaQueryStep::CounterPath, error));
     }
     for (::foundation::os::Errno const error : path.append(counter_path_suffix).err()) {

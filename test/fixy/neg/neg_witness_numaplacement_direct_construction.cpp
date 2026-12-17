@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::NumaPlacement<fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{fixy::NumaBindableRegion<fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{}, foundation::algebra::lattices::NumaNodeId{0}};
+    [[maybe_unused]] auto forged = fixy::NumaPlacement<fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{fixy::NumaBindableRegion<fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{}, forge::rvalue<foundation::os::NumaNodeId>()};
     return 0;
 }

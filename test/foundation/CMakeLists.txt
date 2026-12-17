@@ -2866,6 +2866,12 @@ foundation_neg_compile_test(neg_core_join_text_over_capacity
 foundation_neg_compile_test(neg_os_join_path_over_capacity
   "use of deleted function .void foundation::os::join_path\\(const Parts& ...\\) \\[with long unsigned int Capacity = 24. Parts = \\{foundation::core::TextLiteral<8>, foundation::core::DecimalText<long unsigned int>\\}\\]"
   "the bounds of the parts sum to more than the capacity of the path: give a larger capacity, or a part with a smaller bound")
+foundation_neg_compile_test(neg_os_numa_node_from_raw_integer
+  "foundation::os::NumaNodeId::NumaNodeId\\(uint32_t\\). is private within this context"
+  "declared private here")
+foundation_neg_compile_test(neg_os_placement_on_any_node
+  "cannot convert .foundation::algebra::lattices::NumaNodeClaim. to .foundation::os::NumaNodeId."
+  "initializing argument 1 of .static constexpr foundation::os::Placement foundation::os::Placement::on_node")
 foundation_neg_compile_test(neg_os_booked_span_copied
   "use of deleted function .foundation::os::BookedSpan::BookedSpan\\(const foundation::os::BookedSpan&\\)"
   "a span has one owner, because its reservation unmaps it")

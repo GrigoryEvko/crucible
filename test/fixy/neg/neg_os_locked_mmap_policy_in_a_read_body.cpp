@@ -27,7 +27,7 @@ int main() {
                                                                           foundation::core::ByteCount{4096})
                       .expect("one page");
     fixy::Option<bool> const is_set = locked->with_read(ctx, [ctx](auto const& region) noexcept {
-        return region.template set_memory_policy<fixy::NumaPolicy::bind>(ctx, fixy::NumaNodeMask{}).is_ok();
+        return region.template set_memory_policy<fixy::NumaPolicy::bind>(ctx, fixy::NumaNodeSet{}).is_ok();
     });
     return is_set.is_some() ? 0 : 1;
 }

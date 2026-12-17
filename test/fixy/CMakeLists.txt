@@ -8163,7 +8163,7 @@ fixy_neg_compile_test(neg_os_locked_mmap_safe_advice_on_release_door
   "required for the satisfaction of .DiscardsPages<Advice>. .with Advice = fixy::mmap::advice::WillNeed.")
 fixy_neg_compile_test(neg_os_locked_mmap_policy_in_a_read_body
   "neg_os_locked_mmap_policy_in_a_read_body\\.cpp:30:[0-9]+: error: passing .const fixy::mmap::LockedRegion<.*. as .this. argument discards qualifiers"
-  "in call to .*fixy::mmap::LockedRegion<Tag, Prot, Share, Brand>::set_memory_policy\\(const Ctx&, const fixy::NumaNodeMask&\\) &")
+  "in call to .*fixy::mmap::LockedRegion<Tag, Prot, Share, Brand>::set_memory_policy\\(const Ctx&, const foundation::os::NumaNodeSet&\\) &")
 fixy_neg_compile_test(neg_os_locked_mmap_policy_of_a_shared_mapping
   "neg_os_locked_mmap_policy_of_a_shared_mapping\\.cpp:31:[0-9]+: error: no matching function for call to .fixy::mmap::LockedRegion<.*::set_memory_policy<fixy::NumaPolicy::bind>"
   "required for the satisfaction of .CtxFitsRegionPolicy<Ctx, Share>.*Share = fixy::mmap::share::Shared")

@@ -5,8 +5,7 @@
 namespace fixy::detail {
 
 static_assert(numa_mask_bits % numa_mask_word_bits == 0);
-static_assert(std::to_underlying(NumaNodeId::None) <= numa_mask_bits,
-              "every concrete node must have a bit in the mask that mbind reads");
+static_assert(kMaxNumaNodes <= numa_mask_bits, "every node must have a bit in the mask that mbind reads");
 
 }  // namespace fixy::detail
 
@@ -60,36 +59,36 @@ static_assert(Interleaved::policy == NumaPolicy::interleave);
 
 // The proof gives its nodes as a value, so no reference to its storage goes
 // out.
-static_assert(std::is_same_v<decltype(std::declval<Interleaved const&>().nodes()), NumaNodeMask>);
+static_assert(std::is_same_v<decltype(std::declval<Interleaved const&>().nodes()), NumaNodeSet>);
+
+// The bind proof gives its node as a value, and no node after a move.  It
+// admits a claim of its node or of no node, and no claim of each node: no
+// sentinel reaches the door.
+static_assert(std::is_same_v<decltype(std::declval<Placement const&>().node()), Option<NumaNodeId>>);
+static_assert(!std::is_invocable_v<decltype(numa_node_set_of), NumaNodeClaim>,
+              "a door that takes one node takes no claim of each node");
 
 }  // namespace fixy::detail::numa_placement_invariants
 
 namespace fixy::detail::numa_mask_invariants {
 
-// The node mask: a sentinel node is no member.
-[[nodiscard]] consteval bool sentinel_insert_is_refused() {
-    NumaNodeMask mask{};
-    bool const is_refused = mask.insert(NumaNodeId::None).is_err() && mask.insert(NumaNodeId::Any).is_err();
-    return is_refused && mask.is_empty() && !mask.contains(NumaNodeId::Any);
-}
-static_assert(sentinel_insert_is_refused(), "a mask holds no sentinel node");
-static_assert(fixy::make_numa_node_mask(NumaNodeId::None).is_none()
-              && fixy::make_numa_node_mask(NumaNodeId{253}).is_some());
-static_assert(numa_node_of_slot(NumaNodeMask::Slot::check(7).expect("7 is a slot")) == NumaNodeId{7});
-
-// The mask gives its slots as a copy of 32 bytes, so no reference to its
-// storage goes out.
-static_assert(std::is_same_v<decltype(std::declval<NumaNodeMask const&>().slots()), BitSet<numa_concrete_node_count>>);
-static_assert(sizeof(BitSet<numa_concrete_node_count>) == 32);
+// The node mask is the set of the nodes of the base: 32 bytes, one bit for
+// each node, and the set of one node holds that node alone.
+static_assert(sizeof(NumaNodeSet) == 32);
+static_assert(numa_node_set_of(NumaNodeId::constant<253>()).size() == 1
+              && numa_node_set_of(NumaNodeId::constant<253>()).test(NumaNodeId::constant<253>()));
 
 // The node list of the kernel.
-[[nodiscard]] consteval NumaNodeMask nodes_of(TextView text) {
+[[nodiscard]] consteval NumaNodeSet nodes_of(TextView text) {
     return numa::parse_numa_node_list(text).expect("the list parses");
 }
 template <class... Ids>
-[[nodiscard]] consteval NumaNodeMask nodes(Ids... ids) {
-    NumaNodeMask mask{};
-    (mask.insert(static_cast<NumaNodeId>(ids)).expect("each id is concrete"), ...);
+[[nodiscard]] consteval NumaNodeSet nodes(Ids... ids) {
+    NumaNodeSet mask{};
+    (mask.set(::foundation::core::narrow<std::uint64_t>(ids)
+                  .and_then([](std::uint64_t raw) { return NumaNodeId::check(raw); })
+                  .expect("each id names a node")),
+     ...);
     return mask;
 }
 static_assert(nodes_of("0") == nodes(0) && nodes_of("0-1") == nodes(0, 1));

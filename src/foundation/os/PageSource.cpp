@@ -196,7 +196,8 @@ core::Result<NumaNodeId, Errno> current_node() noexcept {
     CRUCIBLE_TRY(taken, result_of(raw_syscall(key_of<Syscall::getcpu>(), static_cast<void const*>(&cpu),
                                               static_cast<void const*>(&node), Word{})));
     static_cast<void>(taken);
-    return NumaNodeId{node};
+    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(node), core::err(Errno::eoverflow));
+    return found;
 }
 
 std::uint64_t monotonic_nanoseconds() noexcept {
@@ -305,17 +306,23 @@ Placement Reservation::bind(ReservedRange const& range, Placement placement) noe
     NumaNodeSet nodes = placement.nodes();
     int policy = kMemoryPolicyInterleave;
     if (placement.kind() == PlacementKind::node) {
-        CRUCIBLE_LET_ELSE(slot, numa_node_slot(placement.node()), Placement::unknown());
-        nodes = NumaNodeSet{}.with(slot);
+        nodes = NumaNodeSet{};
+        nodes.set(placement.node());
         policy = kMemoryPolicyPreferred;
     }
-    // mbind reads maxnode - 1 bits of the mask, so a mask of one word takes
-    // kNumaNodeSetBits + 1.  No flag: the policy applies to each page at its
+    // mbind reads maxnode - 1 bits of the mask, so a mask of kMaskWords words
+    // takes their bits + 1.  No flag: the policy applies to each page at its
     // first touch, and no page of a new range has a frame to move.
-    std::uint64_t const mask = nodes.mask_word();
+    constexpr std::size_t kMaskWords = (kMaxNumaNodes + 63) / 64;
+    std::uint64_t mask[kMaskWords]{};
+    nodes.with_keys([&mask](auto const& keys) noexcept {
+        for (NumaNodeId const node : keys) {
+            mask[node.raw() / 64] |= std::uint64_t{1} << (node.raw() % 64);
+        }
+    });
     core::Result<core::Unit, Errno> const bound =
-        unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, policy, static_cast<void const*>(&mask),
-                            std::uint64_t{kNumaNodeSetBits} + 1, 0));
+        unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, policy, static_cast<void const*>(mask),
+                            std::uint64_t{kMaskWords * 64} + 1, 0));
     return bound.is_ok() ? placement : Placement::unknown();
 }
 
@@ -460,7 +467,8 @@ core::Result<NumaNodeId, Errno> Reservation::node_of_first_page(CommittedRange c
                                                 static_cast<void const*>(&status), kNoFlags)));
     static_cast<void>(queried);
     CRUCIBLE_TRY(node, result_of(static_cast<long>(status)));
-    return NumaNodeId{static_cast<std::uint32_t>(node)};
+    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(node), core::err(Errno::eoverflow));
+    return found;
 }
 
 core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {

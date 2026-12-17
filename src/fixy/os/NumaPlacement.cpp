@@ -75,11 +75,10 @@ constexpr std::size_t numa_mask_words = numa_mask_bits / numa_mask_word_bits;
 
 // Sets the bit of each node of NODES in the words of WORDS, which start at
 // zero.  Linear in the count of the nodes.
-void fill_mask_words(NumaNodeMask const& nodes, unsigned long (&words)[numa_mask_words]) noexcept {
-    auto const slots = nodes.slots();
-    slots.with_keys([&words](auto const& keys) noexcept {
-        for (NumaNodeMask::Slot const slot : keys) {
-            std::size_t const bit = slot.raw();
+void fill_mask_words(NumaNodeSet const& nodes, unsigned long (&words)[numa_mask_words]) noexcept {
+    nodes.with_keys([&words](auto const& keys) noexcept {
+        for (NumaNodeId const node : keys) {
+            std::size_t const bit = node.raw();
             words[bit / numa_mask_word_bits] |= 1UL << (bit % numa_mask_word_bits);
         }
     });
@@ -87,17 +86,15 @@ void fill_mask_words(NumaNodeMask const& nodes, unsigned long (&words)[numa_mask
 
 // The nodes of the bits of WORDS, or eoverflow for a bit past the nodes that
 // NumaNodeId names.  Linear in the bits of the words.
-[[nodiscard]] ::foundation::core::Result<NumaNodeMask, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<NumaNodeSet, ::foundation::os::Errno>
 nodes_of_mask_words(unsigned long const (&words)[numa_mask_words]) noexcept {
-    NumaNodeMask nodes{};
+    NumaNodeSet nodes{};
     for (std::size_t bit = 0; bit < numa_mask_bits; ++bit) {
         if ((words[bit / numa_mask_word_bits] & (1UL << (bit % numa_mask_word_bits))) == 0) {
             continue;
         }
-        if (bit >= numa_concrete_node_count) {
-            return ::foundation::core::err(::foundation::os::Errno::eoverflow);
-        }
-        nodes.insert(static_cast<NumaNodeId>(bit)).expect("a bit below the concrete count names a concrete node");
+        CRUCIBLE_LET_ELSE(node, NumaNodeId::check(bit), ::foundation::core::err(::foundation::os::Errno::eoverflow));
+        nodes.set(node);
     }
     return nodes;
 }
@@ -223,7 +220,7 @@ set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempoli
 // nodes.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 mbind_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
-          NumaPolicy policy, NumaNodeMask const& nodes) noexcept {
+          NumaPolicy policy, NumaNodeSet const& nodes) noexcept {
     if (nodes.is_empty()) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
@@ -283,8 +280,8 @@ census_page_nodes_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::move_pages
 // The status of a process holds about 1.5 KB, and the masks of the CPUs grow
 // with the count of the CPUs that the kernel can have.  16 KB hold the
 // status of a kernel of 8192 CPUs.
-Result<NumaNodeMask, numa::NumaQueryError> read_allowed_numa_nodes_(::foundation::effects::cap::IO io,
-                                                                    ::foundation::effects::cap::Block block) noexcept {
+Result<NumaNodeSet, numa::NumaQueryError> read_allowed_numa_nodes_(::foundation::effects::cap::IO io,
+                                                                   ::foundation::effects::cap::Block block) noexcept {
     constexpr std::size_t status_bytes = 16384;
     FixedText<status_bytes> status{};
     for (::foundation::os::Errno const error :
