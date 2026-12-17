@@ -5659,6 +5659,13 @@ fixy_neg_compile_test(neg_chase_lev_deque_value_not_lock_free
 fixy_neg_compile_test(neg_chase_lev_deque_second_owner
   "use of deleted function .fixy::concurrent::ChaseLevDeque<T, Capacity>::OwnerEnd::OwnerEnd\\(const"
   "an OwnerEnd is the one writer of the bottom of its deque, and a copy is a second")
+# The stealer mint takes a deque that is not const, of a DequeValue.
+fixy_neg_compile_test(neg_chase_lev_deque_stealer_of_a_const_deque
+  "no matching function for call to .mint_chase_lev_stealer"
+  "types .fixy::concurrent::ChaseLevDeque<T, Capacity>. and .const fixy::concurrent::ChaseLevDeque<long unsigned int, 8>. have incompatible cv-qualifiers")
+fixy_neg_compile_test(neg_chase_lev_deque_stealer_of_a_value
+  "no matching function for call to .mint_chase_lev_stealer.int&.."
+  "mismatched types .fixy::concurrent::ChaseLevDeque<T, Capacity>. and .int.")
 fixy_neg_compile_test(neg_chase_lev_deque_push_from_stealer
   "has no member named .push_bottom."
   "class fixy::concurrent::ChaseLevDeque<long unsigned int, 8>::StealerEnd")
@@ -6531,6 +6538,21 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
 # a wait that parks and a wait that spins.
 fixy_test(test_pair_latch)
 set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
+
+# The mint of an erased job admits only a body that does not throw and that
+# passes the closure check of a body that runs beside others.
+fixy_neg_compile_test(neg_erased_job_body_writes_a_plain_int
+  "no matching function for call to .mint_erased_job"
+  "ErasableJobBody")
+fixy_neg_compile_test(neg_erased_job_body_throws
+  "no matching function for call to .mint_erased_job"
+  "ErasableJobBody")
+
+# test_worker_pool runs the pool: joins over a fib tree, a loop that runs each
+# grain one time, a reduce with the same bits for 1 to 64 workers, a cancel,
+# joins deeper than the deque, and a pool of the caller alone.
+fixy_test(test_worker_pool)
+set_tests_properties(test_worker_pool PROPERTIES PROCESSORS 8)
 
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that

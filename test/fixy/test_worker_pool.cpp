@@ -1,0 +1,281 @@
+// Tests of the pool of fixy/concurrent/WorkerPool.h.
+//
+// Each test runs a pool through run_worker_pool, with the caller as worker 0.
+// The join test counts the leaves of a tree of joins and the steals of the
+// workers.  The grain tests mark each grain, cancel a loop, and reduce the
+// sums of the grains of one Philox stream with 1 to 64 workers: the bits of
+// the result are the same for each count.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/WorkerPool.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Philox.h>
+#include <foundation/core/Reduce.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstdint>
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace cc = ::fixy::concurrent;
+using ::foundation::core::Atomic;
+
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
+constexpr eff::cap::Nondet kSnapshot = eff::testing::test().nondet;
+
+// A context that runs a pool.
+using PoolCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+
+constexpr std::size_t kMostWorkers = 64;
+using Worker = cc::PoolWorker<kMostWorkers>;
+
+// The places of count workers: eight in each group, one node.
+[[nodiscard]] ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places_of_each() noexcept {
+    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> places{};
+    for (::fixy::Index<kMostWorkers> const at : ::foundation::core::IndexRange<kMostWorkers>{}) {
+        std::uint16_t const group = ::fixy::narrow<std::uint16_t>(at.raw() / 8).expect("a group of 64 workers");
+        places.set(at, cc::WorkerPlace{.group = cc::PlaceGroup{group}, .node = cc::PlaceNode{0}});
+    }
+    return places;
+}
+
+// Runs body with a pool of count workers.
+template <class Body>
+[[nodiscard]] auto run_pool(std::size_t count, Body&& body) {
+    ::fixy::FixedArray<cc::WorkerPlace, kMostWorkers> const places = places_of_each();
+    return cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                             places.view().window(0, count).expect("a count of at most 64"),
+                                             static_cast<Body&&>(body))
+        .expect("the test starts the workers of the pool");
+}
+
+// Adds the leaves of the fib tree of n: fib(n) leaves.
+void count_fib_leaves(Worker& worker, std::uint32_t n, Atomic<std::uint64_t>& leaves) noexcept {
+    if (n < 2) {
+        static_cast<void>(leaves.fetch_add_acq_rel(1));
+        return;
+    }
+    worker.join([n, &leaves](Worker& left) noexcept { count_fib_leaves(left, n - 1, leaves); },
+                [n, &leaves](Worker& right) noexcept { count_fib_leaves(right, n - 2, leaves); });
+}
+
+void test_joins_count_each_leaf() {
+    constexpr std::uint32_t kDepth = 24;
+    constexpr std::uint64_t kLeaves = 75025;  // fib(25): the leaves are the calls with n < 2
+    Atomic<std::uint64_t> leaves{0};
+    bool const has_counted = run_pool(8, [&leaves](Worker& caller) noexcept {
+        count_fib_leaves(caller, kDepth, leaves);
+        return leaves.load_acquire() == kLeaves;
+    });
+    CRUCIBLE_FATAL_INVARIANT(has_counted);
+    ::fixy::check::pass(kTestRunner, "  joins over the fib tree of 24 with 8 workers count each of {} leaves\n",
+                        kLeaves);
+}
+
+void test_each_grain_runs_one_time() {
+    constexpr std::size_t kGrains = 5000;
+    ::fixy::FixedArray<Atomic<bool>, kGrains> marks{};
+    Atomic<std::uint64_t> duplicates{0};
+    bool const is_complete = run_pool(8, [&marks, &duplicates](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        auto const mark = [&marks, &duplicates](std::size_t grain) noexcept {
+            bool const was_marked =
+                marks.with_element(::fixy::Index<kGrains>::check(grain).expect("a grain of the plan"),
+                                   [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
+            if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
+        };
+        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, mark)
+            .is_ok();
+    });
+    std::size_t missing = 0;
+    for (::fixy::Index<kGrains> const at : ::foundation::core::IndexRange<kGrains>{}) {
+        if (!marks.at(at).load_acquire()) ++missing;
+    }
+    CRUCIBLE_FATAL_INVARIANT(is_complete && missing == 0 && duplicates.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner, "  a loop of {} grains with 8 workers runs each grain one time\n", kGrains);
+}
+
+// The sum of the 256 doubles of one grain of a Philox stream, in a plain
+// loop, so a sum of grains in another order gives other bits.
+[[nodiscard]] double grain_sum(std::size_t grain) noexcept {
+    double sum = 0.0;
+    for (std::uint64_t position = 0; position < 256; ++position) {
+        ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(grain * 256 + position, 7);
+        std::uint32_t const word = block.at(::foundation::core::index<0>());
+        sum += static_cast<double>(word) * 0x1p-32 - 0.5;
+    }
+    return sum;
+}
+
+void test_a_reduce_gives_the_same_bits_for_each_worker_count() {
+    constexpr std::size_t kGrains = 1500;
+    auto const reduce = [](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        return caller
+            .reduce_grains<kGrains>(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain_sum,
+                                    [](double left, double right) noexcept { return left + right; })
+            .expect("a loop with no cancel ends")
+            .expect("a plan of grains gives a sum");
+    };
+    std::uint64_t const reference = ::fixy::bit_cast<std::uint64_t>(run_pool(1, reduce));
+    std::uint64_t mismatches = 0;
+    for (std::size_t const count : ::fixy::FixedArray<std::size_t, 6>{1u, 2u, 4u, 8u, 16u, 64u}) {
+        for (std::uint32_t run = 0; run < 3; ++run) {
+            if (::fixy::bit_cast<std::uint64_t>(run_pool(count, reduce)) != reference) ++mismatches;
+        }
+    }
+    CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
+    ::fixy::check::pass(kTestRunner, "  a reduce of {} grains gives the same bits for 1 to 64 workers\n", kGrains);
+}
+
+void test_a_cancel_stops_the_grains_that_did_not_start() {
+    constexpr std::size_t kGrains = 100000;
+    Atomic<std::uint64_t> ran{0};
+    bool const was_cancelled = run_pool(4, [&ran](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        auto const count = [&ran, &scope](std::size_t grain) noexcept {
+            static_cast<void>(ran.fetch_add_acq_rel(1));
+            if (grain == 100) scope.cancel();
+        };
+        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, count)
+            .is_err();
+    });
+    CRUCIBLE_FATAL_INVARIANT(was_cancelled && ran.load_acquire() < kGrains);
+    ::fixy::check::pass(kTestRunner, "  a cancel stops the loop after {} of {} grains\n", ran.load_acquire(), kGrains);
+}
+
+// A chain of joins deeper than the deque of a worker: each frame past the
+// depth runs both halves inline.
+void chain_joins(Worker& worker, std::uint32_t depth, Atomic<std::uint64_t>& ends) noexcept {
+    if (depth == 0) {
+        static_cast<void>(ends.fetch_add_acq_rel(1));
+        return;
+    }
+    worker.join([depth, &ends](Worker& inner) noexcept { chain_joins(inner, depth - 1, ends); },
+                [&ends](Worker& /*other*/) noexcept { static_cast<void>(ends.fetch_add_acq_rel(1)); });
+}
+
+void test_joins_deeper_than_the_deque_end() {
+    Atomic<std::uint64_t> ends{0};
+    bool const is_complete = run_pool(4, [&ends](Worker& caller) noexcept {
+        chain_joins(caller, 200, ends);
+        return ends.load_acquire() == 201;
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_complete);
+    ::fixy::check::pass(kTestRunner, "  a chain of 200 joins, deeper than the deque, ends\n");
+}
+
+// A pause far above the time of a steal, so a thief that runs b ends it well
+// after the joiner ran a.
+void sleep_a_while() noexcept {
+    for (std::uint32_t pause = 0; pause < (1U << 20); ++pause)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// The flags of one stolen b: its start and its end.
+struct StolenHalf {
+    Atomic<bool> has_started{false};
+    Atomic<bool> has_ended{false};
+};
+
+// The joiner of a join whose b a thief must take: a waits until b started on
+// another thread, and b sleeps before it ends.  The join returns only after
+// b ended.
+[[nodiscard]] bool join_with_a_late_thief(Worker& caller, StolenHalf& half) noexcept {
+    caller.join(
+        [&half](Worker& /*self*/) noexcept {
+            while (!half.has_started.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+        },
+        [&half](Worker& /*thief*/) noexcept {
+            half.has_started.store_release(true);
+            sleep_a_while();
+            half.has_ended.store_release(true);
+        });
+    return half.has_ended.load_acquire();
+}
+
+// A join whose b no thief takes returns after b ran inline.
+void test_a_join_returns_after_its_own_b() {
+    StolenHalf half{};
+    bool const has_ended = run_pool(2, [&half](Worker& caller) noexcept {
+        caller.join([](Worker& /*self*/) noexcept {},
+                    [&half](Worker& /*self*/) noexcept { half.has_ended.store_release(true); });
+        return half.has_ended.load_acquire();
+    });
+    CRUCIBLE_FATAL_INVARIANT(has_ended);
+    ::fixy::check::pass(kTestRunner, "  a join returns after b, on the path where no thief took it\n");
+}
+
+// A join whose b a thief takes and ends late returns after b ended.
+void test_a_join_returns_after_a_late_thief() {
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        StolenHalf half{};
+        bool const has_ended =
+            run_pool(4, [&half](Worker& caller) noexcept { return join_with_a_late_thief(caller, half); });
+        CRUCIBLE_FATAL_INVARIANT(has_ended);
+    }
+    ::fixy::check::pass(kTestRunner, "  8 joins return after the late end of a stolen b\n");
+}
+
+// A loop of two grains: grain 0 waits until a thief started grain 1, then
+// cancels the scope, and grain 1 sleeps before it ends.  The loop gives
+// Cancelled, and it returns only after grain 1 ended.
+void test_a_cancelled_loop_returns_after_a_late_thief() {
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        StolenHalf half{};
+        bool const has_waited = run_pool(4, [&half](Worker& caller) noexcept {
+            cc::TaskScope scope{};
+            auto const grain = [&half, &scope](std::size_t index) noexcept {
+                if (index == 0) {
+                    while (!half.has_started.load_acquire())
+                        CRUCIBLE_SPIN_PAUSE;
+                    scope.cancel();
+                    return;
+                }
+                half.has_started.store_release(true);
+                sleep_a_while();
+                half.has_ended.store_release(true);
+            };
+            bool const was_cancelled =
+                caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{2}}, grain).is_err();
+            return was_cancelled && half.has_ended.load_acquire();
+        });
+        CRUCIBLE_FATAL_INVARIANT(has_waited);
+    }
+    ::fixy::check::pass(kTestRunner, "  8 cancelled loops return after the late end of a stolen grain\n");
+}
+
+void test_a_pool_of_the_caller_alone() {
+    Atomic<std::uint64_t> leaves{0};
+    bool const has_counted = run_pool(1, [&leaves](Worker& caller) noexcept {
+        count_fib_leaves(caller, 16, leaves);
+        return caller.index() == 0 && leaves.load_acquire() == 1597;
+    });
+    CRUCIBLE_FATAL_INVARIANT(has_counted);
+    ::fixy::check::pass(kTestRunner, "  a pool of the caller alone runs each join inline\n");
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::check::pass(kTestRunner, "test_worker_pool:\n");
+    static_cast<void>(kSnapshot);
+    test_a_pool_of_the_caller_alone();
+    test_a_join_returns_after_its_own_b();
+    test_a_join_returns_after_a_late_thief();
+    test_a_cancelled_loop_returns_after_a_late_thief();
+    test_joins_count_each_leaf();
+    test_each_grain_runs_one_time();
+    test_a_reduce_gives_the_same_bits_for_each_worker_count();
+    test_a_cancel_stops_the_grains_that_did_not_start();
+    test_joins_deeper_than_the_deque_end();
+    ::fixy::check::pass(kTestRunner, "test_worker_pool: ALL PASSED\n");
+    return 0;
+}

@@ -257,9 +257,24 @@
       "constructor": "(?<!~)\\bConsumerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_erasedjob_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bErasedJob\\("
+    },
+    {
       "name": "neg_witness_concurrent_eventwait_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bEventWait\\("
+    },
+    {
+      "name": "neg_witness_concurrent_jobframe_publishkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPublishKey\\("
+    },
+    {
+      "name": "neg_witness_concurrent_jobframe_thiefkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bThiefKey\\("
     },
     {
       "name": "neg_witness_concurrent_lanering_consumerproof_direct_construction",
@@ -365,6 +380,11 @@
       "name": "neg_witness_concurrent_pipelinedag_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPipelineDag\\("
+    },
+    {
+      "name": "neg_witness_concurrent_poolworker_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPoolWorker\\("
     },
     {
       "name": "neg_witness_concurrent_producerhandle_direct_construction",
@@ -2657,6 +2677,22 @@
     {
       "type": "fixy::concurrent::ChaseLevDeque<std::uint64_t, 8>::StealerEnd",
       "header": "fixy/concurrent/ChaseLevDeque.h"
+    },
+    {
+      "type": "fixy::concurrent::ErasedJob<int>",
+      "header": "fixy/concurrent/ErasedJob.h"
+    },
+    {
+      "type": "fixy::concurrent::JobFrame<int, forge::brand>::PublishKey",
+      "header": "fixy/concurrent/WorkerPool.h"
+    },
+    {
+      "type": "fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey",
+      "header": "fixy/concurrent/WorkerPool.h"
+    },
+    {
+      "type": "fixy::concurrent::PoolWorker<8>",
+      "header": "fixy/concurrent/WorkerPool.h"
     },
     {
       "type": "fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket",

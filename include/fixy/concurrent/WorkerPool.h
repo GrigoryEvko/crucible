@@ -1,0 +1,615 @@
+#pragma once
+
+// A pool of workers that steal work from each other: a join of two halves, a
+// loop over the grains of a plan, and a reduce of the grains in a fixed tree.
+//
+//   run_worker_pool<MaxWorkers>(ctx, options, places, body)
+//                       starts one worker for each place after the first one
+//                       time, runs body(caller) on the calling thread as
+//                       worker 0, then stops and joins the workers.  The call
+//                       gives the value of the body
+//   worker.join(a, b)   runs a and b, each with a worker, and returns when
+//                       both ended
+//   worker.for_each_grain(scope, plan, body)
+//                       runs body(grain) one time for each grain of the plan
+//   worker.reduce_grains<MaxGrains>(scope, plan, map, combine)
+//                       the tree of map(grain) over the grains in grain order
+//
+// Join
+//   Child stealing, as rayon does.  Each worker holds a stack of kDepth frame
+//   slots in the pool, one for each depth of its joins.  join(a, b) puts the
+//   ErasedJob of b in the slot of its depth (fixy/concurrent/ErasedJob.h),
+//   pushes the depth on the ChaseLevDeque of the worker, and posts to the
+//   SleepRoster.  It then runs a.  A pop that gives the depth back runs b
+//   inline, with no atomic beyond the fence of the pop.  A thief that took b
+//   writes its index in the frame, runs the job and opens the PairLatch of
+//   the frame.  The joiner then steals from the thief first, so it helps with
+//   the work of b, then from each other worker, and it waits on the latch,
+//   which only the joiner and the thief touch.  No join has a central
+//   counter.  A joiner at the depth of the deque runs a and b inline.
+//
+// Life of a published job
+//   A join returns only when b ended, on each path: a pop of its own depth
+//   runs b inline, and a lost pop waits until the thief opened the latch,
+//   also when a cancel of a scope ended a and when the thief starts b late.
+//   So the body of b lives in the frame of the join until the thief ended it,
+//   which is the reason of the sendable{} statement of ErasedJob.  The joiner
+//   rearms the latch after its wait, so a slot takes its next job only after
+//   the open of its last one.
+//
+// Grains
+//   for_each_grain splits by lazy binary splitting (Tzannes et al., PPoPP
+//   2010): a worker splits its range of grains in half through a join only
+//   while its own deque is empty, and else runs the first grain of the range.
+//   So the split stops at one grain and follows the steals.
+//
+// Determinism
+//   reduce_grains writes map(grain) in the slot of the grain, and the caller
+//   combines the slots with reduce_by_tree of foundation/core/Reduce.h.  The
+//   bounds of a grain come only from the plan, a slot only from its grain,
+//   and the tree only from the slot order.  So a steal changes which worker
+//   computes a slot, and no bit of the result.  The slots are a FixedArray of
+//   MaxGrains values in the frame of the call, so a reduce allocates nothing.
+//
+// Scope
+//   A TaskScope holds one cancel word on its own cache line.  A grain reads
+//   it at its start, so a cancel stops each grain that did not start, and the
+//   loop gives the error Cancelled.
+//
+// Workers
+//   The pool holds one deque for each worker, and its constructor mints the
+//   stealer end of each one (mint_chase_lev_stealer), so each thief can steal
+//   from the start.  A worker mints the owner end of its own deque on its own
+//   thread.  A worker with no work steals from the next workers in index
+//   order, and parks through the SleepRoster.  The caller is worker 0 of its
+//   own call.  The pool lives in the frame of run_worker_pool, which joins
+//   each worker before it returns.
+//
+// Doors of the pool
+//   Each door of the pool that a worker calls is const, and it writes only
+//   parts that two threads can write: atomics, the deques, the latches and the
+//   handoff slots of the jobs, whose protocol gives each job to one thread at
+//   a time.  So the pool states synchronized{} (foundation/Transfer.h).
+//
+// Gate
+//   The pool starts threads, parks and wakes them, and reads the counter of
+//   the core in its spins, so run_worker_pool takes a context that starts
+//   threads, may use the futex and owns Nondet.  The pool keeps the key of the
+//   futex call and the bare tag of Nondet that the context gave, as ParkWord
+//   keeps the key.  A body of a join, of a grain and of a map runs on other
+//   threads while its caller waits inside the call, so it passes the closure
+//   check of a body of run_joined among others (joined_concurrent_policy of
+//   fixy/os/ThreadTasks.h): each borrow is Synchronized, or const and
+//   Shareable, such as a View of the inputs of a loop.
+
+#include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/ErasedJob.h>
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/PairLatch.h>
+#include <fixy/concurrent/SleepRoster.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Closure.h>
+#include <foundation/Linear.h>
+#include <foundation/ByteSeal.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Reduce.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/SpinHint.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace fixy::concurrent {
+
+// The error of a loop whose scope was cancelled (the scope).
+enum class Cancelled : std::uint8_t {
+    by_scope,
+};
+
+// The scope of the work of a loop: one cancel word on its own cache line.
+class alignas(64) TaskScope : ::foundation::Pinned<TaskScope> {
+public:
+    constexpr TaskScope() noexcept = default;
+
+    // Stops each grain that did not start.  Any thread can cancel.
+    void cancel() noexcept { is_cancelled_.store_release(true); }
+
+    [[nodiscard]] bool is_cancelled() const noexcept { return is_cancelled_.load_acquire(); }
+
+private:
+    ::foundation::core::Atomic<bool> is_cancelled_{false};
+    // The bytes after the word, so the scope holds no padding byte.
+    ::foundation::core::FixedArray<std::uint8_t, 63> const pad_{};
+};
+
+// The roles of the two proofs of a frame (the frame).
+struct FramePublisher final {};
+struct FrameThief final {};
+
+// The frame of one depth of one worker (the join).  The joiner publishes the
+// job of its b, a thief runs it and opens the latch, and the joiner waits on
+// the latch and rearms it.  The job is a plain part, so each door that writes
+// it takes a key: the key of the publisher, which only the proof of the one
+// owner of the deque of the frame opens, and the key of the thief, which only
+// the proof of the winner of the steal of the depth of the frame opens.  Owner
+// mints both proofs, and only Owner builds a key from a proof, so its protocol
+// keeps one holder of each at a time (the doors of a synchronized class of
+// foundation/Transfer.h).  Arg is the
+// worker that a job takes.
+template <class Arg, class Owner>
+class[[= ::foundation::transfer::synchronized{}]] JobFrame : ::foundation::Pinned<JobFrame<Arg, Owner>> {
+public:
+    using Job = ErasedJob<Arg>;
+
+    // The key of the publisher, for one call of the joiner.
+    class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] PublishKey final {
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        friend Owner;
+        explicit constexpr PublishKey(::foundation::SoleWriterProof<Owner, FramePublisher> const& /*proof*/) noexcept {}
+
+    public:
+        PublishKey(PublishKey const&) = delete("a key of the publisher lives for one call of its frame");
+        PublishKey& operator=(PublishKey const&) = delete("a key of the publisher lives for one call of its frame");
+        ~PublishKey() = default;
+    };
+
+    // The key of the thief, for one call of the thief.
+    class[[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] ThiefKey final {
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        friend Owner;
+        explicit constexpr ThiefKey(::foundation::SoleWriterProof<Owner, FrameThief> const& /*proof*/) noexcept {}
+
+    public:
+        ThiefKey(ThiefKey const&) = delete("a key of the thief lives for one call of its frame");
+        ThiefKey& operator=(ThiefKey const&) = delete("a key of the thief lives for one call of its frame");
+        ~ThiefKey() = default;
+    };
+
+    static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
+    // The spin of a joiner before it parks on the latch of its frame.
+    static constexpr std::uint32_t kSpinNanos = 20000;
+
+    constexpr JobFrame() noexcept = default;
+
+    // The joiner: puts the job of b, before the push of its depth.
+    void publish(PublishKey const& /*key*/, Job&& job) noexcept {
+        thief_.store_release(kNoThief);
+        job_.put(std::move(job));
+    }
+
+    // The thief: runs the job, then opens the latch.  The joiner can publish
+    // its next job after the open, so the thief reads nothing of the frame
+    // after it.
+    void run_stolen(ThiefKey const& /*key*/, Arg& thief, std::uint32_t index, ::fixy::futex::FutexKey futex) noexcept {
+        thief_.store_release(index);
+        job_.run(thief);
+        done_.open(futex);
+    }
+
+    // The index of the thief that runs the job, or kNoThief.
+    [[nodiscard]] std::uint32_t thief() const noexcept { return thief_.load_acquire(); }
+
+    // The joiner: spins for kSpinNanos while it polls, parks until the thief
+    // opened the latch, then rearms it for the next job (the life of a
+    // published job).
+    template <LatchPoll Poll>
+    void wait_stolen(::fixy::futex::FutexKey futex, ::foundation::effects::cap::Nondet nondet,
+                     Poll&& poll) const noexcept {
+        done_.template wait<SpinThenPark<kSpinNanos>>(futex, nondet, static_cast<Poll&&>(poll));
+        done_.rearm();
+    }
+
+private:
+    JobSlot<Job> job_{};
+    mutable ::foundation::core::Atomic<std::uint32_t> thief_{kNoThief};
+    mutable PairLatch done_{};
+};
+
+template <std::size_t MaxWorkers>
+class WorkerPool;
+
+// A context that runs a pool: it starts threads, may use the futex, owns
+// Nondet for the spins, and owns Alloc for the frames of the threads.
+template <class Ctx>
+concept CtxRunsWorkerPool = ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::futex::CtxMayUseFutex<Ctx>
+                         && ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Nondet,
+                                                                ::foundation::effects::Effect::Alloc>;
+
+// A body of a join half: it takes the worker that runs it.
+template <class Body, class Worker>
+concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&>;
+
+// A body of a grain: it takes the index of the grain.
+template <class Body>
+concept GrainBody = std::is_nothrow_invocable_v<Body const&, std::size_t>;
+
+// A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
+// whose bits cross threads in an Atomic of the base.
+template <class Value>
+concept GrainValue = std::is_trivially_copyable_v<Value> && (sizeof(Value) == 4 || sizeof(Value) == 8);
+
+// The word of the bits of a value of a grain.
+template <GrainValue Value>
+using GrainWord = std::conditional_t<sizeof(Value) == 4, std::uint32_t, std::uint64_t>;
+
+// The worker of one thread of a pool (the workers).  A body of a join or of a
+// pool takes it by reference.  It names the deque of its thread, so it does
+// not copy or move.
+template <std::size_t MaxWorkers>
+class PoolWorker {
+public:
+    using Pool = WorkerPool<MaxWorkers>;
+
+    PoolWorker(PoolWorker const&) = delete("a worker names the deque of its thread");
+    PoolWorker& operator=(PoolWorker const&) = delete("a worker names the deque of its thread");
+
+    [[nodiscard]] std::uint32_t index() const noexcept { return index_; }
+
+    // Runs a and b, each with a worker, and returns when both ended (the
+    // join, the life of a published job).  Complexity: O(1) for a b that no
+    // thief takes.
+    template <class A, class B>
+        requires JoinBody<A, PoolWorker> && ErasableJobBody<std::remove_reference_t<B>, PoolWorker>
+    void join(A&& a, B&& b) noexcept {
+        ::foundation::linear::lend_kept(a);
+        ::foundation::linear::lend_kept(b);
+        constexpr ::foundation::closure::ClosureVerdict verdict = ::foundation::closure::check_closure(
+            ^^std::remove_cvref_t<A>, ::fixy::thread::joined_concurrent_policy, "join");
+        static_assert(verdict.is_admitted(), verdict);
+        join_(a, b);
+    }
+
+    // Runs body(grain) one time for each grain of the plan that starts before
+    // a cancel of the scope (the grains, the scope).
+    template <std::size_t Grain, GrainBody Body>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
+    for_each_grain(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Body, ::fixy::thread::joined_concurrent_policy, "for_each_grain");
+        static_assert(verdict.is_admitted(), verdict);
+        run_grains_(scope, 0, plan.grain_count(), body);
+        if (scope.is_cancelled()) return ::foundation::core::err(Cancelled::by_scope);
+        return ::foundation::core::Unit{};
+    }
+
+    // The tree of map(grain) over the grains of the plan, in grain order, or
+    // no value for a plan of no grain (the determinism).  The plan holds at
+    // most MaxGrains grains.  A value crosses from the thread of its grain to
+    // the caller, so its slot is an Atomic of the base of its bits, a word of
+    // 4 or 8 bytes: each grain stores its slot with release order, and the join
+    // of the loop orders the stores before the reads of the caller.
+    template <std::size_t MaxGrains, std::size_t Grain, class Map, class Combine>
+        requires std::is_nothrow_invocable_v<Map const&, std::size_t>
+              && GrainValue<std::remove_cvref_t<std::invoke_result_t<Map const&, std::size_t>>>
+    [[nodiscard]] auto reduce_grains(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
+                                     Combine combine) noexcept {
+        using Value = std::remove_cvref_t<std::invoke_result_t<Map const&, std::size_t>>;
+        using Word = GrainWord<Value>;
+        using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
+        ::foundation::linear::lend_kept(map);
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Map, ::fixy::thread::joined_concurrent_policy, "reduce_grains");
+        static_assert(verdict.is_admitted(), verdict);
+        std::size_t const grains = plan.grain_count();
+        CRUCIBLE_PRE(grains <= MaxGrains);
+        ::foundation::core::FixedArray<::foundation::core::Atomic<Word>, MaxGrains> slots{};
+        // A copy of the map, so a map that is a function becomes a pointer to
+        // it, which each thread can read.
+        std::decay_t<Map> const mapper{map};
+        auto const write = [&slots, mapper](std::size_t grain) noexcept {
+            Word const bits = ::foundation::core::bit_cast<Word>(::foundation::linear::call_lent(mapper, grain));
+            slots.with_element(
+                ::foundation::core::Index<MaxGrains>::check(grain).expect("a grain of the plan has a slot"),
+                [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
+        };
+        run_grains_(scope, 0, grains, write);
+        if (scope.is_cancelled()) return Answer{::foundation::core::err(Cancelled::by_scope)};
+        ::foundation::core::FixedArray<Value, MaxGrains> values{};
+        for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
+            if (at.raw() >= grains) break;
+            values.set(at, ::foundation::core::bit_cast<Value>(slots.at(at).load_acquire()));
+        }
+        ::foundation::core::View<Value const> const written =
+            values.view().window(0, grains).expect("the grains of the plan fit the slots");
+        return Answer{::foundation::core::reduce_by_tree(written, std::move(combine))};
+    }
+
+private:
+    friend Pool;
+    using Deque = typename Pool::Deque;
+
+    PoolWorker(Pool const& pool, std::uint32_t index, typename Deque::OwnerEnd& end) noexcept
+        : pool_{pool}, end_{end}, index_{index} {}
+
+    // The join (the join, the life of a published job).
+    template <class A, class B>
+    void join_(A& a, B& b) noexcept {
+        if (depth_ >= Pool::kDepth) [[unlikely]] {
+            ::foundation::linear::call_lent(a, *this);
+            ::foundation::linear::call_lent(b, *this);
+            return;
+        }
+        std::uint32_t const depth = depth_;
+        pool_.publish_job(index_, depth, mint_erased_job<PoolWorker>(b));
+        ++depth_;
+        if (end_.push_bottom(TaskIndex{depth}).is_err()) [[unlikely]]
+            ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
+        pool_.post_from(index_);
+        ::foundation::linear::call_lent(a, *this);
+        bool const is_own = end_.pop_bottom().match(
+            [depth](TaskIndex popped) noexcept {
+                CRUCIBLE_FATAL_INVARIANT(static_cast<std::uint32_t>(popped) == depth);
+                return true;
+            },
+            []() noexcept { return false; });
+        if (is_own) {
+            ::foundation::linear::call_lent(b, *this);
+        } else {
+            pool_.wait_stolen(*this, depth);
+        }
+        --depth_;
+    }
+
+    // The grains [first, end) by lazy binary splitting (the grains).  Each half
+    // runs on the worker that takes it, so a half names no worker of its own.
+    template <class Body>
+    void run_grains_(TaskScope& scope, std::size_t first, std::size_t end, Body const& body) noexcept {
+        while (end - first > 1) {
+            if (scope.is_cancelled()) return;
+            if (end_.empty_approx(pool_.nondet())) {
+                std::size_t const middle = first + (end - first) / 2;
+                auto left = [&scope, &body, first, middle](PoolWorker& worker) noexcept {
+                    worker.run_grains_(scope, first, middle, body);
+                };
+                auto right = [&scope, &body, middle, end](PoolWorker& worker) noexcept {
+                    worker.run_grains_(scope, middle, end, body);
+                };
+                join_(left, right);
+                return;
+            }
+            ::foundation::linear::call_lent(body, first);
+            ++first;
+        }
+        if (first < end && !scope.is_cancelled()) ::foundation::linear::call_lent(body, first);
+    }
+
+    Pool const& pool_;
+    typename Deque::OwnerEnd& end_;
+    std::uint32_t index_ = 0;
+    // The count of the frames that this worker pushed and did not finish.
+    std::uint32_t depth_ = 0;
+    // The seal refuses each byte route, so only the pool builds a worker.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The pool (the join, the workers, the doors of the pool).
+template <std::size_t MaxWorkers>
+class[[= ::foundation::transfer::synchronized{}]] WorkerPool : ::foundation::Pinned<WorkerPool<MaxWorkers>> {
+    static_assert(MaxWorkers >= 1 && MaxWorkers <= 1023, "a pool holds the workers of one SleepRoster");
+
+public:
+    // The frames that one worker can hold at a time: the depth of its deque.
+    static constexpr std::size_t kDepth = 32;
+
+    using Worker = PoolWorker<MaxWorkers>;
+    using Deque = ChaseLevDeque<TaskIndex, kDepth>;
+
+    // Takes the key of the futex call and the bare tag of Nondet from the
+    // context, and the place of each worker (the gate).
+    template <class Ctx>
+        requires CtxRunsWorkerPool<Ctx>
+    WorkerPool(Ctx const& ctx, ::foundation::core::View<WorkerPlace const> places) noexcept
+        : roster_{places},
+          stealers_{stealers_of_(places.size())},
+          key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
+          nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
+          workers_{static_cast<std::uint32_t>(places.size())} {}
+
+    WorkerPool(WorkerPool const&) = delete("each worker borrows the pool at one address");
+    WorkerPool& operator=(WorkerPool const&) = delete("each worker borrows the pool at one address");
+
+    [[nodiscard]] std::uint32_t workers() const noexcept { return workers_; }
+
+    // The steals that the workers made, for a test and a bench.  The read
+    // takes the bare tag of Nondet.
+    [[nodiscard]] std::uint64_t count_steals(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return steals_.load_acquire();
+    }
+
+    // The life of the thread of a worker other than the caller (the workers).
+    void serve_worker(std::uint32_t index) const noexcept {
+        auto ends = mint_chase_lev_ends(deque_(index));
+        Worker self{*this, index, ends.owner};
+        serve_(self);
+        ::foundation::linear::drop(std::move(ends.owner));
+    }
+
+    // The life of the caller as worker 0: it runs the body, then stops the
+    // workers (the workers).
+    template <class Body>
+    [[nodiscard]] auto serve_caller(Body& body) const noexcept {
+        auto ends = mint_chase_lev_ends(deque_(0));
+        Worker self{*this, 0, ends.owner};
+        auto result = ::foundation::linear::call_lent(body, self);
+        is_stopping_.store_release(true);
+        roster_.wake_each(key_);
+        ::foundation::linear::drop(std::move(ends.owner));
+        return result;
+    }
+
+    // The doors of a join of a worker (the join).  publish_job puts the job of
+    // the frame of a depth of the worker, on the thread of the worker, which
+    // owns the deque of the frame.  post_from posts the push of the worker to
+    // the roster.  wait_stolen helps and waits until the thief of the frame
+    // opened its latch, then rearms the latch.
+    void publish_job(std::uint32_t worker, std::uint32_t depth, ErasedJob<Worker>&& job) const noexcept {
+        ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
+        frame_(worker, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
+    }
+    void post_from(std::uint32_t worker) const noexcept {
+        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{worker}));
+    }
+    void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
+        JobFrame const& frame = frame_(self.index(), depth);
+        frame.wait_stolen(key_, nondet_, [this, &self, &frame]() noexcept { help_(self, frame); });
+    }
+
+    // The bare tag of Nondet of the pool, for the snapshot of a deque.
+    [[nodiscard]] ::foundation::effects::cap::Nondet nondet() const noexcept { return nondet_; }
+
+private:
+    static constexpr std::uint32_t kStop = ~std::uint32_t{0};
+
+    // The frame of one depth of one worker (the join).  The pool mints the
+    // proof of the publisher only in publish_job, on the thread of the owner of
+    // the deque of the frame, and the proof of the thief only in run_stolen_,
+    // after the steal of the depth of the frame, which one thief wins.
+    using JobFrame = ::fixy::concurrent::JobFrame<Worker, WorkerPool>;
+
+    // A job that a search took: the victim and the depth of its frame, or the
+    // stop of the pool.
+    struct StolenJob {
+        std::uint32_t victim = kStop;
+        std::uint32_t depth = 0;
+    };
+
+    // The deque of a worker and the frame of a depth of a worker.  The rows
+    // are arrays of the pool, as EventCountRow of fixy/concurrent/EventCount.h
+    // holds its event counts: an element door lends an element only to a body
+    // that reaches no writer of the array, and the life of a worker reaches
+    // the pool.  The reference is as safe as the one that each end of a deque
+    // holds: the workers share a deque and a frame by design.  The index is
+    // checked, so no reference leaves the row.
+    [[nodiscard]] Deque& deque_(std::uint32_t worker) const noexcept {
+        std::size_t const at =
+            ::foundation::core::Index<MaxWorkers>::check(worker).expect("a worker of the pool has a deque").raw();
+        return deques_[at];
+    }
+    [[nodiscard]] JobFrame& frame_(std::uint32_t worker, std::uint32_t depth) const noexcept {
+        return frames_[::foundation::core::Index<MaxWorkers * kDepth>::check(std::size_t{worker} * kDepth + depth)
+                           .expect("a frame of a worker of the pool has a slot")
+                           .raw()];
+    }
+
+    // The stealer end of each deque of a worker, before any worker starts.
+    [[nodiscard]] ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers>
+    stealers_of_(std::size_t workers) noexcept {
+        ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers> stealers{};
+        for (std::uint32_t index = 0; index < workers; ++index) {
+            static_cast<void>(
+                stealers.append(mint_chase_lev_stealer(deque_(index))).expect("a pool has at most MaxWorkers workers"));
+        }
+        return stealers;
+    }
+
+    // The loop of a worker: it takes jobs through the roster until the stop.
+    void serve_(Worker& self) const noexcept {
+        while (true) {
+            StolenJob const job =
+                roster_.find_work(key_, RosterWorker{self.index_}, [this, &self]() noexcept { return search_(self); })
+                    .expect("a search of a worker gives a value");
+            if (job.victim == kStop) return;
+            run_stolen_(self, job);
+        }
+    }
+
+    // One search: the stop, a job of the next worker that holds one, or no
+    // value.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> search_(Worker& self) const noexcept {
+        if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
+        for (std::uint32_t step = 1; step < workers_; ++step) {
+            std::uint32_t const victim = (self.index_ + step) % workers_;
+            ::foundation::core::Option<StolenJob> stolen = steal_from_(victim);
+            if (stolen.is_some()) return stolen;
+        }
+        return ::foundation::core::none;
+    }
+
+    // One steal from a victim: its oldest job, or no value for an empty deque
+    // and a lost race.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> steal_from_(std::uint32_t victim) const noexcept {
+        using Answer = ::foundation::core::Option<StolenJob>;
+        return (*stealers_.get(victim).expect("a worker of the pool has a stealer end"))
+            .steal_top()
+            .match(
+                [victim](TaskIndex depth) noexcept {
+                    return Answer::some(StolenJob{.victim = victim, .depth = static_cast<std::uint32_t>(depth)});
+                },
+                [](StealEmpty) noexcept { return Answer{}; }, [](StealRetry) noexcept { return Answer{}; });
+    }
+
+    // Runs the job of a frame that a steal took, then opens the latch of the
+    // frame.  The joiner can put its next job in the frame after the open, so
+    // the thief reads nothing of the frame after it.
+    void run_stolen_(Worker& self, StolenJob job) const noexcept {
+        static_cast<void>(steals_.fetch_add_acq_rel(1));
+        ::foundation::SoleWriterProof<WorkerPool, FrameThief> const proof{};
+        frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_, key_);
+    }
+
+    // The work of a joiner while a thief runs its b: a steal from the thief
+    // first, then from each other worker (the join).
+    void help_(Worker& self, JobFrame const& frame) const noexcept {
+        std::uint32_t const thief = frame.thief();
+        if (thief != JobFrame::kNoThief) {
+            ::foundation::core::Option<StolenJob> from_thief = steal_from_(thief);
+            if (from_thief.is_some()) {
+                run_stolen_(self, std::move(from_thief).expect("a job of the thief"));
+                return;
+            }
+        }
+        ::foundation::core::Option<StolenJob> other = search_(self);
+        if (other.is_some()) {
+            StolenJob const job = std::move(other).expect("a job of a worker");
+            if (job.victim != kStop) run_stolen_(self, job);
+        }
+    }
+
+    mutable SleepRoster<MaxWorkers> roster_;
+    mutable Deque deques_[MaxWorkers]{};
+    mutable JobFrame frames_[MaxWorkers * kDepth]{};
+    ::foundation::core::FixedList<typename Deque::StealerEnd, MaxWorkers> const stealers_;
+    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
+    alignas(64) mutable ::foundation::core::Atomic<bool> is_stopping_{false};
+    ::fixy::futex::FutexKey const key_;
+    ::foundation::effects::cap::Nondet const nondet_;
+    std::uint32_t const workers_ = 0;
+};
+
+// Runs body(caller) with a pool of one worker for each place, the caller as
+// worker 0, and gives the value of the body (the workers).  The workers start
+// one time with the options, and the call joins them before it returns.
+// Complexity: one start and one join for each worker after the first.
+template <std::size_t MaxWorkers, class Ctx, class Body>
+    requires CtxRunsWorkerPool<Ctx> && std::is_nothrow_invocable_v<Body&, PoolWorker<MaxWorkers>&>
+[[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
+                                   ::foundation::core::View<WorkerPlace const> places, Body&& body) noexcept {
+    CRUCIBLE_PRE(places.size() >= 1 && places.size() <= MaxWorkers);
+    ::foundation::linear::lend_kept(body);
+    WorkerPool<MaxWorkers> const pool{ctx, places};
+    auto const worker = [&pool](::fixy::thread::BesideIndex index) noexcept { pool.serve_worker(index.raw() + 1); };
+    auto const caller = [&pool, &body]() noexcept { return pool.serve_caller(body); };
+    return ::fixy::thread::run_beside_each(
+        ctx, options,
+        ::fixy::thread::BesideCount<MaxWorkers>::check(places.size() - 1).expect("a pool has at most MaxWorkers"),
+        worker, caller);
+}
+
+}  // namespace fixy::concurrent

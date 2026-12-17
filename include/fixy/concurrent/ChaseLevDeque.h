@@ -55,6 +55,10 @@
 //     auto ends = mint_chase_lev_ends(deque);
 //     ends.owner      the OwnerEnd: push_bottom and pop_bottom
 //     ends.stealer    a StealerEnd: steal_top, and it copies
+//     mint_chase_lev_stealer(deque)
+//                     a StealerEnd with no claim of the owner, so a pool
+//                     can hand the stealer ends out before the owner of
+//                     each deque mints its ends on its own thread
 //
 //   - The OwnerEnd is linear: it does not copy, and it ends through the drop
 //     door of foundation/Linear.h.  It moves to another thread, so it is
@@ -176,11 +180,12 @@ namespace foundation::core {
 // The door of a ChaseLevDeque to the door of a Ref (the doors of the owners
 // above foundation/core/Ref.h).  Its one member is private, and ChaseLevDeque
 // of fixy/concurrent/ChaseLevDeque.h is its one friend.  The invariant: the
-// deque lends itself only to the StealerEnd that mint_chase_lev_ends builds,
-// with the brand of the ends of its type.  The OwnerEnd holds a binding of the
-// deque in place of a Ref.  The deque is pinned, so it does not move under an
-// end, and a second mint of one deque ends the process.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
+// deque lends itself only to a StealerEnd that mint_chase_lev_ends or
+// mint_chase_lev_stealer builds, with the brand of the ends of its type.  The
+// OwnerEnd holds a binding of the deque in place of a Ref.  The deque is
+// pinned, so it does not move under an end, and a second mint of the ends of
+// one deque ends the process.  A home owner row of utils/rule-table.txt keeps
+// this definition in this header.
 class ChaseLevDequeRefDoor final : ::foundation::NoObject<ChaseLevDequeRefDoor> {
     template <::fixy::concurrent::DequeValue T, std::size_t Capacity>
     friend class ::fixy::concurrent::ChaseLevDeque;
@@ -209,6 +214,14 @@ struct DequeEnds;
 // process.  Complexity: O(1).
 template <DequeValue T, std::size_t Capacity>
 [[nodiscard]] DequeEnds<T, Capacity> mint_chase_lev_ends(ChaseLevDeque<T, Capacity>& deque) noexcept;
+
+// A StealerEnd of a deque with no claim of the owner (the ends), for a pool
+// that gives each worker the stealer end of each other worker before the
+// workers start.  A thief holds only steal_top and the snapshots, so a
+// second StealerEnd of one deque writes no bottom.  Complexity: O(1).
+template <DequeValue T, std::size_t Capacity>
+[[nodiscard]] typename ChaseLevDeque<T, Capacity>::StealerEnd
+mint_chase_lev_stealer(ChaseLevDeque<T, Capacity>& deque) noexcept;
 
 template <DequeValue T, std::size_t Capacity>
 class ChaseLevDeque : public ::foundation::Pinned<ChaseLevDeque<T, Capacity>> {
@@ -434,6 +447,7 @@ class [[nodiscard]] ChaseLevDeque<T, Capacity>::StealerEnd {
     explicit StealerEnd(ChaseLevDeque& deque) noexcept : deque_{lend_(deque)} {}
 
     friend DequeEnds<T, Capacity> mint_chase_lev_ends<T, Capacity>(ChaseLevDeque& deque) noexcept;
+    friend StealerEnd mint_chase_lev_stealer<T, Capacity>(ChaseLevDeque& deque) noexcept;
 
 public:
     StealerEnd(StealerEnd const& other) noexcept : deque_{other.deque_} {}
@@ -468,6 +482,12 @@ template <DequeValue T, std::size_t Capacity>
 [[nodiscard]] DequeEnds<T, Capacity> mint_chase_lev_ends(ChaseLevDeque<T, Capacity>& deque) noexcept {
     using Deque = ChaseLevDeque<T, Capacity>;
     return DequeEnds<T, Capacity>{typename Deque::OwnerEnd{deque}, typename Deque::StealerEnd{deque}};
+}
+
+template <DequeValue T, std::size_t Capacity>
+[[nodiscard]] typename ChaseLevDeque<T, Capacity>::StealerEnd
+mint_chase_lev_stealer(ChaseLevDeque<T, Capacity>& deque) noexcept {
+    return typename ChaseLevDeque<T, Capacity>::StealerEnd{deque};
 }
 
 }  // namespace fixy::concurrent
