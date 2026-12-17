@@ -1698,7 +1698,7 @@ inline constexpr uint32_t kTagNone = 3;
 // x * 2.0.  Its record has no data address (describe_wrapped_number of
 // record_kernel.h), so the plan gives it no slot.  The record puts its value
 // in a data scalar slot at the place of the argument (push_wrapped_number),
-// and the replay builds the wrapped number from that slot (walk_arguments).
+// and the replay builds the wrapped number from that slot (decode_steps).
 // A tensor of no element has no data address either, but its rank is at
 // least one.
 [[nodiscard]] static bool is_wrapped_input(RecordedOpPod const& pod, uint32_t position) noexcept {
@@ -1754,6 +1754,518 @@ struct TensorBinding {
     uint32_t slot = 0;
 };
 
+// ── The decisions of the replay on own data ─────────────────────────────
+//
+// The ABI region below reads the schema of each op into ArgumentShape values
+// and the tensors of a call into own records.  The functions here decide on
+// those values alone: the boxed arguments of an op, the writes of its
+// inputs, the slots of a region, and the sources of the external slots of a
+// call.  So the region holds only the reads of PyTorch and the calls of its
+// kernels.
+
+// What the replay reads of one argument of a schema: where its value comes
+// from in the record, whether it is a list of tensors, whether the op writes
+// it, and whether its type is a plain bool.
+struct ArgumentShape {
+    ArgumentPlan plan{};
+    bool is_tensor_list = false;
+    bool is_written = false;
+    bool is_bool = false;
+};
+
+// The most arguments of a schema that a replay reads.  A schema with more is
+// refused.
+inline constexpr uint32_t kReplayMaxArguments = 64;
+using ArgumentShapes = ::fixy::FixedList<ArgumentShape, kReplayMaxArguments>;
+
+// The kind of the boxed value of one argument.
+enum class StepKind : uint8_t {
+    // The tensor of slot.
+    tensor,
+    // A wrapped number of the tag tag and the bits value.
+    wrapped,
+    // An absent optional.
+    none,
+    // An integer, a float of the bits value, or a bool.
+    integer,
+    floating,
+    boolean,
+    // A Scalar of the tag tag and the bits value.
+    scalar,
+    // A list of length integers, from the scalar at slot on.
+    integer_list,
+};
+
+// The boxed value of one argument, from the record of an op.
+struct ArgumentStep {
+    StepKind kind = StepKind::none;
+    uint32_t tag = 0;
+    int64_t value = 0;
+    uint32_t slot = 0;
+    uint32_t length = 0;
+};
+using ArgumentSteps = ::fixy::FixedList<ArgumentStep, kReplayMaxArguments>;
+
+// Appends one step to steps.  The steps hold one step for each argument of a
+// schema, and the shapes hold at most kReplayMaxArguments arguments.
+static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { append_below_cap(steps, step); }
+
+// The step of a scalar slot of the tag tag and the bits value, for the
+// source of a plan, or none when the tag does not fit the source.
+[[nodiscard]] static ::fixy::Option<ArgumentStep> scalar_step(ArgumentSource source, uint32_t tag,
+                                                              int64_t value) noexcept {
+    switch (source) {
+        case ArgumentSource::Integer:
+            if (tag != kTagInt) return ::fixy::none;
+            return ::fixy::some(ArgumentStep{.kind = StepKind::integer, .tag = tag, .value = value});
+        case ArgumentSource::Float:
+            if (tag != kTagFloat) return ::fixy::none;
+            return ::fixy::some(ArgumentStep{.kind = StepKind::floating, .tag = tag, .value = value});
+        case ArgumentSource::Bool:
+            if (tag != kTagBool) return ::fixy::none;
+            return ::fixy::some(ArgumentStep{.kind = StepKind::boolean, .tag = tag, .value = value});
+        case ArgumentSource::Scalar:
+            return ::fixy::some(ArgumentStep{.kind = StepKind::scalar, .tag = tag, .value = value});
+        case ArgumentSource::Tensor:
+        case ArgumentSource::OptionalTensor:
+        case ArgumentSource::IntegerList:
+        case ArgumentSource::Refused:
+        default:
+            return ::fixy::none;
+    }
+}
+
+// The boxed value of each argument of a schema over the records of one op,
+// in order, into steps, or false for an argument that the records do not
+// hold.  A tensor takes the next input.  A wrapped number (is_wrapped_input)
+// takes its input and the next scalar slot, which holds its value.  An
+// optional tensor is present when the records hold one input for each
+// optional tensor of the schema, and absent, as a NONE slot, when they hold
+// none.
+//
+// The record flattens a list of integers into one INT slot for each element,
+// with no length.  The length that a schema states, such as int[2], binds no
+// caller: sum takes int[1] dim and a list of two dims.  An op with two or more
+// lists keeps the length of each in its tail (the LENGTH scalars of
+// crucible/ScalarTail.h), and each list takes its length in the order of the
+// lists, such as the stride, the padding and the dilation of a convolution.
+// An op with one list keeps no length, and its list takes the slots that the
+// other arguments leave.  A schema with two lists and an op with no lengths,
+// such as an op whose second list is an absent optional, is refused.  An
+// absent optional list takes one NONE slot.  Linear in the arguments of the
+// schema and the scalar slots.
+[[nodiscard]] static bool decode_steps(RecordedOpPod const& pod, ::fixy::View<ArgumentShape const> shapes,
+                                       ArgumentSteps& steps) noexcept {
+    const uint32_t input_count = pod.num_inputs;
+    const uint32_t scalar_count = pod.num_scalars;
+    uint32_t required_tensors = 0;
+    uint32_t optional_tensors = 0;
+    uint32_t fixed_slots = 0;
+    uint32_t lists = 0;
+    // The value of each wrapped number takes one scalar slot.
+    for (uint32_t position = 0; position < input_count; ++position) {
+        if (is_wrapped_input(pod, position)) ++fixed_slots;
+    }
+    for (ArgumentShape const& shape : shapes) {
+        const ArgumentSource source = shape.plan.source;
+        if (source == ArgumentSource::Refused) return false;
+        if (source == ArgumentSource::Tensor) ++required_tensors;
+        if (source == ArgumentSource::OptionalTensor) ++optional_tensors;
+        if (source == ArgumentSource::IntegerList) ++lists;
+        if (source != ArgumentSource::Tensor && source != ArgumentSource::OptionalTensor
+            && source != ArgumentSource::IntegerList)
+            ++fixed_slots;
+    }
+    if (input_count < required_tensors) return false;
+    const uint32_t present = input_count - required_tensors;
+    if (present != 0 && present != optional_tensors) return false;
+    const bool are_optionals_present = present != 0;
+    const bool has_lengths = pod.num_lengths != 0;
+    if (lists > 1 && !has_lengths) return false;
+    // An absent optional tensor takes one NONE slot.
+    if (!are_optionals_present) fixed_slots += optional_tensors;
+    if (fixed_slots > scalar_count) return false;
+    // The length of the one list of an op with no lengths.
+    const uint32_t list_length = scalar_count - fixed_slots;
+
+    uint32_t next_input = 0;
+    uint32_t next_scalar = 0;
+    uint32_t next_list = 0;
+    for (ArgumentShape const& shape : shapes) {
+        const ArgumentPlan plan = shape.plan;
+        if (plan.source == ArgumentSource::Tensor
+            || (plan.source == ArgumentSource::OptionalTensor && are_optionals_present)) {
+            if (next_input >= input_count) return false;
+            if (!is_wrapped_input(pod, next_input)) {
+                append_step(steps,
+                            ArgumentStep{.kind = StepKind::tensor, .slot = pod.inputs.at(input_index(next_input))});
+                ++next_input;
+                continue;
+            }
+            ++next_input;
+            if (next_scalar >= scalar_count) return false;
+            const uint32_t tag = scalar_tag_at(pod, next_scalar);
+            if (tag != kTagInt && tag != kTagFloat && tag != kTagBool) return false;
+            append_step(steps, ArgumentStep{.kind = StepKind::wrapped,
+                                            .tag = tag,
+                                            .value = pod.scalars.at(scalar_index(next_scalar))});
+            ++next_scalar;
+            continue;
+        }
+        if (plan.source == ArgumentSource::IntegerList
+            && !(plan.is_optional && next_scalar < scalar_count && scalar_tag_at(pod, next_scalar) == kTagNone)) {
+            uint32_t length = list_length;
+            if (has_lengths) {
+                if (next_list >= pod.num_lengths) return false;
+                length = pod.lengths.at(::fixy::Index<crucible::kMaxTailLists>::check(next_list).expect(
+                    "a list below the count of the lengths"));
+                ++next_list;
+            }
+            if (length > scalar_count - next_scalar) return false;
+            for (uint32_t element = 0; element < length; ++element) {
+                if (scalar_tag_at(pod, next_scalar + element) != kTagInt) return false;
+            }
+            append_step(steps, ArgumentStep{.kind = StepKind::integer_list, .slot = next_scalar, .length = length});
+            next_scalar += length;
+            continue;
+        }
+        if (next_scalar >= scalar_count) return false;
+        const uint32_t tag = scalar_tag_at(pod, next_scalar);
+        const int64_t value = pod.scalars.at(scalar_index(next_scalar));
+        ++next_scalar;
+        if (tag == kTagNone) {
+            if (!plan.is_optional) return false;
+            append_step(steps, ArgumentStep{.kind = StepKind::none});
+            continue;
+        }
+        CRUCIBLE_LET_ELSE(step, scalar_step(plan.source, tag, value), false);
+        append_step(steps, step);
+    }
+    return next_input == input_count && next_scalar == scalar_count && next_list == pod.num_lengths;
+}
+
+// The ops that read a tensor value on the host, by their names with the
+// overload.  A Python branch or a Python number from a tensor value needs such
+// a read, such as bool(x.sum() > 0), which runs aten::is_nonzero and then
+// aten::_local_scalar_dense, or t.item().
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
+    ::fixy::TextView{"aten::_local_scalar_dense"}, ::fixy::TextView{"aten::item"}, ::fixy::TextView{"aten::is_nonzero"},
+    ::fixy::TextView{"aten::equal"}, ::fixy::TextView{"aten::allclose"}};
+
+// True when the op of the schema hash reads a tensor value on the host.
+// Linear in kHostReadOpNames and their characters.
+[[nodiscard]] static bool is_host_read(crucible::SchemaHash schema_hash) noexcept {
+    for (::fixy::TextView const name : kHostReadOpNames) {
+        if (schema_hash_of_name(name).value() == schema_hash) return true;
+    }
+    return false;
+}
+
+// The ops that write the running statistics of a batch norm in training mode
+// with no write in their schema, by their names with the overload.  On the
+// CPU, batch_norm runs native_batch_norm through _batch_norm_impl_index, and
+// its schema states running_mean and running_var as Tensor?, not Tensor(a!).
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
+    ::fixy::TextView{"aten::native_batch_norm"}, ::fixy::TextView{"aten::cudnn_batch_norm"},
+    ::fixy::TextView{"aten::miopen_batch_norm"}};
+
+// True when the op writes the running statistics of a batch norm with no
+// write in its schema: an op of kStatisticsWriterNames whose one bool
+// argument, training, is true, and with an external input past the first.
+// An absent optional tensor takes a NONE scalar slot and no input, so the
+// first input is the input of the norm, and the inputs past it are the
+// weight, the bias and the statistics that the call gives.  The record does
+// not tell the running statistics from the weight and the bias, so an
+// external weight with no statistics gives true too, and the forward runs
+// eagerly.  A listed schema with another count of bool arguments gives true,
+// because the bool scalar then does not name training.  Linear in
+// kStatisticsWriterNames, the arguments of the schema, the scalars and the
+// inputs of the op.
+[[nodiscard]] static bool writes_statistics(RecordedOpPod const& pod,
+                                            ::fixy::View<ArgumentShape const> shapes) noexcept {
+    bool is_listed = false;
+    for (::fixy::TextView const name : kStatisticsWriterNames) {
+        if (schema_hash_of_name(name).value() == pod.schema_hash) is_listed = true;
+    }
+    if (!is_listed) return false;
+    uint32_t bool_arguments = 0;
+    for (ArgumentShape const& shape : shapes) {
+        if (shape.is_bool) ++bool_arguments;
+    }
+    if (bool_arguments != 1) return true;
+    bool is_training = false;
+    for (uint32_t position = 0; position < pod.num_scalars; ++position) {
+        if (scalar_tag_at(pod, position) == kTagBool && pod.scalars.at(scalar_index(position)) != 0) is_training = true;
+    }
+    bool has_external_operand = false;
+    for (uint32_t position = 1; position < pod.num_inputs; ++position) {
+        if (pod.external.at(input_index(position)) != 0) has_external_operand = true;
+    }
+    return is_training && has_external_operand;
+}
+
+// True when the schema writes an argument.  Linear in the arguments.
+[[nodiscard]] static bool writes_any_argument(::fixy::View<ArgumentShape const> shapes) noexcept {
+    for (ArgumentShape const& shape : shapes) {
+        if (shape.is_written) return true;
+    }
+    return false;
+}
+
+// Whether an op writes an input of an external slot: an argument, a
+// parameter or a buffer.
+enum class InputWrite : uint8_t {
+    // The op writes no external input.
+    none,
+    // The op writes an external input.
+    external,
+    // The inputs of the record do not align with the arguments of the schema:
+    // an op past the caps of a copy, two lists of tensors, a list of tensors
+    // beside an optional tensor, or a count that does not match.
+    unknown,
+};
+
+// The external write of an op.  The tensor arguments of the schema take the
+// inputs of the op in order, as decode_steps binds them, and a list of
+// tensors takes one input for each of its tensors.  With one list, the list
+// takes the inputs that the other tensor arguments leave.  So the written
+// argument names its inputs, and the plan marks each external input.  An op
+// that writes an internal slot, such as relu_ on an activation, writes no
+// external input.  Linear in the arguments of the schema and the inputs.
+[[nodiscard]] static InputWrite external_write_of(RecordedOpPod const& pod,
+                                                  ::fixy::View<ArgumentShape const> shapes) noexcept {
+    uint32_t required_tensors = 0;
+    uint32_t optional_tensors = 0;
+    uint32_t lists = 0;
+    for (ArgumentShape const& shape : shapes) {
+        if (shape.is_tensor_list) {
+            ++lists;
+            continue;
+        }
+        if (shape.plan.source == ArgumentSource::Tensor) ++required_tensors;
+        if (shape.plan.source == ArgumentSource::OptionalTensor) ++optional_tensors;
+    }
+    const uint32_t input_count = pod.num_inputs;
+    if (pod.is_refused != 0 || lists > 1 || (lists == 1 && optional_tensors != 0) || input_count < required_tensors)
+        return InputWrite::unknown;
+    const uint32_t spare = input_count - required_tensors;
+    if (lists == 0 && spare != 0 && spare != optional_tensors) return InputWrite::unknown;
+    const bool are_optionals_present = lists == 0 && spare != 0;
+    uint32_t next_input = 0;
+    for (ArgumentShape const& shape : shapes) {
+        uint32_t taken = 0;
+        if (shape.is_tensor_list) {
+            taken = spare;
+        } else {
+            const ArgumentSource source = shape.plan.source;
+            const bool binds_input =
+                source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
+            taken = binds_input ? 1U : 0U;
+        }
+        for (uint32_t element = 0; element < taken; ++element) {
+            if (next_input >= input_count) return InputWrite::unknown;
+            if (shape.is_written && pod.external.at(input_index(next_input)) != 0) return InputWrite::external;
+            ++next_input;
+        }
+    }
+    return next_input == input_count ? InputWrite::none : InputWrite::unknown;
+}
+
+// The depth of an op in a region: an op of depth zero, which the replay
+// calls, or a nested op, which an op of depth zero runs.
+enum class OpDepth : uint8_t {
+    top,
+    nested,
+};
+
+// What the dispatcher tells of the operator of one op.
+struct OperatorFacts {
+    // The schema hash names an operator of the dispatcher.
+    bool has_operator = false;
+    // The operator draws random numbers.
+    bool draws_random = false;
+};
+
+// The outcome of the facts of one op for the scan of scan_refused_ops:
+// HOST_READ, RANDOM, MUTATES_INPUT or DONE.  An op of depth zero whose
+// inputs do not align with its schema passes, and check_calls refuses it,
+// because the decode of its arguments refuses the same shapes.  No check
+// refuses a nested op later, so a nested op whose inputs do not align with
+// its schema and whose schema writes an argument gives MUTATES_INPUT.  A
+// nested op can write an input that its op of depth zero states no write of,
+// as native_batch_norm writes the running statistics of batch_norm in
+// training mode (writes_statistics).  Linear in the arguments of the schema
+// and the inputs.
+[[nodiscard]] static uint32_t refusal_of(RecordedOpPod const& pod, OpDepth depth, OperatorFacts facts,
+                                         ::fixy::View<ArgumentShape const> shapes) noexcept {
+    if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
+    if (!facts.has_operator) return CRUCIBLE_REPLAY_DONE;
+    if (facts.draws_random) return CRUCIBLE_REPLAY_RANDOM;
+    const InputWrite write = external_write_of(pod, shapes);
+    const bool is_unknown_write =
+        depth == OpDepth::nested && write == InputWrite::unknown && writes_any_argument(shapes);
+    if (write == InputWrite::external || is_unknown_write || writes_statistics(pod, shapes))
+        return CRUCIBLE_REPLAY_MUTATES_INPUT;
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// DONE when a replay can run each op of the region, else the outcome of the
+// first op that it refuses, with the schema hash of that op in refused_op:
+// HOST_READ for a read of a tensor value on the host, RANDOM for an op that
+// draws random numbers, and MUTATES_INPUT for an op that writes an external
+// slot, each at any depth.  refusal_at gives the outcome of one op at its
+// depth (refusal_of).  An op with no operator of the dispatcher passes the
+// scan, and check_calls refuses it after.  Linear in the ops of the region
+// and their arguments.
+template <class RefusalAt>
+[[nodiscard]] static uint32_t scan_refused_ops_with(CopiedRegion const& region, crucible::SchemaHash& refused_op,
+                                                    RefusalAt&& refusal_at) {
+    for (RecordedOpPod const& pod : region.ops) {
+        const uint32_t outcome = refusal_at(pod, OpDepth::top);
+        if (outcome != CRUCIBLE_REPLAY_DONE) {
+            refused_op = pod.schema_hash;
+            return outcome;
+        }
+    }
+    for (RecordedOpPod const& pod : region.nested) {
+        const uint32_t outcome = refusal_at(pod, OpDepth::nested);
+        if (outcome != CRUCIBLE_REPLAY_DONE) {
+            refused_op = pod.schema_hash;
+            return outcome;
+        }
+    }
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// ARGUMENT_KIND when an op of the region is refused by its copy, NO_REGION
+// for a region with no plan or no op, or an input or an output past the slots
+// of its plan, else DONE.  Linear in the ops and their records.
+[[nodiscard]] static uint32_t check_region_slots(CopiedRegion const& region) noexcept {
+    for (RecordedOpPod const& pod : region.ops) {
+        if (pod.is_refused != 0) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+    }
+    if (!region.has_plan || region.ops.size() == 0) return CRUCIBLE_REPLAY_NO_REGION;
+    for (RecordedOpPod const& pod : region.ops) {
+        for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+            if (is_wrapped_input(pod, position)) continue;
+            if (pod.inputs.at(input_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
+        }
+        for (uint32_t position = 0; position < pod.num_outputs; ++position) {
+            if (pod.outputs.at(output_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
+        }
+    }
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// The output slot of each output of an op, in order.
+[[nodiscard]] static ::fixy::FixedList<uint32_t, kReplayMaxOutputs> output_slots_of(RecordedOpPod const& pod) noexcept {
+    ::fixy::FixedList<uint32_t, kReplayMaxOutputs> slots{};
+    for (uint32_t position = 0; position < pod.num_outputs; ++position)
+        append_below_cap(slots, pod.outputs.at(output_index(position)));
+    return slots;
+}
+
+// The own part of the place of a tensor of a supported kind: the rank, the
+// sizes, the strides and the storage offset.  The region writes the element
+// type, the device and the layout, which are enums of PyTorch.  Linear in
+// the rank.
+static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
+    place.ndim = tensor.rank();
+    uint8_t axis = 0;
+    for (const int64_t size : tensor.sizes()) {
+        place.sizes.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
+                        size);
+        ++axis;
+    }
+    axis = 0;
+    for (const int64_t stride : tensor.strides()) {
+        place.strides.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
+                          stride);
+        ++axis;
+    }
+    place.storage_offset = tensor.storage_offset();
+}
+
+// The facts of one tensor of a call that the binding of a source reads: the
+// key of its storage, its record and its place, or none for a tensor that a
+// record cannot describe.
+struct CallTensorFacts {
+    ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
+    crucible::TensorMeta layout{};
+    TensorPlace place{};
+    bool is_described = false;
+};
+
+// The source of each external slot at its first read, into out, and DONE.
+// The source is the one tensor of the call whose storage is the storage that
+// the last followed forward bound to the slot (Vigil::read_external_data).
+// No such tensor gives BINDING, and two give AMBIGUOUS, such as a buffer that
+// views a parameter.  A slot that an op writes before its read needs no
+// source.  Each argument of the call must be a source.  live_key_of gives the
+// key of the address that the Vigil gives for a slot, storage_at the storage
+// key of the tensor at a position of the call, and facts_at its facts.  The
+// call holds n_bound parameters and buffers, then its arguments, n_tensors in
+// all.  Linear in the inputs of the ops times the tensors of the call.
+template <class LiveKeyOf, class StorageAt, class FactsAt>
+[[nodiscard]] static uint32_t bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tensors,
+                                                crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                                                ::foundation::effects::Alloc alloc, BoundSources& out,
+                                                LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at) {
+    uint32_t input_total = 0;
+    for (RecordedOpPod const& pod : region.ops)
+        input_total += pod.num_inputs;
+    BoundSources bound{.sources = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{input_total}, SlotSource{}),
+                       .count = 0};
+    ::fixy::HeapArray<uint8_t> is_held =
+        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{region.slot_count}, uint8_t{0});
+    const uint32_t n_args = n_tensors - n_bound;
+    ::fixy::HeapArray<uint8_t> is_arg_used = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n_args}, uint8_t{0});
+    for (RecordedOpPod const& pod : region.ops) {
+        for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+            // A wrapped number has no slot: the kernel holds its value.
+            if (is_wrapped_input(pod, position)) continue;
+            const uint32_t slot = pod.inputs.at(input_index(position));
+            if (is_marked(is_held, slot)) continue;
+            if (pod.external.at(input_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
+            CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
+                              uint32_t{CRUCIBLE_REPLAY_BINDING});
+            const ::fixy::AddressKey live_key = live_key_of(live);
+            uint32_t matches = 0;
+            uint32_t found = 0;
+            for (uint32_t candidate = 0; candidate < n_tensors; ++candidate) {
+                const ::fixy::Option<::fixy::AddressKey> key = storage_at(candidate);
+                const bool is_match =
+                    key.is_some_and([&live_key](::fixy::AddressKey const& held) noexcept { return held == live_key; });
+                if (!is_match) continue;
+                ++matches;
+                found = candidate;
+            }
+            if (matches == 0) return CRUCIBLE_REPLAY_BINDING;
+            if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
+            const CallTensorFacts facts = facts_at(found);
+            if (!facts.is_described || !has_same_layout(facts.layout, pod.input_metas.at(input_index(position))))
+                return CRUCIBLE_REPLAY_BINDING;
+            const bool is_bound = found < n_bound;
+            if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
+            bound.sources.set(bound.count,
+                              SlotSource{.slot = slot,
+                                         .position = found,
+                                         .place = facts.place,
+                                         .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
+                                                             : ::fixy::Option<::fixy::AddressKey>{::fixy::none}});
+            ++bound.count;
+            is_held.set(slot, uint8_t{1});
+        }
+        for (uint32_t position = 0; position < pod.num_outputs; ++position)
+            is_held.set(pod.outputs.at(output_index(position)), uint8_t{1});
+    }
+    for (uint8_t const is_used : is_arg_used) {
+        if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
+    }
+    out = std::move(bound);
+    return CRUCIBLE_REPLAY_DONE;
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
@@ -1803,24 +2315,11 @@ struct CallTensors {
     return storage_key_of(tensor_of_call(call, position));
 }
 
-// The place of a tensor of a supported kind (tensor_kind.h), into place.  The
-// mint bounds the rank by kMaxTensorNDim, and a supported tensor is strided.
-// Linear in the rank.
+// The place of a tensor of a supported kind (tensor_kind.h), into place:
+// fill_shape_of, and the enums of PyTorch.  The mint bounds the rank by
+// kMaxTensorNDim, and a supported tensor is strided.  Linear in the rank.
 static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
-    place.ndim = tensor.rank();
-    uint8_t axis = 0;
-    for (const int64_t size : tensor.sizes()) {
-        place.sizes.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
-                        size);
-        ++axis;
-    }
-    axis = 0;
-    for (const int64_t stride : tensor.strides()) {
-        place.strides.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
-                          stride);
-        ++axis;
-    }
-    place.storage_offset = tensor.storage_offset();
+    fill_shape_of(place, tensor);
     place.dtype = static_cast<int8_t>(tensor.scalar_type());
     place.device_type = static_cast<int8_t>(tensor.device().type());
     place.device_index = tensor.device().index();
@@ -1931,148 +2430,71 @@ struct DispatchState {
     return std::nullopt;
 }
 
-// The walk of the arguments of a schema over the records of one op.  It
-// gives each argument in order: put_tensor(slot) for a tensor,
-// put_wrapped(scalar) for a tensor that is a wrapped number
-// (is_wrapped_input), and put_value(value) for a scalar, a list of integers or
-// an absent optional.  A wrapped number takes its input and the next scalar
-// slot, which holds its value.  The walk gives false for an argument that the
-// records do not hold.  An optional tensor is present when the records hold
-// one input for each optional tensor of the schema, and absent, as a NONE
-// slot, when they hold none.
-//
-// The record flattens a list of integers into one INT slot for each element,
-// with no length.  The length that a schema states, such as int[2], binds no
-// caller: sum takes int[1] dim and a list of two dims.  An op with two or more
-// lists keeps the length of each in its tail (the LENGTH scalars of
-// crucible/ScalarTail.h), and the walk gives each list its length in the
-// order of the lists, such as the stride, the padding and the dilation of a
-// convolution.  An op with one list keeps no length, and its list takes the
-// slots that the other arguments leave.  A schema with two lists and an op
-// with no lengths, such as an op whose second list is an absent optional, is
-// refused.  An absent optional list takes one NONE slot.  Linear in the
-// arguments of the schema and the scalar slots.
-template <class PutTensor, class PutWrapped, class PutValue>
-[[nodiscard]] static bool walk_arguments(RecordedOpPod const& pod, c10::FunctionSchema const& schema,
-                                         PutTensor&& put_tensor, PutWrapped&& put_wrapped, PutValue&& put_value) {
-    const uint32_t input_count = pod.num_inputs;
-    const uint32_t scalar_count = pod.num_scalars;
-    uint32_t required_tensors = 0;
-    uint32_t optional_tensors = 0;
-    uint32_t fixed_slots = 0;
-    uint32_t lists = 0;
-    // The value of each wrapped number takes one scalar slot.
-    for (uint32_t position = 0; position < input_count; ++position) {
-        if (is_wrapped_input(pod, position)) ++fixed_slots;
-    }
-    for (c10::Argument const& argument : schema.arguments()) {
-        const ArgumentPlan plan = plan_of(argument);
-        if (plan.source == ArgumentSource::Refused) return false;
-        if (plan.source == ArgumentSource::Tensor) ++required_tensors;
-        if (plan.source == ArgumentSource::OptionalTensor) ++optional_tensors;
-        if (plan.source == ArgumentSource::IntegerList) ++lists;
-        if (plan.source != ArgumentSource::Tensor && plan.source != ArgumentSource::OptionalTensor
-            && plan.source != ArgumentSource::IntegerList)
-            ++fixed_slots;
-    }
-    if (input_count < required_tensors) return false;
-    const uint32_t present = input_count - required_tensors;
-    if (present != 0 && present != optional_tensors) return false;
-    const bool are_optionals_present = present != 0;
-    const bool has_lengths = pod.num_lengths != 0;
-    if (lists > 1 && !has_lengths) return false;
-    // An absent optional tensor takes one NONE slot.
-    if (!are_optionals_present) fixed_slots += optional_tensors;
-    if (fixed_slots > scalar_count) return false;
-    // The length of the one list of an op with no lengths.
-    const uint32_t list_length = scalar_count - fixed_slots;
+// True when an argument is a list of tensors, such as Tensor[] or Tensor?[],
+// or an optional one: the record holds one input for each tensor of it.
+[[nodiscard]] static bool is_tensor_list(c10::Argument const& argument) {
+    c10::Type const& type = *argument.real_type();
+    c10::Type const& list =
+        type.kind() == c10::TypeKind::OptionalType ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
+    if (list.kind() != c10::TypeKind::ListType) return false;
+    c10::Type const& element = *list.castRaw<c10::ListType>()->getElementType();
+    c10::Type const& payload = element.kind() == c10::TypeKind::OptionalType
+                                 ? *element.castRaw<c10::OptionalType>()->getElementType()
+                                 : element;
+    return payload.kind() == c10::TypeKind::TensorType;
+}
 
-    uint32_t next_input = 0;
-    uint32_t next_scalar = 0;
-    uint32_t next_list = 0;
+// The shape of one argument of a schema.
+[[nodiscard]] static ArgumentShape shape_of(c10::Argument const& argument) {
+    return ArgumentShape{.plan = plan_of(argument),
+                         .is_tensor_list = is_tensor_list(argument),
+                         .is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite(),
+                         .is_bool = argument.real_type()->kind() == c10::TypeKind::BoolType};
+}
+
+// The shapes of the arguments of a schema into shapes, or false for a schema
+// of more than kReplayMaxArguments arguments.  Linear in the arguments.
+[[nodiscard]] static bool read_shapes(c10::FunctionSchema const& schema, ArgumentShapes& shapes) {
     for (c10::Argument const& argument : schema.arguments()) {
-        const ArgumentPlan plan = plan_of(argument);
-        if (plan.source == ArgumentSource::Tensor
-            || (plan.source == ArgumentSource::OptionalTensor && are_optionals_present)) {
-            if (next_input >= input_count) return false;
-            if (!is_wrapped_input(pod, next_input)) {
-                put_tensor(pod.inputs.at(input_index(next_input)));
-                ++next_input;
-                continue;
-            }
-            ++next_input;
-            if (next_scalar >= scalar_count) return false;
-            const uint32_t tag = scalar_tag_at(pod, next_scalar);
-            const int64_t value = pod.scalars.at(scalar_index(next_scalar));
-            ++next_scalar;
-            if (tag == kTagInt)
-                put_wrapped(c10::Scalar{value});
-            else if (tag == kTagFloat)
-                put_wrapped(c10::Scalar{::fixy::bit_cast<double>(value)});
-            else if (tag == kTagBool)
-                put_wrapped(c10::Scalar{value != 0});
-            else
-                return false;
-            continue;
-        }
-        if (plan.source == ArgumentSource::IntegerList
-            && !(plan.is_optional && next_scalar < scalar_count && scalar_tag_at(pod, next_scalar) == kTagNone)) {
-            uint32_t length = list_length;
-            if (has_lengths) {
-                if (next_list >= pod.num_lengths) return false;
-                length = pod.lengths.at(::fixy::Index<crucible::kMaxTailLists>::check(next_list).expect(
-                    "a list below the count of the lengths"));
-                ++next_list;
-            }
-            if (length > scalar_count - next_scalar) return false;
-            c10::List<int64_t> elements;
-            for (uint32_t element = 0; element < length; ++element) {
-                if (scalar_tag_at(pod, next_scalar) != kTagInt) return false;
-                elements.push_back(pod.scalars.at(scalar_index(next_scalar)));
-                ++next_scalar;
-            }
-            put_value(c10::IValue{std::move(elements)});
-            continue;
-        }
-        if (next_scalar >= scalar_count) return false;
-        const uint32_t tag = scalar_tag_at(pod, next_scalar);
-        const int64_t value = pod.scalars.at(scalar_index(next_scalar));
-        ++next_scalar;
-        if (tag == kTagNone) {
-            if (!plan.is_optional) return false;
-            put_value(c10::IValue{});
-            continue;
-        }
-        switch (plan.source) {
-            case ArgumentSource::Integer:
-                if (tag != kTagInt) return false;
-                put_value(c10::IValue{value});
-                break;
-            case ArgumentSource::Float:
-                if (tag != kTagFloat) return false;
-                put_value(c10::IValue{::fixy::bit_cast<double>(value)});
-                break;
-            case ArgumentSource::Bool:
-                if (tag != kTagBool) return false;
-                put_value(c10::IValue{value != 0});
-                break;
-            case ArgumentSource::Scalar:
-                if (tag == kTagInt)
-                    put_value(c10::IValue{c10::Scalar{value}});
-                else if (tag == kTagFloat)
-                    put_value(c10::IValue{c10::Scalar{::fixy::bit_cast<double>(value)}});
-                else
-                    put_value(c10::IValue{c10::Scalar{value != 0}});
-                break;
-            case ArgumentSource::Tensor:
-            case ArgumentSource::OptionalTensor:
-            case ArgumentSource::IntegerList:
-            case ArgumentSource::Refused:
-            default:
-                return false;
-        }
+        if (shapes.append(shape_of(argument)).is_err()) return false;
     }
-    return next_input == input_count && next_scalar == scalar_count && next_list == pod.num_lengths;
+    return true;
+}
+
+// The scalar of PyTorch of a scalar slot of the tag tag and the bits value.
+[[nodiscard]] static c10::Scalar scalar_of(uint32_t tag, int64_t value) {
+    if (tag == kTagInt) return c10::Scalar{value};
+    if (tag == kTagFloat) return c10::Scalar{::fixy::bit_cast<double>(value)};
+    return c10::Scalar{value != 0};
+}
+
+// The boxed value of one step that holds no tensor.  The build of a wrapped
+// number calls no op of the dispatcher, so no op of the build reaches the
+// Vigil.  The kernels read the tensor and write no byte of it, so each call
+// takes the one tensor of the plan.
+[[nodiscard]] static c10::IValue boxed_value_of(RecordedOpPod const& pod, ArgumentStep const& step) {
+    switch (step.kind) {
+        case StepKind::wrapped:
+            return c10::IValue{at::native::wrapped_scalar_tensor(scalar_of(step.tag, step.value))};
+        case StepKind::integer:
+            return c10::IValue{step.value};
+        case StepKind::floating:
+            return c10::IValue{::fixy::bit_cast<double>(step.value)};
+        case StepKind::boolean:
+            return c10::IValue{step.value != 0};
+        case StepKind::scalar:
+            return c10::IValue{scalar_of(step.tag, step.value)};
+        case StepKind::integer_list: {
+            c10::List<int64_t> elements;
+            for (uint32_t element = 0; element < step.length; ++element)
+                elements.push_back(pod.scalars.at(scalar_index(step.slot + element)));
+            return c10::IValue{std::move(elements)};
+        }
+        case StepKind::tensor:
+        case StepKind::none:
+        default:
+            return c10::IValue{};
+    }
 }
 
 // The kernel of one op of depth zero: its operator handle, the boxed
@@ -2109,71 +2531,12 @@ struct ReplayKernels {
         const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
         if (!handle.has_value()) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
         c10::FunctionSchema const& schema = handle->schema();
-        const bool is_complete = walk_arguments(
-            pod, schema, [](uint32_t /*slot*/) noexcept {}, [](c10::Scalar const& /*value*/) noexcept {},
-            [](c10::IValue const& /*value*/) noexcept {});
+        ArgumentShapes shapes{};
+        ArgumentSteps steps{};
+        const bool is_complete = read_shapes(schema, shapes) && decode_steps(pod, shapes.view(), steps);
         if (!is_complete || schema.returns().size() != pod.num_outputs) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
     return CRUCIBLE_REPLAY_DONE;
-}
-
-// The ops that read a tensor value on the host, by their names with the
-// overload.  A Python branch or a Python number from a tensor value needs such
-// a read, such as bool(x.sum() > 0), which runs aten::is_nonzero and then
-// aten::_local_scalar_dense, or t.item().
-inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
-    ::fixy::TextView{"aten::_local_scalar_dense"}, ::fixy::TextView{"aten::item"}, ::fixy::TextView{"aten::is_nonzero"},
-    ::fixy::TextView{"aten::equal"}, ::fixy::TextView{"aten::allclose"}};
-
-// True when the op of the schema hash reads a tensor value on the host.
-// Linear in kHostReadOpNames and their characters.
-[[nodiscard]] static bool is_host_read(crucible::SchemaHash schema_hash) noexcept {
-    for (::fixy::TextView const name : kHostReadOpNames) {
-        if (schema_hash_of_name(name).value() == schema_hash) return true;
-    }
-    return false;
-}
-
-// The ops that write the running statistics of a batch norm in training mode
-// with no write in their schema, by their names with the overload.  On the
-// CPU, batch_norm runs native_batch_norm through _batch_norm_impl_index, and
-// its schema states running_mean and running_var as Tensor?, not Tensor(a!).
-inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
-    ::fixy::TextView{"aten::native_batch_norm"}, ::fixy::TextView{"aten::cudnn_batch_norm"},
-    ::fixy::TextView{"aten::miopen_batch_norm"}};
-
-// True when the op writes the running statistics of a batch norm with no
-// write in its schema: an op of kStatisticsWriterNames whose one bool
-// argument, training, is true, and with an external input past the first.
-// An absent optional tensor takes a NONE scalar slot and no input, so the
-// first input is the input of the norm, and the inputs past it are the
-// weight, the bias and the statistics that the call gives.  The record does
-// not tell the running statistics from the weight and the bias, so an
-// external weight with no statistics gives true too, and the forward runs
-// eagerly.  A listed schema with another count of bool arguments gives true,
-// because the bool scalar then does not name training.  Linear in
-// kStatisticsWriterNames, the arguments of the schema, the scalars and the
-// inputs of the op.
-[[nodiscard]] static bool writes_statistics(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
-    bool is_listed = false;
-    for (::fixy::TextView const name : kStatisticsWriterNames) {
-        if (schema_hash_of_name(name).value() == pod.schema_hash) is_listed = true;
-    }
-    if (!is_listed) return false;
-    uint32_t bool_arguments = 0;
-    for (c10::Argument const& argument : schema.arguments()) {
-        if (argument.real_type()->kind() == c10::TypeKind::BoolType) ++bool_arguments;
-    }
-    if (bool_arguments != 1) return true;
-    bool is_training = false;
-    for (uint32_t position = 0; position < pod.num_scalars; ++position) {
-        if (scalar_tag_at(pod, position) == kTagBool && pod.scalars.at(scalar_index(position)) != 0) is_training = true;
-    }
-    bool has_external_operand = false;
-    for (uint32_t position = 1; position < pod.num_inputs; ++position) {
-        if (pod.external.at(input_index(position)) != 0) has_external_operand = true;
-    }
-    return is_training && has_external_operand;
 }
 
 // True when the operator draws random numbers: it carries the tag
@@ -2196,146 +2559,24 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
     return false;
 }
 
-// True when an argument is a list of tensors, such as Tensor[] or Tensor?[],
-// or an optional one: the record holds one input for each tensor of it.
-[[nodiscard]] static bool is_tensor_list(c10::Argument const& argument) {
-    c10::Type const& type = *argument.real_type();
-    c10::Type const& list =
-        type.kind() == c10::TypeKind::OptionalType ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
-    if (list.kind() != c10::TypeKind::ListType) return false;
-    c10::Type const& element = *list.castRaw<c10::ListType>()->getElementType();
-    c10::Type const& payload = element.kind() == c10::TypeKind::OptionalType
-                                 ? *element.castRaw<c10::OptionalType>()->getElementType()
-                                 : element;
-    return payload.kind() == c10::TypeKind::TensorType;
-}
-
-// True when the schema writes an argument.  Linear in the arguments.
-[[nodiscard]] static bool writes_any_argument(c10::FunctionSchema const& schema) {
-    for (c10::Argument const& argument : schema.arguments()) {
-        if (argument.alias_info() != nullptr && argument.alias_info()->isWrite()) return true;
-    }
-    return false;
-}
-
-// Whether an op writes an input of an external slot: an argument, a
-// parameter or a buffer.
-enum class InputWrite : uint8_t {
-    // The op writes no external input.
-    none,
-    // The op writes an external input.
-    external,
-    // The inputs of the record do not align with the arguments of the schema:
-    // an op past the caps of a copy, two lists of tensors, a list of tensors
-    // beside an optional tensor, or a count that does not match.
-    unknown,
-};
-
-// The external write of an op.  The tensor arguments of the schema take the
-// inputs of the op in order, as walk_arguments binds them, and a list of
-// tensors takes one input for each of its tensors.  With one list, the list
-// takes the inputs that the other tensor arguments leave.  So the written
-// argument names its inputs, and the plan marks each external input.  An op
-// that writes an internal slot, such as relu_ on an activation, writes no
-// external input.  Linear in the arguments of the schema and the inputs.
-[[nodiscard]] static InputWrite external_write_of(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
-    uint32_t required_tensors = 0;
-    uint32_t optional_tensors = 0;
-    uint32_t lists = 0;
-    for (c10::Argument const& argument : schema.arguments()) {
-        if (is_tensor_list(argument)) {
-            ++lists;
-            continue;
-        }
-        const ArgumentSource source = plan_of(argument).source;
-        if (source == ArgumentSource::Tensor) ++required_tensors;
-        if (source == ArgumentSource::OptionalTensor) ++optional_tensors;
-    }
-    const uint32_t input_count = pod.num_inputs;
-    if (pod.is_refused != 0 || lists > 1 || (lists == 1 && optional_tensors != 0) || input_count < required_tensors)
-        return InputWrite::unknown;
-    const uint32_t spare = input_count - required_tensors;
-    if (lists == 0 && spare != 0 && spare != optional_tensors) return InputWrite::unknown;
-    const bool are_optionals_present = lists == 0 && spare != 0;
-    uint32_t next_input = 0;
-    for (c10::Argument const& argument : schema.arguments()) {
-        uint32_t taken = 0;
-        if (is_tensor_list(argument)) {
-            taken = spare;
-        } else {
-            const ArgumentSource source = plan_of(argument).source;
-            const bool binds_input =
-                source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
-            taken = binds_input ? 1U : 0U;
-        }
-        const bool is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite();
-        for (uint32_t element = 0; element < taken; ++element) {
-            if (next_input >= input_count) return InputWrite::unknown;
-            if (is_written && pod.external.at(input_index(next_input)) != 0) return InputWrite::external;
-            ++next_input;
-        }
-    }
-    return next_input == input_count ? InputWrite::none : InputWrite::unknown;
-}
-
-// The outcome of an op of depth zero for the scan of scan_refused_ops:
-// HOST_READ, RANDOM, MUTATES_INPUT (an external write, or writes_statistics)
-// or DONE.  An op whose inputs do not align
-// with its schema passes, and check_calls refuses it, because the walk of
-// its arguments refuses the same shapes.  Linear in the arguments of its
-// schema and its inputs.
-[[nodiscard]] static uint32_t refusal_of_top_op(RecordedOpPod const& pod) {
-    if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
+// The outcome of one op for the scan of scan_refused_ops (refusal_of), from
+// its operator of the dispatcher.  An op with more arguments than a replay
+// reads gives ARGUMENT_KIND, because no shape tells which input it writes.
+// Linear in the arguments of its schema and its inputs.
+[[nodiscard]] static uint32_t refusal_of_op(RecordedOpPod const& pod, OpDepth depth) {
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
-    if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
-    if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
-    if (external_write_of(pod, handle->schema()) == InputWrite::external || writes_statistics(pod, handle->schema()))
-        return CRUCIBLE_REPLAY_MUTATES_INPUT;
-    return CRUCIBLE_REPLAY_DONE;
+    ArgumentShapes shapes{};
+    if (handle.has_value() && !read_shapes(handle->schema(), shapes)) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+    const OperatorFacts facts{.has_operator = handle.has_value(),
+                              .draws_random = handle.has_value() && draws_random(*handle)};
+    return refusal_of(pod, depth, facts, shapes.view());
 }
 
-// The outcome of a nested op for the scan of scan_refused_ops: HOST_READ,
-// RANDOM, MUTATES_INPUT or DONE.  A nested op can write an input that its op
-// of depth zero states no write of, as native_batch_norm writes the running
-// statistics of batch_norm in training mode (writes_statistics).  No check
-// refuses a nested op later, so a nested op whose inputs do not align with
-// its schema and whose schema writes an argument gives MUTATES_INPUT.  Linear
-// in the arguments of its schema and its inputs.
-[[nodiscard]] static uint32_t refusal_of_nested_op(RecordedOpPod const& pod) {
-    if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
-    const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
-    if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
-    if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
-    const InputWrite write = external_write_of(pod, handle->schema());
-    if (write == InputWrite::external || (write == InputWrite::unknown && writes_any_argument(handle->schema()))
-        || writes_statistics(pod, handle->schema()))
-        return CRUCIBLE_REPLAY_MUTATES_INPUT;
-    return CRUCIBLE_REPLAY_DONE;
-}
-
-// DONE when a replay can run each op of the region, else the outcome of the
-// first op that it refuses, with the schema hash of that op in refused_op:
-// HOST_READ for a read of a tensor value on the host, RANDOM for an op that
-// draws random numbers, and MUTATES_INPUT for an op that writes an external
-// slot, each at any depth.  An op with no operator of the dispatcher passes
-// the scan, and check_calls refuses it after.  Linear in the ops of the
-// region and their arguments.
+// The scan of the ops of a region (scan_refused_ops_with), with the outcome
+// of each op from its operator of the dispatcher.
 [[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, crucible::SchemaHash& refused_op) {
-    for (RecordedOpPod const& pod : region.ops) {
-        const uint32_t outcome = refusal_of_top_op(pod);
-        if (outcome != CRUCIBLE_REPLAY_DONE) {
-            refused_op = pod.schema_hash;
-            return outcome;
-        }
-    }
-    for (RecordedOpPod const& pod : region.nested) {
-        const uint32_t outcome = refusal_of_nested_op(pod);
-        if (outcome != CRUCIBLE_REPLAY_DONE) {
-            refused_op = pod.schema_hash;
-            return outcome;
-        }
-    }
-    return CRUCIBLE_REPLAY_DONE;
+    return scan_refused_ops_with(region, refused_op,
+                                 [](RecordedOpPod const& pod, OpDepth depth) { return refusal_of_op(pod, depth); });
 }
 
 // The kernels of the ops of a region that check_calls took, and an empty
@@ -2349,27 +2590,21 @@ enum class InputWrite : uint8_t {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
-            OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = {}};
-            const bool is_built = walk_arguments(
-                pod, call.handle.schema(),
-                [&call](uint32_t slot) {
+            OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = output_slots_of(pod)};
+            ArgumentShapes shapes{};
+            ArgumentSteps steps{};
+            const bool is_built = read_shapes(call.handle.schema(), shapes) && decode_steps(pod, shapes.view(), steps);
+            CRUCIBLE_FATAL_INVARIANT(is_built);
+            // A tensor takes an empty value in the stack, and the binding of
+            // its slot puts the tensor of each call there.
+            for (ArgumentStep const& step : steps.view()) {
+                if (step.kind == StepKind::tensor)
                     append_below_cap(call.tensors,
                                      TensorBinding{.position = ::fixy::narrow<uint32_t>(call.stack.size())
                                                                    .expect("a stack of the arguments of one op"),
-                                                   .slot = slot});
-                    call.stack.emplace_back();
-                },
-                // The build of a wrapped number calls no op of the dispatcher,
-                // so no op of the build reaches the Vigil.  The kernels read the
-                // tensor and write no byte of it, so each call takes the one
-                // tensor of the plan.
-                [&call](c10::Scalar const& value) {
-                    call.stack.emplace_back(at::native::wrapped_scalar_tensor(value));
-                },
-                [&call](c10::IValue value) { call.stack.push_back(std::move(value)); });
-            CRUCIBLE_FATAL_INVARIANT(is_built);
-            for (uint32_t position = 0; position < pod.num_outputs; ++position)
-                append_below_cap(call.outputs, pod.outputs.at(output_index(position)));
+                                                   .slot = step.slot});
+                call.stack.push_back(boxed_value_of(pod, step));
+            }
             return call;
         });
     kernels.table.resize(region.slot_count);
@@ -2507,68 +2742,22 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // the last followed forward bound to the slot (Vigil::read_external_data).
 // No such tensor gives BINDING, and two give AMBIGUOUS, such as a buffer that
 // views a parameter.  A slot that an op writes before its read needs no
-// source.  Each argument of the call must be a source.  Linear in the inputs
-// of the ops times the tensors of the call.
+// source.  bind_sources_with decides, and this function reads the tensors of
+// the call for it.  Linear in the inputs of the ops times the tensors of the
+// call.
 [[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
-    uint32_t input_total = 0;
-    for (RecordedOpPod const& pod : region.ops)
-        input_total += pod.num_inputs;
-    BoundSources bound{.sources = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{input_total}, SlotSource{}),
-                       .count = 0};
-    ::fixy::HeapArray<uint8_t> is_held =
-        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{region.slot_count}, uint8_t{0});
-    const uint32_t n_args = block.n_tensors() - block.n_bound();
-    ::fixy::HeapArray<uint8_t> is_arg_used = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n_args}, uint8_t{0});
-    for (RecordedOpPod const& pod : region.ops) {
-        for (uint32_t position = 0; position < pod.num_inputs; ++position) {
-            // A wrapped number has no slot: the kernel holds its value.
-            if (is_wrapped_input(pod, position)) continue;
-            const uint32_t slot = pod.inputs.at(input_index(position));
-            if (is_marked(is_held, slot)) continue;
-            if (pod.external.at(input_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
-            CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
-                              uint32_t{CRUCIBLE_REPLAY_BINDING});
-            const ::fixy::AddressKey live_key = key_of(live);
-            uint32_t matches = 0;
-            uint32_t found = 0;
-            for (uint32_t candidate = 0; candidate < block.n_tensors(); ++candidate) {
-                const bool is_match =
-                    storage_key_at(block, candidate).is_some_and([&live_key](::fixy::AddressKey const& key) noexcept {
-                        return key == live_key;
-                    });
-                if (!is_match) continue;
-                ++matches;
-                found = candidate;
-            }
-            if (matches == 0) return CRUCIBLE_REPLAY_BINDING;
-            if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
-            crucible::TensorMeta layout{};
-            TensorPlace place{};
-            if (!fill_meta_at(layout, block, found)
-                || !has_same_layout(layout, pod.input_metas.at(input_index(position)))
-                || !fill_place_at(place, block, found))
-                return CRUCIBLE_REPLAY_BINDING;
-            const bool is_bound = found < block.n_bound();
-            if (!is_bound) is_arg_used.set(found - block.n_bound(), uint8_t{1});
-            bound.sources.set(bound.count,
-                              SlotSource{.slot = slot,
-                                         .position = found,
-                                         .place = place,
-                                         .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
-                                                             : ::fixy::Option<::fixy::AddressKey>{::fixy::none}});
-            ++bound.count;
-            is_held.set(slot, uint8_t{1});
-        }
-        for (uint32_t position = 0; position < pod.num_outputs; ++position)
-            is_held.set(pod.outputs.at(output_index(position)), uint8_t{1});
-    }
-    for (uint8_t const is_used : is_arg_used) {
-        if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
-    }
-    out = std::move(bound);
-    return CRUCIBLE_REPLAY_DONE;
+    return bind_sources_with(
+        region, block.n_bound(), block.n_tensors(), vigil, fg, alloc, out,
+        [](crucible::TensorData const& live) noexcept { return key_of(live); },
+        [&block](uint32_t position) noexcept { return storage_key_at(block, position); },
+        [&block](uint32_t position) noexcept {
+            CallTensorFacts facts{};
+            facts.is_described =
+                fill_meta_at(facts.layout, block, position) && fill_place_at(facts.place, block, position);
+            return facts;
+        });
 }
 
 // The plan of the active region for the tensors of one call (prepare_replay)
@@ -2582,19 +2771,8 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     // scan comes before each other check.
     const uint32_t refused = scan_refused_ops(region, refused_op);
     if (refused != CRUCIBLE_REPLAY_DONE) return refused;
-    for (RecordedOpPod const& pod : region.ops) {
-        if (pod.is_refused != 0) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
-    }
-    if (!region.has_plan || region.ops.size() == 0) return CRUCIBLE_REPLAY_NO_REGION;
-    for (RecordedOpPod const& pod : region.ops) {
-        for (uint32_t position = 0; position < pod.num_inputs; ++position) {
-            if (is_wrapped_input(pod, position)) continue;
-            if (pod.inputs.at(input_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
-        }
-        for (uint32_t position = 0; position < pod.num_outputs; ++position) {
-            if (pod.outputs.at(output_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
-        }
-    }
+    const uint32_t slots = check_region_slots(region);
+    if (slots != CRUCIBLE_REPLAY_DONE) return slots;
     const uint32_t calls = check_calls(region);
     if (calls != CRUCIBLE_REPLAY_DONE) return calls;
     const uint32_t sources = bind_sources(region, block, vigil, fg, alloc, plan.sources);
