@@ -21,8 +21,10 @@
 // process under the old name.
 //
 // The booking: a census reads the units of a span, a booking gives a whole
-// populated span that reads zero, and the booking leaves the span advised
-// MADV_NOHUGEPAGE (the VmFlags of its record in /proc/self/smaps).
+// span that reads zero, each page of the span has a frame, the census agrees
+// with the count of huge pages of the kernel, and the booking leaves the span
+// advised MADV_NOHUGEPAGE.  The test reads the Rss, the AnonHugePages and the
+// VmFlags of the record of the span in /proc/self/smaps.
 
 #include <foundation/os/PageSource.h>
 
@@ -43,7 +45,7 @@
 #include <utility>
 
 #include "../door_keys.h"
-#include "mapping_advice.h"
+#include "smaps_record.h"
 
 namespace {
 
@@ -746,7 +748,8 @@ constexpr std::size_t kUnitBytes = std::size_t{2} << 20;
 // einval.
 void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     if (!has_census()) {
-        ::fixy::check::pass(test, "SKIPPED: the kernel is older than 6.7 and has no PAGEMAP_SCAN\n");
+        ::fixy::report(::fixy::Sink::Err,
+                       "[skipped] the census: the kernel is older than 6.7 and has no PAGEMAP_SCAN\n");
         return;
     }
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kUnitBytes}, os::ReserveAlignment::huge_page);
@@ -766,23 +769,56 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a census reads the units of a span, and refuses a range of no whole units\n");
 }
 
-// A booking gives a whole populated span that reads zero, and its census
-// names each unit.  A host that gives no huge page gives a span of base
-// pages, and the test states it.
+// The count of the units of a census whose kind is huge.  Complexity: one
+// read for each unit.
+[[nodiscard]] std::size_t count_huge_kinds(os::SpanCensus const& census) noexcept {
+    std::size_t count = 0;
+    for (std::size_t unit = 0; unit < census.units().raw(); ++unit) {
+        bool const is_huge =
+            census.kind_of(unit).is_some_and([](os::PageKind kind) noexcept { return kind == os::PageKind::huge; });
+        count += is_huge ? 1 : 0;
+    }
+    return count;
+}
+
+// A booking gives a whole span that reads zero, and each page of the span
+// has a frame: the Rss of its record in /proc/self/smaps.  Its census names
+// each unit, and agrees with the AnonHugePages of the record.  The arm of base
+// pages gives no huge unit.  A host that gives no huge page gives a span of
+// base pages, and the test states it.  The kernel can join the span with a
+// neighbor mapping of the same flags into one record, and the test then reads
+// no exact count of the record.
 void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
+    using ::crucible::test::MappingRecord;
+    constexpr std::size_t kSpanBytes = 4 * kUnitBytes;
     CRUCIBLE_TEST_ASSERT(test, os::book_span(os::SpanUnits{::fixy::index<0>()}, os::Placement::unknown())
                                    .is_err_and([](os::Errno error) noexcept { return error == os::Errno::einval; }));
     os::BookedSpan span = os::book_span(os::SpanUnits{::fixy::index<4>()}, os::Placement::unknown())
                               .expect("the host books a span of four units");
-    CRUCIBLE_TEST_ASSERT(test, span.range.size().raw() == 4 * kUnitBytes);
+    CRUCIBLE_TEST_ASSERT(test, span.range.size().raw() == kSpanBytes);
     CRUCIBLE_TEST_ASSERT(test, reads_zero(span.reservation.bytes_of(span.range)));
+
+    std::uint64_t const first = span.reservation.address_of(span.reservation.whole());
+    MappingRecord const record =
+        ::crucible::test::record_of_mapping(test, first).expect("/proc/self/smaps holds the record of the span");
+    bool const is_own_record = record.range.first == first && record.range.end == first + kSpanBytes;
+    CRUCIBLE_TEST_ASSERT(test, record.resident_bytes >= kSpanBytes);
+    CRUCIBLE_TEST_ASSERT(test, !is_own_record || record.resident_bytes == kSpanBytes);
     if (!has_census()) {
         CRUCIBLE_TEST_ASSERT(test, span.census.is_none());
-        ::fixy::check::pass(test, "SKIPPED census: the kernel is older than 6.7\n");
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the census of a booking: the kernel is older than 6.7\n");
         return;
     }
     os::SpanCensus const census = std::move(span.census).expect("a kernel of 6.7 or later gives a census");
-    CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && census.huge_units() <= 4);
+    CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && count_huge_kinds(census) == census.huge_units());
+    bool const is_base_arm =
+        os::booking_arm_of(os::running_kernel(), span.reservation.page_size()) == os::BookingArm::base_pages;
+    CRUCIBLE_TEST_ASSERT(test, !is_base_arm || census.huge_units() == 0);
+    if (is_own_record) {
+        CRUCIBLE_TEST_ASSERT(test, record.anonymous_huge_bytes == census.huge_units() * kUnitBytes);
+    } else {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the census against AnonHugePages: the span shares its record\n");
+    }
     if (census.huge_units() == 0) {
         ::fixy::report(::fixy::Sink::Err, "the host gave no huge page to the booking: THP is off or memory is full\n");
     }

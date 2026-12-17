@@ -38,7 +38,7 @@
 #include <cstdint>
 #include <utility>
 
-#include "mapping_advice.h"
+#include "smaps_record.h"
 
 namespace {
 
