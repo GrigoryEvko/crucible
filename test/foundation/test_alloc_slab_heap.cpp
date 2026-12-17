@@ -72,30 +72,29 @@ using ChunkSlot = core::Index<kChunks>;
 [[nodiscard]] std::size_t raw_of(alloc::SlabLink link) noexcept { return built_of(link).index().raw(); }
 
 // The chunk source of the test with the first kChunks chunks of its window
-// started, so each record of their units is built, and the link of the unit 0
-// of each chunk.
+// started and the record of each of their units built, and the link of each
+// slab.
 struct Records {
     alloc::ChunkSource source;
     alloc::SlabView records{};
-    core::FixedArray<alloc::SlabLink, kChunks> chunks{};
+    core::FixedArray<alloc::SlabLink, kSlabs> links{};
 
     explicit Records(alloc::Window&& window) noexcept : source{std::move(window)} {
-        alloc::UnitIndex const first_unit{core::StaticIndex<0>{}};
         for (ChunkSlot const slot : core::IndexRange<kChunks>{}) {
             alloc::ChunkIndex const chunk = source.claim_chunk().expect("a window of 1 GiB holds 16 chunks");
             alloc::OwnedChunk const owned = source.start_chunk(chunk, alloc::owner_entry_of(alloc::HeapId{1}))
                                                 .expect("the kernel commits the records of the test");
-            chunks.set(slot, alloc::SlabLink{alloc::ChunkVoucher::slab_of(owned, first_unit)});
+            for (alloc::UnitIndex const unit : core::IndexRange<alloc::kUnitsPerChunk>{}) {
+                alloc::SlabBuilt const built =
+                    source.start_slab(owned, unit).expect("the kernel commits the records of the test");
+                links.set(slot_of(slot.raw() * alloc::kUnitsPerChunk + unit.raw()), alloc::SlabLink{built});
+            }
         }
         records = source.slab_view();
     }
 
     // The slab of the record index RAW: unit RAW % 32 of chunk RAW / 32.
-    [[nodiscard]] alloc::SlabBuilt built_at(std::size_t raw) const noexcept {
-        ChunkSlot const chunk = ChunkSlot::check(raw / alloc::kUnitsPerChunk).expect("a slab lies in a test chunk");
-        alloc::UnitIndex const unit = alloc::UnitIndex::mask(raw);
-        return alloc::ChunkVoucher::slab_of(built_of(chunks.at(chunk)), unit);
-    }
+    [[nodiscard]] alloc::SlabBuilt built_at(std::size_t raw) const noexcept { return built_of(links.at(slot_of(raw))); }
 
     [[nodiscard]] alloc::SlabLink link_at(std::size_t raw) const noexcept { return alloc::SlabLink{built_at(raw)}; }
 

@@ -6,17 +6,22 @@
 //
 //   ChunkMeta                  the owner, the placement, the partition, the
 //                              page kind, the state, the role, the unit map,
-//                              the decay stamp, the source word and the mark
-//                              stamp of one chunk: one cache line
+//                              the built units, the decay stamp, the source
+//                              word and the mark stamp of one chunk: one
+//                              cache line
 //   ChunkRecordTag, SlabRecordTag
 //                              the tags of the record tables of the chunk
 //                              records and of the slab records of a window
 //                              (foundation/alloc/Records.h)
 //   ChunkBuilt, SlabBuilt, SlabLink, ChunkView, SlabView
 //                              their tokens and their views
-//   ChunkVoucher               the Built of each record of a chunk, from an
+//   BuiltUnits                 the units of a chunk whose records a start of
+//                              a slab built (the voucher)
+//   ChunkVoucher               the Built of the record of a chunk, from an
 //                              OwnedChunk or from the Built of one of its
-//                              slab records (the voucher)
+//                              slab records, and the Built of the record of
+//                              a unit whose bit of the built units is set
+//                              (the voucher)
 //   run_bits, first_free_run, longest_free_run
 //                              the runs of free units of a unit map (the
 //                              large runs)
@@ -60,19 +65,23 @@
 //   the addresses of the units.  A medium slab is the whole chunk, so its
 //   record is the one of the unit 0.
 //
-// Voucher
-//   The start of a chunk in the chunk source builds the record of the chunk
-//   and the records of its 32 units at one time, before it writes the owner
-//   entry of the chunk, and no other door builds one of them.  So an
-//   OwnedChunk, or the Built of the record of any unit of a chunk, proves
-//   that each record of the chunk is built.  ChunkVoucher gives their Builts
-//   with no check at run time.
-//
 //   One thread writes a record: the owner heap of the chunk, or the thread
 //   that takes or gives back the chunk.  A heap of a device reads and writes
 //   these host records too.  The page source of the chunk owns source_word,
 //   and the host source leaves it zero.  mark_stamp is the mark of a queue of
 //   a device, and the host leaves it zero.
+//
+// Voucher
+//   The start of a chunk in the chunk source builds the record of the chunk
+//   before it writes the owner entry of the chunk.  The start of a slab
+//   builds the record of its unit, and then sets the bit of the unit in the
+//   built units of the record of its chunk.  No other door builds one of
+//   them.  So an OwnedChunk, or the Built of a slab record, proves that the
+//   record of the chunk is built, and a set bit of the built units proves
+//   that the record of its unit is built.  ChunkVoucher gives the Builts from
+//   these facts.  A heap builds the record of a unit at the start of its
+//   slab, so a claim of a chunk builds no record of a unit that no slab
+//   uses: a medium slab builds the record of its unit 0 only.
 //
 // Large runs
 //   A chunk of the role large_runs holds the blocks of the classes 53 to 64,
@@ -208,9 +217,28 @@ enum class SourceWord : std::uint64_t {
 enum class MarkStamp : std::uint64_t {
 };
 
+// The units of a chunk whose records a start of a slab built, one bit for
+// each unit (the voucher).  A set bit is a built record.
+enum class BuiltUnits : std::uint32_t {
+};
+
 class ChunkMeta;
 class SlabMeta;
 class ChunkVoucher;
+
+namespace detail {
+
+// The door of the chunk source to the built units of a chunk record (the
+// voucher).  Its one door is protected, and the chunk source of
+// foundation/alloc/Window.h derives from it, so only the start of a slab
+// sets a bit.  A class outside the base cannot name a class of detail, by
+// the rule owners.
+class BuiltUnitsMint {
+protected:
+    static constexpr void mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept;
+};
+
+}  // namespace detail
 
 // The tags of the two record tables of a window (the records).  ChunkVoucher
 // is the voucher of each (the voucher).
@@ -247,6 +275,7 @@ public:
     [[nodiscard]] constexpr ChunkState state() const noexcept { return state_; }
     [[nodiscard]] constexpr ChunkRole role() const noexcept { return role_; }
     [[nodiscard]] constexpr UnitMap free_units() const noexcept { return free_units_; }
+    [[nodiscard]] constexpr BuiltUnits built_units() const noexcept { return built_units_; }
     [[nodiscard]] constexpr DecayStamp decay_stamp() const noexcept { return decay_stamp_; }
     [[nodiscard]] constexpr SourceWord source_word() const noexcept { return source_word_; }
     [[nodiscard]] constexpr MarkStamp mark_stamp() const noexcept { return mark_stamp_; }
@@ -268,12 +297,14 @@ public:
         return offsetof(ChunkMeta, owner_) == 0 && offsetof(ChunkMeta, placement_) == 2
             && offsetof(ChunkMeta, partition_) == 4 && offsetof(ChunkMeta, page_kind_) == 5
             && offsetof(ChunkMeta, state_) == 6 && offsetof(ChunkMeta, role_) == 7
-            && offsetof(ChunkMeta, free_units_) == 8 && offsetof(ChunkMeta, unit_padding_) == 12
+            && offsetof(ChunkMeta, free_units_) == 8 && offsetof(ChunkMeta, built_units_) == 12
             && offsetof(ChunkMeta, decay_stamp_) == 16 && offsetof(ChunkMeta, source_word_) == 24
             && offsetof(ChunkMeta, mark_stamp_) == 32 && offsetof(ChunkMeta, spare_) == 40 && sizeof(spare_) == 24;
     }
 
 private:
+    friend class detail::BuiltUnitsMint;
+
     ChunkOwner owner_{ChunkOwner::none};
     PlacementId placement_{0};
     Partition partition_{Partition::data};
@@ -281,12 +312,16 @@ private:
     ChunkState state_{ChunkState::clean};
     ChunkRole role_{ChunkRole::slabs};
     UnitMap free_units_{};
-    std::uint32_t unit_padding_{0};
+    BuiltUnits built_units_{};
     DecayStamp decay_stamp_{};
     SourceWord source_word_{};
     MarkStamp mark_stamp_{};
     std::uint8_t spare_[24]{};
 };
+
+constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept {
+    meta.built_units_ = BuiltUnits{static_cast<std::uint32_t>(meta.built_units_) | (std::uint32_t{1} << unit.raw())};
+}
 
 // The count of the words of the bitmap of a slab: 4096 slots of the smallest
 // class in one unit.
@@ -368,27 +403,28 @@ inline constexpr std::size_t kChunkMetaBytes = 64;
 inline constexpr std::size_t kSlabMetaBytes = 576;
 
 // The voucher of the chunk records and of the slab records of a window (the
-// voucher).  Each door gives the Built of a record of a chunk whose records
-// are built.  Complexity: O(1), at most one shift, one and, and one add.
+// voucher).
 class ChunkVoucher final : ::foundation::NoObject<ChunkVoucher> {
 public:
-    // The record of an owned chunk, and the record of one of its units.
+    // The record of an owned chunk, and the record of the chunk of a slab.
+    // Complexity: O(1), at most one shift.
     [[nodiscard]] static constexpr ChunkBuilt chunk_of(OwnedChunk chunk) noexcept {
         return ChunkBuilt{chunk.chunk().raw()};
     }
-    [[nodiscard]] static constexpr SlabBuilt slab_of(OwnedChunk chunk, UnitIndex unit) noexcept {
-        return SlabBuilt{chunk.chunk().raw() * kUnitsPerChunk
-                         + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())};
-    }
-
-    // The record of the chunk of a slab, and the record of one unit of that
-    // chunk.
     [[nodiscard]] static constexpr ChunkBuilt chunk_of(SlabBuilt slab) noexcept {
         return ChunkBuilt{slab.index().raw() / kUnitsPerChunk};
     }
-    [[nodiscard]] static constexpr SlabBuilt slab_of(SlabBuilt slab, UnitIndex unit) noexcept {
-        return SlabBuilt{(slab.index().raw() & ~(kUnitsPerChunk - 1))
-                         + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())};
+
+    // The record of a unit of the chunk, when the built units of the record
+    // of the chunk hold its bit, or none.  The chunks are the view of the
+    // chunk records of the window of the chunk.  Complexity: O(1), one read
+    // of the record of the chunk.
+    [[nodiscard]] static ::foundation::core::Option<SlabBuilt> slab_of(ChunkView chunks, ChunkBuilt chunk,
+                                                                       UnitIndex unit) noexcept {
+        auto const built = static_cast<std::uint32_t>(chunks.at(chunk)->built_units());
+        if (((built >> unit.raw()) & 1U) == 0) return ::foundation::core::none;
+        return ::foundation::core::Option<SlabBuilt>::some(SlabBuilt{
+            chunk.index().raw() * kUnitsPerChunk + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())});
     }
 };
 

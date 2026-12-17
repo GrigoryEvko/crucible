@@ -16,10 +16,14 @@
 //     source that takes the old name claims no chunk and has the empty views,
 //     and a set_owner of the old name ends the process, while the window
 //     lives and after its end.
-//   - A second start of one chunk ends the process, so the records of a
-//     chunk are built one time.  The OwnedChunk of a start and the one of the
-//     owner check of the map name the same chunk, and the owner check of
-//     another heap gives none.
+//   - A second start of one chunk ends the process, so the record of a chunk
+//     is built one time.  The OwnedChunk of a start and the one of the owner
+//     check of the map name the same chunk, and the owner check of another
+//     heap gives none.
+//   - A start of a chunk builds no record of a unit, and a start of a slab
+//     builds the record of its unit alone and marks it built, so the voucher
+//     gives the Built of that unit and none for another.  A second start of
+//     one slab ends the process.
 //
 // The test runs in the default and the tsan presets, with no suppression.
 
@@ -212,9 +216,12 @@ void old_name_of_a_window_names_no_chunk(TestRunnerCtx const& test) {
     pass(test, "  old_name_of_a_window_names_no_chunk: PASSED\n");
 }
 
-// The text of the fatal invariant that a second start of one chunk breaks.
+// The texts of the fatal invariants that a second start of one chunk and of
+// one slab break.
 constexpr ::fixy::TextView kStartedTwice{
     "fatal invariant failed: record.chunk_map().owner_of(record.address_of(chunk)) == ChunkOwner::none"};
+constexpr ::fixy::TextView kSlabStartedTwice{
+    "fatal invariant failed: ((static_cast<std::uint32_t>(meta->built_units()) >> unit.raw()) & 1U) == 0"};
 
 void chunk_starts_one_time(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
@@ -231,14 +238,33 @@ void chunk_starts_one_time(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), other).is_none());
     CRUCIBLE_TEST_ASSERT(test,
                          record.chunk_map().owned_chunk_of(inside, record.base(), alloc::ChunkOwner::none).is_none());
-    alloc::SlabView const slabs = source.slab_view();
-    bool is_each_unit_clean = true;
-    for (alloc::UnitIndex const unit : core::IndexRange<alloc::kUnitsPerChunk>{}) {
-        auto const meta = slabs.at(alloc::ChunkVoucher::slab_of(started, unit));
-        is_each_unit_clean = is_each_unit_clean && meta->size_class() == alloc::SizeClass{}
-                          && meta->free_count().raw() == 0 && meta->heap_child().is_none();
-    }
-    CRUCIBLE_TEST_ASSERT(test, is_each_unit_clean);
+    // A start of a chunk builds no record of a unit.  A start of a slab
+    // builds the record of its unit alone, in zero bytes.
+    alloc::ChunkView const chunks = source.chunk_view();
+    alloc::ChunkBuilt const chunk_built = alloc::ChunkVoucher::chunk_of(started);
+    alloc::UnitIndex const third{core::StaticIndex<3>{}};
+    alloc::UnitIndex const fourth{core::StaticIndex<4>{}};
+    CRUCIBLE_TEST_ASSERT(test, chunks.at(chunk_built)->built_units() == alloc::BuiltUnits{});
+    alloc::SlabBuilt const slab = source.start_slab(started, third).expect("the kernel commits the record");
+    CRUCIBLE_TEST_ASSERT(test, chunks.at(chunk_built)->built_units() == alloc::BuiltUnits{std::uint32_t{1} << 3});
+    CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::slab_of(chunks, chunk_built, third).is_some());
+    CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::slab_of(chunks, chunk_built, fourth).is_none());
+    CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::chunk_of(slab) == chunk_built);
+    auto const meta = source.slab_view().at(slab);
+    CRUCIBLE_TEST_ASSERT(test, meta->size_class() == alloc::SizeClass{} && meta->free_count().raw() == 0
+                                   && meta->heap_child().is_none());
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            alloc::ChunkSource twice{reserve_test_window()};
+            alloc::ChunkIndex const first = twice.claim_chunk().expect("a new window holds a chunk");
+            alloc::OwnedChunk const owned = twice.start_chunk(first, alloc::owner_entry_of(alloc::HeapId{6}))
+                                                .expect("the start builds the record of the chunk");
+            alloc::UnitIndex const unit{core::StaticIndex<0>{}};
+            static_cast<void>(twice.start_slab(owned, unit).expect("the first start builds the record"));
+            static_cast<void>(twice.start_slab(owned, unit).expect("the second start ends the process first"));
+        },
+        kSlabStartedTwice);
     ::fixy::check::expect_dies(
         test,
         [] noexcept {

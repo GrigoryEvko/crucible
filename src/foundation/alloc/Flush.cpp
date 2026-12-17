@@ -233,7 +233,12 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         }
         OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         UnitIndex const unit = is_small ? UnitIndex::mask(lead_offset >> kUnitShift) : kFirstUnit;
-        SlabBuilt const slab = ChunkVoucher::slab_of(chunk, unit);
+        // A unit with no built record holds no slab, so it holds no class.
+        core::Option<SlabBuilt> built = ChunkVoucher::slab_of(heap.chunk_records_, ChunkVoucher::chunk_of(chunk), unit);
+        if (built.is_none()) [[unlikely]] {
+            die_other_class(BadRelease{lead, self, size_class}, SizeClass{});
+        }
+        SlabBuilt const slab = std::move(built).expect("the test above found the record of the slab");
         // The index of the record of the slab: the index of its chunk times
         // kUnitsPerChunk plus its unit, the unit 0 for a medium slab.
         std::uint32_t const number = slab.index().raw();
@@ -337,8 +342,14 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
             die_inside_slot(release);
         }
         UnitIndex const start = UnitIndex::mask(offset >> kUnitShift);
-        auto const run = slab_records_.at(ChunkVoucher::slab_of(chunk, start));
-        auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+        ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(chunk);
+        // A unit with no built record holds no run, so it holds no class.
+        core::Option<SlabBuilt> built = ChunkVoucher::slab_of(chunk_records_, chunk_built, start);
+        if (built.is_none()) [[unlikely]] {
+            die_other_class(release, SizeClass{});
+        }
+        auto const run = slab_records_.at(std::move(built).expect("the test above found the record of the run"));
+        auto const record = chunk_records_.at(chunk_built);
         ChunkRole const role = record->role();
         UnitMap const before = record->free_units();
         if (run->size_class() != size_class) [[unlikely]] {
@@ -358,7 +369,9 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         run->set_size_class(SizeClass{});
         UnitMap const after{static_cast<std::uint32_t>(before) | bits};
         record->set_free_units(after);
-        file_large_chunk_(ChunkVoucher::slab_of(chunk, kFirstUnit), before, after);
+        file_large_chunk_(ChunkVoucher::slab_of(chunk_records_, chunk_built, kFirstUnit)
+                              .expect("a chunk of large runs has the record of each unit built"),
+                          before, after);
     }
 }
 

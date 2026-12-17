@@ -160,7 +160,7 @@
 // includes nothing above foundation/alloc/SlabHeap.h, so the allocation door
 // of foundation/core/Heap.h can read the cell and the fast paths.  The door
 // layer foundation/alloc/Root.h holds the root, and
-// src/foundation/alloc/Root.cpp holds the claim and the two doors of the
+// src/foundation/alloc/Root.cpp holds the claim and the three doors of the
 // window.  src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp
 // hold the cold bodies.
 
@@ -235,14 +235,18 @@ struct RemoteDoor;
 // source of the host window in the root.  No fast path calls one.
 //   claim_window_chunk_(owner)       a chunk of the window for the heap of
 //                                    the entry: claimed, its extent
-//                                    committed, and started, so its 33
-//                                    records are built and its record and
-//                                    its entry name the owner.  A full window
-//                                    or a refusal of the kernel ends the
+//                                    committed, and started, so its record is
+//                                    built and its record and its entry name
+//                                    the owner.  A full window or a refusal
+//                                    of the kernel ends the process
+//   start_window_slab_(chunk, unit)  the record of a unit of a chunk of the
+//                                    heap, built in zero bytes and marked
+//                                    built.  A refusal of the kernel ends the
 //                                    process
 //   claimed_window_chunks_()         the chunks below the claim index of the
 //                                    window
 [[nodiscard, gnu::cold]] OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept;
+[[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(OwnedChunk chunk, UnitIndex unit) noexcept;
 [[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_() noexcept;
 
 // The first word of the stack of each class in the bin stacks, and the count
@@ -625,11 +629,10 @@ private:
     BiasedChunkMap chunk_map_{};
     ChunkOwner self_{ChunkOwner::none};
     std::uint16_t self_padding_{0};
-    // The units of the chunk of small slabs that a slab took, and the link
-    // of the record of its unit 0.  A new heap has no such chunk, so its
-    // count is full and its link is none.
+    // The units of the chunk of small slabs that a slab took.  A new heap
+    // has no such chunk, so its count is full.
     std::uint32_t small_units_{kUnitsPerChunk};
-    SlabLink small_chunk_{};
+    ChunkIndex small_chunk_{0};
     std::uint32_t chunks_taken_{0};
     // A copy of the base and of the bytes of the window, and the views of
     // its slab records and of its chunk records, so a flush reads no root.

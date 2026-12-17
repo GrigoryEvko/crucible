@@ -11,8 +11,9 @@
 //   - On aarch64 an address with a tag byte reads the chunk and the owner of
 //     the same address with no tag.  On x86-64 the checked read refuses it.
 //   - The records of the first and of the last chunk and unit are inside the
-//     region.  A start of a chunk builds them in zero bytes and writes the
-//     owner and the state owned into the record of the chunk.
+//     region.  A start of a chunk and a start of a slab build them in zero
+//     bytes, and the start of a chunk writes the owner and the state owned
+//     into the record of the chunk.
 //   - A read of the guard chunk of an extent ends the child by SIGSEGV, and
 //     a read of the chunk below it gives zero.
 //   - The count of the lines of /proc/self/maps inside the window and its
@@ -240,7 +241,8 @@ void records_inside_the_region(TestRunnerCtx const& test) {
     alloc::OwnedChunk const last_owned = source.start_chunk(last, owner).expect("a commit of the step of the record");
     auto const first_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(first_owned));
     auto const last_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(last_owned));
-    auto const last_slab = source.slab_view().at(alloc::ChunkVoucher::slab_of(last_owned, last_unit));
+    auto const last_slab =
+        source.slab_view().at(source.start_slab(last_owned, last_unit).expect("a commit of the step of the record"));
     CRUCIBLE_TEST_ASSERT(test, first_meta->owner() == owner && first_meta->placement() == alloc::PlacementId{0});
     CRUCIBLE_TEST_ASSERT(test, last_meta->state() == alloc::ChunkState::owned);
     CRUCIBLE_TEST_ASSERT(test, last_meta->source_word() == alloc::SourceWord{});
@@ -267,6 +269,7 @@ void guard_chunk_faults(TestRunnerCtx const& test) {
 void mappings_follow_extents(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_any()};
     alloc::WindowRecord const record = source.record();
+    alloc::UnitIndex const first_unit{::foundation::core::StaticIndex<0>{}};
     constexpr std::size_t kChunks = 4096;
     CRUCIBLE_TEST_ASSERT(test, record.chunk_count() >= kChunks + kChunks / alloc::kChunksPerExtent + 1);
     std::size_t const before = count_window_mappings(test, record);
@@ -278,7 +281,9 @@ void mappings_follow_extents(TestRunnerCtx const& test) {
         if (alloc::is_guard_chunk(chunk)) continue;
         if (!source.is_extent_committed(chunk)) ++extents;
         CRUCIBLE_TEST_ASSERT(test, source.commit_extent_of(chunk).is_ok());
-        CRUCIBLE_TEST_ASSERT(test, source.start_chunk(chunk, alloc::owner_entry_of(alloc::HeapId{1})).is_ok());
+        alloc::OwnedChunk const owned = source.start_chunk(chunk, alloc::owner_entry_of(alloc::HeapId{1}))
+                                            .expect("the kernel commits the record of the chunk");
+        CRUCIBLE_TEST_ASSERT(test, source.start_slab(owned, first_unit).is_ok());
         ++taken;
         if (taken == 1) after_first = count_window_mappings(test, record);
         if (taken == alloc::kChunksPerExtent - 1) {

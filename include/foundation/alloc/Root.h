@@ -33,9 +33,9 @@
 //
 //   No fast path reads the window through the root.  A heap holds a copy of
 //   the chunk map, the base and the views of the records in its HeapState,
-//   and the root is read only at the init, at a claim, and in the two doors
-//   of the window of foundation/alloc/HeapState.h: the take of a chunk, which
-//   builds each record of the chunk, and the claim index for the census.
+//   and the root is read only at the init, at a claim, and in the three doors
+//   of the window of foundation/alloc/HeapState.h: the take of a chunk, the
+//   start of a slab record, and the claim index for the census.
 //
 // Heap table
 //   The root owns one reservation for the HeapState of each heap, apart from

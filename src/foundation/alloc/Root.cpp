@@ -195,7 +195,20 @@ struct RootDoor {
         return source.start_chunk(chunk, owner)
             .match([](OwnedChunk owned) noexcept { return owned; },
                    [](os::Errno error) noexcept -> OwnedChunk {
-                       core::fatal("foundation: the kernel refused the memory of the records of a chunk of the "
+                       core::fatal("foundation: the kernel refused the memory of the record of a chunk of the "
+                                   "allocator, with {}",
+                                   core::enum_name_text(error));
+                   });
+    }
+
+    // The start of the record of a unit of a chunk of a heap (the doors of
+    // the window of foundation/alloc/HeapState.h).
+    [[nodiscard]] static SlabBuilt start_slab(AllocRoot& root, OwnedChunk chunk, UnitIndex unit) noexcept {
+        return root.host_source_.get()
+            ->start_slab(chunk, unit)
+            .match([](SlabBuilt built) noexcept { return built; },
+                   [](os::Errno error) noexcept -> SlabBuilt {
+                       core::fatal("foundation: the kernel refused the memory of the record of a slab of the "
                                    "allocator, with {}",
                                    core::enum_name_text(error));
                    });
@@ -220,6 +233,10 @@ private:
 };
 
 OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept { return RootDoor::claim_chunk(alloc_root_, owner); }
+
+SlabBuilt start_window_slab_(OwnedChunk chunk, UnitIndex unit) noexcept {
+    return RootDoor::start_slab(alloc_root_, chunk, unit);
+}
 
 core::ElementCount claimed_window_chunks_() noexcept { return RootDoor::claimed_chunks(alloc_root_); }
 

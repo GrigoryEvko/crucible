@@ -98,12 +98,20 @@ struct RunCover final {
 };
 
 // The live runs of a chunk of large runs, by the class at the first unit of
-// each run.  Complexity: kUnitsPerChunk records.
-[[nodiscard]] RunCover cover_of(SlabView records, OwnedChunk chunk, UnitMap map) noexcept {
+// each run.  A chunk of large runs has the record of each unit built, so a
+// unit with no record makes the cover not sound.  Complexity: kUnitsPerChunk
+// records.
+[[nodiscard]] RunCover cover_of(ChunkView chunks, SlabView records, ChunkBuilt chunk, UnitMap map) noexcept {
     RunCover cover{};
     std::uint32_t covered = 0;
     for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-        SizeClass const size_class = records.at(ChunkVoucher::slab_of(chunk, unit))->size_class();
+        core::Option<SlabBuilt> built = ChunkVoucher::slab_of(chunks, chunk, unit);
+        if (built.is_none()) {
+            cover.is_sound = false;
+            continue;
+        }
+        SizeClass const size_class =
+            records.at(std::move(built).expect("the test above found the record"))->size_class();
         if (size_class == SizeClass{}) continue;
         if (!is_large_class(size_class)) {
             cover.is_sound = false;
@@ -187,7 +195,8 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
                          : lowest.built().expect("a slab heap of the large runs names the unit 0 of a built chunk");
     // The record of a unit of a chunk is built, so the record of the chunk is
     // built too (the voucher of foundation/alloc/Metadata.h).
-    auto const chunk = chunk_records_.at(ChunkVoucher::chunk_of(first_unit));
+    ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(first_unit);
+    auto const chunk = chunk_records_.at(chunk_built);
     UnitMap const before = chunk->free_units();
     // The slab heap of the chunk holds its longest free run, so the run is in
     // the map.  The map is metadata in memory, so the check runs here.
@@ -195,7 +204,8 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
     UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
     chunk->set_free_units(after);
     file_large_chunk_(first_unit, before, after);
-    SlabBuilt const run = ChunkVoucher::slab_of(first_unit, start);
+    SlabBuilt const run = ChunkVoucher::slab_of(chunk_records_, chunk_built, start)
+                              .expect("a chunk of large runs has the record of each unit built");
     slab_records_.at(run)->set_size_class(size_class);
     return AddressWord{slab_first_byte(window_base_, run)};
 }
@@ -203,12 +213,16 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
 SlabBuilt HeapState::start_large_chunk_() noexcept {
     OwnedChunk const chunk = detail::claim_window_chunk_(self_);
     ++chunks_taken_;
-    // The start of the chunk built each record of its units in zero bytes:
-    // the class zero at each unit, and no link at the unit 0.
+    // Each record of the units starts in zero bytes: the class zero at each
+    // unit, and no link at the unit 0.
+    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+        static_cast<void>(detail::start_window_slab_(chunk, unit));
+    }
     auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
     record->set_role(ChunkRole::large_runs);
     record->set_free_units(kAllUnitsFree);
-    SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk, kFirstUnit);
+    SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk_records_, ChunkVoucher::chunk_of(chunk), kFirstUnit)
+                                     .expect("the loop above built the record of each unit");
     large_chunks_[kUnitsPerChunk - 1].insert(slab_records_, first_unit);
     return first_unit;
 }
@@ -277,20 +291,25 @@ SlabBuilt HeapState::start_slab_(SizeClass size_class) noexcept {
 
 SlabBuilt HeapState::start_small_unit_() noexcept {
     if (small_units_ == kUnitsPerChunk) {
-        small_chunk_ = SlabLink{ChunkVoucher::slab_of(detail::claim_window_chunk_(self_), kFirstUnit)};
+        small_chunk_ = detail::claim_window_chunk_(self_).chunk();
         small_units_ = 0;
         ++chunks_taken_;
     }
     UnitIndex const unit = UnitIndex::check(small_units_).expect("the units of a chunk of small slabs lie below 32");
     ++small_units_;
-    SlabBuilt const first_unit = small_chunk_.built().expect("a heap with a free small unit holds its chunk");
-    return ChunkVoucher::slab_of(first_unit, unit);
+    // The owner check of the chunk gives its OwnedChunk again: one read of
+    // the map on the start of a slab.
+    AddressWord const first_byte{static_cast<std::uint64_t>(window_base_)
+                                 + (std::uint64_t{small_chunk_.raw()} << kChunkShift)};
+    OwnedChunk const chunk =
+        chunk_map_.owned_chunk_of(first_byte, window_base_, self_).expect("the heap owns its chunk of small slabs");
+    return detail::start_window_slab_(chunk, unit);
 }
 
 SlabBuilt HeapState::start_medium_chunk_() noexcept {
     OwnedChunk const chunk = detail::claim_window_chunk_(self_);
     ++chunks_taken_;
-    return ChunkVoucher::slab_of(chunk, kFirstUnit);
+    return detail::start_window_slab_(chunk, kFirstUnit);
 }
 
 HeapCensus HeapState::census() const noexcept {
@@ -317,10 +336,11 @@ HeapCensus HeapState::census() const noexcept {
         if (owned.is_none()) continue;
         OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         ++chunks;
-        auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+        ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(chunk);
+        auto const record = chunk_records_.at(chunk_built);
         if (record->role() == ChunkRole::large_runs) {
             UnitMap const map = record->free_units();
-            RunCover const cover = cover_of(slab_records_, chunk, map);
+            RunCover const cover = cover_of(chunk_records_, slab_records_, chunk_built, map);
             ++large_chunks;
             large_runs += cover.runs;
             taken += cover.runs;
@@ -329,18 +349,13 @@ HeapCensus HeapState::census() const noexcept {
             if (!cover.is_sound) ++wrong_maps;
             continue;
         }
-        SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk, kFirstUnit);
-        SizeClass const first_class = slab_records_.at(first_unit)->size_class();
-        std::uint32_t units = kUnitsPerChunk;
-        if (static_cast<std::uint8_t>(first_class) > kLastSmallClass) {
-            units = 1;
-        } else if (SlabLink{first_unit} == small_chunk_) {
-            units = small_units_;
-        }
+        // Each unit with a built record holds a slab: the started units of a
+        // chunk of small slabs, and the unit 0 of a medium slab.
         bool has_taken = false;
-        for (std::uint32_t raw_unit = 0; raw_unit < units; ++raw_unit) {
-            UnitIndex const unit = UnitIndex::check(raw_unit).expect("a unit of a chunk lies below 32");
-            auto const meta = slab_records_.at(ChunkVoucher::slab_of(chunk, unit));
+        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+            core::Option<SlabBuilt> built = ChunkVoucher::slab_of(chunk_records_, chunk_built, unit);
+            if (built.is_none()) continue;
+            auto const meta = slab_records_.at(std::move(built).expect("the test above found the record"));
             std::size_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(meta->size_class())].slab_slots;
             std::size_t const free = meta->free_count().raw();
             ++slabs;

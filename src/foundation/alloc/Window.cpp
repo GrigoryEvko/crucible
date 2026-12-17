@@ -12,6 +12,7 @@
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Quantity.h>
@@ -232,13 +233,19 @@ core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ChunkIndex chunk, C
     auto const meta = chunk_records_.view().at(chunk_built);
     meta->set_owner(owner);
     meta->set_state(ChunkState::owned);
-    std::uint32_t const first_unit = chunk.raw() * kUnitsPerChunk;
-    for (std::uint32_t unit = 0; unit < kUnitsPerChunk; ++unit) {
-        CRUCIBLE_TRY(slab_built, slab_records_.build(RecordIndex{first_unit + unit}));
-        static_cast<void>(slab_built);
-    }
     window_.set_owner(chunk, owner);
     return mint_owned_(chunk);
+}
+
+core::Result<SlabBuilt, os::Errno> ChunkSource::start_slab(OwnedChunk chunk, UnitIndex unit) noexcept {
+    auto const meta = chunk_records_.view().at(ChunkVoucher::chunk_of(chunk));
+    // A second start of one unit ends the process here, so the record of a
+    // unit is built one time (the voucher of foundation/alloc/Metadata.h).
+    CRUCIBLE_FATAL_INVARIANT(((static_cast<std::uint32_t>(meta->built_units()) >> unit.raw()) & 1U) == 0);
+    std::uint32_t const index = chunk.chunk().raw() * kUnitsPerChunk + core::wrapping_narrow<std::uint32_t>(unit.raw());
+    CRUCIBLE_TRY(built, slab_records_.build(RecordIndex{index}));
+    mark_built_(*meta, unit);
+    return built;
 }
 
 void publish_host_window(WindowRecord record, WindowTable& table) noexcept {

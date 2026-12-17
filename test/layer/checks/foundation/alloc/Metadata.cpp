@@ -12,8 +12,8 @@
 namespace foundation::alloc {
 
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
-// placement, partition, page kind, state, role, the unit map, its padding,
-// the decay stamp, the source word, the mark stamp and 24 spare bytes.
+// placement, partition, page kind, state, role, the unit map, the built
+// units, the decay stamp, the source word, the mark stamp and 24 spare bytes.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(ChunkMeta::has_named_bytes());
 
@@ -29,6 +29,7 @@ static_assert(SlabMeta::has_named_bytes());
 // a new slab is in no slab heap.
 static_assert(ChunkMeta{}.owner() == ChunkOwner::none && ChunkMeta{}.state() == ChunkState::clean);
 static_assert(ChunkMeta{}.role() == ChunkRole::slabs && ChunkMeta{}.free_units() == UnitMap{});
+static_assert(ChunkMeta{}.built_units() == BuiltUnits{});
 
 // The runs of a unit map (the large runs).  A run of 32 units covers each
 // bit, and a run ends at the last unit of the chunk.
@@ -55,9 +56,10 @@ static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == Summ
 static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none()
               && SlabMeta{}.heap_prev().is_none());
 
-// The voucher gives a Built only from an OwnedChunk or from the Built of a
-// slab record, and no class makes one from a number.  A view reads one
-// record with the stride of its record.
+// The voucher gives the Built of a chunk record only from an OwnedChunk or
+// from the Built of a slab record, and the Built of a slab record only from
+// the built units of its chunk record.  No class makes one from a number.  A
+// view reads one record with the stride of its record.
 static_assert(!std::is_constructible_v<ChunkBuilt, std::uint32_t>
               && !std::is_constructible_v<SlabBuilt, std::uint32_t>);
 static_assert(!std::is_default_constructible_v<ChunkVoucher>);
