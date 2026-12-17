@@ -331,6 +331,15 @@ concept CtxVisitsPool = ::foundation::effects::IsCtx<Ctx>
 template <class Body, class Worker>
 concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&>;
 
+// A body of a run of a pool: it takes the worker that runs it, and its value
+// is a FrameResult of foundation/core/Choice.h, no value or a value that
+// holds no borrow.  The worker is a local of the run, so a Ref of it in the
+// value would dangle after the run.
+template <class Body, class Worker>
+concept PoolRunBody =
+    std::is_nothrow_invocable_v<Body&, Worker&>
+    && ::foundation::core::FrameResult<std::invoke_result_t<Body&, Worker&>, ::foundation::brand::DefaultBrand>;
+
 // A body of a grain: it takes the worker that runs the grain and the index of
 // the grain.  A grain that has parallel work of its own runs it through that
 // worker, with its join and its loops, and claims no caller slot.
@@ -575,6 +584,7 @@ public:
     // The life of the caller as worker 0: it runs the body, then stops the
     // workers (the workers).
     template <class Body>
+        requires PoolRunBody<Body, Worker>
     [[nodiscard]] auto serve_caller(Body& body) const noexcept {
         auto result = run_as_member_(0, body);
         stop();
@@ -587,7 +597,7 @@ public:
     // alone on its own thread, with no wait.  Complexity: the body, and at
     // most one try of the claim for each change of the word of the claims.
     template <class Ctx, class Body>
-        requires CtxVisitsPool<Ctx>
+        requires CtxVisitsPool<Ctx> && PoolRunBody<Body, Worker>
     [[nodiscard]] auto serve_visitor(Ctx const& ctx, Body& body) const noexcept {
         static_cast<void>(ctx);
         ::foundation::core::Option<std::uint32_t> claimed = claim_slot_();
@@ -910,7 +920,7 @@ private:
 // plan).  Complexity: one start and one join for each worker after the first.
 // The pool of the call holds no caller slot: the caller is worker 0.
 template <std::size_t MaxWorkers, class Ctx, class Body>
-    requires CtxRunsWorkerPool<Ctx> && std::is_nothrow_invocable_v<Body&, PoolWorker<MaxWorkers, 0>&>
+    requires CtxRunsWorkerPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, PoolWorker<MaxWorkers, 0>>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                    WorkerPlan<MaxWorkers> const& plan, Body&& body) noexcept {
     ::foundation::linear::lend_kept(body);

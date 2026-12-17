@@ -6575,6 +6575,14 @@ fixy_neg_compile_test(neg_pool_host_mint_without_alloc
 fixy_neg_compile_test(neg_pool_host_run_from_the_foreground
   "no matching function for call to .*run"
   "CtxVisitsPool")
+# The worker of a run is a local of the run, so a body that gives back a Ref
+# of it fails the gate of a run and the gate of run_worker_pool.
+fixy_neg_compile_test(neg_pool_host_run_gives_back_its_worker
+  "no matching function for call to .*run"
+  "PoolRunBody")
+fixy_neg_compile_test(neg_pool_run_gives_back_its_worker
+  "no matching function for call to .run_worker_pool"
+  "PoolRunBody")
 
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that

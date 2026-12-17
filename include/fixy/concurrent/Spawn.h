@@ -470,7 +470,8 @@ public:
     // The parts give no reference of the host, so no borrow of it leaves the
     // parts.
     template <class Ctx, class Body>
-        requires ::fixy::concurrent::CtxVisitsPool<Ctx> && std::is_nothrow_invocable_v<Body&, Worker&>
+        requires ::fixy::concurrent::CtxVisitsPool<Ctx>
+              && ::fixy::concurrent::PoolRunBody<std::remove_reference_t<Body>, Worker>
     [[nodiscard]] auto run(Ctx const& ctx, Body&& body) const noexcept {
         ::foundation::linear::lend_kept(body);
         return host_.run(ctx, static_cast<Body&&>(body));

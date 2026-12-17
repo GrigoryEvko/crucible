@@ -278,10 +278,12 @@ public:
     ~PoolHost() = default;
 
     // Runs body(worker) on the calling thread as the worker of a caller slot,
-    // and gives the value of the body (the callers).  Complexity: the body,
-    // and a wait for a slot while each slot is claimed.
+    // and gives the value of the body (the callers).  The value holds no
+    // borrow, so no Ref of the worker of the run leaves it (PoolRunBody of
+    // WorkerPool.h).  A caller that finds each slot claimed runs the body
+    // alone, with no wait.  Complexity: the body.
     template <class Ctx, class Body>
-        requires CtxVisitsPool<Ctx> && std::is_nothrow_invocable_v<Body&, Worker&>
+        requires CtxVisitsPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, Worker>
     [[nodiscard]] auto run(Ctx const& ctx, Body&& body) const noexcept {
         ::foundation::linear::lend_kept(body);
         return pool_.serve_visitor(ctx, body);
