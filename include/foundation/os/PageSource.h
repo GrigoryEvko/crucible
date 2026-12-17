@@ -674,15 +674,20 @@ struct BookedSpan {
 //      collapse the span
 //   4. write one byte of each page of the base size, so each page that the
 //      faults left gets a frame.  A populate would hold the mmap lock of the
-//      process until its last page, and each thread that maps would wait.
+//      process until its last page, and each thread that maps would wait.  A
+//      populate of one unit at a time holds the lock for about 1 ms in each
+//      call, and a run of the calls slowed a thread that maps about 12 times.
 //   5. take the census
 // Each byte of the span reads zero.  A unit that got no huge page holds pages
 // of the base size, and the span is still whole and populated.  A page that
 // the kernel cannot give ends like each fault of the process, by the rule of
-// the kernel for no memory.  The calling thread pays each compaction, so a
-// thread that records or replays never calls it.  Zero units give einval, and
-// a refused reserve or commit gives its error.  Complexity: one write for each
-// page of the base size, and one census.
+// the kernel for no memory.  At the memory.max of a cgroup that rule is the
+// OOM killer of the cgroup, for a store and for a populate alike, so only a
+// booking inside the headroom of the cgroup is safe from it.  The calling
+// thread pays each compaction, so a thread that records or replays never calls
+// it.  Zero units give einval, and a refused reserve or commit gives its
+// error.  Complexity: one write for each page of the base size, and one
+// census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) noexcept;
 
 // The time of CLOCK_MONOTONIC in nanoseconds, for the age of a released span
