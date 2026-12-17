@@ -206,6 +206,97 @@ template <class Body>
             [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
 
+// The status of a refusal of an address door of the Vigil.  A Vigil that
+// records gives NOT_REPLAYING.  A position past the op, and a call before the
+// first match of a region, are arguments that break their rule, so they give
+// REFUSED.  Each enumerator has its own case, so -Wswitch-enum refuses a new
+// enumerator with no status.  The default arm is for a value that names no
+// enumerator, which no door of the replay gives.
+[[nodiscard]] static constexpr uint32_t status_of_refusal(crucible::AddressRefusal refusal) noexcept {
+    switch (refusal) {
+        case crucible::AddressRefusal::NotReplaying:
+            return CRUCIBLE_HANDLE_NOT_REPLAYING;
+        case crucible::AddressRefusal::NoMatchedOp:
+            return CRUCIBLE_HANDLE_REFUSED;
+        case crucible::AddressRefusal::NoPosition:
+            return CRUCIBLE_HANDLE_REFUSED;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// The CRUCIBLE_HANDLE_* status of a create before the start of a Vigil: LIVE,
+// or the refusal of the eager word, of the thread or of the table.  The
+// thread of the session claims the Vigil before the session writes a
+// structure of the process.  Two cheap tests refuse a wrong thread and a full
+// table before the start of a Vigil: a thread that holds the producer role of
+// another live Vigil, and no free slot.  The admit of the table makes the two
+// refusals sure (create_vigil).
+[[nodiscard]] static uint32_t create_refusal_of(crucible::EagerNumerics eager) noexcept {
+    if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
+    if (!::foundation::effects::host::ProducerClaim<crucible::Vigil>::can_caller_use_brand())
+        return CRUCIBLE_HANDLE_WRONG_THREAD;
+    if (!crucible::vessel::vigil_handles.has_free_slot()) return CRUCIBLE_HANDLE_FULL;
+    return CRUCIBLE_HANDLE_LIVE;
+}
+
+// A new Vigil of the eager word in the table of the handles, built through
+// the init context of the session, and its handle, or the refusal of the
+// admit of the table, which ends the new Vigil.  CreateRefusal holds the
+// CRUCIBLE_HANDLE_* status of a refusal.
+struct CreateRefusal {
+    uint32_t status = CRUCIBLE_HANDLE_REFUSED;
+};
+[[nodiscard]] static ::fixy::Result<CrucibleHandle, CreateRefusal>
+create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager) noexcept {
+    using Created = ::fixy::Result<CrucibleHandle, CreateRefusal>;
+    crucible::Vigil::Config config{};
+    config.eager = eager;
+    // The mint builds the Vigil in the storage of its Box.
+    ::fixy::Box<crucible::Vigil> vigil = ::fixy::mint_box_built<crucible::Vigil>(
+        init.cap().alloc, [&init, &config]() noexcept { return crucible::mint_vigil(init, std::move(config)); });
+    return crucible::vessel::vigil_handles.admit(std::move(vigil))
+        .match([](crucible::vessel::VigilHandle handle) noexcept -> Created { return handle.raw(); },
+               [](crucible::vessel::HandleRefusal refused) noexcept -> Created {
+                   return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
+               });
+}
+
+// The end of the Vigil of the handle, and a CRUCIBLE_HANDLE_* status.  The
+// end of the Box that withdraw gives ends the Vigil and joins its background
+// thread.
+[[nodiscard]] static uint32_t destroy_vigil(CrucibleHandle h) noexcept {
+    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
+        .match(
+            [](crucible::vessel::HeldVigil held) noexcept {
+                return crucible::vessel::vigil_handles.withdraw(std::move(held))
+                    .match(
+                        [](::fixy::Box<crucible::Vigil> ended) noexcept -> uint32_t {
+                            static_cast<void>(ended);
+                            return CRUCIBLE_HANDLE_LIVE;
+                        },
+                        [](crucible::vessel::HandleRefusal refused) noexcept {
+                            return crucible::vessel::handle_code_of(refused);
+                        });
+            },
+            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+}
+
+// The release of the producer claim of the Vigil of the handle, and a
+// CRUCIBLE_HANDLE_* status.
+[[nodiscard]] static uint32_t release_vigil_claim(CrucibleHandle h) noexcept {
+    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
+        .match(
+            [](crucible::vessel::HeldVigil held) noexcept {
+                return crucible::vessel::vigil_handles.release(std::move(held))
+                    .match([](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
+                           [](crucible::vessel::HandleRefusal refused) noexcept {
+                               return crucible::vessel::handle_code_of(refused);
+                           });
+            },
+            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+}
+
 // The C caller owns the Vigil of a handle from crucible_create to
 // crucible_destroy, and it gives the texts, the arrays and the out values as
 // raw pointers.  The functions up to crucible_hash_string take these pointers
@@ -224,25 +315,6 @@ template <class Value, class Read>
         *target = read(vigil);
         return CRUCIBLE_HANDLE_LIVE;
     });
-}
-
-// The status of a refusal of an address door of the Vigil.  A Vigil that
-// records gives NOT_REPLAYING.  A position past the op, and a call before the
-// first match of a region, are arguments that break their rule, so they give
-// REFUSED.  Each enumerator has its own case, so -Wswitch-enum refuses a new
-// enumerator with no status.  The default arm is for a value that names no
-// enumerator, which no door of the replay gives.
-[[nodiscard]] static constexpr uint32_t status_of_refusal(crucible::AddressRefusal refusal) noexcept {
-    switch (refusal) {
-        case crucible::AddressRefusal::NotReplaying:
-            return CRUCIBLE_HANDLE_NOT_REPLAYING;
-        case crucible::AddressRefusal::NoMatchedOp:
-            return CRUCIBLE_HANDLE_REFUSED;
-        case crucible::AddressRefusal::NoPosition:
-            return CRUCIBLE_HANDLE_REFUSED;
-        default:
-            ::fixy::unreachable();
-    }
 }
 
 // The address of a slot of the replay as the C caller sees it: the first byte
@@ -301,66 +373,31 @@ extern "C" {
 
 uint64_t crucible_layout_digest(void) noexcept { return crucible::vessel::library_layout_digest(); }
 
-// The thread of the session claims the Vigil before the session writes a
-// structure of the process.  Two cheap tests refuse a wrong thread and a full
-// table before the start of a Vigil: a thread that holds the producer role of
-// another live Vigil, and no free slot.  The admit of the table makes the two
-// refusals sure, and its refusal ends the new Vigil.
+// A new Vigil (create_refusal_of, create_vigil), whose handle goes to out.
+// The create runs at the start of a session, so it opens the init door one
+// time, after the checks.
 uint32_t crucible_create(uint32_t eager_numerics, CrucibleHandle* out) noexcept {
     CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
     CrucibleHandle* const target = checked.value();
     const crucible::EagerNumerics eager{.bits = eager_numerics};
-    if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
-    if (!::foundation::effects::host::ProducerClaim<crucible::Vigil>::can_caller_use_brand())
-        return CRUCIBLE_HANDLE_WRONG_THREAD;
-    if (!crucible::vessel::vigil_handles.has_free_slot()) return CRUCIBLE_HANDLE_FULL;
-    crucible::Vigil::Config config{};
-    config.eager = eager;
-    // The create runs at the start of a session, so it opens the init door
-    // one time, and the mint builds the Vigil in the storage of its Box.
+    const uint32_t checked_status = create_refusal_of(eager);
+    if (checked_status != CRUCIBLE_HANDLE_LIVE) return checked_status;
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
-    ::fixy::Box<crucible::Vigil> vigil = ::fixy::mint_box_built<crucible::Vigil>(
-        init.cap().alloc, [&init, &config]() noexcept { return crucible::mint_vigil(init, std::move(config)); });
-    return crucible::vessel::vigil_handles.admit(std::move(vigil))
+    return create_vigil(init, eager)
         .match(
-            [target](crucible::vessel::VigilHandle handle) noexcept -> uint32_t {
-                *target = handle.raw();
+            [target](CrucibleHandle handle) noexcept -> uint32_t {
+                *target = handle;
                 return CRUCIBLE_HANDLE_LIVE;
             },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
+            [](CreateRefusal refused) noexcept { return refused.status; });
 }
 
-// The end of the Box that withdraw gives ends the Vigil and joins its
-// background thread.
-uint32_t crucible_destroy(CrucibleHandle h) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
-        .match(
-            [](crucible::vessel::HeldVigil held) noexcept {
-                return crucible::vessel::vigil_handles.withdraw(std::move(held))
-                    .match(
-                        [](::fixy::Box<crucible::Vigil> ended) noexcept -> uint32_t {
-                            static_cast<void>(ended);
-                            return CRUCIBLE_HANDLE_LIVE;
-                        },
-                        [](crucible::vessel::HandleRefusal refused) noexcept {
-                            return crucible::vessel::handle_code_of(refused);
-                        });
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
-}
+// The end of the Vigil of the handle (destroy_vigil).
+uint32_t crucible_destroy(CrucibleHandle h) noexcept { return destroy_vigil(h); }
 
-uint32_t crucible_release_claim(CrucibleHandle h) noexcept {
-    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{h})
-        .match(
-            [](crucible::vessel::HeldVigil held) noexcept {
-                return crucible::vessel::vigil_handles.release(std::move(held))
-                    .match([](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
-                           [](crucible::vessel::HandleRefusal refused) noexcept {
-                               return crucible::vessel::handle_code_of(refused);
-                           });
-            },
-            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
-}
+// The release of the producer claim of the Vigil of the handle
+// (release_vigil_claim).
+uint32_t crucible_release_claim(CrucibleHandle h) noexcept { return release_vigil_claim(h); }
 
 uint64_t crucible_hash_string(const char* s) noexcept {
     if (!s) return 0;
@@ -552,6 +589,72 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The records that an entry keeps, as the native recording paths keep them.
 constexpr uint16_t kKeptRecords = static_cast<uint16_t>(crucible::vessel::MAX_INLINE_METAS);
 
+namespace {
+
+// The three figures of the active region in the status of a Vigil, each 0
+// when the Vigil has no active region.  The pool is 0 for a region with no
+// plan.
+struct ActiveRegionFigures {
+    uint32_t num_ops = 0;
+    uint32_t pad = 0;
+    uint64_t content_hash = 0;
+    uint64_t pool_bytes = 0;
+};
+
+// The status of a Vigil (crucible_read_status).  Each field comes from the
+// getter of the Vigil that its owner states, with the acquire load of that
+// getter (CrucibleStatus of vessel_api.h).  The active region is read once,
+// under the producer context of the claim of the calling thread.  .peek()
+// unwraps each Stale bound of a ring to its word.
+[[nodiscard]] CrucibleStatus status_of(crucible::Vigil& vigil) noexcept {
+    CrucibleStatus status{};
+    status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
+    status.compiled_iterations = vigil.compiled_iterations();
+    status.diverged_count = vigil.diverged_count();
+    status.bg_iterations = vigil.bg_iterations_completed();
+    using Source = crucible::IterationDetector::BoundarySource;
+    status.periodicity_boundaries = vigil.bg_boundaries_from(Source::periodicity);
+    status.forward_mark_boundaries = vigil.bg_boundaries_from(Source::forward_mark);
+    status.step_mark_boundaries = vigil.bg_boundaries_from(Source::iteration_mark);
+    status.replay_cursor = vigil.replay_cursor(vigil.mint_producer_context());
+    status.ring_size = vigil.ring_size().peek();
+    status.metalog_size = vigil.meta_log_size().peek();
+    status.ring_drops = vigil.ring_drops();
+    const crucible::Vigil::MetaLogFigures log_figures = vigil.meta_log_figures();
+    status.metalog_capacity = log_figures.capacity;
+    status.metalog_refused_ops = log_figures.refused_ops;
+    status.metalog_refused_records = log_figures.refused_records;
+    status.metalog_late_segments = log_figures.late_segments;
+    status.metalog_populate_refusals = log_figures.populate_refusals;
+    const ActiveRegionFigures region_figures =
+        vigil
+            .with_active_region(vigil.mint_producer_context(),
+                                [](crucible::RegionNode const& region) noexcept {
+                                    ActiveRegionFigures figures{.num_ops = region.num_ops(),
+                                                                .content_hash = region.content_hash.raw()};
+                                    for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
+                                        figures.pool_bytes = plan->pool_bytes;
+                                    }
+                                    return figures;
+                                })
+            .value_or(ActiveRegionFigures{});
+    status.active_num_ops = region_figures.num_ops;
+    status.active_content_hash = region_figures.content_hash;
+    status.active_pool_bytes = region_figures.pool_bytes;
+    return status;
+}
+
+// The eager word on the Vigil, and a CRUCIBLE_HANDLE_* status.  The context
+// of the producer claim gates the change of the word, as it gates a
+// dispatch.  A word that crucible_create refuses changes nothing.
+[[nodiscard]] uint32_t observe_eager_word(crucible::Vigil& vigil, crucible::EagerNumerics eager) noexcept {
+    if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
+    vigil.observe_eager_numerics(vigil.mint_producer_context(), eager);
+    return CRUCIBLE_HANDLE_LIVE;
+}
+
+}  // namespace
+
 extern "C" {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-dispatch-op]: a C entry takes and gives the raw pointers of the C caller")
@@ -695,68 +798,15 @@ uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) noexcept {
     });
 }
 
-// The three figures of the active region in the status of a Vigil, each 0
-// when the Vigil has no active region.  The pool is 0 for a region with no
-// plan.
-struct ActiveRegionFigures {
-    uint32_t num_ops = 0;
-    uint32_t pad = 0;
-    uint64_t content_hash = 0;
-    uint64_t pool_bytes = 0;
-};
-
-// Each field comes from the getter of the Vigil that its owner states, with
-// the acquire load of that getter (CrucibleStatus of vessel_api.h).  The
-// active region is read once, under the producer context of the claim of the
-// calling thread.  .peek() unwraps each Stale bound of a ring to its word.
+// The status of the Vigil of the handle (status_of).
 uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> CrucibleStatus {
-        CrucibleStatus status{};
-        status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
-        status.compiled_iterations = vigil.compiled_iterations();
-        status.diverged_count = vigil.diverged_count();
-        status.bg_iterations = vigil.bg_iterations_completed();
-        using Source = crucible::IterationDetector::BoundarySource;
-        status.periodicity_boundaries = vigil.bg_boundaries_from(Source::periodicity);
-        status.forward_mark_boundaries = vigil.bg_boundaries_from(Source::forward_mark);
-        status.step_mark_boundaries = vigil.bg_boundaries_from(Source::iteration_mark);
-        status.replay_cursor = vigil.replay_cursor(vigil.mint_producer_context());
-        status.ring_size = vigil.ring_size().peek();
-        status.metalog_size = vigil.meta_log_size().peek();
-        status.ring_drops = vigil.ring_drops();
-        const crucible::Vigil::MetaLogFigures log_figures = vigil.meta_log_figures();
-        status.metalog_capacity = log_figures.capacity;
-        status.metalog_refused_ops = log_figures.refused_ops;
-        status.metalog_refused_records = log_figures.refused_records;
-        status.metalog_late_segments = log_figures.late_segments;
-        status.metalog_populate_refusals = log_figures.populate_refusals;
-        const ActiveRegionFigures region_figures =
-            vigil
-                .with_active_region(vigil.mint_producer_context(),
-                                    [](crucible::RegionNode const& region) noexcept {
-                                        ActiveRegionFigures figures{.num_ops = region.num_ops(),
-                                                                    .content_hash = region.content_hash.raw()};
-                                        for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
-                                            figures.pool_bytes = plan->pool_bytes;
-                                        }
-                                        return figures;
-                                    })
-                .value_or(ActiveRegionFigures{});
-        status.active_num_ops = region_figures.num_ops;
-        status.active_content_hash = region_figures.content_hash;
-        status.active_pool_bytes = region_figures.pool_bytes;
-        return status;
-    });
+    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> CrucibleStatus { return status_of(vigil); });
 }
 
-// The context of the producer claim gates the change of the word, as it gates
-// a dispatch.  A word that crucible_create refuses changes nothing.
+// The eager word on the Vigil of the handle (observe_eager_word).
 uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numerics) noexcept {
-    const crucible::EagerNumerics eager{.bits = eager_numerics};
-    return on_held_vigil(h, [eager](crucible::Vigil& vigil) noexcept -> uint32_t {
-        if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
-        vigil.observe_eager_numerics(vigil.mint_producer_context(), eager);
-        return CRUCIBLE_HANDLE_LIVE;
+    return on_held_vigil(h, [eager_numerics](crucible::Vigil& vigil) noexcept -> uint32_t {
+        return observe_eager_word(vigil, crucible::EagerNumerics{.bits = eager_numerics});
     });
 }
 
