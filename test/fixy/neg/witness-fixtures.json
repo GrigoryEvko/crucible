@@ -47,6 +47,11 @@
       "constructor": "(?<!~)\\bBiasedChunkMap\\("
     },
     {
+      "name": "neg_witness_alloc_built_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bBuilt\\("
+    },
+    {
       "name": "neg_witness_alloc_chunkrecords_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bChunkRecords\\("
@@ -2537,6 +2542,10 @@
     {
       "type": "foundation::alloc::MetadataLayout",
       "header": "foundation/alloc/Metadata.h"
+    },
+    {
+      "type": "foundation::alloc::Built<int, int>",
+      "header": "foundation/alloc/RecordTable.h"
     },
     {
       "type": "foundation::alloc::NodeSpan",

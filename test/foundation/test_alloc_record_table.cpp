@@ -1,0 +1,164 @@
+// The record table of foundation/alloc/RecordTable.h over a reservation of
+// the test.
+//
+//   - A build gives the Built of its index, and at() of the Built reads the
+//     record that the build made with its arguments.
+//   - A build commits the section from its front up to the end of the step of
+//     the record, and no further: a record of the first step commits one
+//     step, and a record near the end commits up to the last page of the
+//     section.
+//   - A RecordLink holds a Built or none, and gives back the same Built.
+//   - Eight threads build distinct records of one table at the same time, and
+//     each record then reads the value of its build.
+
+#include <foundation/alloc/RecordTable.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+
+// A record of the test: 128 bytes, with a value that the test writes after
+// the build.
+struct Sample final {
+    std::uint64_t value = 0;
+    std::uint8_t spare[120]{};
+};
+
+struct SampleTag final {};
+using Table = alloc::RecordTable<Sample, SampleTag>;
+using SampleBuilt = alloc::Built<Sample, SampleTag>;
+using SampleLink = alloc::RecordLink<Sample, SampleTag>;
+
+constexpr std::size_t kRecords = 8192;
+constexpr std::size_t kStride = 128;
+constexpr std::size_t kStep = std::size_t{64} << 10;
+constexpr std::size_t kThreads = 8;
+constexpr std::size_t kRecordsOfThread = kRecords / kThreads;
+
+[[nodiscard]] os::Reservation fresh_reservation() noexcept {
+    return os::reserve(core::ByteCount{kRecords * kStride}, os::ReserveAlignment::page)
+        .expect("the host reserves the section of the test");
+}
+
+[[nodiscard]] alloc::RecordPlace place_of_test() noexcept {
+    return alloc::RecordPlace{core::ByteCount{std::size_t{0}}, core::ByteCount{kStride}, core::ElementCount{kRecords},
+                              core::ByteCount{kStep}};
+}
+
+[[nodiscard]] std::uint64_t value_of(std::size_t index) noexcept { return std::uint64_t{index} * 7919 + 13; }
+
+[[nodiscard]] alloc::RecordIndex index_at(std::size_t index) noexcept {
+    return alloc::RecordIndex{core::wrapping_narrow<std::uint32_t>(index)};
+}
+
+// Builds the record at the index, writes its value, and gives its Built.
+[[nodiscard]] core::Result<SampleBuilt, os::Errno> build_with_value(Table const& table, std::size_t index) noexcept {
+    CRUCIBLE_TRY(built, table.build(index_at(index)));
+    table.at(built)->value = value_of(index);
+    return built;
+}
+
+void build_reads_its_record(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    Table table{reservation, place_of_test()};
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == 0);
+    SampleBuilt const fresh = table.build(index_at(1)).expect("the build of the record 1");
+    CRUCIBLE_TEST_ASSERT(test, table.at(fresh)->value == 0);
+    SampleBuilt const first = build_with_value(table, 0).expect("the build of the record 0");
+    CRUCIBLE_TEST_ASSERT(test, first.index() == alloc::RecordIndex{0U});
+    CRUCIBLE_TEST_ASSERT(test, table.at(first)->value == value_of(0) && table.at(fresh)->value == 0);
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == kStep);
+    // A record past the first step commits the section up to its own step.
+    std::size_t const far = kRecords - 1;
+    SampleBuilt const last = build_with_value(table, far).expect("the build of a far record");
+    CRUCIBLE_TEST_ASSERT(test, table.at(last)->value == value_of(far));
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == kRecords * kStride);
+    CRUCIBLE_TEST_ASSERT(test, first < last && !(last < first) && !(first == last));
+    // A write through the Ref stays in the record.
+    table.at(first)->value = 99;
+    CRUCIBLE_TEST_ASSERT(test, table.at(first)->value == 99);
+    pass(test, "  build_reads_its_record: PASSED\n");
+}
+
+void link_gives_back_its_built(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    Table table{reservation, place_of_test()};
+    SampleBuilt const built = build_with_value(table, 5).expect("the build of the record 5");
+    SampleLink const none{};
+    SampleLink const link{built};
+    CRUCIBLE_TEST_ASSERT(test, none.is_none() && !link.is_none() && none < link);
+    core::Option<SampleBuilt> const back = link.built();
+    CRUCIBLE_TEST_ASSERT(test, back.is_some() && none.built().is_none());
+    CRUCIBLE_TEST_ASSERT(test, table.at(core::Option<SampleBuilt>{back}.expect("the link holds a Built"))->value
+                                   == value_of(5));
+    pass(test, "  link_gives_back_its_built: PASSED\n");
+}
+
+// Eight threads build the records of their own indexes, thread t the indexes
+// t, t + 8, t + 16, and so on, so each step holds records of each thread.
+// Each thread keeps its Built tokens and reads each of its records after its
+// last build, while the other threads still commit steps.
+void threads_build_one_table(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    Table const table{reservation, place_of_test()};
+    auto const body_of = [&table](std::size_t thread) noexcept {
+        return [&table, thread] noexcept {
+            core::FixedArray<SampleLink, kRecordsOfThread> links{};
+            bool is_sound = true;
+            for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
+                core::Result<SampleBuilt, os::Errno> taken = build_with_value(table, turn * kThreads + thread);
+                is_sound = is_sound && taken.is_ok();
+                if (taken.is_ok()) {
+                    links.set(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread"),
+                              SampleLink{std::move(taken).expect("a built record")});
+                }
+            }
+            for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
+                core::Option<SampleBuilt> held =
+                    links.at(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread")).built();
+                is_sound =
+                    is_sound && held.is_some()
+                    && table.at(std::move(held).expect("a built record"))->value == value_of(turn * kThreads + thread);
+            }
+            return is_sound;
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, body_of(0), body_of(1), body_of(2), body_of(3),
+                                   body_of(4), body_of(5), body_of(6), body_of(7))
+            .expect("the host starts the threads of the test");
+    bool const is_each_built = values.at(::fixy::index<0>()) && values.at(::fixy::index<1>())
+                            && values.at(::fixy::index<2>()) && values.at(::fixy::index<3>())
+                            && values.at(::fixy::index<4>()) && values.at(::fixy::index<5>())
+                            && values.at(::fixy::index<6>()) && values.at(::fixy::index<7>());
+    CRUCIBLE_TEST_ASSERT(test, is_each_built);
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == kRecords * kStride);
+    pass(test, "  threads_build_one_table: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    build_reads_its_record(test);
+    link_gives_back_its_built(test);
+    threads_build_one_table(test);
+    pass(test, "test_alloc_record_table: PASSED\n");
+    return 0;
+}

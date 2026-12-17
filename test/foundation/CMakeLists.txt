@@ -3861,6 +3861,18 @@ target_link_libraries(test_alloc_heap_state PRIVATE fixy)
 # of two threads, and the bad releases of a run die in a child process.
 foundation_test(test_alloc_large_runs)
 target_link_libraries(test_alloc_large_runs PRIVATE fixy)
+# The record table of foundation/alloc/RecordTable.h: a build gives the Built
+# that reads its record, the commit stops at the step of the record, a link
+# gives back its Built, and eight threads build one table.  The fixtures: a
+# Built made from a number, and a read by a raw index, do not compile.
+foundation_test(test_alloc_record_table)
+target_link_libraries(test_alloc_record_table PRIVATE fixy)
+foundation_neg_compile_test(neg_record_table_built_from_number
+  "is private within this context"
+  "neg_record_table_built_from_number\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_record_table_read_by_index
+  "no matching function for call to .foundation::alloc::RecordTable<.*>::at\\("
+  "neg_record_table_read_by_index\\.cpp:[0-9]+:[0-9]+: error:")
 # The huge spans of foundation/alloc/Spans.h: each class at the alignment of
 # 2 MiB and zero, a stacked span zero again at its address, one size mapped
 # one time over 1000 takes, the sizes past the classes, the tag of a head

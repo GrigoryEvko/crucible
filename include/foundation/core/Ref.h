@@ -625,6 +625,7 @@ class WindowLoanRefDoor;
 class SlotMapRefDoor;
 class ImmortalRefDoor;
 class AllocWindowRefDoor;
+class RecordTableRefDoor;
 class HeapScopeRefDoor;
 class ScopedViewRefDoor;
 class ChaseLevDequeRefDoor;
@@ -685,6 +686,7 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
     friend class ::foundation::core::SlotMapRefDoor;
     friend class ::foundation::core::ImmortalRefDoor;
     friend class ::foundation::core::AllocWindowRefDoor;
+    friend class ::foundation::core::RecordTableRefDoor;
     friend class ::foundation::core::ArenaRefDoor;
     friend class ::foundation::core::HeapScopeRefDoor;
     friend class ::foundation::core::ScopedViewRefDoor;
