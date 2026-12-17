@@ -6478,6 +6478,11 @@ foundation_neg_compile_test(neg_core_live_list_of_linear_element
 # set ends the process.
 foundation_test(test_core_bit_set)
 crucible_property_test(test_core_bit_set)
+# An AtomicBitSet sets, takes and tests each key, takes the first key of a
+# run, claims the first free key, and gives each key to one of four threads
+# that claim or take at the same time.
+foundation_test(test_core_atomic_bit_set)
+target_link_libraries(test_core_atomic_bit_set PRIVATE fixy)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
