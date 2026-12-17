@@ -4381,25 +4381,26 @@ crucible_neg_compile_test(neg_swiss_bitmask_wide_miss
   "fixy::mint_refined<BoundedAbove<[0-9]+>\\(\\), long unsigned int>\\(raw_mask\\)|requires a group width below 64"
   "BitMask::BitMask\\(\\(\\(long unsigned int\\)foundation::core::max_of<long unsigned int>\\)\\)|requires a group width below 64")
 
-# kGroupWidth is a fixy::PowerOfTwo<size_t>, and the checked mint is its
-# only door.  The two fixtures give the mint zero and a value that is not
-# a power of two.  The second regex names the mint, its predicate and the
-# refused value.
+# kGroupWidth is a fixy::PowerOfTwo of the domain GroupWidthTag, and its
+# constructor takes only a constant with one bit.  The two fixtures give it
+# zero and a value that is not a power of two.  The second regex names the
+# type, its domain and the refused value.
 crucible_neg_compile_test(neg_swiss_group_width_zero
-  "__builtin_trap.*is not a constant expression"
-  "mint_refined<IsPowerOfTwo\\(\\), long unsigned int>\\(0\\)")
+  "call to non-.constexpr. function .void foundation::core::detail::a_power_of_two_holds_one_bit\\(\\)."
+  "PowerOfTwo<crucible::detail::GroupWidthTag, long unsigned int>::PowerOfTwo\\(0\\)")
 crucible_neg_compile_test(neg_swiss_group_width_not_power_of_two
-  "__builtin_trap.*is not a constant expression"
-  "mint_refined<IsPowerOfTwo\\(\\), long unsigned int>\\(48\\)")
+  "call to non-.constexpr. function .void foundation::core::detail::a_power_of_two_holds_one_bit\\(\\)."
+  "PowerOfTwo<crucible::detail::GroupWidthTag, long unsigned int>::PowerOfTwo\\(48\\)")
 
-# RecipePool::capacity_ is a PowerOfTwo<uint32_t>, and size_ is a
-# Monotonic<uint32_t>.  The fixtures pin two absences: no capacity that
-# is not a power of two, and no assignment of a raw integer to the size.
-# The first regex says that the gate refused.  The second names the
-# door, the predicate or the type, so the refusal is the one under test.
+# RecipePool::capacity_ is a PowerOfTwo of the domain RecipeCapacityTag,
+# and size_ is a Monotonic<uint32_t>.  The fixtures pin two absences: no
+# capacity that is not a power of two, and no assignment of a raw integer
+# to the size.  The first regex says that the gate refused.  The second
+# names the door, the domain or the type, so the refusal is the one under
+# test.
 crucible_neg_compile_test(neg_recipe_pool_capacity_not_power_of_two
-  "__builtin_trap.*is not a constant expression"
-  "mint_refined<IsPowerOfTwo\\(\\), unsigned int>\\(12\\)")
+  "call to non-.constexpr. function .void foundation::core::detail::a_power_of_two_holds_one_bit\\(\\)."
+  "PowerOfTwo<crucible::RecipeCapacityTag, unsigned int>::PowerOfTwo\\(12\\)")
 crucible_neg_compile_test(neg_recipe_pool_size_assign_raw
   "no match for .operator=."
   "crucible::RecipePool::Size.*fixy::Monotonic<unsigned int")

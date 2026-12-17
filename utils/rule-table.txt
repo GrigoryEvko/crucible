@@ -763,6 +763,11 @@ witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::Asymmetr
 # A Saturated value with the flag of a clamp comes only from the three checked
 # doors and the two clamped doors, so no caller states the flag.
 witness <foundation/core/Saturated.h> no-match | foundation::core::Saturated<unsigned int> | foundation::core::Saturated<unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<bool>()}
+# A power of two of the run time comes only from mint_power_of_two, which
+# tests its one bit, so no caller states that a word is a power.  Only the
+# class builds the key of its private constructor.
+witness <foundation/core/PowerOfTwo.h> no-match | foundation::core::PowerOfTwo<forge::brand, unsigned int> | foundation::core::PowerOfTwo<forge::brand, unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<unsigned int>()}
+witness <foundation/core/PowerOfTwo.h> private | foundation::core::PowerOfTwoKey | foundation::core::PowerOfTwoKey{}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.

@@ -73,7 +73,7 @@ inline eff::Init init_cap() noexcept { return g_init; }
         static_assert(!std::is_copy_assignable_v<RecipePool>, "RecipePool must not be copy-assignable");
         static_assert(!std::is_move_constructible_v<RecipePool>, "RecipePool must not be move-constructible");
         static_assert(!std::is_move_assignable_v<RecipePool>, "RecipePool must not be move-assignable");
-        static_assert(std::is_same_v<RecipePool::Capacity, ::fixy::PowerOfTwo<uint32_t>>,
+        static_assert(std::is_same_v<RecipePool::Capacity, ::fixy::PowerOfTwo<crucible::RecipeCapacityTag, uint32_t>>,
                       "RecipePool capacity must carry the power-of-two invariant");
         static_assert(std::is_same_v<RecipePool::Size, ::fixy::Monotonic<uint32_t>>,
                       "RecipePool size must carry the monotonic-growth invariant");

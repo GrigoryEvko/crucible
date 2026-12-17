@@ -461,8 +461,6 @@ using Positive = Refined<positive, T>;
 template <typename T>
 using NonNegative = Refined<non_negative, T>;
 template <typename T>
-using PowerOfTwo = Refined<power_of_two, T>;
-template <typename T>
 using NonZero = Refined<non_zero, T>;
 template <typename T>
 using NonEmpty = Refined<non_empty, T>;

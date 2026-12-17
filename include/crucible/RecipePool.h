@@ -30,10 +30,14 @@
 
 namespace crucible {
 
+// The domain of the capacity of a RecipePool: the count of the slots of its
+// table.
+struct RecipeCapacityTag final {};
+
 class CRUCIBLE_OWNER RecipePool {
 public:
     using ArenaBorrow = ::fixy::Ref<::fixy::BumpArena<RecipeArena>>;
-    using Capacity = ::fixy::PowerOfTwo<uint32_t>;
+    using Capacity = ::fixy::PowerOfTwo<RecipeCapacityTag, uint32_t>;
     using Size = ::fixy::Monotonic<uint32_t>;
     using init_required_row = ::foundation::effects::Row<::foundation::effects::Effect::Init>;
 
@@ -112,12 +116,12 @@ private:
     // reaches the body below.
     struct body_door_ {};
 
-    // The capacity of an InitialCapacity<Count>, minted at compile time.  A
+    // The capacity of an InitialCapacity<Count>, built at compile time.  A
     // count that is not a power of two gives the floor 8 here, so the one
     // diagnostic of such a count is the static assertion of InitialCapacity.
     template <uint32_t Count>
-    static constexpr Capacity capacity_of_ = ::fixy::mint_refined<::fixy::power_of_two>(
-        ::foundation::decide::is_power_of_two_le<std::uint32_t>(Count, UINT32_MAX) ? Count : uint32_t{8});
+    static constexpr Capacity capacity_of_{
+        ::foundation::decide::is_power_of_two_le<std::uint32_t>(Count, UINT32_MAX) ? Count : uint32_t{8}};
 
     [[gnu::cold, gnu::noinline]] RecipePool(body_door_, ArenaBorrow arena, ::foundation::effects::Init init,
                                             Capacity initial_capacity) noexcept
@@ -157,7 +161,8 @@ private:
         const uint32_t new_cap = capacity_.value() * 2;
 
         slots_ = ::fixy::mint_masked_array<Slot>(a, ::fixy::ElementCount{new_cap});
-        capacity_ = ::fixy::mint_refined<::fixy::power_of_two>(new_cap);
+        capacity_ = ::fixy::mint_power_of_two<RecipeCapacityTag>(new_cap).expect(
+            "the doubled capacity of a RecipePool fits 32 bits");
 
         // Each probe reads its slot of the new table, and the first empty slot
         // takes the slot of the old table.

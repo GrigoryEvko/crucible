@@ -58,6 +58,7 @@
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/PackedWord.h>
+#include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/Quantity.h>
@@ -519,6 +520,11 @@ using ::foundation::core::PackedWord;
 
 // The counter of a ring of a power-of-two capacity (foundation/core/Cyclic.h).
 using ::foundation::core::Cyclic;
+
+// A word that holds a power of two of one domain, and its mint
+// (foundation/core/PowerOfTwo.h).
+using ::foundation::core::mint_power_of_two;
+using ::foundation::core::PowerOfTwo;
 
 // The compile-time gates of a capacity (foundation/core/Checked.h).
 using ::foundation::core::bytes_fit_v;

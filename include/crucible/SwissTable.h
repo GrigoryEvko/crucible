@@ -25,16 +25,19 @@ namespace detail {
 
 inline constexpr int8_t kEmpty = static_cast<int8_t>(0x80);
 
-using GroupWidth = ::fixy::PowerOfTwo<std::size_t>;
+// The domain of the width of a group: the control bytes of one probe step.
+struct GroupWidthTag final {};
+
+using GroupWidth = ::fixy::PowerOfTwo<GroupWidthTag, std::size_t>;
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 #if defined(__AVX512BW__)
-static constexpr GroupWidth kGroupWidth = ::fixy::mint_refined<::fixy::power_of_two>(std::size_t{64});
+static constexpr GroupWidth kGroupWidth{std::size_t{64}};
 #elif defined(__AVX2__)
-static constexpr GroupWidth kGroupWidth = ::fixy::mint_refined<::fixy::power_of_two>(std::size_t{32});
+static constexpr GroupWidth kGroupWidth{std::size_t{32}};
 #else
-static constexpr GroupWidth kGroupWidth = ::fixy::mint_refined<::fixy::power_of_two>(std::size_t{16});
+static constexpr GroupWidth kGroupWidth{std::size_t{16}};
 #endif
 
 [[nodiscard]] consteval std::size_t group_width() noexcept { return kGroupWidth.value(); }

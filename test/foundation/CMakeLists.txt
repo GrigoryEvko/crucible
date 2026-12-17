@@ -6469,6 +6469,23 @@ crucible_property_test(test_core_bit_set)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
+# The mint of a power of two takes each power of a word and no other word,
+# and each read of a power agrees with the plain arithmetic at each word.
+foundation_test(test_core_power_of_two)
+# The mint of a power of two takes a class tag and an unsigned word, and its
+# constructor takes only a constant with one bit.
+foundation_neg_compile_test(neg_core_power_of_two_mint_signed_word
+  "no matching function for call to .mint_power_of_two<.anonymous.::RingTag>\\(int\\)."
+  "required for the satisfaction of .UnsignedInteger<Word>. \\[with Word = int\\]")
+foundation_neg_compile_test(neg_core_power_of_two_mint_tag_not_a_class
+  "no matching function for call to .mint_power_of_two<int>\\(uint32_t\\)."
+  "the expression .is_class_v<Tag> \\[with Tag = int\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_power_of_two_constant_with_two_bits
+  "call to non-.constexpr. function .void foundation::core::detail::a_power_of_two_holds_one_bit\\(\\)."
+  "foundation::core::PowerOfTwo<.anonymous.::RingTag, unsigned int>::PowerOfTwo\\(48\\)")
+foundation_neg_compile_test(neg_core_power_of_two_word_of_the_run_time
+  "call to consteval function .*foundation::core::PowerOfTwo<.anonymous.::RingTag, unsigned int>"
+  "the value of .word. is not usable in a constant expression")
 
 # Each compile-time gate of foundation/core/Checked.h stops the build at a
 # value the destination type cannot hold.  The first regex is the bracketed
