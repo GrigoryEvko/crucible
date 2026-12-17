@@ -213,25 +213,24 @@ template <class Element>
 // the checks of each claim of TensorMeta, the same checks as for a record of
 // a trace file.  The data pointer is an address of this process, and the
 // TensorMeta keeps it.  Linear in kMaxTensorNDim.
-[[nodiscard]] inline ::fixy::Option<TensorMeta> decode_ffi_meta(const CrucibleMeta& record) noexcept {
-    UncheckedTensorMeta fields{};
+[[nodiscard]] inline ::fixy::Option<TensorMeta> decode_ffi_meta(const CrucibleMeta& record) noexcept;
+
+// The fields of a record past its lanes and its data pointer, from a meta
+// (encode_ffi_meta).  The body follows the region.
+inline void encode_ffi_fields(const TensorMeta& meta, CrucibleMeta& record) noexcept;
+
+// The lanes of the sizes and the strides of a record, which the record holds
+// as C arrays, into fields.  Linear in kMaxTensorNDim.
+inline void read_record_lanes(const CrucibleMeta& record, UncheckedTensorMeta& fields) noexcept {
     for (const TensorDimArray::LaneIndex lane : decltype(fields.sizes)::indices()) {
         fields.sizes.set(lane, record.sizes[lane.raw()]);
         fields.strides.set(lane, record.strides[lane.raw()]);
     }
-    fields.ndim = record.ndim;
-    fields.dtype = record.dtype;
-    fields.device_type = record.device_type;
-    fields.device_idx = record.device_idx;
-    fields.layout = record.layout;
-    fields.requires_grad = record.requires_grad;
-    fields.flags = record.flags;
-    fields.output_nr = record.output_nr;
-    fields.storage_offset = record.storage_offset;
-    fields.version = record.version;
-    fields.storage_nbytes = record.storage_nbytes;
-    fields.grad_fn_hash = record.grad_fn_hash;
-    return decode_tensor_meta(fields, external_data_ptr(record.data_ptr));
+}
+
+// The key of the data pointer of a record.
+[[nodiscard]] inline auto data_key_of(const CrucibleMeta& record) noexcept {
+    return external_data_ptr(record.data_ptr);
 }
 
 // The record of a meta in the layout of CrucibleMeta, with data_ptr as its
@@ -240,7 +239,9 @@ template <class Element>
 // (crucible_dispatch_mode_op), so a record of the mode holds the meta that
 // the native paths record.  The caller gives the data pointer, because the
 // meta keeps only a key of it.  The record holds no storage generation, and
-// decode_ffi_meta reads none.  Linear in kMaxTensorNDim.
+// decode_ffi_meta reads none.  This function writes the C arrays of the
+// lanes and the pointer, and encode_ffi_fields, after the region, writes
+// each other field.  Linear in kMaxTensorNDim.
 inline void encode_ffi_meta(const TensorMeta& meta, void* data_ptr, CrucibleMeta& record) noexcept {
     const ::fixy::View<int64_t const, kMaxTensorNDim> sizes = meta.sizes.lanes();
     const ::fixy::View<int64_t const, kMaxTensorNDim> strides = meta.strides.lanes();
@@ -249,19 +250,7 @@ inline void encode_ffi_meta(const TensorMeta& meta, void* data_ptr, CrucibleMeta
         record.strides[lane.raw()] = strides.at(lane);
     }
     record.data_ptr = data_ptr;
-    record.ndim = meta.ndim.count();
-    record.dtype = ::fixy::bit_cast<int8_t>(meta.dtype);
-    record.device_type = ::fixy::bit_cast<int8_t>(meta.device_type);
-    record.device_idx = meta.device_idx;
-    record.layout = ::fixy::bit_cast<int8_t>(meta.layout);
-    record.requires_grad = meta.requires_grad ? 1 : 0;
-    record.flags = meta.flags.bits();
-    record.output_nr = meta.output_nr;
-    record.storage_offset = meta.storage_offset;
-    record.version = meta.version;
-    record.pad0 = 0;
-    record.storage_nbytes = meta.storage_nbytes;
-    record.grad_fn_hash = raw_grad_fn_hash(meta);
+    encode_ffi_fields(meta, record);
 }
 
 namespace detail {
@@ -305,6 +294,40 @@ decode_ffi_records(TypedMeta typed, ::fixy::ViewMut<TensorMeta, Brand, Extent>&&
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+[[nodiscard]] inline ::fixy::Option<TensorMeta> decode_ffi_meta(const CrucibleMeta& record) noexcept {
+    UncheckedTensorMeta fields{};
+    read_record_lanes(record, fields);
+    fields.ndim = record.ndim;
+    fields.dtype = record.dtype;
+    fields.device_type = record.device_type;
+    fields.device_idx = record.device_idx;
+    fields.layout = record.layout;
+    fields.requires_grad = record.requires_grad;
+    fields.flags = record.flags;
+    fields.output_nr = record.output_nr;
+    fields.storage_offset = record.storage_offset;
+    fields.version = record.version;
+    fields.storage_nbytes = record.storage_nbytes;
+    fields.grad_fn_hash = record.grad_fn_hash;
+    return decode_tensor_meta(fields, data_key_of(record));
+}
+
+inline void encode_ffi_fields(const TensorMeta& meta, CrucibleMeta& record) noexcept {
+    record.ndim = meta.ndim.count();
+    record.dtype = ::fixy::bit_cast<int8_t>(meta.dtype);
+    record.device_type = ::fixy::bit_cast<int8_t>(meta.device_type);
+    record.device_idx = meta.device_idx;
+    record.layout = ::fixy::bit_cast<int8_t>(meta.layout);
+    record.requires_grad = meta.requires_grad ? 1 : 0;
+    record.flags = meta.flags.bits();
+    record.output_nr = meta.output_nr;
+    record.storage_offset = meta.storage_offset;
+    record.version = meta.version;
+    record.pad0 = 0;
+    record.storage_nbytes = meta.storage_nbytes;
+    record.grad_fn_hash = raw_grad_fn_hash(meta);
+}
 
 // ── Schema-name typed lookup ───────────────────────────────────────
 //
