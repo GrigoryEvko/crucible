@@ -20,6 +20,14 @@ unsigned long length_of(const char* text) {
     unsigned long count = std::strlen(text);
     return count;
 }
+
+// The body of a noexcept function is a body too: each own statement of it is
+// a line.
+int scaled(int value) noexcept {
+    int doubled = value * 2;
+    doubled += 1;
+    return doubled;
+}
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace planted

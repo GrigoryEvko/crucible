@@ -2,8 +2,9 @@
 # the kind own-control, with the key of the region.  The declaration of the
 # counter of the for loop computes on own data and gives the kind
 # own-statement.  The statements of the arms take a value of the C library
-# and give no line.  The plant tree holds no ledger of the rule, so the module
-# of the rule refuses each line.
+# and give no line.  The branch of the noexcept function measure_once gives
+# the kind own-control beside its call of the C library.  The plant tree
+# holds no ledger of the rule, so the module of the rule refuses each line.
 
 compile own src/region.cpp abi-boundary=on
 exit own pass
@@ -18,4 +19,7 @@ finding own quarantine opted-out src/region.cpp:18:29 | c-library-call strlen
 finding own abi-boundary own-control src/region.cpp:20:5 | ABI[decides-on-own-numbers]
 finding own quarantine opted-out src/region.cpp:21:27 | c-library-call strlen
 finding own quarantine opted-out src/region.cpp:23:31 | c-library-call strlen
+finding own quarantine opted-out src/region.cpp:28:40 | raw-pointer-object text
+finding own abi-boundary own-control src/region.cpp:29:5 | ABI[decides-on-own-numbers]
+finding own quarantine opted-out src/region.cpp:32:23 | c-library-call strlen
 judge own

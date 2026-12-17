@@ -257,6 +257,16 @@ void walk_statements(tree node, location_t fallback) {
         case HANDLER:
             walk_statements(HANDLER_BODY(node), fallback);
             return;
+        // The front end wraps the body of a noexcept function in a
+        // MUST_NOT_THROW_EXPR, and the body of a function with a dynamic
+        // exception specification in an EH_SPEC_BLOCK, when the unit has
+        // exceptions on.  The statements of the body are the lines.
+        case MUST_NOT_THROW_EXPR:
+            walk_statements(TREE_OPERAND(node, 0), fallback);
+            return;
+        case EH_SPEC_BLOCK:
+            walk_statements(EH_SPEC_STMTS(node), fallback);
+            return;
         case IF_STMT:
             judge_control(node, IF_COND(node), fallback);
             walk_statements(THEN_CLAUSE(node), fallback);

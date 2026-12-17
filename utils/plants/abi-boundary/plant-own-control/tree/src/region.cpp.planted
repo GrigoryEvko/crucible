@@ -22,6 +22,15 @@ unsigned long measure(const char* text, int rounds, bool is_twice) {
     }
     return total + std::strlen(text);
 }
+
+// The body of a noexcept function is a body too: its branch on own data is a
+// line, beside the call of the C library.
+unsigned long measure_once(const char* text, bool is_empty) noexcept {
+    if (is_empty) {
+        return 0;
+    }
+    return std::strlen(text);
+}
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace planted
