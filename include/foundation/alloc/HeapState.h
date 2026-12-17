@@ -141,6 +141,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
@@ -379,10 +380,12 @@ private:
     [[gnu::noinline]] void flush_(SizeClass size_class, AddressWord block) noexcept;
 
     // Takes up to wanted free slots of the partial slab of the class,
-    // lowest first, into the words from first, and gives the count.  A slab
-    // that has no free slot after it leaves the partial heap (Refill.cpp).
+    // lowest first, into the words from first, and gives the count.  The
+    // type of wanted proves at least one, so each turn of its loops takes one
+    // block before its tests.  A slab that has no free slot after it leaves
+    // the partial heap (Refill.cpp).
     [[nodiscard]] ::foundation::core::ElementCount take_slots_(SizeClass size_class, SlabLink slab, AddressWord* first,
-                                                               ::foundation::core::ElementCount wanted) noexcept;
+                                                               ::foundation::core::NonZeroCount wanted) noexcept;
 
     // A slab of the class with each slot free, in the partial heap of the
     // class: an empty slab of its kind, or a fresh one (Refill.cpp).

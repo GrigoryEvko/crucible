@@ -16,6 +16,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Report.h>
 
@@ -139,10 +140,16 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
         }
     } else {
         std::size_t filled = 0;
-        while (filled < wanted) {
+        // The check of the rest is the one test of the loop, and its proof
+        // goes to the take of the slots.
+        while (true) {
+            core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
+            if (rest.is_none()) break;
             SlabLink slab = partial_[static_cast<std::uint8_t>(size_class)].min();
             if (slab == SlabLink::none) slab = start_slab_(size_class);
-            filled += take_slots_(size_class, slab, first + filled, core::ElementCount{wanted - filled}).raw();
+            core::NonZeroCount const wanted_now =
+                static_cast<core::Option<core::NonZeroCount>&&>(rest).expect("the rest is not zero");
+            filled += take_slots_(size_class, slab, first + filled, wanted_now).raw();
         }
     }
     bin.head = first + 1;
@@ -197,8 +204,7 @@ void HeapState::file_large_chunk_(SlabLink chunk, UnitMap before, UnitMap after)
 }
 
 core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, AddressWord* first,
-                                          core::ElementCount wanted) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(wanted.raw() != 0);
+                                          core::NonZeroCount wanted) noexcept {
     SlabMeta& meta = slab_records_.at(slab);
     std::uint64_t const base = slab_first_byte(window_base_, slab);
     std::uint64_t const slot = detail::kSlotFacts.rows[static_cast<std::uint8_t>(size_class)].slot_bytes;
@@ -207,8 +213,8 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabLink slab, A
     std::size_t taken = 0;
     // Each loop has one compare for each branch, because -fharden-compares
     // doubles a compound condition (design 6, PF2).  A set bit of the summary
-    // names a word with a free slot, and the caller wants at least one block,
-    // so each turn of a loop takes one block before its tests.
+    // names a word with a free slot, and the type of wanted proves at least
+    // one block, so each turn of a loop takes one block before its tests.
     while (summary != 0) {
         auto const word = static_cast<std::uint32_t>(core::countr_zero(summary));
         BitmapWordIndex const index = BitmapWordIndex::check(word).expect("a bit of a summary names a word below 64");
