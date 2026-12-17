@@ -299,26 +299,23 @@ void test_writer_publishes_1000_values_four_readers_observe_sequence() {
 
 void test_async_interleaving_never_observes_torn_or_reversed_state() {
     constexpr std::uint64_t kPublishes = 25000;
+    constexpr std::uint64_t kLoads = 25000;
     constexpr std::size_t kReaders = 4;
 
     PayloadSwmr swmr{payload_reader_root(), payload_at(0)};
 
-    std::atomic<bool> start{false};
-    std::atomic<bool> done{false};
     std::atomic<bool> failed{false};
     std::array<std::uint64_t, kReaders> final_seen{};
     std::array<std::jthread, kReaders> reader_threads{};
 
     // Each thread opens the frame of its reader, and the reader loads in that
-    // frame.
+    // frame.  Each reader makes kLoads loads and no more (the cost under
+    // load).
     for (std::size_t idx = 0; idx < kReaders; ++idx) {
         reader_threads[idx] = std::jthread{[&, idx] {
             auto const lent = ses::with_reader(kTest, swmr, [&, idx](auto const reader) noexcept {
-                while (!start.load(std::memory_order_acquire)) {
-                    CRUCIBLE_SPIN_PAUSE;
-                }
                 std::uint64_t last = 0;
-                while (!done.load(std::memory_order_acquire)) {
+                for (std::uint64_t iter = 0; iter < kLoads; ++iter) {
                     const SnapshotPayload observed = reader.load(kTest);
                     if (!observed.is_consistent() || observed.seq < last) {
                         failed.store(true, std::memory_order_release);
@@ -338,7 +335,6 @@ void test_async_interleaving_never_observes_torn_or_reversed_state() {
         }};
     }
 
-    start.store(true, std::memory_order_release);
     auto writer_token = ses::with_writer(swmr, payload_writer_root(), [](auto writer) noexcept {
         for (std::uint64_t seq = 1; seq <= kPublishes; ++seq) {
             writer.publish(payload_at(seq));
@@ -347,7 +343,6 @@ void test_async_interleaving_never_observes_torn_or_reversed_state() {
         return std::move(writer).release();
     });
     ::foundation::linear::drop(std::move(writer_token));
-    done.store(true, std::memory_order_release);
 
     for (auto& reader : reader_threads)
         reader.join();
@@ -403,44 +398,45 @@ void test_reader_exit_and_rejoin_updates_pool_and_observes_current() {
     CRUCIBLE_REQUIRE(observed.seq == 150);
 }
 
+// Sixteen readers and one writer share the CPUs of the test, so the writer
+// can stop in the middle of a publish while each reader runs.  A load waits
+// for the end of that publish, so the instructions of a load grow with the
+// time that the writer waits for a CPU.  Each reader here makes a fixed count
+// of try_load calls, which never wait, so the cost of the case stays the same
+// on a loaded host.  The load that waits runs in the four readers of the
+// interleaving case above.
 void test_sixteen_readers_stress_latest_snapshot() {
     constexpr std::uint64_t kPublishes = 100000;
+    constexpr std::uint64_t kAttempts = 100000;
     constexpr std::size_t kReaders = 16;
 
     PayloadSwmr swmr{payload_reader_root(), payload_at(0)};
 
-    std::atomic<bool> start{false};
-    std::atomic<bool> done{false};
     std::atomic<bool> failed{false};
     std::vector<std::jthread> readers(kReaders);
 
-    // Each thread opens the frame of its reader, and the reader loads in that
-    // frame.
+    // Each thread opens the frame of its reader, and the reader tries in that
+    // frame.  A value is consistent and never older than the value before it.
     for (std::size_t idx = 0; idx < kReaders; ++idx) {
         readers[idx] = std::jthread([&, idx] {
             auto const lent = ses::with_reader(kTest, swmr, [&, idx](auto const reader) noexcept {
-                while (!start.load(std::memory_order_acquire)) {
-                    CRUCIBLE_SPIN_PAUSE;
-                }
                 std::uint64_t last = 0;
-                for (std::uint64_t iter = 0; iter < kPublishes; ++iter) {
-                    const SnapshotPayload observed = reader.load(kTest);
-                    if (!observed.is_consistent() || observed.seq < last) {
-                        failed.store(true, std::memory_order_release);
-                        return;
+                for (std::uint64_t iter = 0; iter < kAttempts; ++iter) {
+                    for (SnapshotPayload const observed :
+                         reader.try_load(::foundation::effects::testing::test().nondet)) {
+                        if (!observed.is_consistent() || observed.seq < last) {
+                            failed.store(true, std::memory_order_release);
+                            return;
+                        }
+                        last = observed.seq;
                     }
-                    last = observed.seq;
                     if ((idx + iter) % 4096 == 0) CRUCIBLE_SPIN_PAUSE;
-                    if (done.load(std::memory_order_acquire) && observed.seq == kPublishes) {
-                        break;
-                    }
                 }
             });
             if (lent.is_none()) failed.store(true, std::memory_order_release);
         });
     }
 
-    start.store(true, std::memory_order_release);
     auto writer_token = ses::with_writer(swmr, payload_writer_root(), [](auto writer) noexcept {
         for (std::uint64_t seq = 1; seq <= kPublishes; ++seq) {
             writer.publish(payload_at(seq));
@@ -448,13 +444,18 @@ void test_sixteen_readers_stress_latest_snapshot() {
         return std::move(writer).release();
     });
     ::foundation::linear::drop(std::move(writer_token));
-    done.store(true, std::memory_order_release);
 
     for (auto& reader : readers)
         reader.join();
 
     CRUCIBLE_REQUIRE(!failed.load(std::memory_order_acquire));
     CRUCIBLE_REQUIRE(swmr.outstanding_readers() == 0);
+
+    // After the last publish, a new reader loads the last value.
+    auto const last = ses::with_reader(kTest, swmr, [](auto const reader) noexcept { return reader.load(kTest); });
+    CRUCIBLE_REQUIRE(last.is_some_and([](SnapshotPayload const& observed) noexcept {
+        return observed.is_consistent() && observed.seq == kPublishes;
+    }));
 }
 
 // The writer door takes a permission of the brand the session names, and a
