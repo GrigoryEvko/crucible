@@ -95,9 +95,8 @@ void check_reduce_on_stated_threads(View<std::uint64_t const> all) noexcept {
     // in the frame of the table.
     table = ::fixy::with_mut(std::move(table), [&ctx, run](auto slots) noexcept {
         RecordingMix const mix{::foundation::core::share_atomic_cells(slots), ++next_generation};
-        auto const parallel =
-            ::fixy::concurrent::reduce_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, Shards>(
-                ctx, tree::test_alloc(), run, mix);
+        auto const parallel = ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(ctx, spawn::waiting_parts(),
+                                                                                     tree::test_alloc(), run, mix);
         std::size_t const threads = threads_in(slots.view());
         std::uint64_t const single = ::foundation::core::reduce_by_tree(run, mix).expect("the run has elements");
         CRUCIBLE_TEST_ASSERT(kTest, parallel.is_some());

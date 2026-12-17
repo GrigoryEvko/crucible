@@ -13,8 +13,9 @@ int main() {
     items = ::fixy::with_region<rig::Written>(std::move(items), [&input](auto region) noexcept -> decltype(region) {
         rig::BgCtx const ctx{rig::eff::testing::bg()};
         auto inputs = ::fixy::spawn::reads(input);
-        return ::fixy::spawn::mint_parallel_for<::fixy::spawn::BodyCoupling::Independent, rig::kShards>(
-            ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), std::move(inputs),
+        ::fixy::spawn::WaitingParts const parts = ::fixy::spawn::waiting_parts();
+        return ::fixy::spawn::mint_parallel_for<rig::kShards>(
+            ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), std::move(inputs),
             [](auto shard, auto, auto run) noexcept {
                 static_cast<void>(shard);
                 static_cast<void>(run);

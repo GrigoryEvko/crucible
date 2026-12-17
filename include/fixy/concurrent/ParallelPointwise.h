@@ -4,16 +4,13 @@
 // result has the bits of write_pointwise for each count of shards, each count
 // of threads and each schedule.
 //
-//   write_pointwise_in_parallel<Coupling, Shards>(ctx, out, op, inputs...)
+//   write_pointwise_in_parallel<Shards>(ctx, parts, out, op, inputs...)
 //                       writes op(input...) into the element of out at each
 //                       index, as write_pointwise does, or gives ShapeMismatch
 //                       and writes nothing.  out is a StridedViewMut of a
-//                       static rank, which the form borrows for the call
-//   write_pointwise_in_parallel_with_thread_options<Coupling, Shards>(
-//       ctx, test, options, out, op, inputs...)
-//                       the same walk with the options of the threads of the
-//                       shards, for a test or a bench, such as the placement
-//                       OneCpuEach that gives each shard its own core
+//                       static rank, which the form borrows for the call.
+//                       parts are the parts of the loop of fixy/concurrent/
+//                       Spawn.h: independent_parts(host) or waiting_parts()
 //
 // Split
 //   Shard s writes the positions [start(s), start(s + 1)) of the first axis
@@ -43,16 +40,15 @@
 //   admits an input apart and an input in place, so the plan of the form and
 //   the check of the loop agree.
 //
-// Threads
-//   The coupling and the count of shards pass to for_each_cut.  Independent
-//   shards run on the threads that the parallelism rule gives for the bytes
-//   of the walk.  When the rule gives one thread, such as for a walk in the
-//   private cache of one core, the form calls write_pointwise: one plan, and
-//   no cut of the tiles.  WaitOnEachOther gives each shard its own thread, and
-//   a test uses it to run a stated count of threads.  The form starts the
-//   threads of each call, so a walk of few elements costs more than the walk
-//   of one thread.  Shards is at most the cap of the factor of the parallelism
-//   rule.
+// Workers
+//   The parts and the count of shards pass to for_each_cut.  Independent
+//   shards run on the workers of the host of the parts, as many as the
+//   parallelism rule gives for the bytes of the walk.  When the rule gives one
+//   worker, such as for a walk in the private cache of one core, the form
+//   calls write_pointwise: one plan, and no cut of the tiles.  Waiting parts
+//   give each shard its own thread, and a test uses them to run a stated
+//   count of threads.  Shards is at most the cap of the factor of the
+//   parallelism rule.
 //
 // Target
 //   The form calls the lane path of the walk, so it is in the inline namespace
@@ -60,7 +56,6 @@
 
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/Spawn.h>
-#include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
@@ -80,12 +75,6 @@
 namespace fixy::concurrent {
 
 namespace detail {
-
-// A context of the parallel walk: an execution context that owns Bg, which
-// the threads of for_each_cut need.
-template <typename Ctx>
-concept CtxFitsParallelPointwise = ::foundation::effects::IsCtx<Ctx>
-                                && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>;
 
 // A count of the shards of the parallel walk: at least one, and at most the
 // cap of the factor of the parallelism rule, which for_each_cut takes.
@@ -114,22 +103,28 @@ template <class... Inputs, class T, std::size_t Rank>
         .read_bytes = read, .write_bytes = ::foundation::core::saturating_mul(count, sizeof(T)), .item_count = count};
 }
 
+}  // namespace detail
+
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// The body of the two forms below.  loop runs the shards: it takes the
-// budget, the plan of the positions of the first axis, the cut output, the
-// windows and the body of a shard, and it calls for_each_cut, or the door of
-// a test with the options of the threads.  It is a part of the two forms and
-// no door, so it stands in the namespace detail, and no caller outside the
-// base names it.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, class Loop, class T, std::size_t Rank, class Brand,
-          class Op, class... Inputs>
+// Writes op(input...) into the element of out at each index, by the split,
+// with the bits of write_pointwise.  It gives ShapeMismatch, and writes
+// nothing, when the sizes of an input differ from the sizes of out.
+// Complexity: O(count) calls of the op in Shards shards, O(rank^2 * views)
+// for the plan on the calling thread and in each shard, and O(Shards * rank)
+// for the cut of the views.
+template <std::size_t Shards, typename Ctx, typename Parts, class T, std::size_t Rank, class Brand, class Op,
+          class... Inputs>
+    requires detail::PointwiseShards<Shards> && (Rank != ::foundation::core::dynamic_rank)
+          && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
-write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
-                                  Inputs const&... inputs) noexcept {
+write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
+                            Inputs const&... inputs) noexcept {
     namespace core = ::foundation::core;
+    ::foundation::linear::lend_kept(op);
     if constexpr (Rank == 0) {
-        static_cast<void>(loop);
+        static_cast<void>(ctx);
+        static_cast<void>(parts);
         return core::write_pointwise(out, op, inputs...);
     } else {
         using Sequence = std::index_sequence_for<Inputs...>;
@@ -144,7 +139,7 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
         // A walk that a sequential decision keeps on the calling thread
         // takes write_pointwise: one plan, and the tiles of one cut.
         bool const is_one_thread =
-            spawn::choose_parallel_for_threads(Coupling, ParallelismRule::host_facts(), budget, Shards) < 2;
+            spawn::choose_parallel_for_threads(Parts::coupling, ParallelismRule::host_facts(), budget, Shards) < 2;
         if (!is_same_shape || whole.count() == 0 || positions < 2 || is_one_thread) {
             return core::write_pointwise(out, op, inputs...);
         }
@@ -166,14 +161,13 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
         // The form reborrows out, and the loop cuts the lent view into the
         // rows of the shards.  The body of the reborrow holds a copy of the
         // body of the shards, and its result holds no borrow.
-        auto [looped, back] = core::reborrow(
-            std::move(out),
-            [&loop, budget, positions, shard_body,
-             ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](Unique lent_out) noexcept {
-                return ::foundation::linear::call_lent(loop, budget, core::GrainPlan<1>{core::ElementCount{positions}},
-                                                       spawn::cuts(std::move(lent_out)), spawn::windows(reads...),
-                                                       shard_body);
-            });
+        auto [looped,
+              back] = core::reborrow(std::move(out), [&ctx, &parts, budget, positions, shard_body,
+                                                      ... reads = detail::read_only_(core::detail::plain_view_of_(
+                                                          inputs))](Unique lent_out) noexcept {
+            return spawn::for_each_cut<Shards>(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{positions}},
+                                               spawn::cuts(std::move(lent_out)), spawn::windows(reads...), shard_body);
+        });
         out = std::move(back);
         // The plan gives the loop the count of the first axis of out, each
         // input has the sizes of out, and the plan admits only an input apart
@@ -181,60 +175,6 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
         // the type of the result of write_pointwise.
         return std::move(looped).map_err([](core::GrainError /*error*/) noexcept { return core::ShapeMismatch{}; });
     }
-}
-
-}  // namespace CRUCIBLE_SIMD_TARGET
-
-}  // namespace detail
-
-inline namespace CRUCIBLE_SIMD_TARGET {
-
-// Writes op(input...) into the element of out at each index, by the split,
-// with the bits of write_pointwise.  It gives ShapeMismatch, and writes
-// nothing, when the sizes of an input differ from the sizes of out.
-// Complexity: O(count) calls of the op in Shards shards, O(rank^2 * views)
-// for the plan on the calling thread and in each shard, and O(Shards * rank)
-// for the cut of the views.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, class T, std::size_t Rank, class Brand,
-          class Op, class... Inputs>
-    requires detail::PointwiseShards<Shards> && (Rank != ::foundation::core::dynamic_rank)
-          && detail::CtxFitsParallelPointwise<Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
-write_pointwise_in_parallel(Ctx const& ctx, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
-                            Inputs const&... inputs) noexcept {
-    ::foundation::linear::lend_kept(op);
-    auto const loop = [&ctx](WorkBudget budget, ::foundation::core::GrainPlan<1> plan, auto outputs, auto windows,
-                             auto body) noexcept {
-        return spawn::for_each_cut<Coupling, Shards>(ctx, budget, plan, std::move(outputs), windows, std::move(body));
-    };
-    return detail::write_pointwise_in_parallel_body_<Coupling, Shards>(loop, out, op, inputs...);
-}
-
-// write_pointwise_in_parallel with the options of the threads of the shards,
-// for a test or a bench.  The placement OneCpuEach of fixy/os/ThreadTasks.h
-// gives each shard its own CPU of the mask of the options, so the shards of a
-// bench on isolated cores run on one core each.  The test context is the
-// authority of the options, as for for_each_cut_with_thread_options of
-// fixy/concurrent/Spawn.h, so code that ships cannot give them.  The bits of
-// out are the bits of write_pointwise for each option.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename TestCtx, class T, std::size_t Rank,
-          class Brand, class Op, class... Inputs>
-    requires detail::PointwiseShards<Shards> && (Rank != ::foundation::core::dynamic_rank)
-          && detail::CtxFitsParallelPointwise<Ctx>
-          && ::foundation::effects::CtxOwnsCapability<TestCtx, ::foundation::effects::Effect::Test>
-          && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
-write_pointwise_in_parallel_with_thread_options(Ctx const& ctx, TestCtx const& test,
-                                                ::fixy::thread::ThreadOptions const& options,
-                                                ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
-                                                Inputs const&... inputs) noexcept {
-    ::foundation::linear::lend_kept(op);
-    auto const loop = [&ctx, &test, &options](WorkBudget budget, ::foundation::core::GrainPlan<1> plan, auto outputs,
-                                              auto windows, auto body) noexcept {
-        return spawn::for_each_cut_with_thread_options<Coupling, Shards>(ctx, test, budget, plan, std::move(outputs),
-                                                                         windows, std::move(body), options);
-    };
-    return detail::write_pointwise_in_parallel_body_<Coupling, Shards>(loop, out, op, inputs...);
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET

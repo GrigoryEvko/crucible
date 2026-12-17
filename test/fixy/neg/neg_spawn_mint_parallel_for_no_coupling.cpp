@@ -1,8 +1,9 @@
-// mint_parallel_for takes the coupling of its shards as its first template
-// argument, with no default.  Its count of threads changes with the budget
-// and with the caches of the host, and two shards that wait on each other
-// never end on one thread.  So a loop that does not state whether its shards
-// wait on each other is refused.
+// mint_parallel_for takes the parts of its shards after the context, with no
+// default: independent parts on a host, or waiting parts.  Its count of
+// workers changes with the budget and with the caches of the host, and two
+// shards that wait on each other never end on one thread.  So a loop that
+// does not state whether its shards wait on each other is refused: the call
+// with no parts misses an argument of the door.
 
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>

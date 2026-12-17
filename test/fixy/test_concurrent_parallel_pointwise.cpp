@@ -5,10 +5,11 @@
 // of different payloads and signs among finite values.  The test writes one
 // copy of the run with write_pointwise on the calling thread, and a second
 // copy with the parallel form, and compares the two runs bit for bit.
-// WaitOnEachOther gives each shard its own thread, so the shards run at the
-// same time, for 1, 2, 3, 8 and 16 shards.  Independent shards take the threads
-// of the parallelism rule, which gives more than one thread only to the walk
-// of past_private_cache.  The cases hold a first axis with fewer positions
+// The waiting parts give each shard its own thread, so the shards run at the
+// same time, for 1, 2, 3, 8 and 16 shards.  Four independent parts run on the
+// seats of a host and on the calling thread, as many as the parallelism rule
+// gives, which is more than one only for the walk of past_private_cache.  The
+// cases hold a first axis with fewer positions
 // than shards, a transposed input of the tile path, a broadcast input, a
 // step-two input, an input in place over a dense and over a transposed
 // output, ranks one and three, and an input that shares elements with the
@@ -32,12 +33,12 @@ namespace eff = ::foundation::effects;
 
 using ::test_parallel_pointwise::Add;
 using ::test_parallel_pointwise::BgCtx;
-using ::test_parallel_pointwise::BodyCoupling;
 using ::test_parallel_pointwise::Case;
 using ::test_parallel_pointwise::each_double_split_agrees;
 using ::test_parallel_pointwise::each_float_split_agrees;
 using ::test_parallel_pointwise::each_split_agrees;
 using ::test_parallel_pointwise::Form;
+using ::test_parallel_pointwise::Host;
 using ::test_parallel_pointwise::Layout;
 using ::test_parallel_pointwise::MultiplyAdd;
 using ::test_parallel_pointwise::Negate;
@@ -50,51 +51,51 @@ using ::test_parallel_pointwise::write_case;
 using ::test_parallel_pointwise::Written;
 
 // The cases of other ranks and other counts of inputs.
-void other_shapes(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept {
+void other_shapes(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, Host const& host) noexcept {
     using Line = Layout<1>;
     using Sizes1 = ::fixy::FixedArray<std::size_t, 1>;
     // Rank one: a step-three input and a dense one, 100 positions.
     Case<1, 2> const line{
         Line{Sizes1{100}, Sizes1{1}, 0}, {Line{Sizes1{100}, Sizes1{3}, 100}, Line{Sizes1{100}, Sizes1{1}, 398}}, 498};
-    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, line, Add{}));
+    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, host, line, Add{}));
     // Rank one with an input in place: adjacent shards meet inside a vector
     // of lanes.
     Case<1, 2> const line_in_place{
         Line{Sizes1{100}, Sizes1{1}, 0}, {Line{Sizes1{100}, Sizes1{1}, 0}, Line{Sizes1{100}, Sizes1{3}, 100}}, 398};
-    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, line_in_place, Add{}));
+    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, host, line_in_place, Add{}));
     // Rank three: an input with its axes in a different order.
     using Cube = Layout<3>;
     using Sizes3 = ::fixy::FixedArray<std::size_t, 3>;
     Case<3, 2> const cube{Cube{Sizes3{5, 4, 9}, Sizes3{36, 9, 1}, 0},
                           {Cube{Sizes3{5, 4, 9}, Sizes3{1, 45, 5}, 180}, Cube{Sizes3{5, 4, 9}, Sizes3{36, 9, 1}, 360}},
                           540};
-    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, cube, Add{}));
+    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, host, cube, Add{}));
     // Three inputs, one of them a broadcast row.
     Case<2, 3> const three{Plane{.sizes = {10, 24}, .strides = {24, 1}, .offset = 0},
                            {Plane{.sizes = {10, 24}, .strides = {24, 1}, .offset = 240},
                             Plane{.sizes = {10, 24}, .strides = {0, 1}, .offset = 480},
                             Plane{.sizes = {10, 24}, .strides = {24, 1}, .offset = 504}},
                            744};
-    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, three, MultiplyAdd{}));
-    CRUCIBLE_TEST_ASSERT(test, each_double_split_agrees(ctx, three, MultiplyAdd{}));
+    CRUCIBLE_TEST_ASSERT(test, each_float_split_agrees(ctx, host, three, MultiplyAdd{}));
+    CRUCIBLE_TEST_ASSERT(test, each_double_split_agrees(ctx, host, three, MultiplyAdd{}));
     // One input, transposed.
     Case<2, 1> const one{Plane{.sizes = {16, 16}, .strides = {16, 1}, .offset = 0},
                          ::fixy::FixedArray<Plane, 1>{Plane{.sizes = {16, 16}, .strides = {1, 16}, .offset = 256}},
                          512};
-    CRUCIBLE_TEST_ASSERT(test, each_split_agrees<float>(ctx, one, Negate{}));
+    CRUCIBLE_TEST_ASSERT(test, each_split_agrees<float>(ctx, host, one, Negate{}));
     pass(test, "  other_shapes: PASSED\n");
 }
 
 // A walk of 4.5 MiB, more than the private L2 of a core of each host of the
-// project.  The parallelism rule then gives the Independent shards more than
-// one thread, so the four shards run on threads of their own and cut the
-// tiles of the transposed input.
-void past_private_cache(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept {
+// project.  The parallelism rule then gives the four independent parts more
+// than one worker, so the parts run on the seats of the host and on the
+// calling thread, and they cut the tiles of the transposed input.
+void past_private_cache(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, Host const& host) noexcept {
     Case<2, 2> const wide{Plane{.sizes = {512, 768}, .strides = {768, 1}, .offset = 0},
                           {Plane{.sizes = {512, 768}, .strides = {1, 512}, .offset = 393216},
                            Plane{.sizes = {512, 768}, .strides = {768, 1}, .offset = 786432}},
                           1179648};
-    CRUCIBLE_TEST_ASSERT(test, each_split_agrees<float>(ctx, wide, Add{}));
+    CRUCIBLE_TEST_ASSERT(test, each_split_agrees<float>(ctx, host, wide, Add{}));
     pass(test, "  past_private_cache: PASSED\n");
 }
 
@@ -114,8 +115,8 @@ void shape_mismatch(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcep
         auto out = ::fixy::mint_strided_view_mut(std::move(frame_run), out_layout.sizes.view(),
                                                  out_layout.strides.view(), out_layout.offset)
                        .expect("the output has no overlap");
-        return ::fixy::concurrent::write_pointwise_in_parallel<BodyCoupling::WaitOnEachOther, 4>(ctx, out, Negate{},
-                                                                                                 input)
+        return ::fixy::concurrent::write_pointwise_in_parallel<4>(ctx, ::fixy::spawn::waiting_parts(), out, Negate{},
+                                                                  input)
             .is_err();
     });
     CRUCIBLE_TEST_ASSERT(test, is_refused);
@@ -132,6 +133,7 @@ void writing_input(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
     auto const fill = [](std::size_t position) noexcept { return value_at<float>(position); };
     Plane const layout{.sizes = {64, 96}, .strides = {96, 1}, .offset = 0};
     std::size_t const total = 64 * 96;
+    auto const waiting = ::fixy::spawn::waiting_parts();
     auto [is_same, source] = ::fixy::with_mut(
         ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{total}, fill), [&](auto source_run) noexcept {
             auto input = ::fixy::mint_strided_view_mut(std::move(source_run), layout.sizes.view(),
@@ -145,8 +147,8 @@ void writing_input(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
                                                                  layout.strides.view(), layout.offset)
                                        .expect("the output has no overlap");
                         if (is_parallel) {
-                            return ::fixy::concurrent::write_pointwise_in_parallel<BodyCoupling::WaitOnEachOther, 4>(
-                                       ctx, out, Negate{}, input)
+                            return ::fixy::concurrent::write_pointwise_in_parallel<4>(ctx, waiting, out, Negate{},
+                                                                                      input)
                                 .is_ok();
                         }
                         return ::foundation::core::write_pointwise(out, Negate{}, input).is_ok();
@@ -173,8 +175,9 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
                            {Plane{.sizes = {64, 96}, .strides = {1, 64}, .offset = 6144},
                             Plane{.sizes = {64, 96}, .strides = {96, 1}, .offset = 12288}},
                            18432};
-    Written<float> const expected = write_case<Form::OneThread, BodyCoupling::WaitOnEachOther, 4>(
-        ctx, dense, Add{}, ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
+    Written<float> const expected = write_case<Form::OneThread, 4>(
+        ctx, ::fixy::spawn::waiting_parts(), dense, Add{},
+        ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
         std::make_index_sequence<2>{});
     ::fixy::thread::ThreadOptions const options{
         .affinity =
@@ -193,9 +196,9 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
             auto out = ::fixy::mint_strided_view_mut(std::move(frame_run), dense.out.sizes.view(),
                                                      dense.out.strides.view(), dense.out.offset)
                            .expect("the output has no overlap");
-            return ::fixy::concurrent::write_pointwise_in_parallel_with_thread_options<BodyCoupling::WaitOnEachOther,
-                                                                                       4>(
-                       ctx, test, options, out, Add{}, input_of(0), input_of(1))
+            return ::fixy::concurrent::write_pointwise_in_parallel<4>(
+                       ctx, ::fixy::spawn::waiting_parts_with_options(test, options), out, Add{}, input_of(0),
+                       input_of(1))
                 .is_ok();
         });
     CRUCIBLE_TEST_ASSERT(test, expected.is_written && is_written);
@@ -209,10 +212,11 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
 int main() {
     ::fixy::TestRunnerCtx const test{eff::testing::test()};
     BgCtx const ctx{eff::testing::bg()};
-    two_inputs<float>(test, ctx, "float");
-    ::test_parallel_pointwise::test_the_double_two_inputs(test, ctx);
-    other_shapes(test, ctx);
-    past_private_cache(test, ctx);
+    ::fixy::Box<Host> const host = ::pool_host_rig::mint_host();
+    two_inputs<float>(test, ctx, *host, "float");
+    ::test_parallel_pointwise::test_the_double_two_inputs(test, ctx, *host);
+    other_shapes(test, ctx, *host);
+    past_private_cache(test, ctx, *host);
     shape_mismatch(test, ctx);
     writing_input(test, ctx);
     placed_shards(test, ctx);

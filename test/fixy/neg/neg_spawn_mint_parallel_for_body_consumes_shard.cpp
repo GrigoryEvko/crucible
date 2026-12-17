@@ -29,8 +29,9 @@ struct ConsumingBody {
 using RegionBrand = ::foundation::brand::DefaultBrand;
 }  // namespace
 
-static_assert(fixy::spawn::CtxFitsParallelFor<2, BgCtx, int, RegionWhole, RegionBrand, ConsumingBody>,
-              "a body that consumes its shard must be refused: the rebuild needs every shard back to reissue "
-              "the parent Permission, and no helper rebuilds the parent from nothing");
+static_assert(
+    fixy::spawn::CtxFitsParallelFor<2, BgCtx, fixy::spawn::WaitingParts, int, RegionWhole, RegionBrand, ConsumingBody>,
+    "a body that consumes its shard must be refused: the rebuild needs every shard back to reissue "
+    "the parent Permission, and no helper rebuilds the parent from nothing");
 
 int main() { return 0; }

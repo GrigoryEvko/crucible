@@ -14,6 +14,8 @@
 #include <fixy/concurrent/Stage.h>
 #include <foundation/effects/Effect.h>
 
+#include "pool_host_rig.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -26,9 +28,10 @@ namespace spawn = ::fixy::spawn;
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
-// The parallel_for starts one thread for each worker, which is background
-// work, so its context owns Bg.
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// The parallel_for runs its independent shards on the seats of a host, and
+// the calling thread parks on the joins of the host, so its context owns
+// Block.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
 
 // The tag of the regions of the region scope door.
 struct RegionWhole {
@@ -57,19 +60,20 @@ constexpr cc::WorkBudget kDramBudget{.read_bytes = std::size_t{1} << 31, .write_
 // The bits of the work of parallel_for, summed with a rotation so that a
 // change of one element or of the order of two elements changes the sum.
 // Complexity: linear in the elements.
-[[nodiscard]] std::uint64_t run_parallel_for() noexcept {
+[[nodiscard]] std::uint64_t run_parallel_for(pool_host_rig::Host const& host) noexcept {
     BgCtx ctx{eff::testing::bg()};
     auto [first, storage] = ::fixy::with_region<RegionWhole>(
         ::fixy::mint_heap_array_with<double>(
             eff::testing::test().alloc, ::fixy::ElementCount{kCount},
             [](std::size_t position) noexcept { return static_cast<double>(position); }),
-        [&ctx](auto region) noexcept {
-            auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, kShards>(
-                ctx, kDramBudget, std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
-                    for (double& element : shard) {
-                        element = value_of(element);
-                    }
-                });
+        [&ctx, &host](auto region) noexcept {
+            auto whole =
+                spawn::mint_parallel_for<kShards>(ctx, spawn::independent_parts(host), kDramBudget, std::move(region),
+                                                  spawn::reads(), [](auto shard, auto) noexcept {
+                                                      for (double& element : shard) {
+                                                          element = value_of(element);
+                                                      }
+                                                  });
             std::size_t const count = whole.size();
             return ::fixy::Record{count, std::move(whole)};
         });
@@ -131,13 +135,14 @@ void second_stage(Consumer&&, Producer&&) noexcept {
 void test_the_facts_change_no_bit() {
     CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::are_host_facts_loaded());
     CRUCIBLE_TEST_ASSERT(kTest, !cc::ParallelismRule::recommend(kDramBudget).is_parallel());
-    std::uint64_t const fallback_for = run_parallel_for();
+    ::fixy::Box<pool_host_rig::Host> const pool = pool_host_rig::mint_host();
+    std::uint64_t const fallback_for = run_parallel_for(*pool);
     std::uint64_t const fallback_pipeline = run_pipeline();
 
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     cc::HostFacts const host = cc::ParallelismRule::load_host_facts(startup);
     CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::are_host_facts_loaded());
-    std::uint64_t const loaded_for = run_parallel_for();
+    std::uint64_t const loaded_for = run_parallel_for(*pool);
     std::uint64_t const loaded_pipeline = run_pipeline();
 
     CRUCIBLE_TEST_ASSERT(kTest, fallback_for == loaded_for);

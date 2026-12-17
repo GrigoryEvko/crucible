@@ -5,15 +5,17 @@
 // the compare of bits, and the counts of the runs.
 //
 // Each test runs a form with 1, 2, 4, 8 and 16 shards, the cap of the factor
-// of the parallelism rule.  The coupling WaitOnEachOther gives each shard its
-// own thread, so those runs use as many threads.  The coupling Independent takes the threads of the parallelism
-// rule, which starts at most 16.  Each result must have the bits of the form
-// of one thread of foundation/core.
+// of the parallelism rule.  The waiting parts (waiting_parts) give each shard
+// its own thread, so those runs use as many threads.  The independent parts
+// (independent_parts) run on the seats of a host of pool_host_rig.h and on
+// the calling thread, as many as the parallelism rule gives.  Each result
+// must have the bits of the form of one thread of foundation/core.
 
 #include <fixy/Core.h>
 #include <foundation/effects/Effect.h>
 
 #include "../foundation/philox_stream.h"
+#include "pool_host_rig.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +24,9 @@ namespace crucible::test::parallel_tree {
 
 namespace eff = ::foundation::effects;
 
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// The context of the forms: it owns Bg for the threads of the waiting parts,
+// and Block for the park of the caller on the joins of a host.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
 
 [[nodiscard]] inline ::foundation::core::Alloc test_alloc() noexcept { return eff::testing::test().alloc; }
 

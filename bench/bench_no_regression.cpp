@@ -15,6 +15,7 @@
 #include <fixy/Core.h>
 #include <fixy/OwnedRegion.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/concurrent/PoolHost.h>
 #include <fixy/concurrent/Spawn.h>
 #include <fixy/os/Topology.h>
 #include <foundation/Quarantine.h>
@@ -41,14 +42,25 @@ struct PieceTableWhole {
 
 namespace {
 
-// mint_parallel_for can start threads, so its context owns Bg.
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// mint_parallel_for runs its independent shards on the seats of a host, and
+// the calling thread parks on the joins of the host, so its context owns
+// Block.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
+// The context of the mint of the host of the rule arm: it starts the seats,
+// takes heap storage, and owns the futex and Nondet of the pool.
+using HostCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // The work divides into this many pieces, the top of the factor ladder
 // of fixy/concurrent/ParallelismRule.h.  Each piece is one shard of
 // mint_parallel_for.  Each factor of the ladder divides the count, so
 // every thread of the mint runs the same number of pieces.
 constexpr std::size_t kPieces = 16;
+
+// The host of the rule arm: at most a seat for each piece, and one caller
+// slot for the measuring thread.
+using Host = fc::PoolHost<kPieces, 1>;
 
 constexpr std::size_t KiB = 1024;
 constexpr std::size_t MiB = 1024 * KiB;
@@ -190,15 +202,16 @@ struct ProductWhole {
 };
 
 // The piece table that the rule arm splits.  Element i names piece i
-// of the work, and a shard runs the pieces of its slice.
-using PieceTable = ::fixy::FixedArray<std::uint32_t, kPieces>;
+// of the work, and a shard runs the pieces of its slice.  The table is a heap
+// array, so the rule arm opens it through the frame door of an owner, whose
+// body can reach the host of the arm.  The door of a keyed holder refuses a
+// body that reaches the host, because the pool of the host holds erased jobs.
+using PieceTable = ::fixy::HeapArray<std::uint32_t>;
 
 [[nodiscard]] PieceTable make_piece_table() noexcept {
-    PieceTable table{};
-    for (::fixy::Index<kPieces> const piece : table.indices()) {
-        table.set(piece, static_cast<std::uint32_t>(piece.raw()));
-    }
-    return table;
+    return ::fixy::mint_heap_array_with<std::uint32_t>(
+        eff::testing::test().alloc, ::fixy::ElementCount{kPieces},
+        [](std::size_t piece) noexcept { return static_cast<std::uint32_t>(piece); });
 }
 
 }  // namespace
@@ -294,14 +307,15 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
     run_range(runs_of(inputs), Range{0, inputs.units}, sink, ::foundation::core::foreign_first(rows));
 }
 
-// The options of the threads of the rule arm (the cores of a run of
+// The options of the seats of the host of the rule arm (the cores of a run of
 // bench_harness.h).  On a claim of loop bench of at least two cores, the
-// measuring thread of a fan-out takes the core of slot 0, and the threads of
+// measuring thread of a fan-out takes the core of slot 0, and the seats of
 // the decision take the first cores of the order of the claim apart from it,
-// the quietest first, one core for each thread through the placement
-// OneCpuEach.  No load balancer reaches an isolated core, so with no placement
-// each thread stays on the core of the measuring thread.  With no claim, as
-// under ctest, the threads keep the affinity of the process.
+// the quietest first, one core for each seat through the placement
+// OneCpuEach (seat_options of fixy/concurrent/PoolHost.h).  No load balancer
+// reaches an isolated core, so with no placement each seat stays on the core
+// of the thread that mints the host.  With no claim, as under ctest, the
+// seats keep the affinity of the process.
 [[nodiscard]] ::fixy::thread::ThreadOptions rule_thread_options(bench::Cores const& cores,
                                                                 fc::WorkBudget budget) noexcept {
     if (cores.count() < 2) return ::fixy::thread::ThreadOptions{};
@@ -312,13 +326,28 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
     return ::fixy::thread::ThreadOptions{.affinity = threads, .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
 }
 
-// Runs the work through mint_parallel_for.  The mint asks the rule for a
-// decision on each call and starts no more threads than the factor of that
-// decision.  A sequential decision runs every shard on the calling thread.
+// The host of the rule arm of a workload: one seat for each worker of the
+// factor of the decision, at least one, with the options of
+// rule_thread_options.  The places of the seats are one group of one node.
+// The seats start one time for each workload, before its rows.
+[[nodiscard]] ::fixy::Box<Host> mint_rule_host(bench::Cores const& cores, fc::WorkBudget budget) noexcept {
+    ::fixy::FixedArray<fc::WorkerPlace, kPieces> const places{};
+    std::size_t const seats =
+        ::fixy::max(std::size_t{1}, ::fixy::min(fc::ParallelismRule::recommend(budget).factor, kPieces));
+    return fc::mint_pool_host<kPieces, 1>(HostCtx{eff::testing::bg()}, rule_thread_options(cores, budget),
+                                          places.view().window(0, seats).expect("a count of at most kPieces"))
+        .expect("the bench starts each seat of the host of the rule arm");
+}
+
+// Runs the work through mint_parallel_for on the independent parts of the
+// host.  The mint asks the rule for a decision on each call and runs on no
+// more workers than the factor of that decision: the seats of the host and
+// the calling thread, which is a worker of the host for the call.  A
+// sequential decision runs every shard on the calling thread.
 // The matrix multiply splits the rows of its product, so each shard writes
 // only its own whole rows.  Each other workload splits the piece table, one
 // shard for each piece.  Each shard reads the runs of the inputs through
-// reads() of the mint, and notes its CPU in the tally.  The threads take the
+// reads() of the mint, and notes its CPU in the tally.  The seats take the
 // cores of rule_thread_options.  ROWS is the ViewMut of the rows of the product in the
 // frame of measure_once.  A region scope door covers the rows for the matrix
 // multiply, and the function gives ROWS back.  A region scope door covers
@@ -326,16 +355,14 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
 template <typename RowsBrand>
 [[nodiscard]] ::fixy::ViewMut<ProductRow, RowsBrand>
 run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget, ::fixy::ViewMut<ProductRow, RowsBrand> rows, Sink& sink,
-         PieceTable& pieces, bench::CpuTally& tally, bench::Cores const& cores) noexcept {
+         PieceTable& pieces, bench::CpuTally& tally, Host const& host) noexcept {
     const BgCtx ctx{eff::testing::bg()};
-    const ::fixy::TestRunnerCtx test{eff::testing::test()};
-    const ::fixy::thread::ThreadOptions options = rule_thread_options(cores, budget);
+    auto const parts = ::fixy::spawn::independent_parts(host);
     if (inputs.kind == WorkloadKind::L2MatrixMultiply) {
         return ::fixy::with_region<ProductWhole>(
-            std::move(rows), [&ctx, &test, budget, &options, &inputs, &sink, &tally](auto region) noexcept {
-                return ::fixy::spawn::mint_parallel_for_with_thread_options<::fixy::spawn::BodyCoupling::Independent,
-                                                                            kPieces>(
-                    ctx, test, budget, std::move(region), ::fixy::spawn::reads(inputs.matrix_a, inputs.matrix_b),
+            std::move(rows), [&ctx, &parts, budget, &inputs, &sink, &tally](auto region) noexcept {
+                return ::fixy::spawn::mint_parallel_for<kPieces>(
+                    ctx, parts, budget, std::move(region), ::fixy::spawn::reads(inputs.matrix_a, inputs.matrix_b),
                     [matrix_n = inputs.matrix_n, &sink, &tally](auto shard, auto place, auto matrix_a,
                                                                 auto matrix_b) noexcept {
                         tally.note_calling_thread();
@@ -346,17 +373,14 @@ run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget, ::fixy::ViewMut<Pr
                                                 .matrix_n = matrix_n};
                         run_l2_rows(runs, Range{place.first(), place.first() + shard.size()}, sink,
                                     ::foundation::core::foreign_first(shard));
-                    },
-                    options);
+                    });
             });
     }
-    auto table = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint32_t, PieceTable::size()>, pieces);
-    table.with_mut([&ctx, &test, budget, &options, &inputs, &sink, &tally](auto run) noexcept {
-        static_cast<void>(::fixy::with_region<PieceTableWhole>(std::move(run), [&ctx, &test, budget, &options, &inputs,
-                                                                                &sink, &tally](auto region) noexcept {
-            return ::fixy::spawn::mint_parallel_for_with_thread_options<::fixy::spawn::BodyCoupling::Independent,
-                                                                        kPieces>(
-                ctx, test, budget, std::move(region), ::fixy::spawn::reads(inputs.l1, inputs.graph_next, inputs.dram),
+    pieces = ::fixy::with_mut(std::move(pieces), [&ctx, &parts, budget, &inputs, &sink, &tally](auto run) noexcept {
+        static_cast<void>(::fixy::with_region<PieceTableWhole>(std::move(run), [&ctx, &parts, budget, &inputs, &sink,
+                                                                                &tally](auto region) noexcept {
+            return ::fixy::spawn::mint_parallel_for<kPieces>(
+                ctx, parts, budget, std::move(region), ::fixy::spawn::reads(inputs.l1, inputs.graph_next, inputs.dram),
                 [kind = inputs.kind, units = inputs.units, &sink, &tally](auto shard, auto place, auto l1,
                                                                           auto graph_next, auto dram) noexcept {
                     static_cast<void>(place);
@@ -366,8 +390,7 @@ run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget, ::fixy::ViewMut<Pr
                     for (const std::uint32_t piece : shard) {
                         run_range(runs, split_range(units, piece, kPieces), sink, nullptr);
                     }
-                },
-                options);
+                });
         }));
     });
     return rows;
@@ -522,8 +545,9 @@ namespace {
     };
 }
 
-// True when the arm starts threads for this workload.  The rule arm starts
-// them only for a parallel decision, and the forced arm always does.
+// True when the arm runs on more threads than the calling thread for this
+// workload.  The rule arm runs on the seats of its host only for a parallel
+// decision, and the forced arm always starts threads.
 [[nodiscard]] bool starts_threads(Strategy strategy, const Workload& w) noexcept {
     switch (strategy) {
         case Strategy::Sequential:
@@ -537,16 +561,16 @@ namespace {
     }
 }
 
-// An arm that starts threads runs under Run::fan_out, so its threads can
-// spread over the CPUs that isolcpus did not isolate.  Under the pin to
-// one CPU they would all run on that CPU.  On a claim of loop bench, whose
-// cores are all isolated, the measuring thread takes the core of slot 0, and
-// each thread of the arm takes a core of the slots from 1 (rule_thread_options
-// and run_forced_parallel).  An arm that runs on the calling thread pins to
+// An arm that runs on more threads than the calling thread runs under
+// Run::fan_out, so its threads can spread over the CPUs that isolcpus did not
+// isolate.  Under the pin to one CPU they would all run on that CPU.  On a
+// claim of loop bench, whose cores are all isolated, the measuring thread
+// takes the core of slot 0, and each seat or thread of the arm takes a core
+// of the slots from 1 (rule_thread_options and run_forced_parallel).  An arm that runs on the calling thread pins to
 // one CPU, the CPU on which main built the data, so a parallel arm is
 // compared against the best sequential time.
 [[nodiscard]] bench::Report measure_once(bench::RunName const& name, Strategy strategy, Workload& w, PieceTable& pieces,
-                                         std::size_t samples, bench::Cores const& cores) {
+                                         std::size_t samples, bench::Cores const& cores, Host const& host) {
     bench::Run run{name};
     const bool is_threaded = starts_threads(strategy, w);
     if (is_threaded) {
@@ -566,7 +590,7 @@ namespace {
     // no two threads write one row.  The join of the threads at the end of
     // each arm orders their writes before the next sample and the end of the
     // frame.
-    w.product = ::fixy::with_mut(std::move(w.product), [&run, &report, &tally, &pieces, &cores, &inputs, budget,
+    w.product = ::fixy::with_mut(std::move(w.product), [&run, &report, &tally, &pieces, &cores, &host, &inputs, budget,
                                                         workers, samples, strategy](auto rows) noexcept {
         report = run.samples(samples)
                      .warmup(::fixy::max(std::size_t{2}, samples / 6))
@@ -580,7 +604,7 @@ namespace {
                                  run_sequential(inputs, sink, rows);
                                  break;
                              case Strategy::Rule:
-                                 rows = run_rule(inputs, budget, std::move(rows), sink, pieces, tally, cores);
+                                 rows = run_rule(inputs, budget, std::move(rows), sink, pieces, tally, host);
                                  break;
                              case Strategy::ForcedParallel:
                                  run_forced_parallel(inputs, workers, rows, sink, tally, cores);
@@ -596,11 +620,12 @@ namespace {
 }
 
 [[nodiscard]] bench::Report measure_stable(bench::RunName const& name, Strategy strategy, Workload& w,
-                                           PieceTable& pieces, std::size_t samples, bench::Cores const& cores) {
+                                           PieceTable& pieces, std::size_t samples, bench::Cores const& cores,
+                                           Host const& host) {
     bench::Report best;
     double best_cv = ::fixy::infinity_of<double>;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        bench::Report current = measure_once(name, strategy, w, pieces, samples, cores);
+        bench::Report current = measure_once(name, strategy, w, pieces, samples, cores, host);
         if (!current.noisy(0.05)) return current;
         if (current.pct.cv < best_cv) {
             best_cv = current.pct.cv;
@@ -616,13 +641,18 @@ struct Trio {
     bench::Report forced;
 };
 
+// The three rows of a workload.  The host of the rule arm starts before the
+// rows, so a sample of the rule arm holds no start of a seat.  The seats park
+// while the other two arms run.
 [[nodiscard]] Trio run_workload(Workload& w, PieceTable& pieces, std::size_t samples, bench::Cores const& cores) {
     auto make_name = [&](Strategy s) { return bench::format_name("no_regression.{}.{}", w.name, strategy_name(s)); };
+    ::fixy::Box<Host> const host = mint_rule_host(cores, w.budget);
     return Trio{
-        .sequential = measure_stable(make_name(Strategy::Sequential), Strategy::Sequential, w, pieces, samples, cores),
-        .rule = measure_stable(make_name(Strategy::Rule), Strategy::Rule, w, pieces, samples, cores),
-        .forced =
-            measure_stable(make_name(Strategy::ForcedParallel), Strategy::ForcedParallel, w, pieces, samples, cores),
+        .sequential =
+            measure_stable(make_name(Strategy::Sequential), Strategy::Sequential, w, pieces, samples, cores, *host),
+        .rule = measure_stable(make_name(Strategy::Rule), Strategy::Rule, w, pieces, samples, cores, *host),
+        .forced = measure_stable(make_name(Strategy::ForcedParallel), Strategy::ForcedParallel, w, pieces, samples,
+                                 cores, *host),
     };
 }
 

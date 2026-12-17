@@ -4,7 +4,7 @@
 // Cores
 //   The bench states nine threads with CORES 9 in bench/CMakeLists.txt: the
 //   eight threads of the shards and the measuring thread.  The shards wait on
-//   each other (WaitOnEachOther), so the loop of the walk (for_each_cut of
+//   each other (waiting_parts), so the loop of the walk (for_each_cut of
 //   fixy/concurrent/Spawn.h) gives each shard a thread of its own and runs no
 //   shard on the measuring thread.  A claim of
 //   nine cores spans the two L3 groups of bench.slice.  The measuring thread
@@ -24,8 +24,9 @@
 // Rows
 //   Each row writes out = left + right over three dense square planes of
 //   floats: 1024 x 1024 (12 MiB in all, in the L3 cache of one group) and
-//   4096 x 4096 (192 MiB, in memory).  Each call starts and joins the threads
-//   of its shards, so each sample holds that cost.  After the rows of the
+//   4096 x 4096 (192 MiB, in memory).  Each call of a row of waiting shards
+//   starts and joins the threads of its shards, so each sample holds that
+//   cost.  After the rows of the
 //   harness, a line for each count of shards gives its bandwidth over the
 //   bytes of one pass, its speedup over the row of one shard at the median,
 //   and its ratio to the reference.
@@ -33,18 +34,24 @@
 // Row of the rule
 //   The rows of 1 to 8 shards wait on each other, so each shard has a thread
 //   of its own, and the parallelism rule does not decide their threads.  The
-//   last row of each size has 8 independent shards, so the rule of
-//   fixy/concurrent/ParallelismRule.h gives its threads, as in a walk that
-//   ships.  A line gives the threads that the rule gives for the bytes of the
-//   walk, and the ratio of the row to the reference.
+//   last row of each size has 8 independent shards (independent_parts), so
+//   the rule of fixy/concurrent/ParallelismRule.h gives its workers, as in a
+//   walk that ships.  The parts run on a host of fixy/concurrent/PoolHost.h
+//   of 8 seats, which the row mints one time with the options of the row of
+//   8 shards, so seat k runs on the core of shard k (seat_options).  The
+//   seats start before the first sample, so a sample holds no thread start.
+//   The measuring thread is a worker of the host for the call, so it can run
+//   a part.  A line gives the workers that the rule gives for the bytes of
+//   the walk, and the ratio of the row to the reference.
 //
 // Start cost
 //   The last three rows start and join 2, 4 and 8 threads of
 //   mint_parallel_for with an empty body, with the placement of the walk.  A
 //   line gives the median of each and the cost of one more thread from 2 to 8
 //   threads.  mint_parallel_for and the loop of the walk share the fan-out of
-//   the runner of Spawn.h, which starts its threads in each call, so this cost
-//   is in each parallel row, and the parallelism rule reads its measure.
+//   the runner of Spawn.h, which starts the threads of waiting parts in each
+//   call, so this cost is in each row of waiting shards.  The row of the rule
+//   runs on the seats of its host and starts no thread.
 //
 // Reference
 //   The first row of each size is the raw loop of the add over the three
@@ -54,7 +61,8 @@
 //
 // Core of each shard
 //   Before the rows, a probe for 2, 4 and 8 shards runs the shards of
-//   mint_parallel_for with the coupling and the thread options of the walk.
+//   mint_parallel_for with the waiting parts and the thread options of the
+//   walk.
 //   Each shard reads the CPU of its own thread in procfs, and a line gives
 //   that CPU and its L3 group, named by the first CPU of the group.  The
 //   probe runs threads of its own with the placement of the walk, and not the
@@ -70,6 +78,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelPointwise.h>
+#include <fixy/concurrent/PoolHost.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
@@ -84,15 +93,23 @@ namespace {
 
 namespace eff = ::foundation::effects;
 
-using BodyCoupling = ::fixy::spawn::BodyCoupling;
 using PlaneRead = ::fixy::StridedView<float const, 2>;
 using Storage = ::fixy::HeapArray<float, 64>;
-// The context of the parallel form: it owns Bg for the threads of the shards.
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// The context of the parallel form: it owns Bg for the threads of the waiting
+// shards, and Block for the park of the caller on the joins of the host.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
+// The context of the mint of the host: it starts the seats, takes heap
+// storage, and owns the futex and Nondet of the pool.
+using HostCtx =
+    eff::Ctx<eff::Bg,
+             eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // The threads of the largest row, and the cores that the bench states: one for
 // each shard and one for the measuring thread.
 constexpr std::size_t kShardThreads = 8;
+// The host of the row of the rule: a seat for each shard, and one caller slot
+// for the measuring thread.
+using Host = ::fixy::concurrent::PoolHost<kShardThreads, 1>;
 constexpr std::size_t kClaimedCores = kShardThreads + 1;
 constexpr std::size_t kWallMs = 3000;
 // The rows of the harness: the reference, four counts of shards and the row of
@@ -185,34 +202,54 @@ struct Walk {
     PlaneRead right;
 };
 
-// The walk of one row.  Out is the unique view of a frame, so the kernel is a
-// template, and each instance is one symbol.
-template <BodyCoupling Coupling, std::size_t Shards, class Out>
-[[gnu::noinline]] void parallel_add(Walk const& walk, Out& out) noexcept {
+// The walk of one row on the parts.  Out is the unique view of a frame, so the
+// kernel is a template, and each instance is one symbol.
+template <std::size_t Shards, class Parts, class Out>
+[[gnu::noinline]] void parallel_add(Walk const& walk, Parts const& parts, Out& out) noexcept {
     BgCtx const ctx{eff::testing::bg()};
-    ::fixy::TestRunnerCtx const test{eff::testing::test()};
-    bool const is_written = ::fixy::concurrent::write_pointwise_in_parallel_with_thread_options<Coupling, Shards>(
-                                ctx, test, options_of<Shards>(walk.placement), out, AddOp{}, walk.left, walk.right)
-                                .is_ok();
+    bool const is_written =
+        ::fixy::concurrent::write_pointwise_in_parallel<Shards>(ctx, parts, out, AddOp{}, walk.left, walk.right)
+            .is_ok();
     if (!is_written) ::fixy::fatal("the three planes of the bench have one shape");
 }
 
-// Measures the row of Shards shards of a coupling.
-template <BodyCoupling Coupling, std::size_t Shards, class Out>
-[[nodiscard]] bench::Report measure_shards(bench::Run run, Walk const& walk, Out& out) {
-    return run.core(walk.placement.measuring_core).batch(1).warmup(16).max_wall_ms(kWallMs).measure([&walk, &out] {
-        parallel_add<Coupling, Shards>(walk, out);
-    });
+// Measures the row of Shards shards on the parts.
+template <std::size_t Shards, class Parts, class Out>
+[[nodiscard]] bench::Report measure_shards(bench::Run run, Walk const& walk, Parts const& parts, Out& out) {
+    return run.core(walk.placement.measuring_core)
+        .batch(1)
+        .warmup(16)
+        .max_wall_ms(kWallMs)
+        .measure([&walk, &parts, &out] { parallel_add<Shards>(walk, parts, out); });
 }
 
-// The threads that the parallelism rule gives the 8 independent shards of a
+// Measures the row of Shards shards that wait on each other, each on a thread
+// of its own with the options of the row.
+template <std::size_t Shards, class Out>
+[[nodiscard]] bench::Report measure_waiting_shards(bench::Run run, Walk const& walk, Out& out) {
+    ::fixy::TestRunnerCtx const test{eff::testing::test()};
+    return measure_shards<Shards>(
+        std::move(run), walk, ::fixy::spawn::waiting_parts_with_options(test, options_of<Shards>(walk.placement)), out);
+}
+
+// The workers that the parallelism rule gives the 8 independent shards of a
 // walk of one size, for the bytes of one pass (the row of the rule).
 [[nodiscard]] std::size_t rule_threads_of(Level const& level) noexcept {
     std::size_t const plane_bytes = sizeof(float) * level.count();
     ::fixy::concurrent::WorkBudget const budget{
         .read_bytes = 2 * plane_bytes, .write_bytes = plane_bytes, .item_count = level.count()};
-    return ::fixy::spawn::choose_parallel_for_threads(
-        BodyCoupling::Independent, ::fixy::concurrent::ParallelismRule::host_facts(), budget, kShardThreads);
+    return ::fixy::spawn::choose_parallel_for_threads(::fixy::spawn::BodyCoupling::Independent,
+                                                      ::fixy::concurrent::ParallelismRule::host_facts(), budget,
+                                                      kShardThreads);
+}
+
+// The host of the row of the rule: a seat on each core of the row of 8 shards
+// (the row of the rule).  The places of the seats are one group of one node.
+[[nodiscard]] ::fixy::Box<Host> mint_rule_host(Placement const& placement) noexcept {
+    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, kShardThreads> const places{};
+    return ::fixy::concurrent::mint_pool_host<kShardThreads, 1>(HostCtx{eff::testing::bg()},
+                                                                options_of<kShardThreads>(placement), places.view())
+        .expect("the bench starts each seat of the host of the rule");
 }
 
 // The medians that each line of a row compares with: the row of one shard and
@@ -258,8 +295,9 @@ void print_shard_cores(Placement const& placement) noexcept {
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, Shards> cpus{};
     static_cast<void>(::fixy::with_region<ShardProbeCells>(
         ::fixy::HeapArray<std::uint32_t>{}, [&ctx, &test, &cpus, &placement](auto region) noexcept {
-            return ::fixy::spawn::mint_parallel_for_with_thread_options<BodyCoupling::WaitOnEachOther, Shards>(
-                ctx, test, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), ::fixy::spawn::reads(),
+            return ::fixy::spawn::mint_parallel_for<Shards>(
+                ctx, ::fixy::spawn::waiting_parts_with_options(test, options_of<Shards>(placement)),
+                ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), ::fixy::spawn::reads(),
                 [&cpus](auto shard, auto place) noexcept {
                     static_cast<void>(shard);
                     ::fixy::FixedText<1024> stat{};
@@ -273,8 +311,7 @@ void print_shard_cores(Placement const& placement) noexcept {
                     // join.
                     cpus.with_element(place.index(),
                                       [cpu](::fixy::Atomic<std::uint64_t>& cell) noexcept { cell.store_release(cpu); });
-                },
-                options_of<Shards>(placement));
+                });
         }));
     bench::print("  {} shards, probed with the options of the walk:", Shards);
     for (auto const [index, cell] : cpus.enumerate()) {
@@ -308,14 +345,13 @@ template <std::size_t Shards>
         ::fixy::TestRunnerCtx const test{eff::testing::test()};
         static_cast<void>(::fixy::with_region<ShardProbeCells>(
             ::fixy::HeapArray<std::uint32_t>{}, [&ctx, &test, &options](auto region) noexcept {
-                return ::fixy::spawn::mint_parallel_for_with_thread_options<BodyCoupling::WaitOnEachOther, Shards>(
-                    ctx, test, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
-                    ::fixy::spawn::reads(),
+                return ::fixy::spawn::mint_parallel_for<Shards>(
+                    ctx, ::fixy::spawn::waiting_parts_with_options(test, options),
+                    ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), ::fixy::spawn::reads(),
                     [](auto shard, auto place) noexcept {
                         static_cast<void>(shard);
                         static_cast<void>(place);
-                    },
-                    options);
+                    });
             }));
     });
 }
@@ -371,7 +407,6 @@ void run_level(Level const& level, RowNames names, Placement const& placement,
                 });
     });
 
-    constexpr BodyCoupling kWaiting = BodyCoupling::WaitOnEachOther;
     ::fixy::FixedList<bench::Report, 4> reports{};
     bench::Report rule{};
     out = ::fixy::with_mut(std::move(out), [&](auto run) noexcept {
@@ -379,11 +414,15 @@ void run_level(Level const& level, RowNames names, Placement const& placement,
         ::fixy::FixedArray<std::size_t, 2> const strides{level.side, 1};
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
                           .expect("a dense plane has no overlap");
-        static_cast<void>(reports.append(measure_shards<kWaiting, 1>(std::move(names.one), walk, unique)));
-        static_cast<void>(reports.append(measure_shards<kWaiting, 2>(std::move(names.two), walk, unique)));
-        static_cast<void>(reports.append(measure_shards<kWaiting, 4>(std::move(names.four), walk, unique)));
-        static_cast<void>(reports.append(measure_shards<kWaiting, 8>(std::move(names.eight), walk, unique)));
-        rule = measure_shards<BodyCoupling::Independent, kShardThreads>(std::move(names.rule), walk, unique);
+        static_cast<void>(reports.append(measure_waiting_shards<1>(std::move(names.one), walk, unique)));
+        static_cast<void>(reports.append(measure_waiting_shards<2>(std::move(names.two), walk, unique)));
+        static_cast<void>(reports.append(measure_waiting_shards<4>(std::move(names.four), walk, unique)));
+        static_cast<void>(reports.append(measure_waiting_shards<8>(std::move(names.eight), walk, unique)));
+        // The seats of the host start here, after the rows of waiting shards,
+        // so no idle seat shares a core with a thread of those rows.
+        ::fixy::Box<Host> const host = mint_rule_host(placement);
+        rule =
+            measure_shards<kShardThreads>(std::move(names.rule), walk, ::fixy::spawn::independent_parts(*host), unique);
     });
 
     reference.print_text();
@@ -400,7 +439,7 @@ void run_level(Level const& level, RowNames names, Placement const& placement,
     }
     rule.print_text();
     auto const rule_ratio = static_cast<std::uint64_t>(basis.reference_p50_ns / rule.pct.p50 * 100.0 + 0.5);
-    bench::print("  {}x{}, {} independent shards: the rule gives {} threads for {} bytes, p50 {} ns, {}.{}{} of the "
+    bench::print("  {}x{}, {} independent shards: the rule gives {} workers for {} bytes, p50 {} ns, {}.{}{} of the "
                  "raw loop\n",
                  level.side, level.side, kShardThreads, rule_threads_of(level), level.pass_bytes(),
                  static_cast<std::uint64_t>(rule.pct.p50 + 0.5), rule_ratio / 100, rule_ratio % 100 / 10,

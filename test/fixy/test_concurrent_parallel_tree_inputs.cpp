@@ -62,8 +62,8 @@ void sum_into_elements() {
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
         static_cast<void>(rest);
         static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, elements](auto partials) noexcept {
-            auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 3>(
-                ctx, elements, std::move(partials));
+            auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<3>(ctx, spawn::waiting_parts(), elements,
+                                                                        std::move(partials));
             return std::move(parts.partials);
         }));
     });
@@ -79,8 +79,8 @@ void reduce_into_elements() {
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
         static_cast<void>(rest);
         static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, elements](auto partials) noexcept {
-            auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 3>(
-                ctx, elements, std::move(partials),
+            auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<3>(
+                ctx, spawn::waiting_parts(), elements, std::move(partials),
                 [](std::uint64_t const& left, std::uint64_t const& right) noexcept -> std::uint64_t {
                     return left ^ right;
                 });
@@ -105,13 +105,14 @@ void scan_carries_in_input() {
             View<float const> const input{run.view()};
             auto [slots, rest] = ::foundation::core::split_at(std::move(run), 3).expect("the cut fits the run");
             static_cast<void>(rest);
-            static_cast<void>(
-                ::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, &out, input](auto carries) noexcept {
-                    auto parts = ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 3>(
-                        ctx, ::foundation::core::ScanKind::Inclusive, input, std::move(out), std::move(carries));
-                    CRUCIBLE_TEST_ASSERT(kTest, parts.result.is_ok());
-                    return std::move(parts.carries);
-                }));
+            static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, &out,
+                                                                                  input](auto carries) noexcept {
+                auto parts = ::fixy::concurrent::scan_sums_in_parallel<3>(ctx, spawn::waiting_parts(),
+                                                                          ::foundation::core::ScanKind::Inclusive,
+                                                                          input, std::move(out), std::move(carries));
+                CRUCIBLE_TEST_ASSERT(kTest, parts.result.is_ok());
+                return std::move(parts.carries);
+            }));
         });
     });
 }
@@ -130,8 +131,8 @@ void sum_segments_into_elements() {
         auto [sums, rest] = ::foundation::core::split_at(std::move(out), 2).expect("the cut fits the run");
         static_cast<void>(rest);
         CRUCIBLE_TEST_ASSERT(
-            kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-                        ctx, elements, View<std::size_t const>{offsets.view()}, std::move(sums))
+            kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<2>(
+                        ctx, spawn::waiting_parts(), elements, View<std::size_t const>{offsets.view()}, std::move(sums))
                         .is_ok()));
     });
 }
@@ -173,10 +174,9 @@ void sum_segments_into_offsets() {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sum-segments-offsets]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     auto [summed, last] =
         ::foundation::with_mut_windows<double>(std::move(back), doubles, [&ctx, elements, offsets](auto sums) noexcept {
-            CRUCIBLE_TEST_ASSERT(
-                kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-                            ctx, elements, offsets, std::move(sums))
-                            .is_ok()));
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<2>(
+                                             ctx, spawn::waiting_parts(), elements, offsets, std::move(sums))
+                                             .is_ok()));
         });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     static_cast<void>(summed);

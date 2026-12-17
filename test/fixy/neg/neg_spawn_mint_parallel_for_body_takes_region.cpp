@@ -36,7 +36,8 @@ int main() {
     test_owned_region::UncheckedArena arena{};
     auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{0},
                                                perm::mint_permission_root<RegionWhole>());
-    [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>(
-        ctx, fixy::concurrent::WorkBudget{}, std::move(region), fixy::spawn::reads(), RegionBody{});
+    [[maybe_unused]] auto whole =
+        fixy::spawn::mint_parallel_for<2>(ctx, fixy::spawn::waiting_parts(), fixy::concurrent::WorkBudget{},
+                                          std::move(region), fixy::spawn::reads(), RegionBody{});
     return 0;
 }

@@ -30,13 +30,14 @@ using ::foundation::core::HeapArray;
 using ::foundation::core::View;
 
 // The parallel tree sum gives the bits of sum_by_tree for each count.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, std::size_t Counts>
-void check_sums(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> const& counts) noexcept {
+template <std::size_t Shards, class Parts, std::size_t Counts>
+void check_sums(Parts const& parts, View<float const> all,
+                ::fixy::FixedArray<std::size_t, Counts> const& counts) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     for (std::size_t const count : counts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
         float const parallel =
-            ::fixy::concurrent::sum_by_tree_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), part);
+            ::fixy::concurrent::sum_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), part);
         CRUCIBLE_TEST_ASSERT(kTest, tree::same_bits(parallel, ::fixy::sum_by_tree(part)));
     }
 }
@@ -44,24 +45,25 @@ void check_sums(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> c
 void test_sums_on_each_thread_count() {
     HeapArray<float> const run = tree::draw_floats(tree::kLongest, 0x9A4A0001u);
     View<float const> const all{run.view()};
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 1>(all, tree::kCounts);
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 2>(all, tree::kCounts);
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 4>(all, tree::kCounts);
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 8>(all, tree::kCounts);
-    check_sums<spawn::BodyCoupling::WaitOnEachOther, 16>(all, tree::kWideCounts);
-    check_sums<spawn::BodyCoupling::Independent, 8>(all, tree::kCounts);
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
+    check_sums<1>(spawn::waiting_parts(), all, tree::kCounts);
+    check_sums<2>(spawn::waiting_parts(), all, tree::kCounts);
+    check_sums<4>(spawn::waiting_parts(), all, tree::kCounts);
+    check_sums<8>(spawn::waiting_parts(), all, tree::kCounts);
+    check_sums<16>(spawn::waiting_parts(), all, tree::kWideCounts);
+    check_sums<8>(spawn::independent_parts(*host), all, tree::kCounts);
 }
 
 // A run with NaNs and infinities: the parallel sum and the sum of one thread
 // give the canonical NaN for a NaN sum (the values outside the bound of
 // foundation/core/Reduce.h), on each thread count.
-template <spawn::BodyCoupling Coupling, std::size_t Shards>
-void check_nan_sums(View<float const> all) noexcept {
+template <std::size_t Shards, class Parts>
+void check_nan_sums(Parts const& parts, View<float const> all) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     for (std::size_t const count : tree::kCounts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
         float const parallel =
-            ::fixy::concurrent::sum_by_tree_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), part);
+            ::fixy::concurrent::sum_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), part);
         float const single = ::fixy::sum_by_tree(part);
         CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::float_bits(parallel) == ::crucible::test::output_bits(single));
         CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::float_bits(single) == ::crucible::test::output_bits(single));
@@ -78,9 +80,9 @@ void test_nan_sums_are_canonical() {
         *second = ::fixy::bit_cast<float>(0xFF800000u);
     });
     View<float const> const all{run.view()};
-    check_nan_sums<spawn::BodyCoupling::WaitOnEachOther, 1>(all);
-    check_nan_sums<spawn::BodyCoupling::WaitOnEachOther, 4>(all);
-    check_nan_sums<spawn::BodyCoupling::WaitOnEachOther, 8>(all);
+    check_nan_sums<1>(spawn::waiting_parts(), all);
+    check_nan_sums<4>(spawn::waiting_parts(), all);
+    check_nan_sums<8>(spawn::waiting_parts(), all);
 }
 
 }  // namespace

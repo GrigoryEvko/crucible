@@ -44,13 +44,16 @@ void give_region_and_borrow(::fixy::HeapArray<Word>& items, Borrow const& borrow
         std::move(items), [&borrow, body](auto region) noexcept { return body(std::move(region), borrow); });
 }
 
-// The loop over the region with the inputs and the body.
+// The loop over the region with the inputs and the body.  The checks of a
+// body and of its inputs are the same for each kind of parts, so the loop
+// takes the waiting parts, which need no host.
 template <class Region, class Body, class... Inputs>
 [[nodiscard]] Region loop_over(Region region, Body body, Inputs const&... inputs) noexcept {
     BgCtx const ctx{eff::testing::bg()};
-    return ::fixy::spawn::mint_parallel_for<::fixy::spawn::BodyCoupling::Independent, kShards>(
-        ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), ::fixy::spawn::reads(inputs...),
-        std::move(body));
+    ::fixy::spawn::WaitingParts const parts = ::fixy::spawn::waiting_parts();
+    return ::fixy::spawn::mint_parallel_for<kShards>(ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                                                     std::move(region), ::fixy::spawn::reads(inputs...),
+                                                     std::move(body));
 }
 
 }  // namespace parallel_loop_rig

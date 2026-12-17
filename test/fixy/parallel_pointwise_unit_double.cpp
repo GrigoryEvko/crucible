@@ -6,8 +6,8 @@
 
 namespace test_parallel_pointwise {
 
-void test_the_double_two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept {
-    two_inputs<double>(test, ctx, "double");
+void test_the_double_two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, Host const& host) noexcept {
+    two_inputs<double>(test, ctx, host, "double");
 }
 
 }  // namespace test_parallel_pointwise

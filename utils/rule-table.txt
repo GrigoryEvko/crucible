@@ -870,6 +870,9 @@ witness <fixy/concurrent/Spawn.h> deleted | fixy::spawn::ParallelForRunner | fix
 # Only the runner of mint_parallel_for builds the place of a shard, from the
 # split that cut the shard.
 witness <fixy/concurrent/Spawn.h> private | fixy::spawn::ShardPlace<4> | fixy::spawn::ShardPlace<4>{foundation::core::index<0>(), 0uz}
+# Only the door of a test gives waiting parts options of their threads, from
+# a context that owns Test.
+witness <fixy/concurrent/Spawn.h> private | fixy::spawn::WaitingParts | fixy::spawn::WaitingParts{forge::lvalue<fixy::thread::ThreadOptions const>()}
 witness <foundation/permissions/SharedPermission.h> private | foundation::permissions::SharedPermission<foundation::permissions::tag::HugePageTag> | foundation::permissions::SharedPermission<foundation::permissions::tag::HugePageTag>{}
 witness <foundation/permissions/SharedPermission.h> private | foundation::permissions::SharedPermissionGuard<foundation::permissions::tag::HugePageTag> | foundation::permissions::SharedPermissionGuard<foundation::permissions::tag::HugePageTag>{forge::lvalue<foundation::permissions::SharedPermissionPool<foundation::permissions::tag::HugePageTag>>()}
 # A lease comes only from the upgrade of its pool, so no token of a second

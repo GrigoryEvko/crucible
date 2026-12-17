@@ -5,10 +5,11 @@
 // One pool for each count
 //   Each count of workers runs its rows inside one run_worker_pool, so the
 //   workers start one time and each sample holds no thread start.  The walk
-//   of mint_parallel_for in bench/bench_parallel_pointwise.cpp starts and
-//   joins its threads in each call, so the two benches set the pool against
-//   that start: run both on one claim and compare the ratio of each walk to
-//   its raw loop.
+//   of waiting shards in bench/bench_parallel_pointwise.cpp starts and joins
+//   its threads in each call, so the two benches set the pool against that
+//   start: run both on one claim and compare the ratio of each walk to its
+//   raw loop.  The row of the rule of that bench runs on a host, as the host
+//   rows here do.
 //
 // One host for each count
 //   The host rows mint one host of count - 1 seats for each count of 2 or

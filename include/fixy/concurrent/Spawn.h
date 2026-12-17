@@ -66,31 +66,38 @@
 //     reads the facts of a host that the test gives, so a test runs the
 //     mint under each cache size with no global state.
 //
-//     mint_parallel_for takes the coupling of its shards and a budget too.
-//     choose_parallel_for_threads gives its count of threads.  Shards that
-//     wait on each other get one thread each, for each budget and each
-//     host, because two of them on one thread never end.  For independent
-//     shards the parallelism rule gives the whole decision.  A sequential
-//     decision runs every shard on the calling thread.  A parallel one
-//     starts no more threads than its factor, and a thread runs every shard
-//     whose index is its own modulo the thread count.  One thread per
-//     shard, whatever the size of the work, makes a region in the private
-//     cache of one core pay for N threads, and it runs slower than a loop.
+//     mint_parallel_for, for_each_grain_range and for_each_cut take the
+//     parts of their loop and a budget.  The parts state the coupling and
+//     give the workers.  independent_parts(host) holds a PoolHost of
+//     fixy/concurrent/PoolHost.h, whose seats started one time, so the loop
+//     starts no thread.  waiting_parts() gives each part a thread of its
+//     own.  choose_parallel_for_threads gives the count of the workers.
+//     Waiting parts get one thread each, for each budget and each host,
+//     because two of them on one thread never end.  For independent parts
+//     the parallelism rule gives the whole decision.  A sequential decision
+//     runs every part on the calling thread.  A parallel one runs one grain
+//     of one host.run for each worker of its factor, and the grain of worker
+//     w runs every part whose index is w modulo the count of the workers.
+//     One worker per part, whatever the size of the work, makes a region in
+//     the private cache of one core pay for N workers, and it runs slower
+//     than a loop.
 //
-//  5. The parallel factor of a mint_parallel_for of independent shards is a
-//     choice of speed and not of result.  When the door of
-//     fixy/os/ThreadTasks.h starts no worker, the mint runs each shard on
-//     the calling thread, as a sequential decision does.  The door gives an
-//     error only when no thread of the call started, which in practice is
-//     eagain, so no shard ran and the inline run gives the same result.  A
-//     start that fails after other workers started ends the process in the
-//     door.  The door does not give the count of the workers that started,
-//     so the mint cannot give their shards to the calling thread.  Shards
-//     that wait on each other cannot run on the calling thread, so a door
-//     that starts no worker of theirs ends the process.
-//     mint_parallel_for_with_thread_options is the door of a test: it
-//     gives the workers options that the thread door refuses, and so a
-//     test reaches the inline run with no global state.
+//     The parts give the gate of the context (CtxRunsParts).  Independent
+//     parts take a context that owns Block, because the caller parks on the
+//     latches of the joins of the pool, and no Nondet: the result of a loop
+//     is fixed by its parts, so the race of the steals stays inside the
+//     pool (the gate of fixy/concurrent/WorkerPool.h).  Waiting parts start
+//     threads, so they take a context that owns Bg.
+//
+//  5. The parallel factor of independent parts is a choice of speed and not
+//     of result: a worker runs its parts in the order of their indexes, and
+//     each part writes only its own run.  Waiting parts cannot run on the
+//     calling thread, so a thread door that starts no worker of theirs ends
+//     the process.  waiting_parts_with_options is the door of a test: it
+//     gives the threads of waiting parts options of a test, such as the
+//     options that the thread door refuses, with no global state.  The
+//     threads of independent parts are the seats of the host, whose options
+//     the caller gives to mint_pool_host.
 //
 //  6. The shards of mint_parallel_for write their runs at the same time, so
 //     a body that reads an element of the region through a borrow of its own
@@ -212,7 +219,9 @@
 #include <fixy/atoms/Ctrl.h>
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/PermissionFork.h>
+#include <fixy/concurrent/PoolHost.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -441,6 +450,85 @@ enum class SpawnArm : std::uint8_t {
     if (!decision.is_parallel()) return 1;
     return decision.factor < shards ? decision.factor : shards;
 }
+
+// The parts of one parallel loop that wait on no other part (design note 4):
+// the host whose workers run them.  The parts borrow the host for the call.
+template <class Host>
+class [[nodiscard]] IndependentParts final {
+public:
+    static constexpr BodyCoupling coupling = BodyCoupling::Independent;
+
+    constexpr explicit IndependentParts(Host const& host CRUCIBLE_LIFETIMEBOUND) noexcept : host_{host} {}
+    IndependentParts(Host const&& host) = delete("the parts borrow the host, so a temporary host ends before the loop");
+
+    [[nodiscard]] constexpr Host const& host() const noexcept { return host_; }
+
+private:
+    Host const& host_;
+};
+
+// The parts of one parallel loop that can wait on each other (design note
+// 4): each part runs on a thread of its own, with the options.
+class [[nodiscard]] WaitingParts final {
+public:
+    static constexpr BodyCoupling coupling = BodyCoupling::WaitOnEachOther;
+
+    constexpr WaitingParts() noexcept = default;
+
+    [[nodiscard]] constexpr ::fixy::thread::ThreadOptions options() const noexcept { return options_; }
+
+private:
+    template <class TestCtx>
+        requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
+    friend WaitingParts waiting_parts_with_options(TestCtx const& test,
+                                                   ::fixy::thread::ThreadOptions const& options) noexcept;
+
+    constexpr explicit WaitingParts(::fixy::thread::ThreadOptions const& options) noexcept : options_{options} {}
+
+    ::fixy::thread::ThreadOptions options_{};
+    // The seal refuses each byte route, so only the doors build the parts.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The independent parts of a loop on the workers of host (design note 4).
+// Complexity: O(1).
+template <class Host>
+    requires ::foundation::reflect::IsInstanceOf<Host, ^^::fixy::concurrent::PoolHost>
+[[nodiscard]] constexpr IndependentParts<Host> independent_parts(Host const& host CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return IndependentParts<Host>{host};
+}
+template <class Host>
+void independent_parts(Host const&& host) =
+    delete("the parts borrow the host, so a temporary host ends before the loop");
+
+// The waiting parts of a loop, each on a thread of its own with the default
+// options of the thread door (design note 4).  Complexity: O(1).
+[[nodiscard]] constexpr WaitingParts waiting_parts() noexcept { return WaitingParts{}; }
+
+// The waiting parts of a loop with the options of their threads, for a test
+// or a bench (design note 5).  The test context is the authority of the
+// options.  Complexity: O(1).
+template <class TestCtx>
+    requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
+[[nodiscard]] WaitingParts waiting_parts_with_options(TestCtx const& test,
+                                                      ::fixy::thread::ThreadOptions const& options) noexcept {
+    static_cast<void>(test);
+    return WaitingParts{options};
+}
+
+// The parts of a loop: the independent parts on a host, or the waiting parts.
+template <class Parts>
+concept LoopParts = ::foundation::reflect::IsInstanceOf<Parts, ^^IndependentParts> || std::same_as<Parts, WaitingParts>;
+
+// A context that runs the parts of a loop (design note 4).  Independent parts
+// run on the workers of a host, so their context owns Block for the park of
+// the caller (CtxVisitsPool of fixy/concurrent/WorkerPool.h) and starts no
+// thread.  Waiting parts start one thread each, so their context owns Bg.
+template <class Parts, class Ctx>
+concept CtxRunsParts =
+    eff::IsCtx<Ctx> && LoopParts<Parts>
+    && ((Parts::coupling == BodyCoupling::Independent && ::fixy::concurrent::CtxVisitsPool<Ctx>)
+        || (Parts::coupling == BodyCoupling::WaitOnEachOther && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>));
 
 namespace detail {
 
@@ -778,10 +866,10 @@ public:
     [[nodiscard]] constexpr std::size_t first() const noexcept { return first_; }
 };
 
-// The background capability is demanded even when N is one or the budget
-// runs every shard inline, so the contract does not change shape with N
-// or with the size of the work.  The choice between the arms happens at
-// run time, and the threaded arm must be admissible.
+// The gate of the parts (CtxRunsParts) holds even when N is one or the budget
+// runs every shard inline, so the contract does not change shape with N or
+// with the size of the work.  The choice between the arms happens at run
+// time, and the parallel arm must be admissible.
 // The ViewMut that a body actually receives carries the tag of its shard,
 // which names the split that cut it, and that name is minted inside the
 // call below, so no clause out here can spell it.  The probe therefore
@@ -794,9 +882,10 @@ public:
 // does not satisfy the clause.  A region of const elements gives the View of
 // its elements in place of the ViewMut (shard_run_t).  After the place, the
 // body takes the run of each input of reads() (read_run_t).
-template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
-concept ParallelForCall = (N > 0) && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
-                       && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body,
+          typename... Inputs>
+concept ParallelForCall = (N > 0) && CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx>
+                       && (ReadInputBeside<Inputs, Whole> && ...)
                        && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>, ShardPlace<N>,
                                                       read_run_t<Inputs> const&...>;
 
@@ -805,19 +894,11 @@ concept ParallelForCall = (N > 0) && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<C
 // each worker calls its copy of the body for each of its shards with no
 // consume.  Each worker copies the body when the loop has more than one
 // shard.
-template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
-concept CtxFitsParallelFor =
-    ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && (N == 1 || std::is_copy_constructible_v<Body>);
-
-// The gate of the door of a test (design note 5).  The context passes the
-// gate of mint_parallel_for.  The second context owns Test, which only the
-// testing door of foundation/effects/Effect.h mints, so code that ships
-// cannot give the workers options of its own.
-template <std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole, typename Brand, typename Body,
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body,
           typename... Inputs>
-concept CtxFitsParallelForWithThreadOptions =
-    CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs...> && eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>;
+concept CtxFitsParallelFor =
+    ParallelForCall<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::linear::HoldsNoLinearValue<Body>
+    && (N == 1 || std::is_copy_constructible_v<Body>);
 
 // The policy of the body of the parallel loop over a region of the elements T
 // (foundation/Closure.h): the workers run at the same time, each copies the
@@ -853,22 +934,14 @@ inline constexpr ::foundation::closure::DoorPolicy cut_loop_body_policy{
     .read_runs = ::foundation::closure::ReadRuns::InWindows,
 };
 
-// Declared before the runner so that its friend declarations name these
-// two mints and nothing else.
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
-          typename... Inputs, typename Body>
-    requires CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs...>
+// Declared before the runner so that its friend declaration names this mint
+// and nothing else.
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
+          typename Body>
+    requires CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...>
 [[nodiscard]] ::fixy::OwnedRegion<T, Whole, Brand>
-mint_parallel_for(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::fixy::OwnedRegion<T, Whole, Brand>&& region,
-                  Reads<Inputs...> inputs, Body body) noexcept;
-
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole,
-          typename Brand, typename... Inputs, typename Body>
-    requires CtxFitsParallelForWithThreadOptions<N, Ctx, TestCtx, T, Whole, Brand, Body, Inputs...>
-[[nodiscard]] ::fixy::OwnedRegion<T, Whole, Brand>
-mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                      ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body,
-                                      ::fixy::thread::ThreadOptions const& options) noexcept;
+mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                  ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept;
 
 // An output that a loop cuts at the units of its ranges (design notes 7 and
 // 8): a ViewMut, the one writer of its run, a StridedViewMut of a static rank,
@@ -1064,42 +1137,27 @@ template <class In, CutOutput Out>
 }  // namespace detail
 
 // The call of a loop of cuts (design note 8): at most the cap of the factor of
-// the parallelism rule of ranges, a context that owns Bg, and a body that
-// takes Parts: the part of each cut output by value, and the part of each
-// window by a const reference or by value.
-template <std::size_t Ranges, typename Ctx, typename Body, typename... Parts>
-concept CutLoopCall =
-    (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
-    && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg> && std::is_nothrow_invocable_v<Body&, Parts...>;
+// the parallelism rule of ranges, a context that runs the parts of the loop
+// (CtxRunsParts), and a body that takes Pieces: the part of each cut output by
+// value, and the part of each window by a const reference or by value.
+template <std::size_t Ranges, typename Ctx, typename Parts, typename Body, typename... Pieces>
+concept CutLoopCall = (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
+                   && CtxRunsParts<Parts, Ctx> && std::is_nothrow_invocable_v<Body&, Pieces...>;
 
 // The gate of for_each_cut: the call above, and a body that holds no linear
 // value by value, because each worker calls its copy of the body for each of
 // its ranges with no consume.
-template <std::size_t Ranges, typename Ctx, typename Body, typename... Parts>
-concept CtxFitsCutLoop = CutLoopCall<Ranges, Ctx, Body, Parts...> && ::foundation::linear::HoldsNoLinearValue<Body>
-                      && (Ranges == 1 || std::is_copy_constructible_v<Body>);
+template <std::size_t Ranges, typename Ctx, typename Parts, typename Body, typename... Pieces>
+concept CtxFitsCutLoop =
+    CutLoopCall<Ranges, Ctx, Parts, Body, Pieces...> && ::foundation::linear::HoldsNoLinearValue<Body>
+    && (Ranges == 1 || std::is_copy_constructible_v<Body>);
 
-// The gate of the door of a test (design note 5): the gate above, and a second
-// context that owns Test.
-template <std::size_t Ranges, typename Ctx, typename TestCtx, typename Body, typename... Parts>
-concept CtxFitsCutLoopWithThreadOptions =
-    CtxFitsCutLoop<Ranges, Ctx, Body, Parts...> && eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>;
-
-// Declared before the runner so that its friend declarations name these
-// doors.
-template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
-    requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+// Declared before the runner so that its friend declaration names this door.
+template <std::size_t Ranges, typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
+    requires CtxFitsCutLoop<Ranges, Ctx, Parts, Body, cut_part_t<Outs>..., Ins const&...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
              Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept;
-
-template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs, typename... Ins,
-          typename Body>
-    requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                 ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
-                                 Body body, ::fixy::thread::ThreadOptions const& options) noexcept;
 
 // A body of a Run plan: it takes the range of its grains, which writes their
 // slots, and the part of each cut output beside it.
@@ -1120,17 +1178,16 @@ concept ScanGrainBody =
                                                                          Grain, T, cut_part_t<Out>>>;
 
 // The call of a grain loop (design note 7): at most the cap of the factor of
-// the parallelism rule of ranges, a context that owns Bg, and a body that
-// takes the range of its kind by value.  A Run plan takes any count of cut
-// outputs, and a RunAndCarries plan takes one, the output of the scan.  Each
-// cut output is a ViewMut.  A plan of two runs (RunPair) has no loop, because
-// the loop takes one run.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename T,
-          typename SlotBrand, typename Body, typename... Outs>
+// the parallelism rule of ranges, a context that runs the parts of the loop
+// (CtxRunsParts), and a body that takes the range of its kind by value.  A Run
+// plan takes any count of cut outputs, and a RunAndCarries plan takes one, the
+// output of the scan.  Each cut output is a ViewMut.  A plan of two runs
+// (RunPair) has no loop, because the loop takes one run.
+template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
+          typename T, typename SlotBrand, typename Body, typename... Outs>
 concept GrainLoopCall =
     (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
-    && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
-    && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
+    && CtxRunsParts<Parts, Ctx> && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
     && ((Inputs == ::foundation::core::GrainInputs::Run && RunGrainBody<Grain, T, SlotBrand, Body, Outs...>)
         || (Inputs == ::foundation::core::GrainInputs::RunAndCarries && sizeof...(Outs) == 1
             && (ScanGrainBody<Grain, T, Body, Outs> && ...)));
@@ -1138,81 +1195,70 @@ concept GrainLoopCall =
 // The gate of for_each_grain_range: the call above, and a body that holds no
 // linear value by value, because each worker calls its copy of the body for
 // each of its ranges with no consume.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename T,
-          typename SlotBrand, typename Body, typename... Outs>
+template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
+          typename T, typename SlotBrand, typename Body, typename... Outs>
 concept CtxFitsGrainLoop =
-    GrainLoopCall<Ranges, Inputs, Grain, Ctx, T, SlotBrand, Body, Outs...>
+    GrainLoopCall<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
     && ::foundation::linear::HoldsNoLinearValue<Body> && (Ranges == 1 || std::is_copy_constructible_v<Body>);
 
 // Declared before the runner so that its friend declaration names this door.
-template <BodyCoupling Coupling, std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain,
-          typename Ctx, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, T, SlotBrand, Body, Outs...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
-                     std::type_identity_t<::foundation::core::View<T const>> run,
-                     ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
-                     Body body) noexcept;
+template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
+          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
+    Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
+    std::type_identity_t<::foundation::core::View<T const>> run,
+    ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs, Body body) noexcept;
 
-// The work of mint_parallel_for.  run_shards_ is the fan-out: one thread
-// for each of `threads` workers, and each worker runs the frame of each
-// shard whose index is its own modulo `threads`.  Each shard then has
-// exactly one thread.  The door of fixy/os/ThreadTasks.h starts the threads
-// and joins every one before it returns, so every body has returned before
-// the member does and the Record of the shards is whole again for the rebuild
-// of split_in.
+// The work of mint_parallel_for and of the two loops.  run_on_workers_ is the
+// fan-out: `threads` workers, and each worker runs the frame of each part
+// whose index is its own modulo `threads`.  Each part then has exactly one
+// worker.  A worker of independent parts is a grain of one host.run, and a
+// worker of waiting parts is a thread that the door of fixy/os/ThreadTasks.h
+// starts.  The run and the door each return only after every worker ended,
+// so every body has returned before the member does, and the Record of the
+// shards is whole again for the rebuild of split_in.
 //
-// Starting threads is the work of the mint, so only the mint may reach it.
-// The members are private and static, the two mints are the only friends,
-// and the class is final and cannot be built.  The fan-out also asks for
-// the background effect itself, so the check stands where the threads
-// start.  A free function in a detail namespace is not a place for this
-// fan-out, because any translation unit can call it with no context at
+// The fan-out is the work of the doors, so only the doors may reach it.  The
+// members are private and static, the three doors are the only friends, and
+// the class is final and cannot be built.  The fan-out of waiting parts also
+// asks for the background effect itself, so the check stands where the
+// threads start.  A free function in a detail namespace is not a place for
+// this fan-out, because any translation unit can call it with no context at
 // all.
 class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
-    template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
+    template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
               typename... Inputs, typename Body>
-        requires CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs...>
-    friend ::fixy::OwnedRegion<T, Whole, Brand> mint_parallel_for(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
-                                                                  ::fixy::OwnedRegion<T, Whole, Brand>&& region,
-                                                                  Reads<Inputs...> inputs, Body body) noexcept;
-
-    template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole,
-              typename Brand, typename... Inputs, typename Body>
-        requires CtxFitsParallelForWithThreadOptions<N, Ctx, TestCtx, T, Whole, Brand, Body, Inputs...>
+        requires CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...>
     friend ::fixy::OwnedRegion<T, Whole, Brand>
-    mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                          ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
-                                          Body body, ::fixy::thread::ThreadOptions const& options) noexcept;
+    mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                      ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept;
 
-    template <BodyCoupling Coupling, std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain,
-              typename Ctx, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-        requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, T, SlotBrand, Body, Outs...>
+    template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx,
+              typename Parts, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+        requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
     friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
-        Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
+        Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
         std::type_identity_t<::foundation::core::View<T const>> run,
         ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs, Body body) noexcept;
 
-    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
-        requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+    template <std::size_t Ranges, typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
+        requires CtxFitsCutLoop<Ranges, Ctx, Parts, Body, cut_part_t<Outs>..., Ins const&...>
     friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-    for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
-                 Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept;
-
-    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs,
-              typename... Ins, typename Body>
-        requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
-    friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-    for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                     ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs,
-                                     Windows<Ins...> inputs, Body body,
-                                     ::fixy::thread::ThreadOptions const& options) noexcept;
+    for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                 ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                 Body body) noexcept;
 
     // What one worker reads: the state of its loop, and the place of the
     // worker.  The frames and the state live in the frame of the loop, which
-    // waits in the door until every worker has joined.
+    // waits in the door until every worker has joined.  The workers read a
+    // frame through a reference to const at the same time, and through it
+    // each worker writes only the parts whose index is its own modulo the
+    // count of the workers: the split cut the parts out of one run, so no two
+    // workers write one byte (design note 3).  So the frame states
+    // shareable{} (foundation/Transfer.h), as the grains of a host read it.
     template <typename Loop>
-    struct worker_frame_ {
+    struct[[= ::foundation::transfer::shareable{}]] worker_frame_ {
         Loop const* loop = nullptr;
         std::size_t worker = 0;
         std::size_t threads = 1;
@@ -1394,46 +1440,72 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         (run_shard_<Is, sizeof...(Is)>(shards, body, whole_first, inputs...), ...);
     }
 
-    // Runs the N parts of one loop on worker threads, and gives true when the
+    // Runs the work of `threads` workers of a loop as `threads` grains of one
+    // run on the host (design note 4).  Grain w runs Work on the frame of
+    // worker w, so it copies the body and runs each part whose index is w
+    // modulo `threads`, as a thread of the thread door does.  The grains read
+    // the frame of worker 0 through a reference to const, and the run returns
+    // only after each grain ended, so the frame outlives each grain.
+    template <auto Work, typename Ctx, typename Host, typename Loop>
+    static void run_on_host_(Ctx const& ctx, Host const& host, Loop const& loop, std::size_t threads) noexcept {
+        using Worker = typename Host::Worker;
+        worker_frame_<Loop> const base{&loop, 0, threads};
+        bool const has_run = host.run(ctx, [&base](Worker& caller) noexcept {
+            ::fixy::concurrent::TaskScope scope{};
+            auto const work = [&base](Worker& /*worker*/, std::size_t worker) noexcept {
+                worker_frame_<Loop> frame = base;
+                frame.worker = worker;
+                Work(frame);
+            };
+            return caller
+                .for_each_grain(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{base.threads}},
+                                work)
+                .is_ok();
+        });
+        CRUCIBLE_FATAL_INVARIANT(has_run);
+    }
+
+    // Runs the N parts of one loop on workers, and gives true when the
     // workers ran each part (design notes 4 and 5).  Each worker runs Work on
     // the state of the loop.  One part runs on the calling thread, whatever the
-    // budget: it has no other part to wait on, and the call gives false.  Parts
-    // that wait on each other get one thread each, for each budget and each
-    // host, and a door that starts no worker of theirs ends the process with
-    // the text refusal.  For independent parts, a sequential decision, or a
-    // parallel one whose workers did not start, gives false.  The caller then
-    // runs each part on the calling thread.
-    template <BodyCoupling Coupling, std::size_t N, auto Work, typename Ctx, typename Loop>
-    [[nodiscard]] static bool run_on_workers_(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, Loop const& loop,
-                                              ::fixy::thread::ThreadOptions const& options,
-                                              ::foundation::core::Fmt<> refusal) noexcept {
+    // budget: it has no other part to wait on, and the call gives false.
+    // Waiting parts get one thread each, for each budget and each host, and a
+    // door that starts no worker of theirs ends the process with the text
+    // refusal.  Independent parts run on the workers of the host of the parts,
+    // and a sequential decision gives false.  The caller then runs each part
+    // on the calling thread.
+    template <std::size_t N, auto Work, typename Ctx, typename Parts, typename Loop>
+    [[nodiscard]] static bool run_on_workers_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                                              Loop const& loop, ::foundation::core::Fmt<> refusal) noexcept {
         if constexpr (N == 1) {
             static_cast<void>(ctx);
+            static_cast<void>(parts);
             static_cast<void>(budget);
             static_cast<void>(loop);
-            static_cast<void>(options);
             static_cast<void>(refusal);
             return false;
-        } else if constexpr (Coupling == BodyCoupling::WaitOnEachOther) {
-            std::size_t const threads =
-                choose_parallel_for_threads(Coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
-            run_workers_<N, Work>(ctx, loop, threads, options).expect(refusal);
+        } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            std::size_t const threads = choose_parallel_for_threads(
+                Parts::coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
+            run_workers_<N, Work>(ctx, loop, threads, parts.options()).expect(refusal);
             return true;
         } else {
             static_cast<void>(refusal);
-            std::size_t const threads =
-                choose_parallel_for_threads(Coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
-            return threads > 1 && run_workers_<N, Work>(ctx, loop, threads, options).is_ok();
+            std::size_t const threads = choose_parallel_for_threads(
+                Parts::coupling, ::fixy::concurrent::ParallelismRule::host_facts(), budget, N);
+            if (threads <= 1) return false;
+            run_on_host_<Work>(ctx, parts.host(), loop, threads);
+            return true;
         }
     }
 
-    // The body of the two mints.  The workers get the options.
-    template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
+    // The body of the mint.  The parts give the workers.
+    template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
               typename... Inputs, typename Body>
-        requires CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs...>
+        requires CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...>
     [[nodiscard]] static ::fixy::OwnedRegion<T, Whole, Brand>
-    run_(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::fixy::OwnedRegion<T, Whole, Brand>&& region,
-         Reads<Inputs...> const& inputs, Body& body, ::fixy::thread::ThreadOptions const& options) noexcept {
+    run_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+         ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> const& inputs, Body& body) noexcept {
         check_elements_<T>();
         check_body_<T, Body>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
@@ -1454,12 +1526,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             // body states its result, so the gate of the door reads no line of
             // it, and a refusal of the body comes from its own assertion.
             return ::fixy::split_in<N>(
-                std::move(region), [&ctx, budget, &runs, &body, &options](auto shards) noexcept -> decltype(shards) {
+                std::move(region), [&ctx, &parts, budget, &runs, &body](auto shards) noexcept -> decltype(shards) {
                     using Shards = decltype(shards);
                     bool const have_workers_run =
-                        run_on_workers_<Coupling, N,
-                                        choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
-                            ctx, budget, shard_loop_<Shards, Runs, Body>{&shards, &runs, &body}, options,
+                        run_on_workers_<N, choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
+                            ctx, parts, budget, shard_loop_<Shards, Runs, Body>{&shards, &runs, &body},
                             "mint_parallel_for: no worker of the shards started.  The shards wait on each other, so "
                             "they cannot run one after another on the calling thread");
                     if (!have_workers_run) {
@@ -1791,13 +1862,14 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // comes first, and an error writes nothing.  Then the runner cuts the
     // slots and each cut output at the grains of the ranges, keeps the parts
     // in this frame, and lends the parts of range r to the body of range r
-    // alone.  The workers get the options.
-    template <BodyCoupling Coupling, std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain,
-              typename Ctx, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    // alone.  The parts give the workers.
+    template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx,
+              typename Parts, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-    run_grains_(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
-                ::foundation::core::View<T const> run, ::foundation::core::ViewMut<T, SlotBrand, SlotExtent>&& slots,
-                Cuts<Outs...>&& outputs, Body& body, ::fixy::thread::ThreadOptions const& options) noexcept {
+    run_grains_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                ::foundation::core::GrainPlan<Grain> plan, ::foundation::core::View<T const> run,
+                ::foundation::core::ViewMut<T, SlotBrand, SlotExtent>&& slots, Cuts<Outs...>&& outputs,
+                Body& body) noexcept {
         check_grain_elements_<T, Outs...>();
         check_grain_body_<Body>();
         auto checked = check_grain_call_<Inputs>(plan, run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
@@ -1813,8 +1885,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                                  std::index_sequence_for<Outs...>>;
         Loop const loop{run, grains, &slot_parts, &out_parts, &body};
         bool const have_workers_run =
-            run_on_workers_<Coupling, Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
-                ctx, budget, loop, options,
+            run_on_workers_<Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
+                ctx, parts, budget, loop,
                 "for_each_grain_range: no worker of the ranges started.  The ranges wait on each other, so they "
                 "cannot run one after another on the calling thread");
         if (!have_workers_run) {
@@ -1823,16 +1895,15 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         return ::foundation::core::Unit{};
     }
 
-    // The body of for_each_cut and of its door of a test (design note 8).  The
-    // check of the call comes first, and an error writes nothing.  Then the
-    // runner cuts each output and each window at the units of the ranges,
-    // keeps the parts in this frame, and lends the parts of range r to the
-    // body of range r alone.  The workers get the options.
-    template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
+    // The body of for_each_cut (design note 8).  The check of the call comes
+    // first, and an error writes nothing.  Then the runner cuts each output
+    // and each window at the units of the ranges, keeps the parts in this
+    // frame, and lends the parts of range r to the body of range r alone.  The
+    // parts give the workers.
+    template <std::size_t Ranges, typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-    run_cuts_(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
-              Cuts<Outs...>&& outputs, Windows<Ins...> const& inputs, Body& body,
-              ::fixy::thread::ThreadOptions const& options) noexcept {
+    run_cuts_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+              Cuts<Outs...>&& outputs, Windows<Ins...> const& inputs, Body& body) noexcept {
         check_cut_elements_(outputs, inputs);
         check_cut_body_<Body>();
         auto checked = check_cut_call_(plan, outputs.outs_, inputs.ins_, std::index_sequence_for<Outs...>{},
@@ -1847,8 +1918,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                                std::index_sequence_for<Outs...>, std::index_sequence_for<Ins...>>;
         Loop const loop{units, &out_parts, &window_parts, &body};
         bool const have_workers_run =
-            run_on_workers_<Coupling, Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
-                ctx, budget, loop, options,
+            run_on_workers_<Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
+                ctx, parts, budget, loop,
                 "for_each_cut: no worker of the ranges started.  The ranges wait on each other, so they cannot run "
                 "one after another on the calling thread");
         if (!have_workers_run) {
@@ -1859,57 +1930,33 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 };
 
 // The call returns once every shard has run its body, and the region it
-// hands back is recombined from the shards.  The coupling states whether a
-// shard can wait on another shard, and the budget states the bytes the
-// bodies touch together.  choose_parallel_for_threads gives the thread count
-// from the two, per design note 4.  The workers get the default options of
-// the thread door.  inputs are the runs that the bodies read, as reads()
-// gives them, and a body that reads no other run takes reads() with no
-// argument (design note 6).
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
-          typename... Inputs, typename Body>
-    requires CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs...>
+// hands back is recombined from the shards.  The parts state whether a shard
+// can wait on another shard, and they give the workers: the host of
+// independent parts, or one thread for each waiting part.  The budget states
+// the bytes the bodies touch together, and choose_parallel_for_threads gives
+// the count of the workers, per design note 4.  inputs are the runs that the
+// bodies read, as reads() gives them, and a body that reads no other run
+// takes reads() with no argument (design note 6).
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
+          typename Body>
+    requires CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...>
 [[nodiscard]] ::fixy::OwnedRegion<T, Whole, Brand>
-mint_parallel_for(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::fixy::OwnedRegion<T, Whole, Brand>&& region,
-                  Reads<Inputs...> inputs, Body body) noexcept {
-    // The constraint on the declaration reads the context.  The runner
-    // reads it too, and asks for the background effect again before it
-    // starts a thread.
-    return ParallelForRunner::run_<Coupling, N>(ctx, budget, std::move(region), inputs, body,
-                                                ::fixy::thread::ThreadOptions{});
-}
-
-// mint_parallel_for with the options of its worker threads, for a test
-// (design note 5).  The test context is the authority of the options.
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole,
-          typename Brand, typename... Inputs, typename Body>
-    requires CtxFitsParallelForWithThreadOptions<N, Ctx, TestCtx, T, Whole, Brand, Body, Inputs...>
-[[nodiscard]] ::fixy::OwnedRegion<T, Whole, Brand>
-mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                      ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body,
-                                      ::fixy::thread::ThreadOptions const& options) noexcept {
-    static_cast<void>(test);
-    return ParallelForRunner::run_<Coupling, N>(ctx, budget, std::move(region), inputs, body, options);
+mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                  ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept {
+    // The constraint on the declaration reads the context.  The runner reads
+    // it too, and asks for the background effect again before it starts a
+    // thread of a waiting part.
+    return ParallelForRunner::run_<N>(ctx, parts, budget, std::move(region), inputs, body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename T, typename Whole, typename Brand,
-          typename... Inputs, typename Body>
-    requires ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
-void mint_parallel_for(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
+          typename Body>
+    requires ParallelForCall<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
+void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
                        Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-// The same, for the door of a test.
-template <BodyCoupling Coupling, std::size_t N, typename Ctx, typename TestCtx, typename T, typename Whole,
-          typename Brand, typename... Inputs, typename Body>
-    requires ParallelForCall<N, Ctx, T, Whole, Brand, Body, Inputs...>
-              && eff::CtxOwnsCapability<TestCtx, eff::Effect::Test> && ::foundation::core::LinearBody<Body>
-void mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                           ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
-                                           Body body, ::fixy::thread::ThreadOptions const& options) =
-    delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The loop over the grains of a plan, in Ranges ranges (design note 7).  The
 // call checks the run, the slots and each cut output one time, on the calling
@@ -1918,29 +1965,28 @@ void mint_parallel_for_with_thread_options(Ctx const& ctx, TestCtx const& test, 
 // body of range r gets the GrainRange of these grains.  A Run plan writes one
 // slot for each grain, and the body also gets the part of each cut output.  A
 // RunAndCarries plan reads the slots as the carries of the grains and writes
-// its one cut output.  The coupling and the budget give the threads, as for
+// its one cut output.  The parts and the budget give the workers, as for
 // mint_parallel_for (design note 4).  The call returns once each range has
 // run its body.  Complexity: O(Ranges) on the calling thread, and the cost
 // of each body.
-template <BodyCoupling Coupling, std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain,
-          typename Ctx, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, T, SlotBrand, Body, Outs...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
-                     std::type_identity_t<::foundation::core::View<T const>> run,
-                     ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
-                     Body body) noexcept {
-    return ParallelForRunner::run_grains_<Coupling, Ranges, Inputs>(
-        ctx, budget, plan, run, std::move(slots), std::move(outputs), body, ::fixy::thread::ThreadOptions{});
+template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
+          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
+    Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
+    std::type_identity_t<::foundation::core::View<T const>> run,
+    ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs, Body body) noexcept {
+    return ParallelForRunner::run_grains_<Ranges, Inputs>(ctx, parts, budget, plan, run, std::move(slots),
+                                                          std::move(outputs), body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <BodyCoupling Coupling, std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain,
-          typename Ctx, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires GrainLoopCall<Ranges, Inputs, Grain, Ctx, T, SlotBrand, Body, Outs...>
+template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
+          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires GrainLoopCall<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
               && ::foundation::core::LinearBody<Body>
-void for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
+void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                           ::foundation::core::GrainPlan<Grain> plan,
                           std::type_identity_t<::foundation::core::View<T const>> run,
                           ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
@@ -1951,37 +1997,25 @@ void for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget,
 // thread, and gives a GrainError with no write.  Then range r holds the units
 // [shard_start(units, Ranges, r), shard_start(units, Ranges, r + 1)), and the
 // body of range r gets the part of range r of each cut output, which it
-// writes, and of each window, which it reads.  The coupling and the budget
-// give the threads, as for mint_parallel_for (design note 4).  The call
-// returns once each range has run its body.  Complexity: O(Ranges * rank) on
-// the calling thread, and the cost of each body.
-template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
-    requires CtxFitsCutLoop<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...>
+// writes, and of each window, which it reads.  The parts and the budget give
+// the workers, as for mint_parallel_for (design note 4).  The call returns
+// once each range has run its body.  Complexity: O(Ranges * rank) on the
+// calling thread, and the cost of each body.
+template <std::size_t Ranges, typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
+    requires CtxFitsCutLoop<Ranges, Ctx, Parts, Body, cut_part_t<Outs>..., Ins const&...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
+for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
              Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) noexcept {
-    return ParallelForRunner::run_cuts_<Coupling, Ranges>(ctx, budget, plan, std::move(outputs), inputs, body,
-                                                          ::fixy::thread::ThreadOptions{});
-}
-
-// for_each_cut with the options of its worker threads, for a test or a bench
-// (design note 5).  The test context is the authority of the options.
-template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename TestCtx, typename... Outs, typename... Ins,
-          typename Body>
-    requires CtxFitsCutLoopWithThreadOptions<Ranges, Ctx, TestCtx, Body, cut_part_t<Outs>..., Ins const&...>
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
-for_each_cut_with_thread_options(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::WorkBudget budget,
-                                 ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
-                                 Body body, ::fixy::thread::ThreadOptions const& options) noexcept {
-    static_cast<void>(test);
-    return ParallelForRunner::run_cuts_<Coupling, Ranges>(ctx, budget, plan, std::move(outputs), inputs, body, options);
+    return ParallelForRunner::run_cuts_<Ranges>(ctx, parts, budget, plan, std::move(outputs), inputs, body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <BodyCoupling Coupling, std::size_t Ranges, typename Ctx, typename... Outs, typename... Ins, typename Body>
-    requires CutLoopCall<Ranges, Ctx, Body, cut_part_t<Outs>..., Ins const&...> && ::foundation::core::LinearBody<Body>
-void for_each_cut(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
-                  Cuts<Outs...> outputs, Windows<Ins...> inputs, Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <std::size_t Ranges, typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
+    requires CutLoopCall<Ranges, Ctx, Parts, Body, cut_part_t<Outs>..., Ins const&...>
+              && ::foundation::core::LinearBody<Body>
+void for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                  ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                  Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::spawn

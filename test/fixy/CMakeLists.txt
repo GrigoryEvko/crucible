@@ -9492,7 +9492,7 @@ fixy_neg_compile_test(neg_spawn_reads_run_of_an_unread_class
   "static assertion failed: unshown_element::Unshown"
   "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)")
 fixy_neg_compile_test(neg_spawn_reads_region_of_the_same_tag
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, parallel_loop_rig::kShards>"
+  "no matching function for call to .mint_parallel_for<parallel_loop_rig::kShards>"
   "ReadInputBeside<Inputs, Whole>")
 fixy_neg_compile_test(neg_spawn_reads_with_a_name
   "use of deleted function .fixy::spawn::Reads<Inputs>::Reads\\(const fixy::spawn::Reads<Inputs>&\\)"
@@ -9538,7 +9538,7 @@ fixy_neg_compile_test(neg_parallel_reduce_combine_holds_a_view
   "static assertion failed: for_each_grain_range: the body captures .combine. \\(field __combine, type \\{anonymous\\}::AddsTheFirstPartial\\)"
   "Read the run of the door through the range of the body"
   "The first part that refuses it: foundation::core::View<const long unsigned int>"
-  "neg_parallel_reduce_combine_holds_a_view\\.cpp:32:[0-9]+: error: this call gives one object to two parameters: argument 2 and a loan of argument 3 of .*reduce_by_tree_in_parallel name region")
+  "neg_parallel_reduce_combine_holds_a_view\\.cpp:32:[0-9]+: error: this call gives one object to two parameters: argument 3 and a loan of argument 4 of .*reduce_by_tree_in_parallel name region")
 # The element of a region of a parallel loop is SendableBeside, and a class of
 # parts that holds a borrow states its proof.
 fixy_neg_compile_test(neg_spawn_parallel_for_region_of_writing_views
@@ -10231,15 +10231,15 @@ fixy_neg_compile_test(neg_spawn_mint_spawn_on_host_ctx_lacks_bg
   "required for the satisfaction of .CtxFitsSpawn<Ctx, Parent, Brand, ChildrenPack, CallablesPack>.")
 
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_ctx_lacks_bg
-  "constraints not satisfied"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>.")
+  "no operand of the disjunction is satisfied"
+  "required for the satisfaction of .CtxRunsParts<Parts, Ctx>. \\[with Parts = fixy::spawn::WaitingParts; Ctx = foundation::effects::Ctx<foundation::effects::Test,")
 
-# The count of threads of a parallel loop changes with the budget and with
+# The count of workers of a parallel loop changes with the budget and with
 # the caches of the host, so a loop states whether its shards wait on each
-# other, with no default.
+# other through its parts, with no default.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_no_coupling
   "no matching function for call to .mint_parallel_for<2>\\("
-  "BodyCoupling")
+  "candidate expects 6 arguments, 5 provided")
 
 # Deviation 4: recombine needs every shard back, so a body that consumes
 # its shard is refused.  A body gets the ViewMut of its shard, and no body
@@ -10251,7 +10251,7 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_consumes_shard
 # the gate refuses it: a body that held the region could open a second door
 # of its run.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_takes_region
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>\\(.*RegionBody\\)"
+  "no matching function for call to .mint_parallel_for<2>\\(.*RegionBody\\)"
   "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, foundation::permissions::Slice<Whole, 0, N, foundation::permissions::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::RegionBody")
 
 # The fan-out of mint_parallel_for is a private member of
@@ -10264,39 +10264,40 @@ fixy_neg_compile_test(neg_spawn_parallel_for_runner_derived_look_alike
   "cannot derive from .final. base"
   "ParallelForRunner")
 
-# The fan-out runner checks the background capability again, so a
-# fixture with more than one shard is refused even without the check on
-# the door.  With one shard the runner is never reached, and the door is
-# the only check.
+# The fan-out runner checks the background capability of waiting parts
+# again, so a fixture with more than one shard is refused even without the
+# check on the door.  With one shard the runner is never reached, and the
+# door is the only check.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_one_shard_ctx_lacks_bg
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 1>"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>.")
+  "no matching function for call to .mint_parallel_for<1>"
+  "required for the satisfaction of .CtxRunsParts<Parts, Ctx>. \\[with Parts = fixy::spawn::WaitingParts; Ctx = foundation::effects::Ctx<foundation::effects::Test,")
 # Without each check below, the call passes the door and fails later,
 # inside the split or the fan-out.  Each fixture names the door and the
 # conjunct that fails, so it tells the two apart.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_zero_shards
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 0>"
+  "no matching function for call to .mint_parallel_for<0>"
   "the expression .N > 0 \\[with N = 0\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_ctx_refuses_row
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>"
+  "no matching function for call to .mint_parallel_for<2>"
   "required for the satisfaction of .CtxAdmitsPermission<Whole, Ctx>. \\[with Whole = <unnamed>::IoRegion")
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_not_copyable
-  "no matching function for call to .mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>\\(.*MoveOnlyBody\\)"
-  "required for the satisfaction of .CtxFitsParallelFor<N, Ctx, T, Whole, Brand, Body, Inputs \\.\\.\\.>. \\[with N = 2")
+  "no matching function for call to .mint_parallel_for<2>\\(.*MoveOnlyBody\\)"
+  "required for the satisfaction of .CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs \\.\\.\\.>. \\[with N = 2")
 # A body that holds a token by value: the linear twin of the door refuses it
 # at the call with its reason, also with one shard, where no copy refuses it.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_holds_a_linear_value
   "use of deleted function .void fixy::spawn::mint_parallel_for\\("
   "the body holds a linear value by value, and the door calls it with no consume")
 
-# The door of a test gives the worker threads options, so its second
-# context must own Test and its first context must own Bg.
-fixy_neg_compile_test(neg_spawn_mint_parallel_for_with_thread_options_needs_test_ctx
-  "no matching function for call to .mint_parallel_for_with_thread_options<fixy::spawn::BodyCoupling::Independent, 2>\\("
+# The door of a test gives the threads of waiting parts options, so its
+# context must own Test.  Independent parts run on a host, and the caller
+# parks on the latches of the pool, so their context must own Block.
+fixy_neg_compile_test(neg_spawn_waiting_parts_with_options_needs_test_ctx
+  "no matching function for call to .waiting_parts_with_options\\("
   "required for the satisfaction of .CtxOwnsCapability<TestCtx, foundation::effects::Effect::Test>. \\[with TestCtx = foundation::effects::Ctx<foundation::effects::Bg,")
-fixy_neg_compile_test(neg_spawn_mint_parallel_for_with_thread_options_ctx_lacks_bg
-  "no matching function for call to .mint_parallel_for_with_thread_options<fixy::spawn::BodyCoupling::Independent, 2>\\("
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test,")
+fixy_neg_compile_test(neg_spawn_independent_parts_ctx_lacks_block
+  "no matching function for call to .mint_parallel_for<2>\\("
+  "required for the satisfaction of .CtxRunsParts<Parts, Ctx>. \\[with Parts = fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<1, 1> >; Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\]")
 
 # ── The two Qtt discipline recognisers, armed ─────────────────────────
 #

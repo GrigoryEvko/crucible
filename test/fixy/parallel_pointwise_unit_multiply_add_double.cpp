@@ -6,8 +6,8 @@
 
 namespace test_parallel_pointwise {
 
-bool each_double_split_agrees(BgCtx const& ctx, Case<2, 3> const& drawn, MultiplyAdd op) noexcept {
-    return each_split_agrees<double>(ctx, drawn, op);
+bool each_double_split_agrees(BgCtx const& ctx, Host const& host, Case<2, 3> const& drawn, MultiplyAdd op) noexcept {
+    return each_split_agrees<double>(ctx, host, drawn, op);
 }
 
 }  // namespace test_parallel_pointwise

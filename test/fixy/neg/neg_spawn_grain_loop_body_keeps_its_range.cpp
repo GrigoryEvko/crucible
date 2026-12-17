@@ -28,9 +28,8 @@ int main() {
             ::foundation::core::GrainRange<::foundation::core::GrainInputs::Run, rig::kCount, rig::Word,
                                            ::foundation::core::ViewMut<rig::Word, typename decltype(out)::brand_type>>;
         ::foundation::core::Option<Range> kept{::foundation::core::none};
-        static_cast<void>(::fixy::spawn::for_each_grain_range<::fixy::spawn::BodyCoupling::Independent, rig::kShards,
-                                                              ::foundation::core::GrainInputs::Run>(
-            ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+        static_cast<void>(::fixy::spawn::for_each_grain_range<rig::kShards, ::foundation::core::GrainInputs::Run>(
+            ctx, ::fixy::spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
             ::foundation::core::GrainPlan<rig::kCount>{::foundation::core::ElementCount{run.size()}}, run,
             std::move(out), ::fixy::spawn::cuts(), [&kept](auto range) noexcept {
                 if constexpr (std::is_same_v<decltype(range), Range>) {

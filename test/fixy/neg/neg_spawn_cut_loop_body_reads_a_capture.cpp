@@ -22,8 +22,8 @@ int main() {
     ::fixy::HeapArray<rig::Word> written = rig::make_items();
     written = ::fixy::with_mut(std::move(written), [&ctx, &read](auto out) noexcept {
         std::size_t const units = out.size();
-        static_cast<void>(::fixy::spawn::for_each_cut<::fixy::spawn::BodyCoupling::Independent, rig::kShards>(
-            ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+        static_cast<void>(::fixy::spawn::for_each_cut<rig::kShards>(
+            ctx, ::fixy::spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
             ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{units}},
             ::fixy::spawn::cuts(std::move(out)), ::fixy::spawn::windows(), [&read](auto part) noexcept {
                 static_cast<void>(part);

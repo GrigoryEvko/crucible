@@ -22,6 +22,8 @@
 #include <foundation/core/Pointwise.h>
 #include <foundation/effects/Effect.h>
 
+#include "pool_host_rig.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -32,10 +34,11 @@ namespace test_parallel_pointwise {
 namespace eff = ::foundation::effects;
 
 using ::fixy::check::pass;
-using ::fixy::spawn::BodyCoupling;
+using ::pool_host_rig::Host;
 
-// The context of the parallel form: it owns Bg for the threads of the shards.
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// The context of the parallel form: it owns Bg for the threads of the waiting
+// parts, and Block for the park of the caller on the joins of a host.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
 
 // The layout of a view of rank Rank in the run of a case.
 template <std::size_t Rank>
@@ -126,9 +129,10 @@ struct Written {
 
 // Writes the views of a case over run with the form, in a frame of the run.
 // The inputs are plain views that the test makes before it mints the unique
-// view of the output.  Each view has the static rank of the case.
-template <Form Under, BodyCoupling Coupling, std::size_t Shards, class E, std::size_t Rank, class Op, std::size_t... Is>
-[[nodiscard]] Written<E> write_case(BgCtx const& ctx, Case<Rank, sizeof...(Is)> const& drawn, Op op,
+// view of the output.  Each view has the static rank of the case.  The
+// parallel form runs on the parts, and the form of one thread reads no part.
+template <Form Under, std::size_t Shards, class E, std::size_t Rank, class Op, class Parts, std::size_t... Is>
+[[nodiscard]] Written<E> write_case(BgCtx const& ctx, Parts const& parts, Case<Rank, sizeof...(Is)> const& drawn, Op op,
                                     ::fixy::HeapArray<E> run, std::index_sequence<Is...> /*inputs*/) noexcept {
     auto [is_written, written] = ::fixy::with_mut(std::move(run), [&](auto frame_run) noexcept {
         ::fixy::View<E const> const whole{frame_run.view()};
@@ -141,10 +145,11 @@ template <Form Under, BodyCoupling Coupling, std::size_t Shards, class E, std::s
                                                  drawn.out.offset)
                        .expect("the output has no overlap");
         if constexpr (Under == Form::Parallel) {
-            return ::fixy::concurrent::write_pointwise_in_parallel<Coupling, Shards>(ctx, out, op, input_of(Is)...)
+            return ::fixy::concurrent::write_pointwise_in_parallel<Shards>(ctx, parts, out, op, input_of(Is)...)
                 .is_ok();
         } else {
             static_cast<void>(ctx);
+            static_cast<void>(parts);
             return ::foundation::core::write_pointwise(out, op, input_of(Is)...).is_ok();
         }
     });
@@ -153,35 +158,39 @@ template <Form Under, BodyCoupling Coupling, std::size_t Shards, class E, std::s
 
 // True when the parallel form with Shards shards writes the bits that
 // write_pointwise writes on the calling thread, over the views of a case.
-template <BodyCoupling Coupling, std::size_t Shards, class E, std::size_t Rank, std::size_t Inputs, class Op>
-[[nodiscard]] bool parallel_agrees(BgCtx const& ctx, Case<Rank, Inputs> const& drawn, Op op) noexcept {
+template <std::size_t Shards, class E, std::size_t Rank, std::size_t Inputs, class Op, class Parts>
+[[nodiscard]] bool parallel_agrees(BgCtx const& ctx, Parts const& parts, Case<Rank, Inputs> const& drawn,
+                                   Op op) noexcept {
     auto const alloc = eff::testing::test().alloc;
     auto const fill = [](std::size_t position) noexcept { return value_at<E>(position); };
     using Sequence = std::make_index_sequence<Inputs>;
-    Written<E> const expected = write_case<Form::OneThread, Coupling, Shards>(
-        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill), Sequence{});
-    Written<E> const parallel = write_case<Form::Parallel, Coupling, Shards>(
-        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill), Sequence{});
+    Written<E> const expected = write_case<Form::OneThread, Shards>(
+        ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
+        Sequence{});
+    Written<E> const parallel = write_case<Form::Parallel, Shards>(
+        ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
+        Sequence{});
     return expected.is_written && parallel.is_written
         && same_bits(::fixy::View<E const>{parallel.run.view()}, ::fixy::View<E const>{expected.run.view()});
 }
 
-// True when each count of shards agrees on the case.
+// True when each count of shards agrees on the case: the waiting parts with
+// 1, 2, 3, 8 and 16 shards, and four independent parts on the host.
 template <class E, std::size_t Rank, std::size_t Inputs, class Op>
-[[nodiscard]] bool each_split_agrees(BgCtx const& ctx, Case<Rank, Inputs> const& drawn, Op op) noexcept {
-    return parallel_agrees<BodyCoupling::WaitOnEachOther, 1, E>(ctx, drawn, op)
-        && parallel_agrees<BodyCoupling::WaitOnEachOther, 2, E>(ctx, drawn, op)
-        && parallel_agrees<BodyCoupling::WaitOnEachOther, 3, E>(ctx, drawn, op)
-        && parallel_agrees<BodyCoupling::WaitOnEachOther, 8, E>(ctx, drawn, op)
-        && parallel_agrees<BodyCoupling::WaitOnEachOther, 16, E>(ctx, drawn, op)
-        && parallel_agrees<BodyCoupling::Independent, 4, E>(ctx, drawn, op);
+[[nodiscard]] bool each_split_agrees(BgCtx const& ctx, Host const& host, Case<Rank, Inputs> const& drawn,
+                                     Op op) noexcept {
+    auto const waiting = ::fixy::spawn::waiting_parts();
+    return parallel_agrees<1, E>(ctx, waiting, drawn, op) && parallel_agrees<2, E>(ctx, waiting, drawn, op)
+        && parallel_agrees<3, E>(ctx, waiting, drawn, op) && parallel_agrees<8, E>(ctx, waiting, drawn, op)
+        && parallel_agrees<16, E>(ctx, waiting, drawn, op)
+        && parallel_agrees<4, E>(ctx, ::fixy::spawn::independent_parts(host), drawn, op);
 }
 
 using Plane = Layout<2>;
 
 // The cases of two inputs over planes, for one element type.
 template <class E>
-void two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, ::fixy::TextView name) noexcept {
+void two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, Host const& host, ::fixy::TextView name) noexcept {
     ::fixy::FixedArray<Case<2, 2>, 10> const cases{
         // Dense views, and a first axis of fewer positions than shards.
         Case<2, 2>{Plane{.sizes = {7, 33}, .strides = {33, 1}, .offset = 0},
@@ -235,7 +244,7 @@ void two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, ::fixy::Tex
                    360},
     };
     for (Case<2, 2> const& drawn : cases) {
-        CRUCIBLE_TEST_ASSERT(test, each_split_agrees<E>(ctx, drawn, Add{}));
+        CRUCIBLE_TEST_ASSERT(test, each_split_agrees<E>(ctx, host, drawn, Add{}));
     }
     pass(test, "  two_inputs {}: PASSED\n", name);
 }
@@ -244,16 +253,20 @@ void two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, ::fixy::Tex
 
 // parallel_pointwise_unit_double.cpp: the cases of two inputs over planes of
 // doubles.
-void test_the_double_two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept;
+void test_the_double_two_inputs(::fixy::TestRunnerCtx const& test, BgCtx const& ctx, Host const& host) noexcept;
 // parallel_pointwise_unit_other_ranks.cpp: each split of the add of floats
 // over views of rank one and of rank three.
-[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Case<1, 2> const& drawn, Add op) noexcept;
-[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Case<3, 2> const& drawn, Add op) noexcept;
+[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Host const& host, Case<1, 2> const& drawn,
+                                           Add op) noexcept;
+[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Host const& host, Case<3, 2> const& drawn,
+                                           Add op) noexcept;
 // parallel_pointwise_unit_multiply_add_float.cpp: each split of the
 // multiply-add of floats.
-[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Case<2, 3> const& drawn, MultiplyAdd op) noexcept;
+[[nodiscard]] bool each_float_split_agrees(BgCtx const& ctx, Host const& host, Case<2, 3> const& drawn,
+                                           MultiplyAdd op) noexcept;
 // parallel_pointwise_unit_multiply_add_double.cpp: each split of the
 // multiply-add of doubles.
-[[nodiscard]] bool each_double_split_agrees(BgCtx const& ctx, Case<2, 3> const& drawn, MultiplyAdd op) noexcept;
+[[nodiscard]] bool each_double_split_agrees(BgCtx const& ctx, Host const& host, Case<2, 3> const& drawn,
+                                            MultiplyAdd op) noexcept;
 
 }  // namespace test_parallel_pointwise

@@ -119,8 +119,9 @@ template <std::size_t Rank>
 template <class Region, class Body, class... Inputs>
 [[nodiscard]] Region loop_over(Region region, Body body, Inputs const&... inputs) noexcept {
     BgCtx const ctx{eff::testing::bg()};
-    return spawn::mint_parallel_for<spawn::BodyCoupling::WaitOnEachOther, kShards>(
-        ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), spawn::reads(inputs...), body);
+    return spawn::mint_parallel_for<kShards>(ctx, spawn::waiting_parts(),
+                                             ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
+                                             spawn::reads(inputs...), body);
 }
 
 // ── The families of the inputs ──────────────────────────────────────────

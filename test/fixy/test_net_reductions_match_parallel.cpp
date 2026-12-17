@@ -17,10 +17,11 @@
 //                      holds, over runs of some grains
 //
 // The runs hold one grain and one element, four grains with a short last
-// grain, and nine grains with a short last grain.  The coupling
-// WaitOnEachOther runs 1, 3 and 8 shards, each on its own thread, and three
-// shards cut the grains unevenly.  The coupling Independent runs 8 shards on
-// the threads of the parallelism rule.
+// grain, and nine grains with a short last grain.  The waiting parts
+// (waiting_parts) run 1, 3 and 8 shards, each on its own thread, and three
+// shards cut the grains unevenly.  The independent parts (independent_parts)
+// run 8 shards on the seats of a host of pool_host_rig.h and on the calling
+// thread, as many as the parallelism rule gives.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/ParallelTree.h>
@@ -62,14 +63,14 @@ inline constexpr std::size_t kGrain = ::fixy::concurrent::parallel_tree_grain;
 inline constexpr ::fixy::FixedArray<std::size_t, 3> kCounts{kGrain + 1, 3 * kGrain + 37, 8 * kGrain + 7};
 inline constexpr std::size_t kLongest = 8 * kGrain + 7;
 
-// Gives true when body gives true for each coupling and count of shards of
-// the test.
+// Gives true when body gives true for each kind of parts and count of shards
+// of the test: the waiting parts with 1, 3 and 8 shards, and the independent
+// parts on the host with 8 shards.
 template <class Body>
-[[nodiscard]] bool is_each_coupling(Body const& body) noexcept {
-    return body.template operator()<spawn::BodyCoupling::WaitOnEachOther, 1>()
-        && body.template operator()<spawn::BodyCoupling::WaitOnEachOther, 3>()
-        && body.template operator()<spawn::BodyCoupling::WaitOnEachOther, 8>()
-        && body.template operator()<spawn::BodyCoupling::Independent, 8>();
+[[nodiscard]] bool is_on_each_parts(pool_host_rig::Host const& host, Body const& body) noexcept {
+    return body.template operator()<1>(spawn::waiting_parts()) && body.template operator()<3>(spawn::waiting_parts())
+        && body.template operator()<8>(spawn::waiting_parts())
+        && body.template operator()<8>(spawn::independent_parts(host));
 }
 
 template <class T, std::size_t Count>
@@ -192,8 +193,8 @@ struct PlanCombine {
 
 // reduce_by_tree_in_parallel on the symbols of the run takes each step of the
 // tree plan of the run one time, makes no stray combine, and gives the root,
-// on each coupling.
-[[nodiscard]] bool does_parallel_reduce_follow(View<Symbol const> run) noexcept {
+// on each kind of parts.
+[[nodiscard]] bool does_parallel_reduce_follow(pool_host_rig::Host const& host, View<Symbol const> run) noexcept {
     HeapArray<core::TreeStep> const steps = plan_tree_of(run);
     View<core::TreeStep const> const planned{steps.view()};
     HeapArray<Atomic<std::uint32_t>> right_of_step = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
@@ -215,7 +216,7 @@ struct PlanCombine {
     });
     auto const leaves = static_cast<std::uint32_t>(run.size());
     std::uint32_t const root = leaves + step - 1;
-    return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
+    return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<Atomic<std::uint32_t>> fired = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
             tree::test_alloc(), ::foundation::core::ElementCount{steps.size()}, zero);
@@ -224,17 +225,17 @@ struct PlanCombine {
         // The combine keeps a View of each table of counts, so each call of
         // the combine runs in the frames of the two tables.
         Symbol result{};
-        fired = ::fixy::with_mut(std::move(fired), [&strays, &result, &right_of_step, &step_of_left, &ctx, leaves,
-                                                    run](auto fired_counts) noexcept {
+        fired = ::fixy::with_mut(std::move(fired), [&strays, &result, &right_of_step, &step_of_left, &ctx, &parts,
+                                                    leaves, run](auto fired_counts) noexcept {
             strays = ::fixy::with_mut(std::move(strays), [&fired_counts, &result, &right_of_step, &step_of_left, &ctx,
-                                                          leaves, run](auto stray_counts) noexcept {
+                                                          &parts, leaves, run](auto stray_counts) noexcept {
                 PlanCombine const combine{View<Atomic<std::uint32_t> const>{right_of_step.view()},
                                           View<Atomic<std::uint32_t> const>{step_of_left.view()},
                                           ::foundation::core::share_atomic_cells(fired_counts),
                                           ::foundation::core::share_atomic_cells(stray_counts), leaves};
-                result = ::fixy::concurrent::reduce_by_tree_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), run,
-                                                                                          combine)
-                             .expect("the run has leaves");
+                result =
+                    ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), run, combine)
+                        .expect("the run has leaves");
             });
         });
         bool is_each_fired =
@@ -247,7 +248,7 @@ struct PlanCombine {
     });
 }
 
-[[nodiscard]] bool does_each_parallel_reduce_follow() noexcept {
+[[nodiscard]] bool does_each_parallel_reduce_follow(pool_host_rig::Host const& host) noexcept {
     std::uint32_t node = 0;
     HeapArray<Symbol> const symbols = ::fixy::mint_heap_array_with<Symbol>(
         tree::test_alloc(), ::fixy::ElementCount{kLongest}, [&node](std::size_t) noexcept {
@@ -259,7 +260,7 @@ struct PlanCombine {
     for (std::size_t const count : kCounts) {
         is_each = is_each
                && does_parallel_reduce_follow(
-                      View<Symbol const>{symbols.view()}.window(0, count).expect("the run fits the symbols"));
+                      host, View<Symbol const>{symbols.view()}.window(0, count).expect("the run fits the symbols"));
     }
     return is_each;
 }
@@ -267,28 +268,29 @@ struct PlanCombine {
 // ── The bits of the parallel sums and scans ─────────────────────────────
 
 // sum_by_tree_in_parallel gives the bits of the tree plan of the run, on each
-// coupling.
+// kind of parts.
 template <class T>
-[[nodiscard]] bool does_parallel_sum_follow(View<T const> run) noexcept {
+[[nodiscard]] bool does_parallel_sum_follow(pool_host_rig::Host const& host, View<T const> run) noexcept {
     T const from_plan = sum_by_plan(run);
-    return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
+    return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
-        return has_same_bits(
-            ::fixy::concurrent::sum_by_tree_in_parallel<Coupling, Shards>(ctx, tree::test_alloc(), run), from_plan);
+        return has_same_bits(::fixy::concurrent::sum_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), run),
+                             from_plan);
     });
 }
 
 // scan_sums_in_parallel of each kind gives the bits of the scan plan of the
-// run at each output, on each coupling.
+// run at each output, on each kind of parts.
 template <class T>
-[[nodiscard]] bool does_parallel_scan_follow(core::ScanKind kind, View<T const> run) noexcept {
+[[nodiscard]] bool does_parallel_scan_follow(pool_host_rig::Host const& host, core::ScanKind kind,
+                                             View<T const> run) noexcept {
     HeapArray<T> const from_plan = scan_by_plan(kind, run);
-    return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
+    return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size()}, T{});
-        scanned = ::fixy::with_mut(std::move(scanned), [&ctx, kind, run](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
-                                             ctx, tree::test_alloc(), kind, run, std::move(out))
+        scanned = ::fixy::with_mut(std::move(scanned), [&ctx, &parts, kind, run](auto out) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Shards>(
+                                             ctx, parts, tree::test_alloc(), kind, run, std::move(out))
                                              .is_ok()));
         });
         return has_same_run_bits(View<T const>{scanned.view()}, View<T const>{from_plan.view()});
@@ -296,13 +298,15 @@ template <class T>
 }
 
 template <class T>
-[[nodiscard]] bool does_each_parallel_sum_and_scan_follow(PhiloxStream& stream) noexcept {
+[[nodiscard]] bool does_each_parallel_sum_and_scan_follow(pool_host_rig::Host const& host,
+                                                          PhiloxStream& stream) noexcept {
     HeapArray<T> const draws = draw_run<T, kLongest>(stream);
     bool is_each = true;
     for (std::size_t const count : kCounts) {
         View<T const> const run = View<T const>{draws.view()}.window(0, count).expect("the run fits the draws");
-        is_each = is_each && does_parallel_sum_follow(run) && does_parallel_scan_follow(core::ScanKind::Inclusive, run)
-               && does_parallel_scan_follow(core::ScanKind::Exclusive, run);
+        is_each = is_each && does_parallel_sum_follow(host, run)
+               && does_parallel_scan_follow(host, core::ScanKind::Inclusive, run)
+               && does_parallel_scan_follow(host, core::ScanKind::Exclusive, run);
     }
     return is_each;
 }
@@ -326,8 +330,8 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
 }
 
 // sum_segments_by_tree_in_parallel gives at each segment the bits of the tree
-// plan of the segment, and +0 for an empty segment, on each coupling.
-[[nodiscard]] bool does_parallel_segment_sum_follow(PhiloxStream& stream) noexcept {
+// plan of the segment, and +0 for an empty segment, on each kind of parts.
+[[nodiscard]] bool does_parallel_segment_sum_follow(pool_host_rig::Host const& host, PhiloxStream& stream) noexcept {
     HeapArray<float> const draws = draw_run<float, kSegmentElements>(stream);
     HeapArray<std::size_t> const offsets = draw_segment_offsets(stream);
     View<std::size_t const> const checked{offsets.view()};
@@ -343,12 +347,12 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
                 *checked.get(segment + 1).expect("a test reads an element at or past the count of its View") - first;
             return count == 0 ? 0.0f : sum_by_plan(elements.window(first, count).expect("a segment of the run"));
         });
-    return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
+    return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<float> sums = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
         sums = ::fixy::with_mut(std::move(sums), [&](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(
-                                             ctx, elements, checked, std::move(out))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Shards>(
+                                             ctx, parts, elements, checked, std::move(out))
                                              .is_ok()));
         });
         return has_same_run_bits(View<float const>{sums.view()}, View<float const>{from_plan.view()});
@@ -361,7 +365,8 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
 // holds the golden digest of each parallel form over runs of some grains, by
 // the rule of golden_digest.h.  The matches above show that the plan of each
 // run gives the same bits, so each digest also holds the bits of the plans.
-// The forms run on each coupling and count of shards of is_each_coupling.
+// The forms run on each kind of parts and count of shards of
+// is_on_each_parts.
 // Each count prints the digest line of each form through output_digest of
 // fixy/check/Check.h, with one name for each form.  So the runner of
 // repetitions finds two counts of shards that give two digests of one form.
@@ -369,10 +374,10 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
 inline constexpr ::fixy::FixedArray<std::size_t, 5> kGoldenCounts{kGrain + 1, 2 * kGrain, 3 * kGrain + 37,
                                                                   5 * kGrain + 1000, kLongest};
 
-// Each parallel form gives its golden digest on the coupling and the count
-// of shards.  Each digest that differs prints, so one run shows each of them.
-template <spawn::BodyCoupling Coupling, std::size_t Shards>
-[[nodiscard]] bool are_parallel_digests_golden() noexcept {
+// Each parallel form gives its golden digest on the parts and the count of
+// shards.  Each digest that differs prints, so one run shows each of them.
+template <std::size_t Shards, class Parts>
+[[nodiscard]] bool are_parallel_digests_golden(Parts const& parts) noexcept {
     using ::crucible::test::golden::fold_output;
     using ::crucible::test::golden::fold_outputs;
     using ::crucible::test::golden::is_golden;
@@ -390,12 +395,14 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
     std::uint64_t sums = kFnvOffset;
     std::uint64_t reduces = kFnvOffset;
     for (std::size_t const count : kGoldenCounts) {
-        sums = fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel<Coupling, Shards>(
-                                     ctx, tree::test_alloc(), float_view.window(0, count).expect("the run fits")));
-        reduces = fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel<Coupling, Shards>(
-                                           ctx, tree::test_alloc(), word_view.window(0, count).expect("the run fits"),
-                                           ::crucible::test::golden::Mix{})
-                                           .expect("the run has elements"));
+        sums =
+            fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel<Shards>(
+                                  ctx, parts, tree::test_alloc(), float_view.window(0, count).expect("the run fits")));
+        reduces =
+            fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(
+                                     ctx, parts, tree::test_alloc(), word_view.window(0, count).expect("the run fits"),
+                                     ::crucible::test::golden::Mix{})
+                                     .expect("the run has elements"));
     }
 
     std::uint64_t scans = kFnvOffset;
@@ -405,8 +412,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
         HeapArray<float> scanned =
             ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{scan_run.size()}, 0.0f);
         scanned = ::fixy::with_mut(std::move(scanned), [&](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
-                                             ctx, tree::test_alloc(), kind, scan_run, std::move(out))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Shards>(
+                                             ctx, parts, tree::test_alloc(), kind, scan_run, std::move(out))
                                              .is_ok()));
         });
         scans = fold_outputs(scans, View<float const>{scanned.view()});
@@ -419,8 +426,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
             float_view
                 .window(0, *checked.get(kSegments).expect("a test reads an element at or past the count of its View"))
                 .expect("the segments fit the run");
-        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(
-                                         ctx, elements, checked, std::move(out))
+        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Shards>(
+                                         ctx, parts, elements, checked, std::move(out))
                                          .is_ok()));
     });
     std::uint64_t const segments = fold_outputs(kFnvOffset, View<float const>{segment_sums.view()});
@@ -444,12 +451,13 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
 
 int main() {
     PhiloxStream stream{0x7E570B01u};
-    bool const is_reduce = does_each_parallel_reduce_follow();
-    bool const is_float = does_each_parallel_sum_and_scan_follow<float>(stream);
-    bool const is_double = does_each_parallel_sum_and_scan_follow<double>(stream);
-    bool const is_segment = does_parallel_segment_sum_follow(stream);
-    bool const is_golden = is_each_coupling([]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
-        return are_parallel_digests_golden<Coupling, Shards>();
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
+    bool const is_reduce = does_each_parallel_reduce_follow(*host);
+    bool const is_float = does_each_parallel_sum_and_scan_follow<float>(*host, stream);
+    bool const is_double = does_each_parallel_sum_and_scan_follow<double>(*host, stream);
+    bool const is_segment = does_parallel_segment_sum_follow(*host, stream);
+    bool const is_golden = is_on_each_parts(*host, []<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
+        return are_parallel_digests_golden<Shards>(parts);
     });
     CRUCIBLE_TEST_ASSERT(kTest, is_reduce);
     CRUCIBLE_TEST_ASSERT(kTest, is_float);

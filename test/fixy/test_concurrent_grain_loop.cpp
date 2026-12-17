@@ -123,19 +123,18 @@ template <std::size_t Ranges>
     bool is_expected = false;
     slots = core::with_mut(std::move(slots), [&ctx, run, expected, &doubled, &is_expected](auto slot_run) noexcept {
         doubled = core::with_mut(std::move(doubled), [&ctx, run, expected, &slot_run, &is_expected](auto out) noexcept {
-            auto const result =
-                spawn::for_each_grain_range<spawn::BodyCoupling::WaitOnEachOther, Ranges, core::GrainInputs::Run>(
-                    ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
-                    core::GrainPlan<kGrain>{core::ElementCount{kUnits}}, run, std::move(slot_run),
-                    spawn::cuts(std::move(out)), [](auto range, auto part) noexcept {
-                        View<float const> const all = range.run();
-                        std::size_t unit = range.first().raw() * kGrain;
-                        for (float& value : part) {
-                            value = 2.0f * *all.get(unit).expect("the part lies in the grains of the run");
-                            ++unit;
-                        }
-                        core::sum_grains_by_tree(std::move(range));
-                    });
+            auto const result = spawn::for_each_grain_range<Ranges, core::GrainInputs::Run>(
+                ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                core::GrainPlan<kGrain>{core::ElementCount{kUnits}}, run, std::move(slot_run),
+                spawn::cuts(std::move(out)), [](auto range, auto part) noexcept {
+                    View<float const> const all = range.run();
+                    std::size_t unit = range.first().raw() * kGrain;
+                    for (float& value : part) {
+                        value = 2.0f * *all.get(unit).expect("the part lies in the grains of the run");
+                        ++unit;
+                    }
+                    core::sum_grains_by_tree(std::move(range));
+                });
             is_expected = gives(result, expected);
         });
     });
@@ -173,21 +172,20 @@ void test_run_plan_gives_each_error() {
     HeapArray<float> carries = core::mint_heap_array(tree::test_alloc(), core::ElementCount{kGrains}, 0.0f);
     bool is_expected = false;
     carries = core::with_mut(std::move(carries), [&ctx, shift, expected, &buffer, &is_expected](auto carried) noexcept {
-        buffer = core::with_mut(std::move(buffer), [&ctx, shift, expected, &carried,
-                                                    &is_expected](auto whole) noexcept {
-            View<float const> const run = View<float const>{whole.view()}.window(0, kUnits).expect("the run fits");
-            auto [head, rest] = core::split_at(std::move(whole), shift).expect("the shift fits the buffer");
-            static_cast<void>(head);
-            auto [out, tail] = core::split_at(std::move(rest), kUnits).expect("the output fits the buffer");
-            static_cast<void>(tail);
-            auto const result =
-                spawn::for_each_grain_range<spawn::BodyCoupling::WaitOnEachOther, 2, core::GrainInputs::RunAndCarries>(
-                    ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+        buffer =
+            core::with_mut(std::move(buffer), [&ctx, shift, expected, &carried, &is_expected](auto whole) noexcept {
+                View<float const> const run = View<float const>{whole.view()}.window(0, kUnits).expect("the run fits");
+                auto [head, rest] = core::split_at(std::move(whole), shift).expect("the shift fits the buffer");
+                static_cast<void>(head);
+                auto [out, tail] = core::split_at(std::move(rest), kUnits).expect("the output fits the buffer");
+                static_cast<void>(tail);
+                auto const result = spawn::for_each_grain_range<2, core::GrainInputs::RunAndCarries>(
+                    ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
                     core::GrainPlan<kGrain>{core::ElementCount{kUnits}}, run, std::move(carried),
                     spawn::cuts(std::move(out)),
                     [](auto range) noexcept { core::scan_inclusive_sum_grains(std::move(range)); });
-            is_expected = gives(result, expected);
-        });
+                is_expected = gives(result, expected);
+            });
     });
     if (expected == LoopAnswer::Ran) return is_expected;
     return is_expected && tree::same_runs(View<float const>{buffer.view()}, View<float const>{drawn.view()});
@@ -215,15 +213,15 @@ void test_forms_refuse_slots_of_another_count() {
     bool is_scan_refused = false;
     HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), core::ElementCount{2}, 0.0f);
     slots = ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &is_sum_refused](auto partials) noexcept {
-        auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-            ctx, run, std::move(partials));
+        auto parts =
+            ::fixy::concurrent::sum_by_tree_in_parallel<2>(ctx, spawn::waiting_parts(), run, std::move(partials));
         is_sum_refused = parts.sum.is_err_and(
             [](core::GrainError const& error) noexcept { return error == core::GrainError::OutputCountMismatch; });
         return std::move(parts.partials);
     });
     slots = ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &is_reduce_refused](auto partials) noexcept {
-        auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-            ctx, run, std::move(partials),
+        auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<2>(
+            ctx, spawn::waiting_parts(), run, std::move(partials),
             [](float const& left, float const& right) noexcept -> float { return left + right; });
         is_reduce_refused = parts.value.is_err_and(
             [](core::GrainError const& error) noexcept { return error == core::GrainError::OutputCountMismatch; });
@@ -233,8 +231,8 @@ void test_forms_refuse_slots_of_another_count() {
     scanned = core::with_mut(std::move(scanned), [&ctx, run, &slots, &is_scan_refused](auto out) noexcept {
         slots =
             ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &out, &is_scan_refused](auto carries) noexcept {
-                auto parts = ::fixy::concurrent::scan_sums_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
-                    ctx, core::ScanKind::Inclusive, run, std::move(out), std::move(carries));
+                auto parts = ::fixy::concurrent::scan_sums_in_parallel<2>(
+                    ctx, spawn::waiting_parts(), core::ScanKind::Inclusive, run, std::move(out), std::move(carries));
                 is_scan_refused = parts.result.is_err_and(
                     [](core::ScanError const& error) noexcept { return error == core::ScanError::LengthMismatch; });
                 return std::move(parts.carries);
@@ -292,10 +290,10 @@ template <std::size_t Ranges>
             std::size_t const offset = place == WindowPlace::Shifted ? kColumns : 0;
             auto const window = core::mint_strided_view(window_run, window_sizes.view(), strides.view(), offset)
                                     .expect("the window fits its buffer");
-            auto const result = spawn::for_each_cut<spawn::BodyCoupling::WaitOnEachOther, Ranges>(
-                ctx, ::fixy::concurrent::WorkBudget{.read_bytes = 64}, core::GrainPlan<1>{core::ElementCount{kRows}},
-                spawn::cuts(std::move(out), std::move(mark_run)), spawn::windows(window),
-                [](auto rows, auto part, auto const& read) noexcept {
+            auto const result = spawn::for_each_cut<Ranges>(
+                ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                core::GrainPlan<1>{core::ElementCount{kRows}}, spawn::cuts(std::move(out), std::move(mark_run)),
+                spawn::windows(window), [](auto rows, auto part, auto const& read) noexcept {
                     static_cast<void>(::fixy::walk(
                         [](float& written, float const& value) noexcept { written = 2.0f * value; }, rows, read));
                     for (float& mark : part) {

@@ -4,18 +4,19 @@
 // Each one gives the bits of the form of one thread, for each count of
 // shards, each count of threads and each schedule.
 //
-//   sum_by_tree_in_parallel<Coupling, Shards>(ctx, elements, partials)
-//   sum_by_tree_in_parallel<Coupling, Shards>(ctx, alloc, elements)
-//   reduce_by_tree_in_parallel<Coupling, Shards>(ctx, elements, partials, combine)
-//   reduce_by_tree_in_parallel<Coupling, Shards>(ctx, alloc, elements, combine)
-//   scan_sums_in_parallel<Coupling, Shards>(ctx, kind, input, out, carries)
-//   scan_sums_in_parallel<Coupling, Shards>(ctx, alloc, kind, input, out)
-//   sum_segments_by_tree_in_parallel<Coupling, Shards>(ctx, input, offsets, sums)
+//   sum_by_tree_in_parallel<Shards>(ctx, parts, elements, partials)
+//   sum_by_tree_in_parallel<Shards>(ctx, parts, alloc, elements)
+//   reduce_by_tree_in_parallel<Shards>(ctx, parts, elements, partials, combine)
+//   reduce_by_tree_in_parallel<Shards>(ctx, parts, alloc, elements, combine)
+//   scan_sums_in_parallel<Shards>(ctx, parts, kind, input, out, carries)
+//   scan_sums_in_parallel<Shards>(ctx, parts, alloc, kind, input, out)
+//   sum_segments_by_tree_in_parallel<Shards>(ctx, parts, input, offsets, sums)
 //
 // A form with a region takes its slots from the caller, for a caller that
 // keeps one region for many calls.  A form with the allocation capability
 // takes its slots from a HeapArray of its own, so the allocation shows at
-// the call.
+// the call.  parts are the parts of the loops of fixy/concurrent/Spawn.h:
+// independent_parts(host) or waiting_parts().
 //
 // Errors
 //   Each form gives the error of its serial form of foundation/core for the
@@ -39,10 +40,10 @@
 //   thread then combines the slots by the tree of the same rule, and the
 //   result has the bits of sum_by_tree or reduce_by_tree of the run.
 //
-//   The coupling and the count of shards pass to the loop.  Independent
-//   ranges run on the threads that the parallelism rule gives for the size of
-//   the run.  WaitOnEachOther gives each range its own thread, and a test
-//   uses it to run a stated count of threads.
+//   The parts and the count of shards pass to the loop.  Independent ranges
+//   run on the workers of the host of the parts, as many as the parallelism
+//   rule gives for the size of the run.  Waiting parts give each range its
+//   own thread, and a test uses them to run a stated count of threads.
 //
 // Writes of a scan
 //   A scan takes three phases: the tree sum of each grain into its slot, the
@@ -174,11 +175,6 @@ namespace detail {
 
 namespace eff = ::foundation::effects;
 
-// A context of a parallel form: an execution context that owns Bg, which the
-// threads of the loops of fixy/concurrent/Spawn.h need.
-template <typename Ctx>
-concept CtxFitsParallelTree = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>;
-
 // A count of the shards of a form on for_each_grain_range: at least one, and
 // at most the cap of the factor of the parallelism rule.
 template <std::size_t Shards>
@@ -244,15 +240,15 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // that share a byte with the partials end the process before a range starts
 // (the inputs of the shards).  Complexity: O(n), in Shards ranges, then
 // O(slots) on the calling thread.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename T, typename Whole, typename Brand>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
+template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Whole, typename Brand>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
 [[nodiscard]] TreeSumParts<T, Whole, Brand>
-sum_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elements,
+sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                         ::fixy::OwnedRegion<T, Whole, Brand>&& partials) noexcept {
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
-    auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, budget, elements](auto slots) noexcept {
-        return spawn::for_each_grain_range<Coupling, Shards, ::foundation::core::GrainInputs::Run>(
-            ctx, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
+    auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements](auto slots) noexcept {
+        return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+            ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
             [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
     });
     ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
@@ -270,20 +266,20 @@ sum_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elemen
 // byte with the partials end the process before a range starts (the inputs of
 // the shards).  Complexity: O(n) combines, in Shards ranges, then O(slots) on
 // the calling thread.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename T, typename Whole, typename Brand,
+template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
           typename Combine>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeValue<T>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
 [[nodiscard]] TreeReduceParts<T, Whole, Brand>
-reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elements,
+reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                            ::fixy::OwnedRegion<T, Whole, Brand>&& partials, Combine combine) noexcept {
     ::foundation::linear::lend_kept(combine);
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
-    auto [looped,
-          whole] = ::fixy::with_mut(std::move(partials), [&ctx, budget, elements, combine](auto slots) noexcept {
-        return spawn::for_each_grain_range<Coupling, Shards, ::foundation::core::GrainInputs::Run>(
-            ctx, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
+    auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements,
+                                                                  combine](auto slots) noexcept {
+        return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+            ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
             [combine](auto range) noexcept { ::foundation::core::reduce_grains_by_tree(std::move(range), combine); });
     });
     ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
@@ -305,12 +301,12 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // region of the carries comes back in each case.  An input that shares a byte
 // with the carries ends the process before a range starts.  Complexity: O(n)
 // in Shards ranges, two times, and O(slots) on the calling thread.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename OutBrand,
+template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename OutBrand,
           std::size_t OutExtent, typename Whole, typename Brand>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
           && detail::TreeInput<In, T>
 [[nodiscard]] TreeScanParts<T, Whole, Brand>
-scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In const& input,
+scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind kind, In const& input,
                       ::foundation::core::ViewMut<T, OutBrand, OutExtent> out,
                       ::fixy::OwnedRegion<T, Whole, Brand>&& carries) noexcept {
     ::foundation::core::View<T const> const in = detail::input_view_<T>(input);
@@ -335,11 +331,12 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
     ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(in.size());
     WorkBudget const budget = detail::budget_of_<T>(in.size(), in.size());
     // The tree sum of each grain into its slot.
-    auto [summed_result, summed] = ::fixy::with_mut(std::move(carries), [&ctx, budget, plan, in](auto slots) noexcept {
-        return spawn::for_each_grain_range<Coupling, Shards, ::foundation::core::GrainInputs::Run>(
-            ctx, budget, plan, in, std::move(slots), spawn::cuts(),
-            [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
-    });
+    auto [summed_result, summed] =
+        ::fixy::with_mut(std::move(carries), [&ctx, &parts, budget, plan, in](auto slots) noexcept {
+            return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+                ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(),
+                [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
+        });
     if (summed_result.is_err()) [[unlikely]] {
         return TreeScanParts<T, Whole, Brand>{std::move(summed_result).map_err(detail::scan_error_of_),
                                               std::move(summed)};
@@ -350,17 +347,19 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::ScanKind kind, In cons
     });
     // The scan of each grain with its carry: the loop reads the slots as the
     // carries and cuts out at the grains of the ranges.
-    auto [scan_result, back] = ::fixy::with_mut(
-        std::move(scanned), [&ctx, budget, plan, in, kind, written = std::move(out)](auto slots) mutable noexcept {
-            return spawn::for_each_grain_range<Coupling, Shards, ::foundation::core::GrainInputs::RunAndCarries>(
-                ctx, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)), [kind](auto range) noexcept {
-                    if (kind == ::foundation::core::ScanKind::Inclusive) {
-                        ::foundation::core::scan_inclusive_sum_grains(std::move(range));
-                    } else {
-                        ::foundation::core::scan_exclusive_sum_grains(std::move(range));
-                    }
-                });
-        });
+    auto [scan_result, back] =
+        ::fixy::with_mut(std::move(scanned),
+                         [&ctx, &parts, budget, plan, in, kind, written = std::move(out)](auto slots) mutable noexcept {
+                             return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::RunAndCarries>(
+                                 ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
+                                 [kind](auto range) noexcept {
+                                     if (kind == ::foundation::core::ScanKind::Inclusive) {
+                                         ::foundation::core::scan_inclusive_sum_grains(std::move(range));
+                                     } else {
+                                         ::foundation::core::scan_exclusive_sum_grains(std::move(range));
+                                     }
+                                 });
+                         });
     return TreeScanParts<T, Whole, Brand>{std::move(scan_result).map_err(detail::scan_error_of_), std::move(back)};
 }
 
@@ -385,18 +384,18 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // allocation capability of the caller gives.  The bits are the bits of
 // foundation::core::sum_by_tree.  Complexity: as the form with a region, and one
 // allocation of count_parallel_tree_partials(n) slots.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename T>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
-[[nodiscard]] T sum_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc,
+template <std::size_t Shards, typename Ctx, typename Parts, typename T>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
+[[nodiscard]] T sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
                                         ::foundation::core::View<T const> elements) noexcept {
     // The slots live in the frame of a region scope door, which gives the
     // storage back after the sum.
     auto [sum, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, T{}),
-        [&ctx, elements](auto slots) noexcept {
-            auto parts = sum_by_tree_in_parallel<Coupling, Shards>(ctx, elements, std::move(slots));
-            return ::foundation::core::Record{std::move(parts.sum), std::move(parts.partials)};
+        [&ctx, &parts, elements](auto slots) noexcept {
+            auto summed = sum_by_tree_in_parallel<Shards>(ctx, parts, elements, std::move(slots));
+            return ::foundation::core::Record{std::move(summed.sum), std::move(summed.partials)};
         });
     static_cast<void>(storage);
     // The form allocates the slots itself, one for each grain of the run, so
@@ -413,22 +412,22 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
 // a HeapArray that the allocation capability gives.  An empty run gives no
 // value.  The slot type is T, so it needs a value to fill the slots: the
 // first element of the run.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename T, typename Combine>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeValue<T>
+template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Combine>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
-[[nodiscard]] ::foundation::core::Option<T> reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc,
-                                                                       ::foundation::core::View<T const> elements,
-                                                                       Combine combine) noexcept {
+[[nodiscard]] ::foundation::core::Option<T>
+reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
+                           ::foundation::core::View<T const> elements, Combine combine) noexcept {
     ::foundation::linear::lend_kept(combine);
     if (elements.size() == 0) return ::foundation::core::none;
     T const& fill = *elements.get(0).expect("the run has a first element");
     auto [value, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, fill),
-        [&ctx, elements, combine](auto slots) noexcept {
-            auto parts = reduce_by_tree_in_parallel<Coupling, Shards>(ctx, elements, std::move(slots), combine);
-            return ::foundation::core::Record{std::move(parts.value), std::move(parts.partials)};
+        [&ctx, &parts, elements, combine](auto slots) noexcept {
+            auto reduced = reduce_by_tree_in_parallel<Shards>(ctx, parts, elements, std::move(slots), combine);
+            return ::foundation::core::Record{std::move(reduced.value), std::move(reduced.partials)};
         });
     static_cast<void>(storage);
     // The slots are data of the form, checked one time for each call, as in
@@ -441,19 +440,19 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // The sum scan of input into out, with the carries in a HeapArray that the
 // allocation capability gives.  The bits and the result are the bits and the
 // result of scan_inclusive_sums or scan_exclusive_sums.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename OutBrand,
+template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename OutBrand,
           std::size_t OutExtent>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
           && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>
-scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
+scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
     auto [result, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(input.size())}, T{}),
-        [&ctx, kind, &input, &out](auto carries) noexcept {
-            auto parts = scan_sums_in_parallel<Coupling, Shards>(ctx, kind, input, std::move(out), std::move(carries));
-            return ::foundation::core::Record{std::move(parts.result), std::move(parts.carries)};
+        [&ctx, &parts, kind, &input, &out](auto carries) noexcept {
+            auto scanned = scan_sums_in_parallel<Shards>(ctx, parts, kind, input, std::move(out), std::move(carries));
+            return ::foundation::core::Record{std::move(scanned.result), std::move(scanned.carries)};
         });
     static_cast<void>(storage);
     return std::move(result);
@@ -468,21 +467,22 @@ scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundat
 // no second check.  The elements and the offsets share no byte with the sums
 // (the inputs of the ranges), else the process ends before any write.
 // Complexity: O(S) on the calling thread, and O(n + S) in Shards ranges.
-template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typename In, typename T, typename SumBrand,
+template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename SumBrand,
           std::size_t SumExtent>
-    requires detail::TreeShards<Shards> && detail::CtxFitsParallelTree<Ctx> && ::foundation::core::TreeSumElement<T>
+    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
           && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::SegmentError>
-sum_segments_by_tree_in_parallel(Ctx const& ctx, In const& input, ::foundation::core::View<std::size_t const> offsets,
+sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
+                                 ::foundation::core::View<std::size_t const> offsets,
                                  ::foundation::core::ViewMut<T, SumBrand, SumExtent> sums) noexcept {
     namespace core = ::foundation::core;
     core::View<T const> const elements = detail::input_view_<T>(input);
     std::size_t const count = sums.size();
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), count);
     CRUCIBLE_TRY(segments, core::mint_checked_segments(elements, offsets, std::move(sums)));
-    auto const looped = spawn::for_each_cut<Coupling, Shards>(
-        ctx, budget, core::GrainPlan<1>{core::ElementCount{count}}, spawn::cuts(std::move(segments)), spawn::windows(),
-        [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
+    auto const looped = spawn::for_each_cut<Shards>(
+        ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}}, spawn::cuts(std::move(segments)),
+        spawn::windows(), [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
     // The plan holds the count of the segments, so the one error of the loop
     // is PartialOverlap: elements or offsets that share a byte with the sums.
     // Each such route is a deliberate cut, such as sums cut from the run of

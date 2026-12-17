@@ -28,9 +28,12 @@
 // The rows of the parallel segmented sum are a cost row: the form of
 // fixy/concurrent/ParallelTree.h with 16 independent shards over 2^20 floats
 // in 4096 segments of 256, beside the serial door on the same input.  The
-// bench has one core, so the threads that the parallelism rule gives share it.
-// The row is the cost of the form over the serial door: the check, the cut and
-// the fan-out.  It makes no claim of a speedup.  The bench checks that the two
+// shards run on a host of fixy/concurrent/PoolHost.h of 16 seats, which start
+// one time before the rows, and on the calling thread.  The bench has one
+// core, so the workers that the parallelism rule gives share it.  The row is
+// the cost of the form over the serial door: the check, the cut and the
+// fan-out to the seats, with no start of a thread.  It makes no claim of a
+// speedup.  The bench checks that the two
 // give the same bits before the rows.
 //
 // Each line gives the core of its row (the core that the harness reads after
@@ -42,6 +45,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelTree.h>
+#include <fixy/concurrent/PoolHost.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Simd.h>
 #include <foundation/core/Product.h>
@@ -592,10 +596,23 @@ void bench_products(View<float const> all) {
                                  .floor = "raw i-k-j loop float, 256x256x256, plain-loop floor, other bits"});
 }
 
-// The context of the parallel form: it owns Bg for the threads of its shards.
+// The context of the parallel form: it owns Block for the park of the caller
+// on the joins of the host.
 using BgCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
-    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
+                               ::foundation::effects::Effect::Block>>;
+// The context of the mint of the host: it starts the seats, takes heap
+// storage, and owns the futex and Nondet of the pool.
+using HostCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
+                               ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block,
+                               ::foundation::effects::Effect::Nondet>>;
+
+// The seats of the host of the cost row: one for each shard.
+constexpr std::size_t kSegmentSeats = 16;
+using SegmentHost = ::fixy::concurrent::PoolHost<kSegmentSeats, 1>;
 
 // The cost row of the parallel segmented sum: 16 independent shards over 2^20
 // floats in 4096 segments of 256, beside the serial door on the same input.
@@ -613,12 +630,17 @@ void bench_parallel_segments(View<float const> all) {
     HeapArray<float> serial_sums =
         ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kSegments}, 0.0f);
     BgCtx const ctx{::foundation::effects::testing::bg()};
+    ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, kSegmentSeats> const places{};
+    ::fixy::Box<SegmentHost> const host =
+        ::fixy::concurrent::mint_pool_host<kSegmentSeats, 1>(HostCtx{::foundation::effects::testing::bg()},
+                                                             ::fixy::thread::ThreadOptions{}, places.view())
+            .expect("the bench starts each seat of the host of the cost row");
+    auto const parts = ::fixy::spawn::independent_parts(*host);
     auto const sum_in_parallel = [&] {
         parallel_sums = with_mut(std::move(parallel_sums), [&](auto out) noexcept {
-            bench::do_not_optimize(
-                ::fixy::concurrent::sum_segments_by_tree_in_parallel<::fixy::spawn::BodyCoupling::Independent, 16>(
-                    ctx, elements, offset_view, std::move(out))
-                    .is_ok());
+            bench::do_not_optimize(::fixy::concurrent::sum_segments_by_tree_in_parallel<16>(ctx, parts, elements,
+                                                                                            offset_view, std::move(out))
+                                       .is_ok());
         });
     };
     auto const sum_serially = [&] {

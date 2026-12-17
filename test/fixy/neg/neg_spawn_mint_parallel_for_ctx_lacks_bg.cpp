@@ -1,6 +1,6 @@
-// The background capability is demanded even when N is one and no thread
-// is spawned, so the contract does not change shape with N.  A foreground
-// context is refused.
+// Waiting parts start one thread each, so the background capability is
+// demanded even when the budget runs no thread, and the contract does not
+// change shape with the work.  A foreground context is refused.
 
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>
@@ -25,8 +25,8 @@ int main() {
     test_owned_region::UncheckedArena arena{};
     auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{16},
                                                perm::mint_permission_root<RegionWhole>());
-    [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>(
-        ctx, fixy::concurrent::WorkBudget{}, std::move(region), fixy::spawn::reads(),
+    [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<2>(
+        ctx, fixy::spawn::waiting_parts(), fixy::concurrent::WorkBudget{}, std::move(region), fixy::spawn::reads(),
         [](auto shard, auto) noexcept { (void)shard; });
     return 0;
 }

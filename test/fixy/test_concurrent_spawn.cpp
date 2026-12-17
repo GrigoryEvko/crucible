@@ -13,6 +13,8 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/Process.h>
 #include <foundation/Linear.h>
+
+#include "pool_host_rig.h"
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/permissions/Permission.h>
 
@@ -32,8 +34,9 @@ namespace spawn = fixy::spawn;
 namespace {
 
 // The fork's spawning arm starts one thread per child, which is
-// background work, so the context has to own Bg.
-using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+// background work, so the context has to own Bg.  The independent parts of a
+// loop park on the latches of the host, so the context owns Block.
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
 
 // The parent states its children, and each child states its parent: a
 // split of a parent into children declares nothing by itself.
@@ -315,18 +318,20 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     constexpr std::size_t kShards = 4;
 
     BgCtx ctx{eff::testing::bg()};
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
+    auto const parts = spawn::independent_parts(*host);
 
     // The body gets the ViewMut of its shard, and the shard stays in the
     // tuple of the runner, so recombine can consume it.  The region scope
     // door gives the storage back after the count of the recombined region.
     auto [whole_count, storage] = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 0), [&ctx](auto region) noexcept {
-            auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, kShards>(
-                ctx, dram_bound_budget(), std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
-                    for (int& element : shard) {
-                        element += 1;
-                    }
-                });
+        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 0), [&ctx, &parts](auto region) noexcept {
+            auto whole = spawn::mint_parallel_for<kShards>(ctx, parts, dram_bound_budget(), std::move(region),
+                                                           spawn::reads(), [](auto shard, auto) noexcept {
+                                                               for (int& element : shard) {
+                                                                   element += 1;
+                                                               }
+                                                           });
             std::size_t const count = whole.size();
             return fixy::Record{count, std::move(whole)};
         });
@@ -366,15 +371,17 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
 [[nodiscard]] int parallel_for_with_one_shard_runs_inline() {
     constexpr std::size_t kCount = 64;
     BgCtx ctx{eff::testing::bg()};
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
+    auto const parts = spawn::independent_parts(*host);
 
     auto [whole_count, storage] = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 7), [&ctx](auto region) noexcept {
-            auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, 1>(
-                ctx, dram_bound_budget(), std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
-                    for (int& element : shard) {
-                        element = 9;
-                    }
-                });
+        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 7), [&ctx, &parts](auto region) noexcept {
+            auto whole = spawn::mint_parallel_for<1>(ctx, parts, dram_bound_budget(), std::move(region), spawn::reads(),
+                                                     [](auto shard, auto) noexcept {
+                                                         for (int& element : shard) {
+                                                             element = 9;
+                                                         }
+                                                     });
             std::size_t const count = whole.size();
             return fixy::Record{count, std::move(whole)};
         });
@@ -405,11 +412,12 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     constexpr std::size_t kCount = 4099;
     constexpr std::size_t kShards = 4;
     BgCtx ctx{eff::testing::bg()};
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     PositionArena arena{};
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> sums{};
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> firsts{};
-    auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, kShards>(
-        ctx, dram_bound_budget(),
+    auto whole = spawn::mint_parallel_for<kShards>(
+        ctx, spawn::independent_parts(*host), dram_bound_budget(),
         fixy::mint_owned_region<int const>(test_alloc(), arena, ::fixy::ElementCount{kCount},
                                            perm::mint_permission_root<ReadRegion>()),
         spawn::reads(), [&sums, &firsts](auto shard, auto place) noexcept {
@@ -458,20 +466,22 @@ template <std::size_t Shards>
 struct ShardThreads {
     ::fixy::FixedArray<ShardRecord, Shards> records{};
 
-    // Runs the shards under one budget and records who ran each one.  The
-    // region scope door covers the run of the new records.
-    void run(fixy::concurrent::WorkBudget budget) noexcept {
+    // Runs the shards under one budget on the parts and records who ran each
+    // one.  The region scope door covers the run of the new records.
+    template <class Parts>
+    void run(Parts const& parts, fixy::concurrent::WorkBudget budget) noexcept {
         BgCtx ctx{eff::testing::bg()};
-        records = ::fixy::build_fixed_array<ShardRecord, Shards>([&ctx, budget](auto elements) noexcept {
-            static_cast<void>(fixy::with_region<RegionWhole>(std::move(elements), [&ctx, budget](auto region) noexcept {
-                return spawn::mint_parallel_for<spawn::BodyCoupling::Independent, Shards>(
-                    ctx, budget, std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
-                        for (ShardRecord& record : shard) {
-                            record.thread = std::this_thread::get_id();
-                            ++record.runs;
-                        }
-                    });
-            }));
+        records = ::fixy::build_fixed_array<ShardRecord, Shards>([&ctx, &parts, budget](auto elements) noexcept {
+            static_cast<void>(
+                fixy::with_region<RegionWhole>(std::move(elements), [&ctx, &parts, budget](auto region) noexcept {
+                    return spawn::mint_parallel_for<Shards>(ctx, parts, budget, std::move(region), spawn::reads(),
+                                                            [](auto shard, auto) noexcept {
+                                                                for (ShardRecord& record : shard) {
+                                                                    record.thread = std::this_thread::get_id();
+                                                                    ++record.runs;
+                                                                }
+                                                            });
+                }));
         });
     }
 
@@ -530,8 +540,8 @@ template <std::size_t Shards>
     };
     static_cast<void>(fixy::with_region<RegionWhole>(
         fixy::HeapArray<std::uint32_t>{}, [&ctx, budget, &barrier_body](auto region) noexcept {
-            return spawn::mint_parallel_for<spawn::BodyCoupling::WaitOnEachOther, Shards>(
-                ctx, budget, std::move(region), spawn::reads(), barrier_body);
+            return spawn::mint_parallel_for<Shards>(ctx, spawn::waiting_parts(), budget, std::move(region),
+                                                    spawn::reads(), barrier_body);
         }));
     return stuck_shards.load_acquire();
 }
@@ -550,9 +560,10 @@ void run_waiting_shards_with_refused_workers() noexcept {
     };
     static_cast<void>(fixy::with_region<RegionWhole>(
         fixy::HeapArray<std::uint32_t>{}, [&ctx, &test_ctx, &refused_options](auto region) noexcept {
-            return spawn::mint_parallel_for_with_thread_options<spawn::BodyCoupling::WaitOnEachOther, Shards>(
-                ctx, test_ctx, fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region), spawn::reads(),
-                [](auto shard, auto) noexcept { static_cast<void>(shard); }, refused_options);
+            return spawn::mint_parallel_for<Shards>(ctx, spawn::waiting_parts_with_options(test_ctx, refused_options),
+                                                    fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
+                                                    spawn::reads(),
+                                                    [](auto shard, auto) noexcept { static_cast<void>(shard); });
         }));
 }
 
@@ -603,8 +614,9 @@ void run_waiting_shards_with_refused_workers() noexcept {
 // the parallelism rule keeps it on the calling thread.  A mint that
 // started one thread per shard whatever the budget would fail here.
 [[nodiscard]] int parallel_for_core_resident_runs_inline() {
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     ShardThreads<8> record{};
-    record.run(fixy::concurrent::ParallelismRule::budget_for_span<std::uint32_t>(8));
+    record.run(spawn::independent_parts(*host), fixy::concurrent::ParallelismRule::budget_for_span<std::uint32_t>(8));
     if (!record.every_shard_ran_once()) {
         std::fprintf(stderr, "mint_parallel_for: a shard of the core-resident run did not run exactly once\n");
         return 1;
@@ -619,15 +631,15 @@ void run_waiting_shards_with_refused_workers() noexcept {
     return 0;
 }
 
-// Past L3 the rule goes parallel.  The mint starts no more threads than the
-// factor of the decision, and runs each shard on exactly one thread.  A run
-// whose workers started puts no shard on the calling thread.  When the
-// thread door starts no worker, each shard runs on the calling thread.
+// Past L3 the rule goes parallel.  The mint runs no more workers than the
+// factor of the decision, and runs each shard on exactly one thread.  The
+// calling thread is a worker of the host for the call, so it can run shards.
 [[nodiscard]] int parallel_for_dram_bound_caps_threads_at_the_factor() {
     const auto budget = dram_bound_budget();
     const auto decision = fixy::concurrent::ParallelismRule::recommend(budget);
+    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     ShardThreads<16> record{};
-    record.run(budget);
+    record.run(spawn::independent_parts(*host), budget);
     if (!record.every_shard_ran_once()) {
         std::fprintf(stderr, "mint_parallel_for: a shard of the DRAM-bound run did not run exactly once\n");
         return 1;
@@ -638,75 +650,30 @@ void run_waiting_shards_with_refused_workers() noexcept {
                      record.distinct_threads(), want_threads);
         return 1;
     }
-    if (want_threads > 1 && record.ran_on(std::this_thread::get_id()) && record.distinct_threads() != 1) {
-        std::fprintf(stderr, "mint_parallel_for: a threaded run put a shard on the calling thread\n");
-        return 1;
-    }
     return 0;
 }
 
-// The thread door refuses each worker of this run: the one CPU of the mask
-// is past each CPU of the host, so the kernel refuses it and no worker
-// starts.  The mint then runs each shard on the calling thread, and each
-// shard runs one time.  Each shard holds one element, and its body adds
-// one to it.
-[[nodiscard]] int parallel_for_runs_inline_when_no_worker_starts() {
-    constexpr std::size_t kShards = 16;
-    const fixy::concurrent::WorkBudget budget = dram_bound_budget();
-    const fixy::concurrent::ParallelismDecision decision = fixy::concurrent::ParallelismRule::recommend(budget);
-    if (!decision.is_parallel() || decision.factor < 2) {
-        ::fixy::report(::fixy::Sink::Out, "mint_parallel_for: the process has one CPU, so no run starts a worker\n");
-        return 0;
-    }
-
-    BgCtx ctx{eff::testing::bg()};
-    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
-    const fixy::thread::ThreadOptions refused_options{
-        .affinity = ::foundation::algebra::lattices::AffinityMask::single(
-            ::foundation::algebra::lattices::AffinityMask::kMaxCore),
-    };
-    ::fixy::Atomic<bool> has_run_off_main{false};
-
-    // The region scope door gives back the storage that the shards wrote.
-    auto const storage = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kShards}, std::uint32_t{0}),
-        [&ctx, &test_ctx, budget, &refused_options, &has_run_off_main](auto region) noexcept {
-            return spawn::mint_parallel_for_with_thread_options<spawn::BodyCoupling::Independent, kShards>(
-                ctx, test_ctx, budget, std::move(region), spawn::reads(),
-                [&has_run_off_main](auto shard, auto) noexcept {
-                    if (!is_main_thread) has_run_off_main.store_release(true);
-                    for (std::uint32_t& element : shard) {
-                        ++element;
-                    }
-                },
-                refused_options);
-        });
-
-    // The count of the shards of the region, and the first shard that did
-    // not run one time.
-    std::size_t shard_count = 0;
-    std::size_t wrong_shard = kShards;
-    std::uint32_t wrong_runs = 0;
-    for (const std::uint32_t runs : storage) {
-        if (runs != 1u && wrong_shard == kShards) {
-            wrong_shard = shard_count;
-            wrong_runs = runs;
-        }
-        ++shard_count;
-    }
-
-    if (has_run_off_main.load_acquire()) {
-        ::fixy::report(::fixy::Sink::Err, "mint_parallel_for: a shard ran on a worker that the door refused\n");
+// Independent shards run on the threads of the host of their parts, and the
+// loop starts no thread: on a host of one seat, sixteen shards of a run that
+// the rule makes parallel run on the seat and on the calling thread, two
+// threads at most, whatever the factor.
+[[nodiscard]] int parallel_for_runs_on_the_threads_of_the_host() {
+    using OneSeat = fixy::concurrent::PoolHost<1, 1>;
+    ::fixy::FixedArray<fixy::concurrent::WorkerPlace, 1> const places{};
+    ::fixy::Box<OneSeat> const host =
+        fixy::concurrent::mint_pool_host<1, 1>(pool_host_rig::HostCtx{eff::testing::bg()},
+                                               fixy::thread::ThreadOptions{}, places.view())
+            .expect("the test starts the seat of its host");
+    ShardThreads<16> record{};
+    record.run(spawn::independent_parts(*host), dram_bound_budget());
+    if (!record.every_shard_ran_once()) {
+        ::fixy::report(::fixy::Sink::Err, "mint_parallel_for: a shard on a host of one seat did not run one time\n");
         return 1;
     }
-    if (wrong_shard != kShards) {
-        ::fixy::report(::fixy::Sink::Err, "mint_parallel_for: shard {} ran {} times, want 1\n", wrong_shard,
-                       wrong_runs);
-        return 1;
-    }
-    if (shard_count != kShards) {
-        ::fixy::report(::fixy::Sink::Err, "mint_parallel_for: the region holds {} shards, want {}\n", shard_count,
-                       kShards);
+    if (record.distinct_threads() > 2) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "mint_parallel_for: the shards on a host of one seat ran on {} threads, want at most 2\n",
+                       record.distinct_threads());
         return 1;
     }
     return 0;
@@ -718,8 +685,9 @@ void run_waiting_shards_with_refused_workers() noexcept {
     const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
     const fixy::concurrent::WorkBudget budget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
     const auto decision = fixy::concurrent::ParallelismRule::recommend(budget);
+    ::fixy::Box<pool_host_rig::Host> const pool = pool_host_rig::mint_host();
     ShardThreads<16> record{};
-    record.run(budget);
+    record.run(spawn::independent_parts(*pool), budget);
     if (!record.every_shard_ran_once()) {
         std::fprintf(stderr, "mint_parallel_for: a shard of the L3-resident run did not run exactly once\n");
         return 1;
@@ -753,6 +721,6 @@ int main() {
     if (const int rc = parallel_for_core_resident_runs_inline(); rc != 0) return rc;
     if (const int rc = parallel_for_dram_bound_caps_threads_at_the_factor(); rc != 0) return rc;
     if (const int rc = parallel_for_l3_resident_shares_threads(); rc != 0) return rc;
-    if (const int rc = parallel_for_runs_inline_when_no_worker_starts(); rc != 0) return rc;
+    if (const int rc = parallel_for_runs_on_the_threads_of_the_host(); rc != 0) return rc;
     return 0;
 }
