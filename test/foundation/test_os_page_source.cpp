@@ -789,6 +789,22 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a booking gives a populated span that reads zero, with the census of each unit\n");
 }
 
+// A booking asks for huge pages only from Linux 6.10, and only with base
+// pages of 4 KiB, where one unit of 2 MiB is one huge page.
+void test_booking_arm_of_each_floor(::fixy::TestRunnerCtx const& test) {
+    using os::BookingArm;
+    using os::KernelVersion;
+    CRUCIBLE_TEST_ASSERT(test, os::booking_arm_of(KernelVersion{6, 10, 0}, ByteCount{std::size_t{4} << 10})
+                                   == BookingArm::huge_units);
+    CRUCIBLE_TEST_ASSERT(test, os::booking_arm_of(KernelVersion{6, 9, 12}, ByteCount{std::size_t{4} << 10})
+                                   == BookingArm::base_pages);
+    CRUCIBLE_TEST_ASSERT(test, os::booking_arm_of(KernelVersion{6, 10, 0}, ByteCount{std::size_t{16} << 10})
+                                   == BookingArm::base_pages);
+    CRUCIBLE_TEST_ASSERT(test, os::booking_arm_of(KernelVersion{6, 10, 0}, ByteCount{std::size_t{64} << 10})
+                                   == BookingArm::base_pages);
+    ::fixy::check::pass(test, "a booking asks for huge pages from Linux 6.10 with pages of 4 KiB only\n");
+}
+
 // The reader of the advice sees each advice of a reservation, and a booking
 // leaves its span advised MADV_NOHUGEPAGE, so no later fault of the span
 // compacts.
@@ -843,6 +859,7 @@ int main() {
     test_end_of_a_large_reservation_writes_no_shadow(test);
     test_census_reads_each_unit(test);
     test_booking_gives_a_whole_span(test);
+    test_booking_arm_of_each_floor(test);
     test_booking_advises_no_huge_page(test);
     return 0;
 }

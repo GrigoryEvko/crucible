@@ -68,7 +68,9 @@
 // Spans
 //   A span is a reservation of whole 2 MiB units at the alignment of a unit,
 //   one mapping of its own.  book_span makes one with huge pages where the
-//   host gives them, and its census tells which units got one.  A fault of a
+//   host gives them, and its census tells which units got one.  booking_arm_of
+//   tells whether the booking asks for huge pages at all: only from Linux 6.10
+//   with pages of 4 KiB, where one unit is one huge page.  A fault of a
 //   range with MADV_HUGEPAGE can run compaction and reclaim on the faulting
 //   thread, so only a thread that may wait calls book_span, and the span then
 //   holds MADV_NOHUGEPAGE: no later fault of it waits for compaction.
@@ -652,6 +654,31 @@ private:
 // move to another CPU at once after the call.
 [[nodiscard]] core::Result<NumaNodeId, Errno> current_node() noexcept;
 
+// The arm of a booking (book_span).
+enum class BookingArm : std::uint8_t {
+    // Step 2 and then steps 3 to 5: a store in each unit under MADV_HUGEPAGE,
+    // and then the base pages.
+    huge_units,
+    // Steps 3 to 5: the base pages alone.
+    base_pages,
+};
+
+// The bytes of the base page with which a unit of 2 MiB is one huge page: a
+// huge page maps one page of page table entries of 8 bytes.  A base page of
+// 16 KiB or 64 KiB gives a huge page of 32 MiB or 512 MiB.
+inline constexpr std::size_t kHugeUnitPageBytes = std::size_t{4} << 10;
+
+// The arm of a booking on the release RUNNING with base pages of PAGE_SIZE.
+// A booking asks for huge pages only where the fault of a unit runs under the
+// lock of its own mapping (per_vma_anonymous_fault, Linux 6.10), and where a
+// unit is one huge page.  With larger base pages, a fault under MADV_HUGEPAGE
+// would compact far more than one unit.
+[[nodiscard]] constexpr BookingArm booking_arm_of(KernelVersion running, ByteCount page_size) noexcept {
+    bool const has_mapping_lock = judge_flag(KernelFlag::per_vma_anonymous_fault, running) == FlagVerdict::admitted;
+    bool const is_unit_one_huge_page = page_size.raw() == kHugeUnitPageBytes;
+    return has_mapping_lock && is_unit_one_huge_page ? BookingArm::huge_units : BookingArm::base_pages;
+}
+
 // A span that a booking made (book_span): its reservation, the committed
 // range of the whole reservation, and the census of the range.  The census
 // has no value on a kernel below 6.7, which has no PAGEMAP_SCAN.
@@ -667,8 +694,9 @@ struct BookedSpan {
 //   2. advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
 //      takes a huge page under the lock of the mapping of the span alone, and
 //      its compaction runs on the calling thread and holds no lock of another
-//      thread.  A kernel below 6.10 has no such lock of one mapping
-//      (per_vma_anonymous_fault), and there the booking skips this step.
+//      thread.  The booking skips this step where booking_arm_of gives
+//      base_pages: a kernel below 6.10 has no such lock of one mapping, and
+//      with base pages larger than 4 KiB a unit is no huge page.
 //   3. advise MADV_NOHUGEPAGE, also when step 2 did not run, so no store of
 //      step 4 and no later fault of the span compacts, and khugepaged does not
 //      collapse the span

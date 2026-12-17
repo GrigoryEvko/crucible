@@ -498,10 +498,9 @@ core::Result<BookedSpan, Errno> book_span(SpanUnits units, Placement placement) 
     ReservedRange const whole = reservation.whole();
     if (placement.kind() != PlacementKind::unknown) static_cast<void>(reservation.bind(whole, placement));
     CRUCIBLE_TRY(range, reservation.commit(whole));
-    bool const has_mapping_lock =
-        judge_flag(KernelFlag::per_vma_anonymous_fault, running_kernel()) == FlagVerdict::admitted;
+    bool const is_huge_arm = booking_arm_of(running_kernel(), reservation.page_size()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
-    if (has_mapping_lock && reservation.advise_huge(whole) == HugePageAdvice::advised) {
+    if (is_huge_arm && reservation.advise_huge(whole) == HugePageAdvice::advised) {
         store_zero_each(span, kPageSourceHugePageBytes);
     }
     // Each store of a base page comes after this advice, so no store compacts
