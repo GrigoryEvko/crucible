@@ -143,6 +143,25 @@ void walk_the_batches() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, ring.empty_approx(kNondet));
 }
 
+// The items that the drop of the drain below ended.  The drop of a drain holds
+// no state, so it counts into a cell of static storage.
+Atomic<std::uint32_t> drained_items{0};
+
+// A drain gives each item to its drop and leaves the ring empty, also across
+// the end of the cells.
+void walk_the_drain() noexcept {
+    c::MpmcRing<std::uint32_t, 4> ring{};
+    for (std::uint32_t item = 0; item < 3; ++item)
+        CRUCIBLE_TEST_ASSERT(kTest, ring.try_push(item));
+    CRUCIBLE_TEST_ASSERT(kTest, pop_value(ring) == 0);
+    for (std::uint32_t item = 3; item < 5; ++item)
+        CRUCIBLE_TEST_ASSERT(kTest, ring.try_push(item));
+    ring.drain([](std::uint32_t /*item*/) noexcept { static_cast<void>(drained_items.fetch_add_acq_rel(1)); });
+    CRUCIBLE_TEST_ASSERT(kTest, drained_items.load_acquire() == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, ring.empty_approx(kNondet));
+    CRUCIBLE_TEST_ASSERT(kTest, ring.try_pop(kNondet).is_none());
+}
+
 // One item of the runs of many threads: the producer and its count of
 // earlier pushes.
 struct Item {
@@ -239,6 +258,7 @@ int main() {
     walk_the_rounds<8, c::CellSpacing::line>();
     walk_the_rounds<8, c::CellSpacing::packed>();
     walk_the_batches();
+    walk_the_drain();
     run_many_threads<c::CellSpacing::line>(1, 1);
     run_many_threads<c::CellSpacing::line>(4, 4);
     run_many_threads<c::CellSpacing::packed>(4, 4);

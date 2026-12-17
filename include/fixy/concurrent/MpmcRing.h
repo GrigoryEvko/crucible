@@ -50,11 +50,27 @@
 //   The ring takes the spacing of its cells as a parameter, as the MPSC ring
 //   of fixy/concurrent/MpscRing.h does, with the spacing line by default:
 //   threads of each side then claim adjacent tickets on different lines.
+//
+// Measured reason
+//   The mpmc rows of bench_thread_scaling on luks-a set the form.  On isolated
+//   cores of one L3 group, one producer and one consumer gave 27 million items
+//   a second with the spacing line and 56 with packed cells, and the pinned
+//   MPMCQueue of Erik Rigtorp, whose slots take 128 bytes, gave 44 with a
+//   spread of 35 percent.  Two producers and two consumers gave 17.5 against
+//   14.9.  On 32 CPUs that other work shares, 4, 8 and 16 producers with as
+//   many consumers gave 11.9, 9.0 and 5.8 against 8.0, 6.1 and 4.2.  Each item
+//   crosses the line of the head and the line of the tail one time, so the
+//   swap of one counter bounds a side, and the batch calls, which claim 16
+//   tickets with one swap, gave 107 million items a second with two producers
+//   and two consumers.  The queue of Nikolaev (SCQ), which claims with a
+//   fetch-and-add, stays out while the swap form keeps its lead at 16 threads
+//   and more.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/SequenceCells.h>
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -157,21 +173,29 @@ public:
     // The pop of one of the consumers.  A pop is a merge (the order), so it
     // takes the bare tag of Nondet.
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet) noexcept {
-        auto seed = tail_.load_seed();
-        for (;;) {
-            std::uint64_t const pos = seed.value();
-            CellTicket const ticket{pos};
-            CellTurn const turn = cells_.read_turn(ticket);
-            if (turn == CellTurn::behind) {
-                return ::foundation::core::none;
-            }
-            if (turn == CellTurn::ahead) [[unlikely]] {
-                seed.reload();
-                continue;
-            }
-            if (seed.advance_weak_relaxed(pos + 1)) [[likely]] {
-                return ::foundation::core::Option<T>::some(cells_.take(read_ticket_(ticket)));
-            }
+        return pop_one_();
+    }
+
+    // Gives each item that the ring holds to drop, the oldest first, and
+    // returns when the ring is empty.  The order of the items reads the
+    // merge, so the drop holds no state: its class is empty, and it can only
+    // end each item.  The drain borrows its drop and calls it for each item,
+    // so the drop holds no linear value (HoldsNoLinearValue of
+    // foundation/Linear.h).  A pop of another thread during the drain takes
+    // its item, so the drain gives each item one time.  Complexity: linear in
+    // the count of the items.
+    template <typename Drop>
+        requires(__is_empty(__remove_cvref(Drop))) && (__is_nothrow_invocable(Drop&, T))
+             && ::foundation::linear::HoldsNoLinearValue<Drop>
+    void drain(Drop&& drop) noexcept {
+        bool is_popped = true;
+        while (is_popped) {
+            is_popped = pop_one_().match(
+                [&drop](T item) noexcept {
+                    ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
+                    return true;
+                },
+                [] noexcept { return false; });
         }
     }
 
@@ -204,6 +228,27 @@ public:
     [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
 
 private:
+    // The oldest item, or no value when the ring is empty at the tail.  The
+    // body of the pop and of the drain.
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_one_() noexcept {
+        auto seed = tail_.load_seed();
+        for (;;) {
+            std::uint64_t const pos = seed.value();
+            CellTicket const ticket{pos};
+            CellTurn const turn = cells_.read_turn(ticket);
+            if (turn == CellTurn::behind) {
+                return ::foundation::core::none;
+            }
+            if (turn == CellTurn::ahead) [[unlikely]] {
+                seed.reload();
+                continue;
+            }
+            if (seed.advance_weak_relaxed(pos + 1)) [[likely]] {
+                return ::foundation::core::Option<T>::some(cells_.take(read_ticket_(ticket)));
+            }
+        }
+    }
+
     // The turn of a batch of count tickets from pos: behind when a cell still
     // holds a round before its ticket, ahead when a cell is past its round,
     // and free when each cell is free for its ticket.  A behind cell decides
