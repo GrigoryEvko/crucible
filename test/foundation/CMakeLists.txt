@@ -3879,6 +3879,18 @@ foundation_neg_compile_test(neg_record_table_built_from_number
 foundation_neg_compile_test(neg_record_table_read_by_index
   "no matching function for call to .foundation::alloc::RecordView<.*>::at\\("
   "neg_record_table_read_by_index\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_record_table_tagged_link_from_words
+  "is private within this context"
+  "neg_record_table_tagged_link_from_words\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_record_table_copied
+  "use of deleted function .foundation::alloc::RecordTable<.*>::RecordTable\\(const foundation::alloc::RecordTable<.*>&\\)"
+  "a table holds the one front of the commits of its section")
+foundation_neg_compile_test(neg_chunk_voucher_slab_of_index
+  "cannot convert .foundation::alloc::ChunkIndex. .* to .foundation::alloc::ChunkBuilt."
+  "neg_chunk_voucher_slab_of_index\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_span_voucher_from_word
+  "is private within this context"
+  "neg_span_voucher_from_word\\.cpp:[0-9]+:[0-9]+: error:")
 # The huge spans of foundation/alloc/Spans.h: each class at the alignment of
 # 2 MiB and zero, a stacked span zero again at its address, one size mapped
 # one time over 1000 takes, the sizes past the classes, the tag of a head
