@@ -1902,6 +1902,11 @@
       "constructor": "(?<!~)\\bSharedPermissionPool\\("
     },
     {
+      "name": "neg_witness_permissions_singletonclaim_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSingletonClaim\\("
+    },
+    {
       "name": "neg_witness_permissions_writeview_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bWriteView\\("
@@ -2748,6 +2753,10 @@
     {
       "type": "foundation::permissions::federation_admission_key",
       "header": "foundation/permissions/FederationDoor.h"
+    },
+    {
+      "type": "foundation::permissions::SingletonClaim<int>",
+      "header": "foundation/permissions/SingletonClaim.h"
     },
     {
       "type": "fixy::federation::FreshNonce",

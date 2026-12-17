@@ -897,6 +897,9 @@ witness <foundation/permissions/PermissionFork.h> private | foundation::permissi
 # Only an admission builds the key of a federation peer token, after a
 # handshake verifies.
 witness <foundation/permissions/FederationDoor.h> private | foundation::permissions::federation_admission_key | foundation::permissions::federation_admission_key{}
+# A singleton claim comes only from its mint, which takes the live count of
+# its tag.
+witness <foundation/permissions/SingletonClaim.h> private | foundation::permissions::SingletonClaim<int> | foundation::permissions::SingletonClaim<int>{}
 # Only admit of a replay window builds a fresh nonce, after its verdict, so a
 # record takes no nonce that no verdict read.
 witness <fixy/Federation.h> private | fixy::federation::FreshNonce | fixy::federation::FreshNonce{fixy::federation::Nonce{5}}

@@ -1768,6 +1768,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^fp::perm_mint_key, kPasskey},
     {^^fp::scope_mint_key, kPasskey},
     {^^fp::federation_admission_key, kPasskey},
+    {^^fp::SingletonClaim, "the claim of the one live holder of a tag: a member of its owner for the life of the "
+                           "owner, and it is never a value in a signature"},
     {^^fp::FederationAdmission, "the verifier of federation handshakes: it holds the local key and the replay window, "
                                 "the peer tokens that it admits fold, and it is never a value in a signature"},
     {^^::fixy::concurrent::PermissionForkThreads,

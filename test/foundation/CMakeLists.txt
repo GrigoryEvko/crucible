@@ -58,6 +58,10 @@ foundation_test(test_brand)
 # The singleton root of a tag: a release clears its live count, and a second
 # live root of one tag ends the process in a child.
 foundation_test(test_singleton_root)
+# The claim of the one live holder of a tag: its end frees the tag, a moved
+# claim keeps it for its owner, and a claim and a singleton root stay apart.
+foundation_test(test_singleton_claim)
+target_link_libraries(test_singleton_claim PRIVATE fixy)
 # Each reduction of foundation/Simd.h at the limits of each lane type.  In
 # the preset ubsan-strict, a signed overflow ends the test.
 foundation_test(test_simd_reduction_limits)
@@ -2880,6 +2884,12 @@ foundation_neg_compile_test(neg_os_numa_node_from_raw_integer
 foundation_neg_compile_test(neg_os_placement_on_any_node
   "cannot convert .foundation::algebra::lattices::NumaNodeClaim. to .foundation::os::NumaNodeId."
   "initializing argument 1 of .static constexpr foundation::os::Placement foundation::os::Placement::on_node")
+foundation_neg_compile_test(neg_singleton_claim_copied
+  "use of deleted function .foundation::permissions::SingletonClaim<Tag>::SingletonClaim\\(const foundation::permissions::SingletonClaim<Tag>&\\)"
+  "a claim names the one live holder of its tag")
+foundation_neg_compile_test(neg_singleton_claim_of_internal_tag
+  "no matching function for call to .mint_singleton_claim<.anonymous.::Broker>\\(\\)."
+  "required for the satisfaction of .SingletonClaimTag<")
 foundation_neg_compile_test(neg_os_flag_admitted_from_bool
   "no matching function for call to .foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>::FlagAdmitted\\(<brace-enclosed initializer list>\\)."
   "candidate")
