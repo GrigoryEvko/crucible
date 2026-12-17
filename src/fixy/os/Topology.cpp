@@ -1538,10 +1538,10 @@ using LevelFields = FixedArray<LevelField, kLevelCount>;
 // The ring that the level of a ring names: the core, the two middle levels in
 // the level order, the package and all.  LevelsCross drops the fine level, so
 // its range is the range of the node, and it names the node.
-[[nodiscard]] FixedArray<CpuDistance, 5> ring_names_of(LevelOrder order) noexcept {
+[[nodiscard]] StealRingNames ring_names_of(LevelOrder order) noexcept {
     CpuDistance const coarse = order == LevelOrder::NodeInL3 ? CpuDistance::L3Group : CpuDistance::Node;
     CpuDistance const fine = order == LevelOrder::L3InNode ? CpuDistance::L3Group : CpuDistance::Node;
-    return FixedArray<CpuDistance, 5>{CpuDistance::Sibling, fine, coarse, CpuDistance::Package, CpuDistance::Remote};
+    return StealRingNames{CpuDistance::Sibling, fine, coarse, CpuDistance::Package, CpuDistance::Remote};
 }
 
 }  // namespace
@@ -1588,18 +1588,18 @@ StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& 
     // it that share each level up to that one.  The low ends come from a walk
     // up the order, and the high ends from a walk down it.  Rings run from the
     // core, level 3, to the package, level 0, and the last ring is all.
-    rings_ = mint_heap_array(alloc, ElementCount{count}, Rings{});
+    rings_ = mint_heap_array(alloc, ElementCount{count}, StealRings{});
     View<LevelFields const> const all = fields.view();
     for (std::size_t level = 0; level < kLevelCount; ++level) {
-        Index<kRingCount> const ring =
-            Index<kRingCount>::check(kLevelCount - 1 - level).expect("a level names one of the first four rings");
+        Index<steal_ring_count> const ring =
+            Index<steal_ring_count>::check(kLevelCount - 1 - level).expect("a level names one of the first four rings");
         std::uint16_t low = 0;
         for (std::size_t index = 0; index < count; ++index) {
             bool const is_run = index > 0
                              && is_same_prefix(*all.get(index - 1).expect("the walk stays in the order"),
                                                *all.get(index).expect("the walk stays in the order"), level);
             if (!is_run) low = wrapping_narrow<std::uint16_t>(index);
-            Rings rings = *rings_.view().get(index).expect("the walk stays in the order");
+            StealRings rings = *rings_.view().get(index).expect("the walk stays in the order");
             rings.low.set(ring, low);
             rings_.set(index, rings);
         }
@@ -1609,14 +1609,15 @@ StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& 
                              && is_same_prefix(*all.get(index - 1).expect("the walk stays in the order"),
                                                *all.get(index).expect("the walk stays in the order"), level);
             if (!is_run) high = wrapping_narrow<std::uint16_t>(index);
-            Rings rings = *rings_.view().get(index - 1).expect("the walk stays in the order");
+            StealRings rings = *rings_.view().get(index - 1).expect("the walk stays in the order");
             rings.high.set(ring, high);
             rings_.set(index - 1, rings);
         }
     }
-    Index<kRingCount> const last = Index<kRingCount>::check(kRingCount - 1).expect("the ring of all workers");
+    Index<steal_ring_count> const last =
+        Index<steal_ring_count>::check(steal_ring_count - 1).expect("the ring of all workers");
     for (std::size_t index = 0; index < count; ++index) {
-        Rings rings = *rings_.view().get(index).expect("the walk stays in the order");
+        StealRings rings = *rings_.view().get(index).expect("the walk stays in the order");
         rings.low.set(last, std::uint16_t{0});
         rings.high.set(last, wrapping_narrow<std::uint16_t>(count));
         rings_.set(index, rings);

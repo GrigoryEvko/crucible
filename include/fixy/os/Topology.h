@@ -531,18 +531,77 @@ struct Victim {
     CpuDistance ring = CpuDistance::Remote;
 };
 
-// Whether a walk of the victims goes on to the next victim.
+// The answer of a visit of a victim: go on to the next victim, try the same
+// victim one more time, or end the walk.
 enum class StealStep : std::uint8_t {
     next,
+    retry,
     stop,
 };
+
+// The rings of a steal order: the core, the two middle levels in the level
+// order of the topology, the package, and all.
+inline constexpr std::size_t steal_ring_count = 5;
+
+// The rounds of a walk over each ring before the next ring.
+inline constexpr std::size_t steal_rounds = 2;
+
+// The rings of one worker of a steal order: the range [low, high) of the
+// order of each ring, near first.  Each range holds the range before it.
+struct StealRings {
+    FixedArray<std::uint16_t, steal_ring_count> low{};
+    FixedArray<std::uint16_t, steal_ring_count> high{};
+};
+
+// The distance class that each ring names, near first.
+using StealRingNames = FixedArray<CpuDistance, steal_ring_count>;
+
+// A victim of a walk of the rings: its position in the order, and its ring.
+struct RingVictim {
+    std::uint16_t position = 0;
+    CpuDistance ring = CpuDistance::Remote;
+};
+
+// Calls visit(RingVictim) for each victim of the thief at position thief of
+// an order, near first, until visit gives StealStep::stop (the walk of a
+// steal order).  Each ring that holds a worker of no nearer ring takes
+// steal_rounds rounds, and each round starts at the worker after the thief and
+// wraps.  So the thieves of one group start at different victims, and no
+// thief leaves a near ring after one empty look.  A round skips the thief and
+// the workers of the nearer rings.  StealStep::retry visits the same victim
+// one more time, and a second retry goes on as next.  Complexity: linear in
+// the workers, with no allocation.
+template <class Visit>
+void walk_steal_rings(View<StealRings const> rings, StealRingNames const& names, std::size_t thief,
+                      Visit&& visit) noexcept {
+    StealRings const& own = *rings.get(thief).expect("the thief is a worker of the order");
+    std::size_t inner_low = thief;
+    std::size_t inner_high = thief + 1;
+    for (Index<steal_ring_count> const ring : StealRingNames::indices()) {
+        std::size_t const low = own.low.at(ring);
+        std::size_t const high = own.high.at(ring);
+        std::size_t const width = high - low;
+        bool const has_new_victim = width > inner_high - inner_low;
+        for (std::size_t round = 0; has_new_victim && round < steal_rounds; ++round) {
+            for (std::size_t step = 1; step < width; ++step) {
+                std::size_t const index = low + (thief - low + step) % width;
+                if (index >= inner_low && index < inner_high) continue;
+                RingVictim const victim{.position = wrapping_narrow<std::uint16_t>(index), .ring = names.at(ring)};
+                StealStep answer = ::foundation::linear::call_lent(visit, victim);
+                if (answer == StealStep::retry) answer = ::foundation::linear::call_lent(visit, victim);
+                if (answer == StealStep::stop) return;
+            }
+        }
+        inner_low = low;
+        inner_high = high;
+    }
+}
 
 // The order in which each worker of a pool tries the other workers for work,
 // near first.  The rings of a worker are its core, its two middle levels in
 // the level order of the topology, its package, and then each other worker.
-// In each ring the walk starts at the worker after the thief and wraps, so the
-// thieves of one group start at different victims.  A walk never names the
-// thief, and it names each other worker one time.
+// visit_victims walks them as walk_steal_rings does, so a walk never names the
+// thief, and it names each other worker in steal_rounds rounds of one ring.
 //
 // The order sorts the workers one time by the key (package, coarse level,
 // fine level, core, CPU), so each level of each worker is one contiguous
@@ -568,51 +627,34 @@ public:
     [[nodiscard]] View<CpuIndex const> workers() const& noexcept { return order_.view(); }
     void workers() const&& = delete("the View names the storage of a temporary steal order");
 
-    // Calls visit(Victim) for each victim of the thief, near first, until
-    // visit gives StealStep::stop.  False when the thief is no worker of the
-    // order.  Complexity: linear in the workers, with no allocation.
+    // The rings of each worker, in the order of the workers, and the distance
+    // class that each ring names.
+    [[nodiscard]] View<StealRings const> rings() const& noexcept { return rings_.view(); }
+    void rings() const&& = delete("the View names the storage of a temporary steal order");
+    [[nodiscard]] StealRingNames ring_names() const noexcept { return ring_names_; }
+
+    // Calls visit(Victim) for each victim of the thief, near first, as
+    // walk_steal_rings does, until visit gives StealStep::stop.  False when
+    // the thief is no worker of the order.  Complexity: linear in the
+    // workers, with no allocation.
     template <class Visit>
     [[nodiscard]] bool visit_victims(CpuIndex thief, Visit&& visit) const noexcept {
         if (thief.raw() >= position_of_cpu_.size()) return false;
         std::uint16_t const position =
             *position_of_cpu_.view().get(thief.raw()).expect("the test above bounds the CPU");
         if (position == CpuFacts::kNoSlot) return false;
-        Rings const& rings = *rings_.view().get(position).expect("each worker has its rings");
-        std::size_t inner_low = position;
-        std::size_t inner_high = std::size_t{position} + 1;
-        for (Index<kRingCount> const ring : FixedArray<std::uint16_t, kRingCount>::indices()) {
-            std::uint16_t const low = rings.low.at(ring);
-            std::uint16_t const high = rings.high.at(ring);
-            std::size_t const width = std::size_t{high} - low;
-            for (std::size_t step = 1; step < width; ++step) {
-                std::size_t const index = low + (std::size_t{position} - low + step) % width;
-                if (index >= inner_low && index < inner_high) continue;
-                CpuIndex const cpu = *order_.view().get(index).expect("a ring lies in the order");
-                StealStep const answer =
-                    ::foundation::linear::call_lent(visit, Victim{.cpu = cpu, .ring = ring_names_.at(ring)});
-                if (answer == StealStep::stop) return true;
-            }
-            inner_low = low;
-            inner_high = high;
-        }
+        walk_steal_rings(rings_.view(), ring_names_, position, [this, &visit](RingVictim victim) noexcept {
+            CpuIndex const cpu = *order_.view().get(victim.position).expect("a ring lies in the order");
+            return ::foundation::linear::call_lent(visit, Victim{.cpu = cpu, .ring = victim.ring});
+        });
         return true;
     }
 
 private:
-    // The rings of a worker: core, fine level, coarse level, package and all.
-    static constexpr std::size_t kRingCount = 5;
-
-    // The range [low, high) of the order of each ring of a worker, near
-    // first.  Each range holds the range before it.
-    struct Rings {
-        FixedArray<std::uint16_t, kRingCount> low{};
-        FixedArray<std::uint16_t, kRingCount> high{};
-    };
-
     HeapArray<CpuIndex> order_{};
-    HeapArray<Rings> rings_{};
+    HeapArray<StealRings> rings_{};
     HeapArray<std::uint16_t> position_of_cpu_{};
-    FixedArray<CpuDistance, kRingCount> ring_names_{};
+    StealRingNames ring_names_{};
 };
 
 // The refusal of a topology whose probe refused its tree, so it holds no map
@@ -629,6 +671,28 @@ order_steals(::foundation::effects::cap::Alloc alloc, Topology const& topology, 
     if (topology.source() == Topology::Source::CpuPastCapacity) return err(StealOrderRefusal::CpuPastCapacity);
     if (topology.source() == Topology::Source::NodePastCapacity) return err(StealOrderRefusal::NodePastCapacity);
     return StealOrder{alloc, topology, workers};
+}
+
+// One CPU of each core of the allowed CPUs that the probe saw online, and no
+// CPU of a core that holds a CPU of busy, such as the CPU of a thread that
+// spins.  Of each core it takes the lowest CPU that it can take.  So two
+// threads on the CPUs of the result, or a thread there and a thread on busy,
+// never share the two SMT siblings of one core.  A CPU with no core in the
+// map has no sibling, so it stands alone.  Complexity: linear in the CPUs of
+// the mask.
+[[nodiscard]] inline AffinityMask one_cpu_of_each_free_core(Topology const& topology, AffinityMask const& allowed,
+                                                            AffinityMask const& busy) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    AffinityMask const online = AffinityLattice::meet(allowed, topology.online_cpus());
+    AffinityMask taken{};
+    for (CpuIndex const cpu : online) {
+        if (busy.holds(cpu)) continue;
+        AffinityMask const near = AffinityLattice::join(taken, busy);
+        if (!AffinityLattice::meet(topology.siblings_of(cpu), near).is_empty()) continue;
+        taken =
+            AffinityLattice::join(taken, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
+    }
+    return taken;
 }
 
 // The CPUs of the given node of the topology that the affinity mask allowed

@@ -58,6 +58,7 @@
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/os/Topology.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkingSet.h>
 #include <fixy/ConstantTime.h>
 #include <fixy/Corpus.h>
@@ -2415,6 +2416,10 @@ inline constexpr StatedZero kZeros[] = {
      "the facts of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
      "argument of a kernel signature"},
     {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},
+    {^^::fixy::topology::RingVictim,
+     "a victim of a walk of the rings of a steal order: a plain value that makes no claim"},
+    {^^::fixy::topology::StealRings,
+     "the ranges of the rings of one worker of a steal order: a plain value that makes no claim"},
     {^^::fixy::topology::StealOrder,
      "the order of the victims of the workers of a pool, read by the pool and never a value in a kernel signature"},
     {^^::fixy::concurrent::SleepRoster,
@@ -2453,6 +2458,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::Phaser,
      "a barrier of phases: an owner that its parties hold in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::BarrierSlotTag, "the tag of the slot of a barrier, a latch or a phaser: it holds no value"},
+    {^^::fixy::concurrent::WorkerPlan,
+     "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
+     "a kernel signature"},
+    {^^::fixy::concurrent::VictimWorker, "a victim of a walk of a worker plan: a plain value that makes no claim"},
+    {^^::fixy::concurrent::WorkerCountTag, "the tag of the count of the workers of a plan: it holds no value"},
     {^^::fixy::session::witness::AtProtocol, kVocabulary},
     {^^::fixy::session::witness::UnderRow, kVocabulary},
 };

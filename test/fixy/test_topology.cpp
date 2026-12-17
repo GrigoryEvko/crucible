@@ -5,6 +5,8 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/concurrent/SleepRoster.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -834,9 +836,10 @@ void test_distances_of_the_scaled_host() {
 }
 
 // The steal order of the scaled host.  CPU 0 tries its sibling, then its L3
-// group, then the other node of its package, then the other package.  Its
-// node holds only its L3 group, so that ring is empty.  CPU 1 starts its L3
-// ring at the worker after it, and wraps.  A CPU of no worker has no walk.
+// group, then the other node of its package, then the other package, two
+// rounds of each ring.  Its node holds only its L3 group, so that ring is
+// empty.  CPU 1 starts its L3 ring at the worker after it, and wraps.  A CPU of
+// no worker has no walk.
 void test_steal_order_of_the_scaled_host() {
     FakeSysfsTree const tree{};
     plant_scaled_host(tree);
@@ -848,28 +851,54 @@ void test_steal_order_of_the_scaled_host() {
 
     Victims const of_zero = victims_of(order, 0);
     ::fixy::View<Victim const> const walk = of_zero.walk.view();
-    CRUCIBLE_TEST_ASSERT(kTest, of_zero.is_worker && walk.size() == 45);
-    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 0, ::fixy::FixedArray<std::uint32_t, 1>{24}, CpuDistance::Sibling));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         is_walk(walk, 1, ::fixy::FixedArray<std::uint32_t, 5>{1, 25, 2, 26, 3}, CpuDistance::L3Group));
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_walk(walk, 6,
-                       ::fixy::FixedArray<std::uint32_t, 16>{4, 28, 5, 29, 6, 30, 7, 31, 8, 32, 9, 33, 10, 34, 11, 35},
-                       CpuDistance::Package));
-    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 22, ::fixy::FixedArray<std::uint32_t, 7>{12, 36, 13, 37, 14, 38, 15},
-                                        CpuDistance::Remote));
+    CRUCIBLE_TEST_ASSERT(kTest, of_zero.is_worker && walk.size() == 2 * 45);
+    ::fixy::FixedArray<std::uint32_t, 5> const group_of_zero{1, 25, 2, 26, 3};
+    ::fixy::FixedArray<std::uint32_t, 16> const package_of_zero{4, 28, 5, 29, 6,  30, 7,  31,
+                                                                8, 32, 9, 33, 10, 34, 11, 35};
+    ::fixy::FixedArray<std::uint32_t, 7> const remote_of_zero{12, 36, 13, 37, 14, 38, 15};
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 0, ::fixy::FixedArray<std::uint32_t, 2>{24, 24}, CpuDistance::Sibling));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 2, group_of_zero, CpuDistance::L3Group)
+                                    && is_walk(walk, 7, group_of_zero, CpuDistance::L3Group));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 12, package_of_zero, CpuDistance::Package)
+                                    && is_walk(walk, 28, package_of_zero, CpuDistance::Package));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 44, remote_of_zero, CpuDistance::Remote)
+                                    && is_walk(walk, 67, remote_of_zero, CpuDistance::Remote));
 
     Victims const of_one = victims_of(order, 1);
     CRUCIBLE_TEST_ASSERT(
-        kTest, is_walk(of_one.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{25}, CpuDistance::Sibling));
-    CRUCIBLE_TEST_ASSERT(kTest, is_walk(of_one.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 5>{2, 26, 3, 0, 24},
+        kTest, is_walk(of_one.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 2>{25, 25}, CpuDistance::Sibling));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(of_one.walk.view(), 2, ::fixy::FixedArray<std::uint32_t, 5>{2, 26, 3, 0, 24},
                                         CpuDistance::L3Group));
     CRUCIBLE_TEST_ASSERT(kTest, !victims_of(order, 27).is_worker && !victims_of(order, 1023).is_worker);
 }
 
+// A retry answer visits the same victim one more time, a second retry goes on,
+// and a stop ends the walk.
+void test_steal_order_retry_and_stop() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    StealOrder const order = order_steals(eff::testing::test().alloc, topo, AffinityMask::range(0, 47))
+                                 .expect("the scaled host is no refused tree");
+    ::fixy::FixedList<Victim, 1024> walk{};
+    static_cast<void>(order.visit_victims(CpuIndex{0}, [&walk](Victim victim) noexcept {
+        static_cast<void>(walk.append(victim).expect("an order holds at most 1024 workers"));
+        if (walk.size() == 7) return StealStep::stop;
+        return StealStep::retry;
+    }));
+    // Each victim takes two visits: the retry and the second retry.  The
+    // sibling takes them in each of its two rounds, and the seventh visit
+    // stops the walk.
+    CRUCIBLE_TEST_ASSERT(kTest, walk.size() == 7);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_walk(walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 4>{24, 24, 24, 24}, CpuDistance::Sibling)
+                   && is_walk(walk.view(), 4, ::fixy::FixedArray<std::uint32_t, 3>{1, 1, 25}, CpuDistance::L3Group));
+}
+
 // For each worker of the order, no ring names the worker itself, and each
-// other worker appears one time across its rings.
-void test_steal_order_names_each_other_worker_once() {
+// other worker appears in the two rounds of one ring.
+void test_steal_order_names_each_other_worker_twice() {
     FakeSysfsTree const tree{};
     plant_scaled_host(tree);
     const auto ctx = TreeCtx{eff::testing::test()};
@@ -881,15 +910,213 @@ void test_steal_order_names_each_other_worker_once() {
     CRUCIBLE_TEST_ASSERT(kTest, order.count() == known.popcount());
     for (CpuIndex const thief : known) {
         AffinityMask seen{};
-        bool is_once = true;
-        bool const is_worker = order.visit_victims(thief, [&seen, &is_once, thief](Victim victim) noexcept {
-            is_once = is_once && victim.cpu != thief && !seen.holds(victim.cpu);
-            seen = ::foundation::algebra::lattices::AffinityLattice::join(
-                seen, ::foundation::algebra::lattices::mask_of_cpu(victim.cpu).value_or(AffinityMask{}));
-            return StealStep::next;
-        });
-        CRUCIBLE_TEST_ASSERT(kTest, is_worker && is_once && seen.popcount() + 1U == known.popcount());
+        AffinityMask seen_twice{};
+        bool is_twice_at_most = true;
+        bool const is_worker =
+            order.visit_victims(thief, [&seen, &seen_twice, &is_twice_at_most, thief](Victim victim) noexcept {
+                AffinityMask const one =
+                    ::foundation::algebra::lattices::mask_of_cpu(victim.cpu).value_or(AffinityMask{});
+                is_twice_at_most = is_twice_at_most && victim.cpu != thief && !seen_twice.holds(victim.cpu);
+                if (seen.holds(victim.cpu)) {
+                    seen_twice = ::foundation::algebra::lattices::AffinityLattice::join(seen_twice, one);
+                }
+                seen = ::foundation::algebra::lattices::AffinityLattice::join(seen, one);
+                return StealStep::next;
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, is_worker && is_twice_at_most && seen == seen_twice
+                                        && seen.popcount() + 1U == known.popcount());
     }
+}
+
+namespace cc = ::fixy::concurrent;
+
+// One CPU of each core of the scaled host: the lowest CPU of each core of the
+// mask, no sibling of a taken CPU, and no core with a busy CPU.
+void test_one_cpu_of_each_free_core() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_free_core(topo, AffinityMask::range(0, 47), AffinityMask{})
+                                    == mask_of_list("0-23"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_free_core(topo, AffinityMask::range(0, 47), AffinityMask::single(24))
+                                    == mask_of_list("1-23"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_free_core(topo, mask_of_list("24-30"), AffinityMask{})
+                                    == mask_of_list("24-26,28-30"));
+}
+
+// The places of a plan as two lists of dense positions, for a check.
+template <std::size_t Max, std::size_t Count>
+[[nodiscard]] bool has_places(cc::WorkerPlan<Max> const& plan, ::fixy::FixedArray<std::uint16_t, Count> const& groups,
+                              ::fixy::FixedArray<std::uint16_t, Count> const& nodes) {
+    if (plan.count() != Count) return false;
+    std::size_t position = 0;
+    bool is_same = true;
+    for (cc::WorkerPlace const place : plan.places()) {
+        ::fixy::Index<Count> const at = ::fixy::Index<Count>::check(position).expect("a place of the plan");
+        is_same = is_same && place.group == cc::PlaceGroup{groups.at(at)} && place.node == cc::PlaceNode{nodes.at(at)};
+        ++position;
+    }
+    return is_same;
+}
+
+// The walk of a thief of a plan.
+template <std::size_t Max>
+[[nodiscard]] ::fixy::FixedList<cc::VictimWorker, 256> walk_of(cc::WorkerPlan<Max> const& plan,
+                                                               ::fixy::Option<cc::RosterWorker> thief) {
+    ::fixy::FixedList<cc::VictimWorker, 256> walk{};
+    plan.visit_victims(thief, [&walk](cc::VictimWorker victim) noexcept {
+        static_cast<void>(walk.append(victim).expect("a walk of a test plan holds at most 256 visits"));
+        return StealStep::next;
+    });
+    return walk;
+}
+
+// True when the walk holds the workers of the list from first, each in the
+// ring.
+template <std::size_t Count>
+[[nodiscard]] bool is_worker_walk(::fixy::View<cc::VictimWorker const> walk, std::size_t first,
+                                  ::fixy::FixedArray<std::uint32_t, Count> const& workers, CpuDistance ring) {
+    std::size_t position = first;
+    for (std::uint32_t const worker : workers) {
+        bool const is_victim = walk.get(position).is_some_and([worker, ring](auto const& victim) noexcept {
+            return (*victim).worker == cc::RosterWorker{worker} && (*victim).ring == ring;
+        });
+        if (!is_victim) return false;
+        ++position;
+    }
+    return true;
+}
+
+// The plan of each core of the scaled host: one worker on the lowest CPU of
+// each core, in the order of the topology, with dense groups and nodes that a
+// roster takes.
+void test_worker_plan_of_the_scaled_host() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    cc::WorkerPlan<64> const plan =
+        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 47), cc::WorkerCount{64},
+                                    cc::CallerPlace::none)
+            .expect("the scaled host has cores");
+    CRUCIBLE_TEST_ASSERT(kTest, plan.count() == 24);
+    bool is_each_core = true;
+    for (std::uint32_t worker = 0; worker < 24; ++worker) {
+        is_each_core = is_each_core && plan.cpu_of(cc::RosterWorker{worker}).is_some_and([worker](auto cpu) noexcept {
+            return cpu == CpuIndex{worker};
+        });
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_each_core && plan.cpu_of(cc::RosterWorker{24}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         has_places(plan, ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                                                                                3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5},
+                                    ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                                                          2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
+    cc::SleepRoster<64> const roster{plan.places()};
+    static_cast<void>(roster);
+}
+
+// A plan of fewer workers than cores fills the first L3 group first, and a
+// plan whose first worker is the caller gives it no CPU.
+void test_worker_plan_of_few_workers() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    cc::WorkerPlan<64> const plan =
+        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 47), cc::WorkerCount{6},
+                                    cc::CallerPlace::first_worker)
+            .expect("the scaled host has cores");
+    CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 6>{0, 0, 0, 0, 1, 1},
+                                           ::fixy::FixedArray<std::uint16_t, 6>{0, 0, 0, 0, 1, 1}));
+    CRUCIBLE_TEST_ASSERT(kTest, plan.cpu_of(cc::RosterWorker{0}).is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, plan.cpu_of(cc::RosterWorker{5}).is_some_and([](auto cpu) noexcept { return cpu == CpuIndex{5}; }));
+}
+
+// The walks of a plan of the scaled host: worker 0 tries its L3 group, then
+// its package, then the other package, two rounds of each ring.  Worker 5
+// starts each ring after itself and wraps.  A thief with no index, or past
+// the workers, walks each worker one time.
+void test_worker_plan_walks() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    cc::WorkerPlan<64> const plan =
+        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 47), cc::WorkerCount{64},
+                                    cc::CallerPlace::none)
+            .expect("the scaled host has cores");
+    using Some = ::fixy::Option<cc::RosterWorker>;
+
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_zero = walk_of(plan, Some::some(cc::RosterWorker{0}));
+    CRUCIBLE_TEST_ASSERT(kTest, of_zero.size() == 2 * 23);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_worker_walk(of_zero.view(), 0, ::fixy::FixedArray<std::uint32_t, 6>{1, 2, 3, 1, 2, 3},
+                                        CpuDistance::L3Group));
+    CRUCIBLE_TEST_ASSERT(kTest, is_worker_walk(of_zero.view(), 6,
+                                               ::fixy::FixedArray<std::uint32_t, 8>{4, 5, 6, 7, 8, 9, 10, 11},
+                                               CpuDistance::Package));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_worker_walk(of_zero.view(), 22,
+                              ::fixy::FixedArray<std::uint32_t, 12>{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
+                              CpuDistance::Remote));
+
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_five = walk_of(plan, Some::some(cc::RosterWorker{5}));
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        is_worker_walk(of_five.view(), 0, ::fixy::FixedArray<std::uint32_t, 6>{6, 7, 4, 6, 7, 4}, CpuDistance::L3Group)
+            && is_worker_walk(of_five.view(), 6, ::fixy::FixedArray<std::uint32_t, 8>{8, 9, 10, 11, 8, 9, 10, 11},
+                              CpuDistance::Node)
+            && is_worker_walk(of_five.view(), 14, ::fixy::FixedArray<std::uint32_t, 8>{0, 1, 2, 3, 0, 1, 2, 3},
+                              CpuDistance::Package));
+
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_caller = walk_of(plan, Some{});
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_past = walk_of(plan, Some::some(cc::RosterWorker{30}));
+    CRUCIBLE_TEST_ASSERT(kTest, of_caller.size() == 24 && of_past.size() == 24);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_worker_walk(of_caller.view(), 0, ::fixy::FixedArray<std::uint32_t, 3>{0, 1, 2}, CpuDistance::Remote)
+                   && is_worker_walk(of_past.view(), 21, ::fixy::FixedArray<std::uint32_t, 3>{21, 22, 23},
+                                     CpuDistance::Remote));
+}
+
+// A mask with no online CPU and a refused tree give a refusal.  A flat plan
+// holds one group and one node, no CPU, and one ring of each worker.
+void test_worker_plan_refusals_and_flat_plan() {
+    const auto ctx = TreeCtx{eff::testing::test()};
+    {
+        FakeSysfsTree const tree{};
+        plant_scaled_host(tree);
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(
+            kTest, cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, AffinityMask::single(39),
+                                              cc::WorkerCount{2}, cc::CallerPlace::none)
+                       .is_err_and([](cc::PlanRefusal refusal) noexcept { return refusal == cc::PlanRefusal::NoCpu; }));
+    }
+    {
+        FakeSysfsTree const tree{};
+        tree.add_cpu_facts(0, 0, 0, "0,1024", "0-1");
+        tree.add_cpu_facts(1, 0, 1, "1", "0-1");
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 1),
+                                                        cc::WorkerCount{2}, cc::CallerPlace::none)
+                                 .is_err_and([](cc::PlanRefusal refusal) noexcept {
+                                     return refusal == cc::PlanRefusal::CpuPastCapacity;
+                                 }));
+    }
+    cc::WorkerPlan<8> const flat = cc::WorkerPlan<8>::flat(cc::WorkerCount{3});
+    CRUCIBLE_TEST_ASSERT(kTest, has_places(flat, ::fixy::FixedArray<std::uint16_t, 3>{0, 0, 0},
+                                           ::fixy::FixedArray<std::uint16_t, 3>{0, 0, 0}));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         flat.cpu_of(cc::RosterWorker{0}).is_none() && flat.cpu_of(cc::RosterWorker{2}).is_none());
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_one =
+        walk_of(flat, ::fixy::Option<cc::RosterWorker>::some(cc::RosterWorker{1}));
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        of_one.size() == 4
+            && is_worker_walk(of_one.view(), 0, ::fixy::FixedArray<std::uint32_t, 4>{2, 0, 2, 0}, CpuDistance::Remote));
 }
 
 // A host whose L3 group holds two nodes, as under sub-NUMA clustering, orders
@@ -914,8 +1141,17 @@ void test_level_orders_of_planted_hosts() {
         Victims const of_zero = victims_of(order, 0);
         CRUCIBLE_TEST_ASSERT(
             kTest,
-            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{1}, CpuDistance::Node)
-                && is_walk(of_zero.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 2>{2, 3}, CpuDistance::L3Group));
+            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 2>{1, 1}, CpuDistance::Node)
+                && is_walk(of_zero.walk.view(), 2, ::fixy::FixedArray<std::uint32_t, 2>{2, 3}, CpuDistance::L3Group));
+        // The plan of the host keeps the nodes inside its one L3 group.
+        cc::WorkerPlan<8> const plan =
+            cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 3), cc::WorkerCount{4},
+                                       cc::CallerPlace::none)
+                .expect("the tree has cores");
+        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 0, 0},
+                                               ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
+        cc::SleepRoster<8> const roster{plan.places()};
+        static_cast<void>(roster);
     }
     {
         FakeSysfsTree const tree{};
@@ -932,8 +1168,20 @@ void test_level_orders_of_planted_hosts() {
         Victims const of_zero = victims_of(order, 0);
         CRUCIBLE_TEST_ASSERT(
             kTest,
-            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{2}, CpuDistance::Node)
-                && is_walk(of_zero.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 2>{1, 3}, CpuDistance::Package));
+            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 2>{2, 2}, CpuDistance::Node)
+                && is_walk(of_zero.walk.view(), 2, ::fixy::FixedArray<std::uint32_t, 2>{1, 3}, CpuDistance::Package));
+        // The plan of the host has no L3 level, so the group of a worker is
+        // its node: the workers of CPUs 0 and 2, then of CPUs 1 and 3.
+        cc::WorkerPlan<8> const plan =
+            cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, AffinityMask::range(0, 3), cc::WorkerCount{4},
+                                       cc::CallerPlace::none)
+                .expect("the tree has cores");
+        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1},
+                                               ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
+        CRUCIBLE_TEST_ASSERT(
+            kTest, plan.cpu_of(cc::RosterWorker{1}).is_some_and([](auto cpu) noexcept { return cpu == CpuIndex{2}; }));
+        cc::SleepRoster<8> const roster{plan.places()};
+        static_cast<void>(roster);
     }
 }
 
@@ -1099,7 +1347,13 @@ int main() {
     test_map_of_the_scaled_host();
     test_distances_of_the_scaled_host();
     test_steal_order_of_the_scaled_host();
-    test_steal_order_names_each_other_worker_once();
+    test_steal_order_retry_and_stop();
+    test_steal_order_names_each_other_worker_twice();
+    test_one_cpu_of_each_free_core();
+    test_worker_plan_of_the_scaled_host();
+    test_worker_plan_of_few_workers();
+    test_worker_plan_walks();
+    test_worker_plan_refusals_and_flat_plan();
     test_level_orders_of_planted_hosts();
     test_map_refuses_a_cpu_past_the_capacity();
     test_two_probes_give_one_map();

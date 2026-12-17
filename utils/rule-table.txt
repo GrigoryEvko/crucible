@@ -764,6 +764,9 @@ witness <fixy/Saturated.h> no-match | fixy::Saturated<unsigned int> | fixy::Satu
 # holds.
 witness <foundation/core/Domain.h> private | foundation::core::ValueProof<unsigned char> | foundation::core::ValueProof<unsigned char>{forge::rvalue<foundation::core::DomainOutcome>(), forge::rvalue<unsigned char>()}
 witness <foundation/core/Domain.h> private | foundation::core::PairProof<unsigned char, unsigned char> | foundation::core::PairProof<unsigned char, unsigned char>{forge::rvalue<foundation::core::DomainOutcome>(), forge::rvalue<unsigned char>(), forge::rvalue<unsigned char>()}
+# A plan of the workers of a pool comes only from of_host, which reads the
+# topology, or from flat, so no plan holds places that no door checked.
+witness <fixy/concurrent/WorkerPlan.h> private | fixy::concurrent::WorkerPlan<4> | fixy::concurrent::WorkerPlan<4>{}
 # The entry of a waiter in an event count comes only from prepare_wait, which
 # enters the waiter in the count before it gives the entry.
 witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | fixy::concurrent::EventWait{forge::lvalue<fixy::concurrent::EventCount>(), std::uint32_t{0}}

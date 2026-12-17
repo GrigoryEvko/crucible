@@ -933,8 +933,11 @@ private:
     // avoided, and each stage claims its CPU in the table of the process
     // (fixy/concurrent/StageCpus.h).  Two runs at the same time then pin no
     // two stages to one CPU, no stage pins to a CPU of avoided, and a mask
-    // that the caller sets after the first run still applies.
-    // The run gives its CPUs back after the join.  The threads start and join
+    // that the caller sets after the first run still applies.  With the
+    // topology of the host, the candidates are one CPU of each core that holds
+    // no CPU of avoided (one_cpu_of_each_free_core of fixy/os/Topology.h).  So
+    // no two stages, and no stage and a thread of avoided, spin on the two SMT
+    // siblings of one core.  The run gives its CPUs back after the join.  The threads start and join
     // in src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
     // stages wait on each other, so the run gives the error of a stage thread
     // that did not start, and then no stage ran.  The CPUs go back in each
@@ -950,8 +953,10 @@ private:
         ::foundation::algebra::lattices::AffinityMask const allowed =
             stage_mask_avoiding(caller_affinity_(ctx), avoided);
         StageCpuClaim<sizeof...(Is)> affinity_cpus = ParallelismRule::with_host_topology(
-            [&allowed](::fixy::topology::Topology const& host) noexcept {
-                return claim_stage_cpus<sizeof...(Is)>(*process_stage_cpu_claims(), allowed, host.cache_clusters());
+            [&allowed, &avoided](::fixy::topology::Topology const& host) noexcept {
+                return claim_stage_cpus<sizeof...(Is)>(
+                    *process_stage_cpu_claims(), ::fixy::topology::one_cpu_of_each_free_core(host, allowed, avoided),
+                    host.cache_clusters());
             },
             [&allowed]() noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(
