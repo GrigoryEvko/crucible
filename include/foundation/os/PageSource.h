@@ -131,6 +131,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
+#include <foundation/core/Stamp.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/NumaNode.h>
@@ -726,10 +727,16 @@ private:
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO, core::Block, SpanUnits units,
                                                         Placement placement) noexcept;
 
-// The time of CLOCK_MONOTONIC in nanoseconds, for the age of a released span
-// of foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
+// The clock CLOCK_MONOTONIC, in nanoseconds.
+struct MonotonicClockTag final {};
+
+// A time of CLOCK_MONOTONIC in nanoseconds.
+using MonotonicStamp = ::foundation::core::Stamp<MonotonicClockTag, std::uint64_t>;
+
+// The time of CLOCK_MONOTONIC, for the age of a released span of
+// foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
 // no page of the vDSO, so it costs a system call: a read for the cold path
-// only.  A kernel that refuses the read gives zero.
-[[nodiscard]] std::uint64_t monotonic_nanoseconds() noexcept;
+// only.  A kernel that refuses the read gives the stamp zero.
+[[nodiscard]] MonotonicStamp monotonic_nanoseconds() noexcept;
 
 }  // namespace foundation::os

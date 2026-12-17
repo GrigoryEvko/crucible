@@ -200,15 +200,15 @@ core::Result<NumaNodeId, Errno> current_node() noexcept {
     return found;
 }
 
-std::uint64_t monotonic_nanoseconds() noexcept {
+MonotonicStamp monotonic_nanoseconds() noexcept {
     KernelTimespec now{};
     if (result_of(raw_syscall(key_of<Syscall::clock_gettime>(), Word{kClockMonotonic}, static_cast<void const*>(&now)))
             .is_err()) {
-        return 0;
+        return MonotonicStamp{};
     }
     // The monotonic clock counts from the boot, so the sum fits and is not
     // negative.  The clamp keeps a zero for a value that breaks that rule.
-    return core::saturating_narrow<std::uint64_t>(now.seconds * 1000000000LL + now.nanoseconds);
+    return MonotonicStamp{core::saturating_narrow<std::uint64_t>(now.seconds * 1000000000LL + now.nanoseconds)};
 }
 
 Reservation::~Reservation() {

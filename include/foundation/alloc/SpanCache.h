@@ -181,7 +181,7 @@ class SpanCache final {
     // A held span and the time of its release.
     struct Held {
         ResidentSpan span;
-        std::uint64_t released_at = 0;
+        os::MonotonicStamp released_at{};
     };
 
     // The spans that a search of the oldest span reads.
@@ -223,7 +223,7 @@ private:
     // The index of the oldest held span of the key, or of any key, or none.
     [[nodiscard]] core::Option<HeldIndex> oldest_(KeyFilter filter, SpanShape const& key) const noexcept {
         core::Option<HeldIndex> oldest{};
-        std::uint64_t oldest_at = 0;
+        os::MonotonicStamp oldest_at{};
         std::size_t position = 0;
         for (Held const& held : held_.view()) {
             bool const is_of_key = filter == KeyFilter::any_key || held.span.key() == key;
@@ -237,10 +237,15 @@ private:
     }
 
     // The index of a held span released before the age bound of now, or none.
-    [[nodiscard]] core::Option<HeldIndex> stale_(std::uint64_t now) const noexcept {
+    // A span released after now, such as in a test that steps its clock
+    // back, has no age and stays.
+    [[nodiscard]] core::Option<HeldIndex> stale_(os::MonotonicStamp now) const noexcept {
         std::size_t position = 0;
         for (Held const& held : held_.view()) {
-            if (now >= held.released_at && now - held.released_at > limits_.max_age_nanoseconds) {
+            bool const is_stale = now.steps_since(held.released_at).is_some_and([this](std::uint64_t age) noexcept {
+                return age > limits_.max_age_nanoseconds;
+            });
+            if (is_stale) {
                 return HeldIndex::check(position);
             }
             ++position;
@@ -258,7 +263,7 @@ private:
     }
 
     // Drops each span released before the age bound of now.
-    void decay_(std::uint64_t now, HeldList& dropped) noexcept {
+    void decay_(os::MonotonicStamp now, HeldList& dropped) noexcept {
         while (true) {
             core::Option<HeldIndex> stale = stale_(now);
             if (stale.is_none()) return;
@@ -283,13 +288,13 @@ public:
 
     // The newest held span of the key, or none.  The span holds the bytes of
     // its last owner, so it comes out as a DirtySpan.
-    [[nodiscard]] core::Option<DirtySpan> take(SpanShape const& key, std::uint64_t now) noexcept {
+    [[nodiscard]] core::Option<DirtySpan> take(SpanShape const& key, os::MonotonicStamp now) noexcept {
         HeldList dropped{};
         Guard const guard{*this};
         ++counts_.takes;
         decay_(now, dropped);
         core::Option<HeldIndex> newest{};
-        std::uint64_t newest_at = 0;
+        os::MonotonicStamp newest_at{};
         std::size_t position = 0;
         for (Held const& held : held_.view()) {
             if (held.span.key() == key && (newest.is_none() || held.released_at >= newest_at)) {
@@ -310,7 +315,7 @@ public:
     // limits then pass.  A span larger than the cap is dropped at once.  The
     // key of the span takes the node of its first page, so a take on that
     // node finds it.
-    void release(ResidentSpan&& span, std::uint64_t now) noexcept {
+    void release(ResidentSpan&& span, os::MonotonicStamp now) noexcept {
         span.take_node_of_first_page();
         HeldList dropped{};
         Guard const guard{*this};

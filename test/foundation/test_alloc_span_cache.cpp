@@ -53,6 +53,12 @@ static_assert(static_cast<std::int32_t>(::fixy::time::ClockId::monotonic)
 
 constexpr std::uint64_t kSecond = 1000000000ULL;
 
+// The time of the monotonic clock nanoseconds after its start, for a test
+// that steps the clock of a cache by hand.
+[[nodiscard]] constexpr os::MonotonicStamp at(std::uint64_t nanoseconds) noexcept {
+    return os::MonotonicStamp{nanoseconds};
+}
+
 // A span of pages bytes, committed, with its key on the node of its first
 // page, which the release gives the key.
 [[nodiscard]] alloc::ResidentSpan span_of(std::size_t pages) noexcept {
@@ -124,21 +130,21 @@ void test_the_count_of_one_key() {
     ::fixy::FixedList<alloc::ResidentSpan, 3> group = spans_on_one_node<3>(1);
     alloc::ResidentSpan first = take_first(group);
     alloc::SpanShape const key = first.key();
-    cache.release(static_cast<alloc::ResidentSpan&&>(first), 1);
+    cache.release(static_cast<alloc::ResidentSpan&&>(first), at(1));
     alloc::ResidentSpan second = take_first(group);
-    cache.release(static_cast<alloc::ResidentSpan&&>(second), 2);
+    cache.release(static_cast<alloc::ResidentSpan&&>(second), at(2));
     alloc::ResidentSpan third = take_first(group);
     std::uintptr_t const newest = third.address();
-    cache.release(static_cast<alloc::ResidentSpan&&>(third), 3);
+    cache.release(static_cast<alloc::ResidentSpan&&>(third), at(3));
     alloc::SpanCacheCounts const counts = cache.counts();
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.drops == 1 && counts.held_bytes == 2 * 4096);
-    ::fixy::Option<alloc::DirtySpan> taken = cache.take(key, 4);
+    ::fixy::Option<alloc::DirtySpan> taken = cache.take(key, at(4));
     CRUCIBLE_TEST_ASSERT(kTest, taken.is_some());
     alloc::ResidentSpan span = std::move(taken).expect("a held span of the key").zeroed();
     CRUCIBLE_TEST_ASSERT(kTest, span.address() == newest);
     alloc::SpanShape other = key;
     other.bytes = 2 * 4096;
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(other, 5).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(other, at(5)).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().hits == 1);
     ::fixy::check::pass(kTest, "a cache keeps two spans of one key, drops the oldest, and gives the newest\n");
 }
@@ -151,20 +157,20 @@ void test_the_byte_cap() {
     ::fixy::FixedList<alloc::ResidentSpan, 2> pages_of_one = spans_on_one_node<2>(1);
     alloc::ResidentSpan one = take_first(pages_of_one);
     alloc::SpanShape const key_of_one = one.key();
-    cache.release(static_cast<alloc::ResidentSpan&&>(one), 1);
+    cache.release(static_cast<alloc::ResidentSpan&&>(one), at(1));
     alloc::ResidentSpan two = span_of(2);
-    cache.release(std::move(two), 2);
+    cache.release(std::move(two), at(2));
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 2 && cache.counts().held_bytes == 3 * 4096);
     // A third span passes the cap, so the oldest span goes.
     alloc::ResidentSpan another = take_first(pages_of_one);
-    cache.release(static_cast<alloc::ResidentSpan&&>(another), 3);
+    cache.release(static_cast<alloc::ResidentSpan&&>(another), at(3));
     alloc::SpanCacheCounts const counts = cache.counts();
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.held_bytes == 3 * 4096 && counts.drops == 1);
     // A span larger than the cap goes at once, and the held spans stay.
     alloc::ResidentSpan large = span_of(4);
-    cache.release(std::move(large), 4);
+    cache.release(std::move(large), at(4));
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 2 && cache.counts().drops == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key_of_one, 5).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key_of_one, at(5)).is_some());
     ::fixy::check::pass(kTest, "a cache holds at most its cap of bytes and drops a span larger than the cap\n");
 }
 
@@ -173,28 +179,35 @@ void test_the_age_bound() {
         .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
     alloc::ResidentSpan old = span_of(1);
     alloc::SpanShape const key = old.key();
-    cache.release(std::move(old), kSecond);
+    cache.release(std::move(old), at(kSecond));
     alloc::ResidentSpan young = span_of(2);
     alloc::SpanShape const young_key = young.key();
-    cache.release(std::move(young), 5 * kSecond);
+    cache.release(std::move(young), at(5 * kSecond));
     // At 11 s past its release, the old span is past the bound, and a take of
     // another key drops it.
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(young_key, 11 * kSecond + 1).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(young_key, at(11 * kSecond + 1)).is_some());
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 0 && cache.counts().drops == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, 11 * kSecond + 2).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, at(11 * kSecond + 2)).is_none());
     // A span at the bound stays, and a release past the bound of a held span
     // drops it.  The take uses the key of the kept span, whose node can
     // differ from the node of the old span.
     alloc::ResidentSpan kept = span_of(1);
     alloc::SpanShape const kept_key = kept.key();
-    cache.release(static_cast<alloc::ResidentSpan&&>(kept), 20 * kSecond);
-    CRUCIBLE_TEST_ASSERT(kTest, cache.take(kept_key, 30 * kSecond).is_some());
+    cache.release(static_cast<alloc::ResidentSpan&&>(kept), at(20 * kSecond));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(kept_key, at(30 * kSecond)).is_some());
     alloc::ResidentSpan stale = span_of(1);
-    cache.release(std::move(stale), 40 * kSecond);
+    cache.release(std::move(stale), at(40 * kSecond));
     alloc::ResidentSpan fresh = span_of(2);
-    cache.release(std::move(fresh), 50 * kSecond + 1);
+    cache.release(std::move(fresh), at(50 * kSecond + 1));
     CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().drops == 2);
-    ::fixy::check::pass(kTest, "a take and a release drop each span past the age bound\n");
+    // A clock that steps back gives a span released after now no age, so the
+    // span stays.
+    alloc::ResidentSpan later = span_of(1);
+    alloc::SpanShape const later_key = later.key();
+    cache.release(std::move(later), at(200 * kSecond));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().drops == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(later_key, at(100 * kSecond)).is_some());
+    ::fixy::check::pass(kTest, "a take and a release drop each span past the age bound, and no span of the future\n");
 }
 
 // A row of the zero mint: T{} is zero bytes.
@@ -336,9 +349,9 @@ void test_a_value_init_box_over_a_dirty_span() {
 }
 
 void test_the_clock_steps() {
-    std::uint64_t const first = os::monotonic_nanoseconds();
-    std::uint64_t const second = os::monotonic_nanoseconds();
-    CRUCIBLE_TEST_ASSERT(kTest, first != 0 && second >= first);
+    os::MonotonicStamp const first = os::monotonic_nanoseconds();
+    os::MonotonicStamp const second = os::monotonic_nanoseconds();
+    CRUCIBLE_TEST_ASSERT(kTest, first.word() != 0 && second.steps_since(first).is_some());
     ::fixy::check::pass(kTest, "the clock of the cache reads a time that does not go back\n");
 }
 
