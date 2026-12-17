@@ -19,8 +19,10 @@
 //   steals, runs the stolen halves, and parks through the SleepRoster.  The
 //   seats are the last part of the host, so they stop and join before the
 //   pool ends: the end of a seat calls the stop of the pool and joins its
-//   thread.  The host is Pinned and lives in a Box, so each seat and each
-//   reference of a thread to the pool keep one address.
+//   thread.  The constructor states that order with lends_before of
+//   foundation/MemberOrder.h, so a move of a member breaks the build.  The
+//   host is Pinned and lives in a Box, so each seat and each reference of a
+//   thread to the pool keep one address.
 //
 // Callers
 //   A caller is a temporary worker of the pool (the caller slots of
@@ -86,6 +88,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/MemberOrder.h>
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -320,7 +323,11 @@ private:
              std::index_sequence<Is...> /*seats*/) noexcept
         : pool_{PoolKey<MaxWorkers, MaxCallers>{}, ctx, plan},
           seats_{Seat{SeatKey<MaxWorkers, MaxCallers>{}, lend_pool_(pool_), static_cast<std::uint32_t>(Is), ctx,
-                      seat_options(plan, options, static_cast<std::uint32_t>(Is)), plan.count()}...} {}
+                      seat_options(plan, options, static_cast<std::uint32_t>(Is)), plan.count()}...} {
+        static_assert(::foundation::lends_before<^^PoolHost::pool_, ^^PoolHost::seats_>(),
+                      "each seat borrows the pool of the host, so the pool comes before the seats, and the seats "
+                      "end first (the seats)");
+    }
 
     // The Ref of the pool that each seat holds (the seats).
     [[nodiscard]] static typename Seat::PoolRef lend_pool_(Pool const& pool) noexcept {
