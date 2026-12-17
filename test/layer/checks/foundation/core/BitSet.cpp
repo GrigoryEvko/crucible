@@ -88,6 +88,59 @@ static_assert(BitSetKey<SlotKey, 5> && BitSetKey<ArgumentKey, 32> && !BitSetKey<
 static_assert(!BitSetKey<Side<SlotRole, std::size_t>, 5> && !BitSetKey<Side<SlotRole, Index<4>>, 5>);
 static_assert(BitKeyKind<SlotKey>::is_proven && sizeof(BitSet<5, SlotKey>) == 1);
 
+// An indexed key: a final class of a domain that holds an Index of the count
+// of the set, gives it through index(), and makes itself from one only by an
+// explicit construction.  The Index proves its bound.  A class whose Index
+// converts to it, a class that is not final, and a class of an Index of
+// another count are no keys.
+class LaneKey final {
+public:
+    using index_type = Index<5>;
+    constexpr explicit LaneKey(index_type index) noexcept : index_{index} {}
+    [[nodiscard]] constexpr index_type index() const noexcept { return index_; }
+
+private:
+    index_type index_;
+};
+class ConvertedLaneKey final {
+public:
+    using index_type = Index<5>;
+    constexpr ConvertedLaneKey(index_type index) noexcept : index_{index} {}
+    [[nodiscard]] constexpr index_type index() const noexcept { return index_; }
+
+private:
+    index_type index_;
+};
+class OpenLaneKey {
+public:
+    using index_type = Index<5>;
+    constexpr explicit OpenLaneKey(index_type index) noexcept : index_{index} {}
+    [[nodiscard]] constexpr index_type index() const noexcept { return index_; }
+
+private:
+    index_type index_;
+};
+static_assert(BitSetKey<LaneKey, 5> && !BitSetKey<LaneKey, 6> && !BitSetKey<LaneKey, 4>);
+static_assert(!BitSetKey<ConvertedLaneKey, 5> && !BitSetKey<OpenLaneKey, 5>);
+static_assert(BitKeyKind<LaneKey>::is_proven && sizeof(BitSet<5, LaneKey>) == 1);
+
+// The walk of a set of indexed keys gives each key of the set in the order
+// of its Index.
+[[nodiscard]] consteval bool walks_indexed_keys() {
+    BitSet<5, LaneKey> lanes{};
+    lanes.set(LaneKey{Index<5>{StaticIndex<4>{}}});
+    lanes.set(LaneKey{Index<5>{StaticIndex<1>{}}});
+    std::size_t const order = lanes.with_keys([](auto const& keys) {
+        std::size_t positions = 0;
+        for (LaneKey const lane : keys)
+            positions = positions * 10 + lane.index().raw();
+        return positions;
+    });
+    return order == 14 && lanes.test(LaneKey{Index<5>{StaticIndex<4>{}}})
+        && !lanes.test(LaneKey{Index<5>{StaticIndex<0>{}}});
+}
+static_assert(walks_indexed_keys());
+
 // A fixed set takes its key, an Index of a smaller count, and no number.  An
 // index of a larger set and a key of a different domain do not convert.
 template <class Set, class Key>

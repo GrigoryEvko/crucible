@@ -20,7 +20,7 @@
 //
 // Keys of a BitSet
 //   The key type is the index type of the domain of the set, so a set of the
-//   scalar slots of an op refuses an argument position.  Four kinds of key
+//   scalar slots of an op refuses an argument position.  Five kinds of key
 //   pass, and the key is Index<N> when the set names none:
 //   Index<N>            the type proves the key below N, so no verb checks it.
 //                       An Index<M> with M < N converts to an Index<N>, and an
@@ -31,6 +31,13 @@
 //                       the sets of two domains of one count, or of two counts
 //                       where the smaller Index converts, take keys that never
 //                       mix
+//   an indexed key      a final class of a domain that holds an Index<N>, such
+//                       as a NUMA node of foundation/os/NumaNode.h: it names
+//                       Index<N> as its index_type, gives it through index(),
+//                       and makes itself from one through an explicit
+//                       constructor, which the walk calls.  The Index proves
+//                       the key below N, so no verb checks it, and the key
+//                       converts to no other key
 //   a scoped enum       each enumerator must lie below N, which the check
 //                       reads by reflection.  A value of the enum that no
 //                       enumerator names can still exist, so each verb compares
@@ -259,6 +266,19 @@ struct BitKeyKind<Side<Tag, Index<M>>> {
     }
 };
 
+// An indexed key: a final class that names an Index as its index_type and
+// gives it through index().  The Index proves the position below its count.
+template <class Key>
+    requires std::is_class_v<Key> && std::is_final_v<Key> && requires(Key const& key) {
+        typename Key::index_type;
+        { key.index() } noexcept -> std::same_as<typename Key::index_type>;
+    }
+struct BitKeyKind<Key> {
+    static constexpr bool is_proven = true;
+
+    [[nodiscard]] static constexpr std::size_t position_of_(Key const& key) noexcept { return key.index().raw(); }
+};
+
 template <class Tag, UnsignedInteger Word>
 struct BitKeyKind<Id<Tag, Word>> {
     static constexpr bool is_proven = false;
@@ -329,14 +349,25 @@ struct HeapBitSetState {
 template <class Key, std::size_t N>
 concept RoleIndexKey = std::is_same_v<Key, Side<typename Key::tag_type, Index<N>>>;
 
+// An indexed key of a set of N positions: a final class of a domain whose
+// index_type is Index<N>, whose index() gives it, and whose explicit
+// constructor makes the key from it.  No Index converts to the key, so a key
+// of another domain of the same count does not pass.
+template <class Key, std::size_t N>
+concept IndexedKey = std::is_class_v<Key> && std::is_final_v<Key> && std::is_nothrow_constructible_v<Key, Index<N>>
+                  && !std::is_convertible_v<Index<N>, Key> && requires(Key const& key) {
+                         requires std::same_as<typename Key::index_type, Index<N>>;
+                         { key.index() } noexcept -> std::same_as<Index<N>>;
+                     };
+
 // A key of a BitSet of N positions (the keys of a BitSet): Index<N>, the Side
-// of an Index<N>, a scoped enum whose word holds each position below N, or an
-// Id whose word holds each position below N.  The gate reads no template that
-// a unit can specialize.  The class of the set reads the enumerators of an
-// enum key.
+// of an Index<N>, an indexed key of Index<N>, a scoped enum whose word holds
+// each position below N, or an Id whose word holds each position below N.
+// The gate reads no template that a unit can specialize.  The class of the
+// set reads the enumerators of an enum key.
 template <class Key, std::size_t N>
 concept BitSetKey =
-    std::is_same_v<Key, Index<N>> || RoleIndexKey<Key, N>
+    std::is_same_v<Key, Index<N>> || RoleIndexKey<Key, N> || IndexedKey<Key, N>
     || (std::is_scoped_enum_v<Key> && detail::word_holds_positions_(^^Key, N)) || detail::is_id_of_positions_(^^Key, N);
 
 template <std::size_t N, class Key = Index<N>>
@@ -425,6 +456,9 @@ public:
         std::size_t const position = word_ * detail::bits_in_<Word> + static_cast<std::size_t>(countr_zero(bits_));
         if constexpr (std::is_scoped_enum_v<Member>) {
             return static_cast<Member>(position);
+        } else if constexpr (requires { typename Member::index_type; }) {
+            using Proven = typename Member::index_type;
+            return Member{Proven::of_bit_of_set_(position)};
         } else if constexpr (requires { typename Member::tag_type; }) {
             using Proven = typename Member::value_type;
             return Member{Proven::of_bit_of_set_(position)};
