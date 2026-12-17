@@ -837,8 +837,7 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     os::SpanCensus const census = span.census().expect("a kernel of 6.7 or later gives a census");
     CRUCIBLE_TEST_ASSERT(test, census.is_census_of(span.range()));
     CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && count_huge_kinds(census) == census.huge_units());
-    bool const is_base_arm =
-        os::booking_arm_of(os::running_kernel(), span.page_size()) == os::BookingArm::base_pages;
+    bool const is_base_arm = os::booking_arm_of(os::running_kernel(), span.page_size()) == os::BookingArm::base_pages;
     CRUCIBLE_TEST_ASSERT(test, !is_base_arm || census.huge_units() == 0);
     if (is_own_record) {
         CRUCIBLE_TEST_ASSERT(test, record.anonymous_huge_bytes == census.huge_units() * kHugePageBytes.raw());
