@@ -653,6 +653,22 @@ struct ActiveRegionFigures {
     return CRUCIBLE_HANDLE_LIVE;
 }
 
+// The result of an export before its write: the flush through the init
+// context of the caller, then the counts of the getters of
+// crucible_read_status.  A background that stopped before the flush leaves
+// the region unsure, and is_flushed then tells the export to write nothing.
+[[nodiscard]] CrucibleExportResult flushed_export_of(crucible::Vigil& vigil, ::fixy::InitLoadCtx const& io) noexcept {
+    CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
+    result.is_flushed = vigil.flush(io).is_ok() ? 1U : 0U;
+    result.bg_iterations = vigil.bg_iterations_completed();
+    result.num_ops = vigil
+                         .with_active_region(
+                             vigil.mint_producer_context(),
+                             [](crucible::RegionNode const& region) noexcept -> uint32_t { return region.num_ops(); })
+                         .value_or(uint32_t{0});
+    return result;
+}
+
 }  // namespace
 
 extern "C" {
@@ -1144,21 +1160,12 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-export-crtrace]: a C entry takes and
 // parks, and the open and the write wait on the disk.  The door of the init
 // context gives the Block and the Nondet of the wait, the allocation of the
 // buffer and the right to open and to write the file.
-// The export flushes first.  A background that stopped before the flush
-// leaves the region unsure, so the export then writes nothing.  The counts of
-// the result come after the flush, from the getters of crucible_read_status.
+// The export flushes first (flushed_export_of), and it writes the trace only
+// after a flush.
 uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, CrucibleExportResult* out) noexcept {
     return answer(h, out, [path](crucible::Vigil& vigil) noexcept {
         const ::fixy::InitLoadCtx io{::foundation::effects::host::InitOwner::mint_init_context()};
-        CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
-        result.is_flushed = vigil.flush(io).is_ok() ? 1U : 0U;
-        result.bg_iterations = vigil.bg_iterations_completed();
-        result.num_ops = vigil
-                             .with_active_region(vigil.mint_producer_context(),
-                                                 [](crucible::RegionNode const& region) noexcept -> uint32_t {
-                                                     return region.num_ops();
-                                                 })
-                             .value_or(uint32_t{0});
+        CrucibleExportResult result = flushed_export_of(vigil, io);
         if (result.is_flushed == 1U) result.is_written = export_trace_of(vigil, path, io);
         return result;
     });
