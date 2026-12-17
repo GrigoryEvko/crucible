@@ -116,6 +116,69 @@ inline constexpr int max_subobject_depth = 64;
 template <typename T>
 concept ImplicitLifetimeThroughout = detail::is_implicit_lifetime_throughout_at(^^T, 0);
 
+namespace detail {
+
+// The bytes of an object of Size bytes, for the image of a value.
+template <std::size_t Size>
+struct ByteImage {
+    unsigned char bytes[Size] = {};
+};
+
+// The largest type whose value the check below evaluates.  The compiler
+// builds the value and its image in constant evaluation, so the bound keeps
+// the cost of a check small.
+inline constexpr std::size_t max_zero_checked_bytes = 4096;
+
+// True when the value-initialized T has a zero in each byte.  A padding byte
+// has no value in constant evaluation, so a T with padding gives no constant
+// and fails the constraint that names this call.  So does a T with a union,
+// a pointer, a pointer to a member or a reference member at any depth, which
+// a bit cast in constant evaluation refuses ([bit.cast]).  Complexity:
+// O(sizeof(T)).
+template <typename T>
+[[nodiscard]] constexpr bool value_init_is_zero_bytes() noexcept {
+    const ByteImage<sizeof(T)> image = __builtin_bit_cast(ByteImage<sizeof(T)>, T{});
+    for (std::size_t index = 0; index < sizeof(T); ++index) {
+        if (image.bytes[index] != 0) return false;
+    }
+    return true;
+}
+
+}  // namespace detail
+
+// A type whose value-initialized object has the bytes of fresh zero pages:
+// its lifetime can start over zero bytes, and each subobject then holds the
+// value that T{} gives it.  So an owner of zero pages, such as a PageArray of
+// foundation/alloc/PageOwners.h, starts its elements with no write.
+//
+// The type is implicit-lifetime throughout, a walk by reflection of each
+// subobject (ImplicitLifetimeThroughout), trivially copyable and trivially
+// destructible, and it starts with no throw and no argument.  The value check
+// evaluates T{} and reads its bytes at compile time: a default member
+// initializer of a value other than zero fails it, and so does a padding
+// byte, which has no value there.  A union, a pointer, a pointer to a member
+// and a reference member fail it too, whose value a zero byte does not name
+// on each platform.  The check holds for a type of at most
+// max_zero_checked_bytes bytes.  An array of such a type holds it too, so a
+// large owner keeps an array of small elements.
+template <typename T>
+concept ValueInitIsZeroBytes =
+    ImplicitLifetimeThroughout<T> && std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>
+    && std::is_nothrow_default_constructible_v<T> && (sizeof(T) <= detail::max_zero_checked_bytes)
+    && requires { typename std::bool_constant<detail::value_init_is_zero_bytes<T>()>; }
+    && detail::value_init_is_zero_bytes<T>();
+
+// A class whose value-initialization T() writes each byte of the object.  An
+// aggregate has no constructor of its author, so T() first zero-initializes
+// the whole object, each padding byte too, and then runs the default member
+// initializers and the constructors of the members ([dcl.init.general]).  So
+// an owner that builds T() in storage with bytes of an earlier object hands
+// out no byte of that object.  T{} of an aggregate is an aggregate
+// initialization, which writes no padding byte, so such an owner spells T().
+template <typename T>
+concept ValueInitWritesEachByte =
+    std::is_class_v<T> && std::is_aggregate_v<T> && std::is_nothrow_default_constructible_v<T>;
+
 // T, made const when the storage is const.  A view over read-only bytes
 // keeps that access in its element type.  start_as_array of
 // foundation/core/Array.h gives its View this element type.

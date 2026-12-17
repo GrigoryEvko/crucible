@@ -157,6 +157,94 @@ static_assert(!ImplicitLifetimeThroughout<LinearToken[2]> && !ImplicitLifetimeTh
 static_assert(ImplicitLifetimeThroughout<MaybeLinear<false>>,
               "an instance whose condition is false is no linear class");
 
+// ValueInitIsZeroBytes: the value-initialized object has a zero in each byte.
+// Each refused shape below differs from an accepted shape in one point, so
+// each refusal names one reason.
+enum class Kind : unsigned char {
+    none,
+    some
+};
+struct ZeroCounts {
+    unsigned long long count = 0;
+    unsigned int weight{};
+    Kind kind = Kind::none;
+    bool is_set = false;
+    unsigned short pad0{};
+};
+struct NestsZeroCounts {
+    ::foundation::core::FixedArray<ZeroCounts, 3> rows{};
+    ::foundation::core::FixedArray<float, 2> scale{};
+};
+struct DerivesZeroCounts : ZeroCounts {};
+struct NonZeroDefault {
+    unsigned int count = 7;
+};
+struct NonZeroEnumDefault {
+    Kind kind = Kind::some;
+};
+struct NegativeZero {
+    double value = -0.0;
+};
+struct HoldsPadding {
+    unsigned char tag{};
+    unsigned long long count{};
+};
+// A View holds the address of its first element: a pointer member of the base.
+struct HoldsAddress {
+    ::foundation::core::View<int> elements{};
+};
+struct NestsNonZeroDefault {
+    ::foundation::core::FixedArray<NonZeroDefault, 2> rows{};
+};
+struct LargerThanTheBound {
+    ::foundation::core::FixedArray<unsigned char, detail::max_zero_checked_bytes + 1> bytes{};
+};
+struct EndsWithACount {
+    ~EndsWithACount() {}
+    unsigned int count = 0;
+};
+
+static_assert(ValueInitIsZeroBytes<int> && ValueInitIsZeroBytes<double> && ValueInitIsZeroBytes<Kind>
+                  && ValueInitIsZeroBytes<bool>,
+              "the value-initialized scalar is zero bytes");
+static_assert(ValueInitIsZeroBytes<ZeroCounts> && ValueInitIsZeroBytes<NestsZeroCounts>
+                  && ValueInitIsZeroBytes<DerivesZeroCounts> && ValueInitIsZeroBytes<ZeroCounts[4]>,
+              "zero defaults with named pad bytes are zero bytes, as a member, a base and an array element");
+static_assert(!ValueInitIsZeroBytes<NonZeroDefault> && !ValueInitIsZeroBytes<NonZeroEnumDefault>
+                  && !ValueInitIsZeroBytes<NestsNonZeroDefault>,
+              "a default member initializer of a value other than zero is no zero byte, at each depth");
+static_assert(!ValueInitIsZeroBytes<NegativeZero>, "the bytes of -0.0 are not zero, although its value equals 0.0");
+static_assert(!ValueInitIsZeroBytes<HoldsPadding>, "a padding byte has no value, so the check gives no constant");
+static_assert(!ValueInitIsZeroBytes<HoldsAddress> && !ValueInitIsZeroBytes<::foundation::core::View<int>>,
+              "a bit cast refuses an address, whose null value no zero byte names on each platform");
+static_assert(!ValueInitIsZeroBytes<LargerThanTheBound>, "the check evaluates no type above its bound");
+static_assert(!ValueInitIsZeroBytes<EndsWithACount>, "an object with a destructor is not ended by an unmap");
+static_assert(!ValueInitIsZeroBytes<ProofShape> && !ValueInitIsZeroBytes<HoldsProof>
+                  && !ValueInitIsZeroBytes<MarkedCount> && !ValueInitIsZeroBytes<LinearToken>,
+              "a type whose lifetime cannot start over bytes is refused first");
+
+// ValueInitWritesEachByte: T() of an aggregate zero-initializes each byte.  A
+// class with a constructor of its author is no aggregate, and its T() writes
+// only what that constructor writes.
+struct CountsFromSeven {
+    unsigned int count = 7;
+    unsigned char tag{};
+};
+class StartsItself {
+public:
+    StartsItself() noexcept : count_{7} {}
+
+private:
+    unsigned int count_ = 0;
+    unsigned char tag_{};
+};
+static_assert(ValueInitWritesEachByte<CountsFromSeven> && ValueInitWritesEachByte<NestsZeroCounts>
+                  && ValueInitWritesEachByte<HoldsPadding>,
+              "T() of an aggregate zero-initializes each byte, padding and nonzero members too");
+static_assert(!ValueInitWritesEachByte<StartsItself> && !ValueInitWritesEachByte<int>
+                  && !ValueInitWritesEachByte<ProofShape>,
+              "T() of a class with its own constructor, or of a scalar, is no proof of each byte");
+
 }  // namespace detail::lifetime_self_test
 
 }  // namespace foundation::lifetime
