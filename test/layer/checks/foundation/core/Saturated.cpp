@@ -2,6 +2,7 @@
 
 #include <foundation/core/Saturated.h>
 
+#include <foundation/core/Convert.h>
 #include <foundation/core/Domain.h>
 #include <foundation/core/Number.h>
 
@@ -191,7 +192,8 @@ template <class T>
 inline constexpr auto saturates_with_edges = [](T value) noexcept {
     return saturates_both_ways(value, T{0}) && saturates_both_ways(value, T{1})
         && saturates_both_ways(value, ::foundation::core::max_of<T>)
-        && saturates_both_ways(value, ::foundation::core::min_of<T>) && saturates_both_ways(value, static_cast<T>(-1));
+        && saturates_both_ways(value, ::foundation::core::min_of<T>)
+        && saturates_both_ways(value, ::foundation::core::wrapping_narrow<T>(-1));
 };
 constexpr auto each_unsigned_byte =
     ::foundation::core::for_each_value<std::uint8_t, saturates_with_edges<std::uint8_t>>();

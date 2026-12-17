@@ -43,6 +43,13 @@ private:
         return static_cast<underlying_type>(e);
     }
 
+    // Each bit of the underlying type, the operand of a complement.  A word
+    // of 8 or 16 bits promotes to int, and ~ of the int sets the bits above
+    // the word.  An exclusive or with this constant keeps each bit inside the
+    // word, so the result fits the word with no cut.
+    static constexpr underlying_type all_bits_ =
+        static_cast<underlying_type>(~std::uint64_t{0} >> (64 - 8 * sizeof(underlying_type)));
+
 public:
     constexpr Bits() noexcept = default;
 
@@ -64,7 +71,7 @@ public:
 
     constexpr void set(EnumType f) noexcept { bits_ = static_cast<underlying_type>(bits_ | to_underlying(f)); }
     constexpr void unset(EnumType f) noexcept {
-        bits_ = static_cast<underlying_type>(bits_ & static_cast<underlying_type>(~to_underlying(f)));
+        bits_ = static_cast<underlying_type>(bits_ & (to_underlying(f) ^ all_bits_));
     }
     constexpr void toggle(EnumType f) noexcept { bits_ = static_cast<underlying_type>(bits_ ^ to_underlying(f)); }
     constexpr void clear() noexcept { bits_ = 0; }
@@ -95,7 +102,7 @@ public:
         return Bits{from_raw_tag_t{}, static_cast<underlying_type>(a.bits_ ^ b.bits_)};
     }
     [[nodiscard]] friend constexpr Bits operator~(Bits a) noexcept {
-        return Bits{from_raw_tag_t{}, static_cast<underlying_type>(~a.bits_)};
+        return Bits{from_raw_tag_t{}, static_cast<underlying_type>(a.bits_ ^ all_bits_)};
     }
 
     [[nodiscard]] friend constexpr Bits operator|(Bits a, EnumType e) noexcept {

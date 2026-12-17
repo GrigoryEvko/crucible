@@ -14,6 +14,7 @@
 // and costs cycles.
 
 #include <foundation/Platform.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Region.h>
 
 #include <concepts>
@@ -28,7 +29,7 @@ namespace foundation::core::ct {
 // the invariant that the input really is 0 or 1.
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T mask_from_bit(T bit01) noexcept {
-    return static_cast<T>(T{0} - (bit01 & T{1}));
+    return wrapping_narrow<T>(T{0} - (bit01 & T{1}));
 }
 
 // Returns a when bit01 is 1 and b when it is 0.  A T of 8 or 16 bits
@@ -37,7 +38,7 @@ template <std::unsigned_integral T>
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T select(T bit01, T a, T b) noexcept {
     const T m = mask_from_bit(bit01);
-    return static_cast<T>((a & m) | (b & static_cast<T>(~m)));
+    return static_cast<T>((a & m) | (b & wrapping_narrow<T>(~m)));
 }
 
 // Returns 1 when x is zero and 0 otherwise.  For any non-zero x the
@@ -45,7 +46,7 @@ template <std::unsigned_integral T>
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T is_zero(T x) noexcept {
     constexpr int bits = static_cast<int>(sizeof(T) * 8);
-    const T neg_x = static_cast<T>(T{0} - x);
+    const T neg_x = wrapping_narrow<T>(T{0} - x);
     return static_cast<T>((neg_x | x) >> (bits - 1) ^ T{1});
 }
 
@@ -180,8 +181,9 @@ bool eq(::foundation::core::View<A, N>, ::foundation::core::View<B, M>) =
 template <std::unsigned_integral T>
 [[nodiscard]] constexpr T less(T a, T b) noexcept {
     constexpr int bits = static_cast<int>(sizeof(T) * 8);
-    T const diff = static_cast<T>(a - b);
-    T const lt = static_cast<T>((static_cast<T>(~a) & b) | (static_cast<T>(static_cast<T>(~a) | b) & diff));
+    T const diff = wrapping_narrow<T>(a - b);
+    T const not_a = wrapping_narrow<T>(~a);
+    T const lt = static_cast<T>((not_a & b) | (static_cast<T>(not_a | b) & diff));
     return static_cast<T>(lt >> (bits - 1)) & T{1};
 }
 

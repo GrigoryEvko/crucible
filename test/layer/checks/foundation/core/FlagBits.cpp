@@ -2,6 +2,7 @@
 
 #include <foundation/core/FlagBits.h>
 
+#include <foundation/core/Convert.h>
 #include <foundation/core/Domain.h>
 
 #include <cstdint>
@@ -112,7 +113,7 @@ static_assert(bitwise_works());
 [[nodiscard]] consteval bool complement_works() noexcept {
     B a{F::A};
     B na = ~a;
-    return na.raw() == static_cast<std::uint8_t>(~static_cast<std::uint8_t>(0x01));
+    return na.raw() == std::uint8_t{0xFE};
 }
 static_assert(complement_works());
 
@@ -208,9 +209,10 @@ inline constexpr auto holds_at_each_raw_byte = [](std::uint8_t raw) noexcept {
     for (unsigned bit = 0; bit < 8; ++bit)
         ones += ((unsigned{raw} >> bit) & 1U) != 0 ? 1 : 0;
     Bits<TestU8> const bits = Bits<TestU8>::from_raw(raw);
-    return bits.popcount() == ones && bits.raw() == raw && (~bits).raw() == static_cast<std::uint8_t>(~raw)
-        && bits.none() == (raw == 0) && steps_flag(raw, TestU8::A) && steps_flag(raw, TestU8::B)
-        && steps_flag(raw, TestU8::C) && steps_flag(raw, TestU8::D);
+    return bits.popcount() == ones && bits.raw() == raw
+        && (~bits).raw() == ::foundation::core::wrapping_narrow<std::uint8_t>(~raw) && bits.none() == (raw == 0)
+        && steps_flag(raw, TestU8::A) && steps_flag(raw, TestU8::B) && steps_flag(raw, TestU8::C)
+        && steps_flag(raw, TestU8::D);
 };
 constexpr auto each_raw_byte = ::foundation::core::for_each_value<std::uint8_t, holds_at_each_raw_byte>();
 static_assert(each_raw_byte.holds(), each_raw_byte.report());
