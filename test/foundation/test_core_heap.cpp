@@ -55,13 +55,15 @@ void take_zeroed_storage(alloc::Layout const& layout) noexcept {
 }
 
 // A request of zero bytes, an alignment that is not a power of two, and
-// bytes past the largest object give an error, and the process goes on.
+// bytes past the largest object give an error, and the process goes on.  An
+// Alignment of a constant that is no power of two does not compile, so the
+// count of the run time goes through mint_alignment.
 void test_bad_requests_give_errors(TestRunnerCtx const& test) {
-    CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{0}, alloc::Alignment{8}))
+    CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{0}, alloc::Alignment{std::size_t{8}}))
                                    == alloc::LayoutError::zero_bytes);
-    CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{8}, alloc::Alignment{0}))
+    CRUCIBLE_TEST_ASSERT(test, alloc::mint_alignment(ByteCount{0}).err().value_or(alloc::LayoutError::zero_bytes)
                                    == alloc::LayoutError::alignment_not_power_of_two);
-    CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{8}, alloc::Alignment{24}))
+    CRUCIBLE_TEST_ASSERT(test, alloc::mint_alignment(ByteCount{24}).err().value_or(alloc::LayoutError::zero_bytes)
                                    == alloc::LayoutError::alignment_not_power_of_two);
     CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{~std::size_t{0} - 4096}, alloc::Alignment{8}))
                                    == alloc::LayoutError::too_large);

@@ -44,7 +44,8 @@ using ::foundation::core::ByteCount;
 // the run-time path.
 [[nodiscard, gnu::noinline]] std::uint8_t run_time_class(std::size_t bytes, std::size_t alignment) noexcept {
     alloc::Layout const layout =
-        alloc::mint_layout(ByteCount{bytes}, alloc::Alignment{alignment}).expect("the test gives a layout");
+        alloc::mint_layout(ByteCount{bytes}, alloc::mint_alignment(ByteCount{alignment}).expect("a power of two"))
+            .expect("the test gives a layout");
     return static_cast<std::uint8_t>(alloc::class_for(layout).value_or(alloc::SizeClass{0}));
 }
 

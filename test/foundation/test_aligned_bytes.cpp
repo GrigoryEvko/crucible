@@ -261,8 +261,8 @@ void test_move() {
 // a size whose round up to the alignment passes the largest object, with an
 // error.  So no such request reaches a mint, and the process goes on.
 void test_layouts_refuse_bad_requests() {
-    CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_layout(ByteCount{64}, Alignment{24}).is_err());
-    CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_layout(ByteCount{64}, Alignment{0}).is_err());
+    CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_alignment(ByteCount{24}).is_err());
+    CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_alignment(ByteCount{0}).is_err());
     CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_layout(ByteCount{~std::size_t{0}}, Alignment{64}).is_err());
 }
 

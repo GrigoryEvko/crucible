@@ -206,11 +206,17 @@ struct AlignedBytesDoor {
 // The layout of the storage of a block from its two fields (the storage): the
 // unaligned storage of the layout of the block, as the two doors of a block
 // take it.  The fields come from a Layout, so the one check of the layout
-// holds.  The check stays a call of its own, so a unit at its inline budget
-// keeps the inline members of a block.  Complexity: O(1).
-[[nodiscard]] constexpr ::foundation::alloc::Layout stored_block_layout(std::size_t bytes,
-                                                                        std::size_t alignment) noexcept {
-    return ::foundation::alloc::mint_layout(core::ByteCount{bytes}, ::foundation::alloc::Alignment{alignment})
+// holds: the alignment is a power of two, and the layout fits.  The fields
+// are plain words, because the state of an owner is trivially copyable and
+// a sealed Alignment is not.  The function is always inline, as the release
+// that calls it is, so the release of a block adds the two tests and no
+// call.  Complexity: O(1).
+[[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::alloc::Layout
+stored_block_layout(std::size_t bytes, std::size_t alignment) noexcept {
+    return ::foundation::alloc::mint_alignment(core::ByteCount{alignment})
+        .and_then([bytes](::foundation::alloc::Alignment checked) noexcept {
+            return ::foundation::alloc::mint_layout(core::ByteCount{bytes}, checked);
+        })
         .expect("the fields of a block come from a layout")
         .unaligned_storage();
 }
@@ -259,8 +265,7 @@ struct AlignedBytesState {
         ::foundation::alloc::Layout const stored = layout.unaligned_storage();
         void* const taken =
             kind == ::foundation::detail::BlockStorage::zeroed ? heap_allocate_zeroed_(stored) : heap_allocate_(stored);
-        return AlignedBytesState{static_cast<std::uint8_t*>(taken), layout.bytes().raw(),
-                                 static_cast<std::size_t>(layout.alignment())};
+        return AlignedBytesState{static_cast<std::uint8_t*>(taken), layout.bytes().raw(), layout.alignment().value()};
     }
 
     // Gives the storage back to the allocation door with the layout of the
@@ -289,7 +294,7 @@ try_allocate_block_state_(::foundation::alloc::Layout layout, ::foundation::deta
         return Taken{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
     }
     auto* const storage = static_cast<std::uint8_t*>(std::move(taken).expect("a take with no error holds storage"));
-    return Taken{AlignedBytesState{storage, layout.bytes().raw(), static_cast<std::size_t>(layout.alignment())}};
+    return Taken{AlignedBytesState{storage, layout.bytes().raw(), layout.alignment().value()}};
 }
 
 }  // namespace core::detail::owner

@@ -2667,8 +2667,8 @@ foundation_neg_compile_test(neg_layout_from_two_integers
   "could not convert .16. from .int. to .foundation::core::ByteCount."
   "explicit conversion function was not considered")
 foundation_neg_compile_test(neg_layout_swapped_with_alignment
-  "could not convert ..foundation::alloc::Alignment.8."
-  "from .foundation::alloc::Alignment. to .foundation::core::ByteCount.")
+  "could not convert .foundation::core::PowerOfTwo<foundation::alloc::AlignmentTag, long unsigned int>.8.."
+  "from .foundation::alloc::Alignment. .aka .foundation::core::PowerOfTwo<foundation::alloc::AlignmentTag, long unsigned int>.. to .foundation::core::ByteCount.")
 foundation_neg_compile_test(neg_alignment_from_integer_literal
   "could not convert .16. from .int. to .foundation::core::ByteCount."
   "explicit conversion function was not considered")

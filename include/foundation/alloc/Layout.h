@@ -54,10 +54,12 @@
 //   (test/fixy/test_forgeable_proofs.cpp).
 //
 // Alignment
-//   Alignment is a scoped enumeration over std::size_t.  It passes in a
-//   register, and no number converts to it.  Its value names a power of two
-//   by its contract, but a cast can name each number.  So mint_layout tests
-//   the power again, and only a Layout holds the fact.
+//   Alignment is the PowerOfTwo of foundation/core/PowerOfTwo.h over
+//   std::size_t.  It passes in a register, and no number converts to it.  A
+//   constant takes the consteval constructor, which stops the build at a
+//   number that is no power of two, and a number of the run time takes
+//   mint_alignment.  So each Alignment holds a power of two, and mint_layout
+//   tests only the bytes.
 //
 // Fallible doors
 //   The doors of foundation/core/Heap.h whose names start with try_, and the
@@ -105,6 +107,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
@@ -117,9 +120,13 @@ namespace foundation::alloc {
 // allocator of the C library gives, which is the maximum of std::ptrdiff_t.
 inline constexpr std::size_t kMaxLayoutBytes = static_cast<std::size_t>(__PTRDIFF_MAX__);
 
-// A count of bytes that is a power of two (the alignment).
-enum class Alignment : std::size_t {
-};
+// The domain of an alignment.
+struct AlignmentTag final {};
+
+// A count of bytes that is a power of two (the alignment).  A constant takes
+// the consteval constructor, Alignment{64}, and a count of the run time takes
+// mint_alignment.
+using Alignment = ::foundation::core::PowerOfTwo<AlignmentTag, std::size_t>;
 
 // The reason that a door of Layout refuses a request.
 enum class LayoutError : std::uint8_t {
@@ -159,14 +166,14 @@ template <LayoutType T>
 // The Alignment of bytes, which must be a power of two.
 [[nodiscard]] constexpr ::foundation::core::Result<Alignment, LayoutError>
 mint_alignment(::foundation::core::ByteCount bytes) noexcept {
-    if (!::foundation::core::has_single_bit(bytes.raw())) {
-        return ::foundation::core::err(LayoutError::alignment_not_power_of_two);
+    for (Alignment const alignment : ::foundation::core::mint_power_of_two<AlignmentTag>(bytes.raw())) {
+        return alignment;
     }
-    return Alignment{bytes.raw()};
+    return ::foundation::core::err(LayoutError::alignment_not_power_of_two);
 }
 
 [[nodiscard]] constexpr ::foundation::core::ByteCount bytes_of(Alignment alignment) noexcept {
-    return ::foundation::core::ByteCount{static_cast<std::size_t>(alignment)};
+    return ::foundation::core::ByteCount{alignment.value()};
 }
 
 // A count of bytes above zero at an Alignment (the layout).
@@ -202,9 +209,8 @@ public:
     // The last fact of the layout holds the sum, so no check runs.
     // Complexity: O(1).
     [[nodiscard]] constexpr Layout unaligned_storage() const noexcept {
-        auto const step = static_cast<std::size_t>(alignment_);
-        std::size_t const rounded = (bytes_.raw() + (step - 1)) & ~(step - 1);
-        return Layout{::foundation::core::ByteCount{rounded + (step - 1)}, Alignment{1}};
+        std::size_t const rounded = alignment_.align_down(bytes_.raw() + alignment_.low_mask());
+        return Layout{::foundation::core::ByteCount{rounded + alignment_.low_mask()}, Alignment{std::size_t{1}}};
     }
 
     [[nodiscard]] constexpr bool operator==(Layout const& other) const noexcept {
@@ -218,7 +224,7 @@ private:
     friend constexpr auto mint_layout(::foundation::core::ByteCount bytes, Alignment alignment) noexcept;
 
     ::foundation::core::ByteCount bytes_{std::size_t{0}};
-    Alignment alignment_{};
+    Alignment alignment_{std::size_t{1}};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
@@ -238,14 +244,11 @@ constexpr auto Layout::of_array(::foundation::core::ElementCount count) noexcept
 // The layout of bytes bytes at the alignment, a LayoutResult: the layout, or
 // the first fact of the layout that the request breaks.
 [[nodiscard]] constexpr auto mint_layout(::foundation::core::ByteCount bytes, Alignment alignment) noexcept {
-    auto const step = static_cast<std::size_t>(alignment);
-    if (!::foundation::core::has_single_bit(step)) {
-        return LayoutResult{::foundation::core::err(LayoutError::alignment_not_power_of_two)};
-    }
+    std::size_t const step = alignment.value();
     if (bytes.raw() == 0) return LayoutResult{::foundation::core::err(LayoutError::zero_bytes)};
     // The bytes are above zero, so a round-up that fits gives more than zero,
     // and zero marks a round-up past std::size_t.
-    std::size_t const rounded = ::foundation::core::align_up(bytes.raw(), step).value_or(0);
+    std::size_t const rounded = alignment.align_up(bytes.raw()).value_or(0);
     if (rounded == 0) return LayoutResult{::foundation::core::err(LayoutError::too_large)};
     // The last fact of the layout: the rounded bytes and alignment - 1 more.
     // Each power of two of std::size_t is at most kMaxLayoutBytes + 1, so the
@@ -337,7 +340,7 @@ namespace detail {
 // steps for an alignment above 16.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
     std::size_t const bytes = layout.bytes().raw();
-    auto const alignment = static_cast<std::size_t>(layout.alignment());
+    std::size_t const alignment = layout.alignment().value();
     if (alignment <= kSlotStepBytes) {
         if (bytes > kLargestSlotBytes) return ::foundation::core::none;
         return ::foundation::core::Option<SizeClass>::some(detail::class_of_bytes_(bytes));

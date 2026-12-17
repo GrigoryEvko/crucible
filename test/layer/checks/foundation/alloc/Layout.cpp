@@ -62,8 +62,8 @@ static_assert(mint_alignment(core::ByteCount{24}).is_err());
 // two, and bytes that round up past the largest object.
 static_assert(mint_layout(core::ByteCount{24}, Alignment{8}).is_ok());
 static_assert(mint_layout(core::ByteCount{0}, Alignment{8}).is_err());
-static_assert(mint_layout(core::ByteCount{24}, Alignment{12}).is_err());
-static_assert(mint_layout(core::ByteCount{24}, Alignment{0}).is_err());
+static_assert(mint_alignment(core::ByteCount{12}).is_err());
+static_assert(mint_alignment(core::ByteCount{0}).is_err());
 static_assert(mint_layout(core::ByteCount{kMaxLayoutBytes}, Alignment{1}).is_ok());
 static_assert(mint_layout(core::ByteCount{kMaxLayoutBytes}, Alignment{64}).is_err());
 
