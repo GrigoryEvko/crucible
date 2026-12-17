@@ -266,6 +266,63 @@ void test_a_post_while_a_worker_searches_makes_no_wake() {
                         "  a post while a worker searches makes no futex wake, also when it starts late\n");
 }
 
+// Raises jobs for the one worker of a roster one at a time, with a delay of a
+// Philox stream before each, and wakes its slot with wake_one.  Gives the
+// count of the jobs that the worker did not take within the bound: each one
+// is a lost wake.
+[[nodiscard]] std::uint64_t race_wakes_of_one_slot(std::uint64_t seed, std::uint64_t jobs) {
+    auto const places = one_group<1>();
+    Roster roster{places.view()};
+    Board board{};
+    auto const poster = [&roster, &board, seed, jobs](RosterCtx const& ctx) noexcept {
+        std::uint64_t lost = 0;
+        for (std::uint64_t job = 0; job < jobs && lost == 0; ++job) {
+            for (std::uint32_t pause = 0; pause < delay_word(seed, job) % 4096; ++pause)
+                CRUCIBLE_SPIN_PAUSE;
+            static_cast<void>(board.available.fetch_add_acq_rel(1));
+            roster.wake_one(ctx, cc::RosterWorker{0});
+            if (!wait_until([&board, job]() noexcept { return board.taken.load_acquire() == job + 1; })) ++lost;
+        }
+        return lost;
+    };
+    return run_workers<1>(roster, board, poster);
+}
+
+void test_no_wake_of_one_slot_is_lost() {
+    constexpr std::uint64_t kJobs = 3000;
+    std::uint64_t lost = 0;
+    for (std::uint64_t seed = 1; seed <= 4; ++seed) {
+        lost += race_wakes_of_one_slot(seed, kJobs);
+    }
+    CRUCIBLE_FATAL_INVARIANT(lost == 0);
+    ::fixy::check::pass(kTestRunner, "  4 races of {} wakes of one slot lose no wake\n", kJobs);
+}
+
+// wake_one wakes its worker also while another worker searches, where a post
+// makes no wake.  Worker 0 searches while the test holds it, and worker 1
+// sleeps.  The wake of the slot of worker 1 makes one futex wake, and worker 1
+// takes the job.
+void test_a_wake_of_one_slot_wakes_its_worker_while_another_searches() {
+    auto const places = one_group<2>();
+    Roster roster{places.view()};
+    Board board{};
+    board.is_held.store_release(true);
+    auto const poster = [&roster, &board](RosterCtx const& ctx) noexcept {
+        bool const has_one_slept = wait_until([&roster]() noexcept {
+            cc::RosterCounts const counts = roster.counts(kSnapshot);
+            return counts.sleeping == 1 && counts.searching == 1;
+        });
+        static_cast<void>(board.available.fetch_add_acq_rel(1));
+        roster.wake_one(ctx, cc::RosterWorker{1});
+        bool const was_taken = wait_until([&board]() noexcept { return board.taken.load_acquire() == 1; });
+        bool const is_taker_one = board.taker.load_acquire() == 1 && roster.count_wakes(kSnapshot) == 1;
+        board.is_held.store_release(false);
+        return has_one_slept && was_taken && is_taker_one;
+    };
+    CRUCIBLE_FATAL_INVARIANT(run_workers<2>(roster, board, poster));
+    ::fixy::check::pass(kTestRunner, "  a wake of one slot wakes its sleeper while another worker searches\n");
+}
+
 }  // namespace
 
 int main() {
@@ -274,6 +331,8 @@ int main() {
     test_the_race_sees_a_lost_wake();
     test_a_post_wakes_one_sleeper_of_the_group_of_the_poster();
     test_a_post_while_a_worker_searches_makes_no_wake();
+    test_no_wake_of_one_slot_is_lost();
+    test_a_wake_of_one_slot_wakes_its_worker_while_another_searches();
     ::fixy::check::pass(kTestRunner, "test_sleep_roster: ALL PASSED\n");
     return 0;
 }

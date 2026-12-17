@@ -6546,8 +6546,9 @@ target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CR
 # test_pool_host runs the long-lived pool: runs from the main thread, eight
 # callers on four caller slots, joins on the worker of a grain, nested runs on
 # hosts of four slots and of one slot, a reduce with the bits of the scoped
-# pool, hosts that end right after a run, a host whose seats cannot start, and
-# the CPU of each seat.  The mint of a host starts threads and takes heap
+# pool, hosts that end right after a run, a host whose seats cannot start, the
+# CPU of each seat, and a joiner that parks after a long job and takes the
+# work of a later post.  The mint of a host starts threads and takes heap
 # storage, so a context that does neither fails its gate.  A run parks, so a
 # context with no Block fails the gate of a run.
 fixy_test(test_pool_host)
@@ -6565,9 +6566,10 @@ fixy_neg_compile_test(neg_pool_host_run_from_the_foreground
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that
 # skips a post and that the race sees lose a wake, a wake of a sleeper of the
-# group of the poster first, and no futex wake for a post while a worker
-# searches.  A foreground context neither parks a worker nor posts, because
-# each can make a system call.
+# group of the poster first, no futex wake for a post while a worker
+# searches, no lost wake in races of wakes of one slot, and a wake of one slot
+# while another worker searches.  A foreground context neither parks a worker
+# nor posts, because each can make a system call.
 fixy_test(test_sleep_roster)
 set_tests_properties(test_sleep_roster PROPERTIES PROCESSORS 4)
 fixy_neg_compile_test(neg_sleep_roster_find_work_from_the_foreground

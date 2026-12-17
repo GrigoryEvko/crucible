@@ -43,6 +43,13 @@
 //   posts the half that it leaves, so the wakes of a parallel loop double in
 //   each round.
 //
+// Wake of one slot
+//   wake_one(ctx, worker) runs after the caller published an event that one
+//   worker waits for, such as the open of the latch of a join that the
+//   worker waits on in its search.  It runs a seq_cst fence and moves an odd
+//   events counter, as a post does.  It then claims the bit of that worker
+//   and wakes its slot when the bit was set.
+//
 // Order
 //   A post publishes its work, runs a seq_cst fence and reads the state.  A
 //   worker changes the state with a seq_cst CAS in step 2 and runs a fence
@@ -52,7 +59,10 @@
 //   bit.  The waker claims a bit with fetch_and, so one post wakes one slot,
 //   and two posts never claim one bit.  A claim of the bit of a worker that
 //   failed its CAS in step 4 wakes a worker that searches already.  No wake is
-//   lost.
+//   lost.  wake_one takes the same steps as a post, and then it claims the bit
+//   of its worker.  So its worker sees the event in the search of step 3,
+//   fails its CAS of step 4, or set its bit before a CAS that the move of
+//   wake_one reads, and then the claim finds the bit.
 //
 // Stop
 //   wake_each(ctx) moves the counter and wakes each sleeper, so each worker
@@ -177,16 +187,30 @@ public:
     }
     void post(::fixy::futex::FutexKey key, ::foundation::core::Option<RosterWorker> poster) noexcept {
         ::foundation::core::fence_seq_cst();
-        std::uint64_t state = state_.load_acquire();
-        while ((events_of_(state) & 1) != 0) {
-            if (state_.cas_seq_cst(state, state + kEventsOne).is_ok()) {
-                state += kEventsOne;
-                break;
-            }
-            state = state_.load_acquire();
-        }
+        std::uint64_t const state = move_odd_events_();
         if (searching_of_(state) == 0 && sleeping_of_(state) != 0) [[unlikely]]
             static_cast<void>(wake_near_(key, std::move(poster)));
+    }
+
+    // After the caller published the event that one worker waits for, such
+    // as the open of the latch of a join: wakes that worker when it parks or
+    // is about to park (the wake of one slot).  Complexity: one fence, one
+    // load and one fetch_and, and a futex wake only when the worker parks.
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    void wake_one(Ctx const& ctx, RosterWorker worker) noexcept {
+        wake_one(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), worker);
+    }
+    void wake_one(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
+        CRUCIBLE_PRE(worker.raw() < workers_);
+        ::foundation::core::fence_seq_cst();
+        static_cast<void>(move_odd_events_());
+        std::uint32_t const index = worker.raw();
+        std::uint64_t const before =
+            map_.with_element(map_word_of_(index), [index](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
+                return word.fetch_and_acq_rel(~bit_of_(index));
+            });
+        if ((before & bit_of_(index)) != 0) wake_slot_(key, index);
     }
 
     // Moves the events counter and wakes each sleeper, so each worker calls
@@ -328,6 +352,18 @@ private:
     [[nodiscard]] Found leave_searching_(Found&& found) noexcept {
         static_cast<void>(state_.fetch_sub_acq_rel(kSearchingOne));
         return static_cast<Found&&>(found);
+    }
+
+    // The move of an odd events counter to even of a post and of wake_one, so
+    // each sleepy worker fails its CAS of step 4.  Gives the state after the
+    // move.
+    [[nodiscard]] std::uint64_t move_odd_events_() noexcept {
+        std::uint64_t state = state_.load_acquire();
+        while ((events_of_(state) & 1) != 0) {
+            if (state_.cas_seq_cst(state, state + kEventsOne).is_ok()) return state + kEventsOne;
+            state = state_.load_acquire();
+        }
+        return state;
     }
 
     // Step 2: the events counter that the worker watches, odd.

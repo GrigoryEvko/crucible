@@ -21,6 +21,14 @@
 //   and the exchange of the opener are two steps on one word, so their order
 //   needs no seq_cst step.
 //
+// Park elsewhere
+//   A waiter that parks on a word of its own, such as the slot of a joiner
+//   in the roster of a pool, marks the latch with try_mark_parked() before
+//   it parks.  Its opener calls open_and_test_parked(), which makes no futex
+//   wake, and wakes the waiter where it parks when the call gives true.  A
+//   latch takes one of the two forms for its life: a waiter that parks on the
+//   word of the latch needs the wake of open().
+//
 // One shot
 //   A latch opens one time for each use.  rearm() closes an open latch for
 //   its next use, and the latch must be open: the waiter calls it after its
@@ -78,8 +86,19 @@ public:
         open(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx));
     }
 
+    // The opener of a waiter that parks elsewhere (park elsewhere): opens the
+    // latch with no futex wake, and gives true when the waiter marked the
+    // latch parked.  Complexity: one exchange.
+    [[nodiscard]] bool open_and_test_parked() noexcept { return word_.exchange_acq_rel(kOpen) == kParked; }
+
     // The test of the waiter, with acquire order.
     [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == kOpen; }
+
+    // The waiter that parks elsewhere (park elsewhere): moves the latch from
+    // closed to parked, and gives false when the latch is open.  A failure
+    // reads the word with acquire order, so the writes of the opener reach
+    // the waiter.  Complexity: one CAS.
+    [[nodiscard]] bool try_mark_parked() noexcept { return word_.cas_acq_rel(kClosed, kParked).is_ok(); }
 
     // Closes an open latch for its next use (one shot).  Only the waiter
     // calls it, after its wait ended.  Complexity: one load and one store.

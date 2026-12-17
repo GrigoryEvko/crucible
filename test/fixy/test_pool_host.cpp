@@ -327,6 +327,77 @@ void test_each_seat_runs_on_its_cpu_of_the_plan() {
                         on_seats.load_acquire(), kGrains, plan.count());
 }
 
+// The pauses of the long jobs of a round of a parked joiner: far more than the
+// spin budget of a joiner, kJoinSpin of WorkerPool.h.
+constexpr std::uint32_t kLongJobPauses = std::uint32_t{1} << 20;
+
+// Spins for count pauses.
+void spin_pauses(std::uint32_t count) noexcept {
+    for (std::uint32_t pause = 0; pause < count; ++pause)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// Spins until the flag holds.
+void spin_until_set(Atomic<bool> const& flag) noexcept {
+    while (!flag.load_acquire())
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// One round of a joiner that parks, on a pool of the caller and one other
+// worker (the wait of a joiner of WorkerPool.h).  The caller joins a and b,
+// and a waits until the other worker took b.  b joins c and d, and c waits
+// until the caller took d.  d runs far longer than the spin budget, so the
+// caller parks after d.  b then waits two times as long and joins e and f,
+// and e waits until f starts.  Only the caller can take f.  So the round ends
+// only when the post of f wakes the parked caller, and the open of b wakes
+// it again.  A joiner that parks where no post reaches it leaves e waiting
+// for ever.
+template <class W>
+void run_parked_joiner_round(W& caller) noexcept {
+    Atomic<bool> has_b_started{false};
+    Atomic<bool> has_d_started{false};
+    Atomic<bool> has_f_started{false};
+    caller.join([&has_b_started](W& /*worker*/) noexcept { spin_until_set(has_b_started); },
+                [&has_b_started, &has_d_started, &has_f_started](W& thief) noexcept {
+                    has_b_started.store_release(true);
+                    thief.join([&has_d_started](W& /*worker*/) noexcept { spin_until_set(has_d_started); },
+                               [&has_d_started](W& /*worker*/) noexcept {
+                                   has_d_started.store_release(true);
+                                   spin_pauses(kLongJobPauses);
+                               });
+                    spin_pauses(2 * kLongJobPauses);
+                    thief.join([&has_f_started](W& /*worker*/) noexcept { spin_until_set(has_f_started); },
+                               [&has_f_started](W& /*worker*/) noexcept { has_f_started.store_release(true); });
+                });
+}
+
+// A joiner whose spin budget passed after a long job parks in the roster, so
+// the post of new work wakes it to help: the caller of a scoped pool of two
+// workers, and a caller of a host of one seat, two rounds each.
+void test_a_parked_joiner_takes_new_work() {
+    for (std::uint32_t round = 0; round < 2; ++round) {
+        bool const has_ended = cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()},
+                                                                 ::fixy::thread::ThreadOptions{}, flat_plan(2),
+                                                                 [](ScopedWorker& caller) noexcept {
+                                                                     run_parked_joiner_round(caller);
+                                                                     return true;
+                                                                 })
+                                   .expect("the test starts the scoped pool");
+        CRUCIBLE_FATAL_INVARIANT(has_ended);
+    }
+    ::fixy::Box<Host> const host = mint_host(1);
+    RunCtx const ctx{eff::testing::bg()};
+    for (std::uint32_t round = 0; round < 2; ++round) {
+        bool const has_ended = host->run(ctx, [](Worker& caller) noexcept {
+            run_parked_joiner_round(caller);
+            return true;
+        });
+        CRUCIBLE_FATAL_INVARIANT(has_ended);
+    }
+    ::fixy::check::pass(kTestRunner,
+                        "  a joiner parked after a long job takes the work of a post, on a pool and a host\n");
+}
+
 // A host ends right after a run, while its seats search or park, 64 times.
 void test_a_host_ends_after_its_last_run() {
     RunCtx const ctx{eff::testing::bg()};
@@ -368,6 +439,7 @@ int main() {
     test_each_seat_takes_one_cpu_of_the_mask();
     test_a_reduce_gives_the_bits_of_the_scoped_pool();
     test_each_seat_runs_on_its_cpu_of_the_plan();
+    test_a_parked_joiner_takes_new_work();
     test_a_host_ends_after_its_last_run();
     test_a_refused_seat_gives_the_refusal();
     ::fixy::check::pass(kTestRunner, "test_pool_host: ALL PASSED\n");

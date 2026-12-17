@@ -30,9 +30,21 @@
 //   inline, with no atomic beyond the fence of the pop.  A thief that took b
 //   writes its index in the frame, runs the job and opens the PairLatch of
 //   the frame.  The joiner then steals from the thief first, so it helps with
-//   the work of b, then from each other worker, and it waits on the latch,
+//   the work of b, then from each other member, and it waits on the latch,
 //   which only the joiner and the thief touch.  No join has a central
 //   counter.  A joiner at the depth of the deque runs a and b inline.
+//
+// Wait of a joiner
+//   The joiner helps while the latch is closed, and it spins for kJoinSpin
+//   between jobs.  Each job that it runs starts the budget again, so the time
+//   of a job never counts in the budget.  When the budget passes with no
+//   job, the joiner marks the latch parked and searches and parks through the
+//   SleepRoster as each worker does: its search gives the open of the latch
+//   first, then a job of the thief, then a job of another member.  So a post
+//   of new work wakes a parked joiner to help, and a joiner never sleeps
+//   where no post reaches it.  A thief that opens a latch marked parked wakes
+//   the slot of the joiner (wake_one of fixy/concurrent/SleepRoster.h).  The
+//   roster holds a slot for each worker and for each caller slot.
 //
 // Life of a published job
 //   A join returns only when b ended, on each path: a pop of its own depth
@@ -125,9 +137,9 @@
 //   the core in its spins, so run_worker_pool takes a context that starts
 //   threads, may use the futex and owns Nondet.  The pool keeps the key of
 //   the futex call and the bare tag of Nondet that the context gave, as
-//   ParkWord keeps the key.  A visitor parks on the latches of its joins, so
-//   serve_visitor takes a context that owns Block.  The park calls the futex
-//   with the key of the pool.
+//   ParkWord keeps the key.  A visitor parks on its slot of the roster while
+//   it waits for a join, so serve_visitor takes a context that owns Block.
+//   The park calls the futex with the key of the pool.
 //
 //   A visitor owns no Nondet.  The steals race, and the spins and the
 //   snapshots of the deques read the counter of the core, but no result of a
@@ -145,11 +157,11 @@
 
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
-#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/Futex.h>
+#include <fixy/os/SpinBudget.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
@@ -161,6 +173,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
@@ -203,15 +216,15 @@ struct FramePublisher final {};
 struct FrameThief final {};
 
 // The frame of one depth of one worker (the join).  The joiner publishes the
-// job of its b, a thief runs it and opens the latch, and the joiner waits on
-// the latch and rearms it.  The job is a plain part, so each door that writes
-// it takes a key: the key of the publisher, which only the proof of the one
-// owner of the deque of the frame opens, and the key of the thief, which only
-// the proof of the winner of the steal of the depth of the frame opens.  Owner
-// mints both proofs, and only Owner builds a key from a proof, so its protocol
-// keeps one holder of each at a time (the doors of a synchronized class of
-// foundation/Transfer.h).  Arg is the
-// worker that a job takes.
+// job of its b, a thief runs it and opens the latch, and the joiner waits for
+// the open (the wait of a joiner) and rearms the latch.  The job is a plain
+// part, so each door that writes it takes a key: the key of the publisher,
+// which only the proof of the one owner of the deque of the frame opens, and
+// the key of the thief, which only the proof of the winner of the steal of
+// the depth of the frame opens.  Owner mints both proofs, and only Owner
+// builds a key from a proof, so its protocol keeps one holder of each at a
+// time (the doors of a synchronized class of foundation/Transfer.h).  Arg is
+// the worker that a job takes.
 template <class Arg, class Owner>
 class[[= ::foundation::transfer::synchronized{}]] JobFrame : ::foundation::Pinned<JobFrame<Arg, Owner>> {
 public:
@@ -244,8 +257,6 @@ public:
     };
 
     static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
-    // The spin of a joiner before it parks on the latch of its frame.
-    static constexpr std::uint32_t kSpinNanos = 20000;
 
     constexpr JobFrame() noexcept = default;
 
@@ -255,27 +266,30 @@ public:
         job_.put(std::move(job));
     }
 
-    // The thief: runs the job, then opens the latch.  The joiner can publish
-    // its next job after the open, so the thief reads nothing of the frame
-    // after it.
-    void run_stolen(ThiefKey const& /*key*/, Arg& thief, std::uint32_t index, ::fixy::futex::FutexKey futex) noexcept {
+    // The thief: runs the job, then opens the latch, and gives true when the
+    // joiner marked the latch parked, so the thief wakes the joiner where it
+    // parks.  The joiner can publish its next job after the open, so the thief
+    // reads nothing of the frame after it.
+    [[nodiscard]] bool run_stolen(ThiefKey const& /*key*/, Arg& thief, std::uint32_t index) noexcept {
         thief_.store_release(index);
         job_.run(thief);
-        done_.open(futex);
+        return done_.open_and_test_parked();
     }
 
     // The index of the thief that runs the job, or kNoThief.
     [[nodiscard]] std::uint32_t thief() const noexcept { return thief_.load_acquire(); }
 
-    // The joiner: spins for kSpinNanos while it polls, parks until the thief
-    // opened the latch, then rearms it for the next job (the life of a
-    // published job).
-    template <LatchPoll Poll>
-    void wait_stolen(::fixy::futex::FutexKey futex, ::foundation::effects::cap::Nondet nondet,
-                     Poll&& poll) const noexcept {
-        done_.template wait<SpinThenPark<kSpinNanos>>(futex, nondet, static_cast<Poll&&>(poll));
-        done_.rearm();
-    }
+    // The joiner: true when the thief opened the latch, with acquire order.
+    [[nodiscard]] bool is_open() const noexcept { return done_.is_open(); }
+
+    // The joiner, before it parks in the roster of the pool: marks the latch
+    // parked, and gives false when the latch is open (the park elsewhere of
+    // fixy/concurrent/PairLatch.h).
+    [[nodiscard]] bool try_mark_parked() const noexcept { return done_.try_mark_parked(); }
+
+    // The joiner, after the open: closes the latch for the next job of the
+    // frame (the life of a published job).
+    void rearm() const noexcept { done_.rearm(); }
 
 private:
     JobSlot<Job> job_{};
@@ -481,7 +495,8 @@ private:
 template <std::size_t MaxWorkers, std::size_t MaxCallers>
 class[[= ::foundation::transfer::synchronized{}]] WorkerPool
     : ::foundation::Pinned<WorkerPool<MaxWorkers, MaxCallers>> {
-    static_assert(MaxWorkers >= 1 && MaxWorkers <= 1023, "a pool holds the workers of one SleepRoster");
+    static_assert(MaxWorkers >= 1 && MaxWorkers + MaxCallers <= 1023,
+                  "a pool holds its workers and its caller slots in one SleepRoster, which holds at most 1023 slots");
     static_assert(MaxCallers <= 64,
                   "the claimed caller slots are the bits of one word, so a pool holds at most 64 slots, and a caller "
                   "that finds each slot claimed runs its body alone on its own thread (the caller slots)");
@@ -489,8 +504,12 @@ class[[= ::foundation::transfer::synchronized{}]] WorkerPool
 public:
     // The frames that one worker can hold at a time: the depth of its deque.
     static constexpr std::size_t kDepth = 32;
-    // The workers and the caller slots: each one has a deque and the frames.
+    // The workers and the caller slots: each one has a deque, the frames and
+    // a slot of the roster.
     static constexpr std::size_t kMembers = MaxWorkers + MaxCallers;
+    // The spin of a joiner between two jobs before it parks in the roster
+    // (the wait of a joiner).
+    static constexpr ::fixy::time::SpinBudget kJoinSpin{20000};
 
     using Worker = PoolWorker<MaxWorkers, MaxCallers>;
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
@@ -501,7 +520,7 @@ public:
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
         : plan_{plan},
-          roster_{plan_.places()},
+          roster_{roster_of_(plan_)},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
@@ -564,19 +583,18 @@ public:
     // the frame of a depth of the worker, on the thread of the worker, which
     // owns the deque of the frame.  post_from posts the push of the worker to
     // the roster.  wait_stolen helps and waits until the thief of the frame
-    // opened its latch, then rearms the latch.
+    // opened its latch (the wait of a joiner), then rearms the latch.
     void publish_job(std::uint32_t worker, std::uint32_t depth, ErasedJob<Worker>&& job) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
         frame_(worker, depth).publish(typename JobFrame::PublishKey{proof}, std::move(job));
     }
     void post_from(std::uint32_t worker) const noexcept {
-        using Poster = ::foundation::core::Option<RosterWorker>;
-        // A visitor has no place in the roster, so its post names no poster.
-        roster_.post(key_, worker < workers_ ? Poster::some(RosterWorker{worker}) : Poster{});
+        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{worker}));
     }
     void wait_stolen(Worker& self, std::uint32_t depth) const noexcept {
         JobFrame const& frame = frame_(self.index(), depth);
-        frame.wait_stolen(key_, nondet_, [this, &self, &frame]() noexcept { help_(self, frame); });
+        if (!spin_while_helping_(self, frame) && frame.try_mark_parked()) wait_in_roster_(self, frame);
+        frame.rearm();
     }
 
     // The bare tag of Nondet of the pool, for the snapshot of a deque.
@@ -597,6 +615,9 @@ private:
         std::uint32_t victim = kStop;
         std::uint32_t depth = 0;
     };
+
+    // The open of the latch of a joiner, which ends its wait in the roster.
+    struct FrameOpened {};
 
     // The deque of a worker and the frame of a depth of a worker.  The rows
     // are arrays of the pool, as EventCountRow of fixy/concurrent/EventCount.h
@@ -698,13 +719,19 @@ private:
         }
     }
 
-    // One search: the stop, a job of a victim, or no value (the plan).  The
-    // walk of the plan names no caller slot, and the walk of the slots skips
-    // the slot of the searcher.  Complexity: linear in the workers and the
-    // caller slots, with no allocation.
+    // One search of a worker of the loop: the stop, a job of a victim, or no
+    // value.
     [[nodiscard]] ::foundation::core::Option<StolenJob> search_(Worker& self) const noexcept {
-        using ::fixy::topology::StealStep;
         if (is_stopping_.load_acquire()) return ::foundation::core::Option<StolenJob>::some(StolenJob{});
+        return search_jobs_(self);
+    }
+
+    // One search for a job of a victim, or no value (the plan).  The walk of
+    // the plan names no caller slot, and the walk of the slots skips the slot
+    // of the searcher.  Complexity: linear in the workers and the caller
+    // slots, with no allocation.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> search_jobs_(Worker& self) const noexcept {
+        using ::fixy::topology::StealStep;
         ::foundation::core::Option<StolenJob> found{};
         plan_.visit_victims(
             ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}),
@@ -742,34 +769,103 @@ private:
 
     // Runs the job of a frame that a steal took, then opens the latch of the
     // frame.  The joiner can put its next job in the frame after the open, so
-    // the thief reads nothing of the frame after it.
+    // the thief reads nothing of the frame after it.  A joiner that marked the
+    // latch parked waits in the roster, so the thief wakes its slot (the wait
+    // of a joiner).
     void run_stolen_(Worker& self, StolenJob job) const noexcept {
         static_cast<void>(steals_.fetch_add_acq_rel(1));
         ::foundation::SoleWriterProof<WorkerPool, FrameThief> const proof{};
-        frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_, key_);
+        bool const has_parked_joiner =
+            frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_);
+        if (has_parked_joiner) roster_.wake_one(key_, RosterWorker{job.victim});
     }
 
-    // The work of a joiner while a thief runs its b: a steal from the thief
-    // first, then from each other worker (the join).
-    void help_(Worker& self, JobFrame const& frame) const noexcept {
+    // A job for a joiner while a thief runs its b: a job of the thief first,
+    // then a job of another member (the join).  The search reads no stop: a
+    // joiner waits for its b also when the pool stops.
+    [[nodiscard]] ::foundation::core::Option<StolenJob> find_help_(Worker& self, JobFrame const& frame) const noexcept {
         std::uint32_t const thief = frame.thief();
         if (thief != JobFrame::kNoThief) {
             ::foundation::core::Option<StolenJob> from_thief{};
-            if (steal_step_(thief, from_thief) == ::fixy::topology::StealStep::stop) {
-                run_stolen_(self, std::move(from_thief).expect("a job of the thief"));
-                return;
+            if (steal_step_(thief, from_thief) == ::fixy::topology::StealStep::stop) return from_thief;
+        }
+        return search_jobs_(self);
+    }
+
+    // The spin of a joiner (the wait of a joiner): it runs the jobs that
+    // find_help_ gives until the latch opens, and it spins for kJoinSpin
+    // between two jobs.  True when the latch opened, and false when the budget
+    // passed with no job.
+    [[nodiscard]] bool spin_while_helping_(Worker& self, JobFrame const& frame) const noexcept {
+        ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+        while (!frame.is_open()) {
+            ::foundation::core::Option<StolenJob> job = find_help_(self, frame);
+            if (job.is_some()) {
+                run_stolen_(self, std::move(job).expect("a job for the joiner"));
+                deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+            } else if (deadline.has_passed(nondet_)) {
+                return false;
+            } else {
+                ::foundation::os::spin_turn(arm);
             }
         }
-        ::foundation::core::Option<StolenJob> other = search_(self);
-        if (other.is_some()) {
-            StolenJob const job = std::move(other).expect("a job of a worker");
-            if (job.victim != kStop) run_stolen_(self, job);
+        return true;
+    }
+
+    // The park of a joiner that marked its latch parked (the wait of a
+    // joiner): it searches and parks through the roster until its search
+    // reads the open of the latch.  A post of new work wakes it to help, and
+    // the thief wakes its slot after the open.
+    void wait_in_roster_(Worker& self, JobFrame const& frame) const noexcept {
+        using Step = ::foundation::core::OneOf<StolenJob, FrameOpened>;
+        while (true) {
+            Step step = roster_
+                            .find_work(key_, RosterWorker{self.index_},
+                                       [this, &self, &frame]() noexcept {
+                                           using Answer = ::foundation::core::Option<Step>;
+                                           if (frame.is_open()) return Answer::some(Step{FrameOpened{}});
+                                           return find_help_(self, frame)
+                                               .match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
+                                                      []() noexcept { return Answer{}; });
+                                       })
+                            .expect("a search of a joiner gives a value");
+            bool const has_opened = std::move(step).match(
+                [this, &self](StolenJob job) noexcept {
+                    run_stolen_(self, job);
+                    return false;
+                },
+                [](FrameOpened) noexcept { return true; });
+            if (has_opened) return;
         }
+    }
+
+    // The roster of the members (the wait of a joiner): the place of each
+    // worker of the plan, then a group and a node of its own for each caller
+    // slot, after those of the plan.  So a post near a worker wakes a worker
+    // first, and a parked caller only when no worker sleeps.  Complexity:
+    // linear in the members.
+    [[nodiscard]] static SleepRoster<kMembers> roster_of_(WorkerPlan<MaxWorkers> const& plan) noexcept {
+        ::foundation::core::FixedList<WorkerPlace, kMembers> places{};
+        std::uint32_t groups = 0;
+        std::uint32_t nodes = 0;
+        for (WorkerPlace const place : plan.places()) {
+            static_cast<void>(places.append(place).expect("a plan holds at most MaxWorkers workers"));
+            groups = ::foundation::core::max(groups, std::uint32_t{place.group.raw()} + 1);
+            nodes = ::foundation::core::max(nodes, std::uint32_t{place.node.raw()} + 1);
+        }
+        for (std::uint32_t slot = 0; slot < MaxCallers; ++slot) {
+            WorkerPlace const caller{
+                .group = PlaceGroup{::foundation::core::narrow<std::uint16_t>(groups + slot).expect("a group of 1023")},
+                .node = PlaceNode{::foundation::core::narrow<std::uint16_t>(nodes + slot).expect("a node of 1023")}};
+            static_cast<void>(places.append(caller).expect("a pool holds MaxCallers caller slots"));
+        }
+        return SleepRoster<kMembers>{places.view()};
     }
 
     // The plan of the workers, which only the constructor writes (the plan).
     WorkerPlan<MaxWorkers> const plan_;
-    mutable SleepRoster<MaxWorkers> roster_;
+    mutable SleepRoster<kMembers> roster_;
     mutable Deque deques_[kMembers]{};
     mutable JobFrame frames_[kMembers * kDepth]{};
     ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> const stealers_;

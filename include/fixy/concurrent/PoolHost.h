@@ -70,14 +70,15 @@
 // Gate
 //   The mint starts threads, takes heap storage for the host and the frames
 //   of the threads, may use the futex, and owns Nondet for the spins
-//   (CtxRunsWorkerPool of WorkerPool.h).  A run parks on the latches of its
-//   joins, so it takes a context that owns Block (CtxVisitsPool), and the
-//   park calls the futex with the key of the pool, which the context of the
-//   mint granted.  It takes no Nondet: the result of a run is fixed by the
-//   plan and the fixed tree, so the race of the steals stays inside the
-//   pool, under the tag of Nondet of the mint (the gate of WorkerPool.h).  A
-//   body of a run runs on the calling thread, and the halves of its joins
-//   pass the closure check of the joins of WorkerPool.h.
+//   (CtxRunsWorkerPool of WorkerPool.h).  A run parks on its slot of the
+//   roster while it waits for a join, so it takes a context that owns Block
+//   (CtxVisitsPool), and the park calls the futex with the key of the pool,
+//   which the context of the mint granted.  It takes no Nondet: the result
+//   of a run is fixed by the plan and the fixed tree, so the race of the
+//   steals stays inside the pool, under the tag of Nondet of the mint (the
+//   gate of WorkerPool.h).  A body of a run runs on the calling thread, and
+//   the halves of its joins pass the closure check of the joins of
+//   WorkerPool.h.
 
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
