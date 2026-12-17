@@ -1014,6 +1014,13 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::ThreadSlotKey,
      "the slot of a thread and its live generation: a plain key that makes no claim, never a value in a kernel "
      "signature"},
+    {^^::foundation::ShardedCell,
+     "a cell with one shard for each thread, which its adders name in place: process state, never a value in a "
+     "kernel signature"},
+    {^^::foundation::ShardSum, "a monoid of a sharded cell: a set of static functions, never a value"},
+    {^^::foundation::ShardMax, "a monoid of a sharded cell: a set of static functions, never a value"},
+    {^^::foundation::ShardMin, "a monoid of a sharded cell: a set of static functions, never a value"},
+    {^^::foundation::ShardBitOr, "a monoid of a sharded cell: a set of static functions, never a value"},
     {^^::foundation::SlotOffset,
      "the offset of one cell in each slot block, which its owner holds in place: process state, never a value in a "
      "kernel signature"},

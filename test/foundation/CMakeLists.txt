@@ -8575,6 +8575,19 @@ foundation_neg_compile_test(neg_thread_slot_offset_of_a_wide_cell
   "no matching function for call to .mint_slot_offset<.anonymous.::WideCell>"
   "required for the satisfaction of .SlotCell<T>.")
 
+# The cells with one shard for each thread: the serial sum of 1, 8 and 64
+# threads, the maximum, the minimum and the or, the value of an ended thread
+# in a reused slot, and the zero shards after the end of a cell.  A cell
+# takes only an unsigned word and a monoid of the closed set.
+foundation_test(test_sharded_cell)
+target_link_libraries(test_sharded_cell PRIVATE fixy)
+foundation_neg_compile_test(neg_sharded_cell_of_a_signed_word
+  "template constraint failure for .template<class Monoid, class T>  requires"
+  "ShardWordType<T>")
+foundation_neg_compile_test(neg_sharded_cell_of_a_foreign_monoid
+  "template constraint failure for .template<class Monoid, class T>  requires"
+  "ShardMonoid<Monoid>")
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.
