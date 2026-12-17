@@ -13,9 +13,9 @@
 //
 // The claim keeps its live count in the registry of the singleton roots of
 // foundation/permissions/Permission.h, one cell for the process, also when
-// two shared libraries hold the door.  Its key is the key of
-// singleton_claim_key<Tag>, so the claim of a tag and the singleton root of
-// the same tag take two slots and do not meet.  A tag with no stable
+// two shared libraries hold the door.  Its key is the key of the type
+// SingletonClaim<Tag>, so the claim of a tag and the singleton root of the
+// same tag take two slots and do not meet.  A tag with no stable
 // identity, such as a class with internal linkage, has no key, so the door
 // refuses it.
 //
@@ -46,15 +46,6 @@ template <class Tag>
     requires SingletonClaimTag<Tag>
 [[nodiscard]] ::foundation::core::Option<SingletonClaim<Tag>> mint_singleton_claim() noexcept;
 
-namespace detail {
-
-// The key of the claim of Tag in the registry, apart from the key of the
-// singleton root of Tag.  It has no object.
-template <class Tag>
-struct singleton_claim_key {};
-
-}  // namespace detail
-
 // The claim of the one live holder of Tag (the claim).
 template <class Tag>
     requires SingletonClaimTag<Tag>
@@ -67,7 +58,7 @@ public:
         delete("an assignment would end the claim of the target in the middle of the life of its owner");
 
     ~SingletonClaim() {
-        if (is_held_) detail::singleton_live_of_<detail::singleton_claim_key<Tag>>().store_release(false);
+        if (is_held_) detail::singleton_live_of_<SingletonClaim>().store_release(false);
     }
 
 private:
@@ -83,7 +74,7 @@ private:
 template <class Tag>
     requires SingletonClaimTag<Tag>
 [[nodiscard]] ::foundation::core::Option<SingletonClaim<Tag>> mint_singleton_claim() noexcept {
-    if (detail::singleton_live_of_<detail::singleton_claim_key<Tag>>().exchange_acq_rel(true)) {
+    if (detail::singleton_live_of_<SingletonClaim<Tag>>().exchange_acq_rel(true)) {
         return ::foundation::core::none;
     }
     return ::foundation::core::some(SingletonClaim<Tag>{});

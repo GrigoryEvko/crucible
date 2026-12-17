@@ -255,9 +255,6 @@ inline constexpr std::meta::info open_templates[] = {
     // A name for the key of the registry of the singleton roots.  It has no
     // object and gives no authority.
     ^^fp::detail::singleton_name_of,
-    // The key of the claim of a tag in the same registry.  It has no object
-    // and gives no authority.
-    ^^fp::detail::singleton_claim_key,
     // The count of the shares of a pool, a base of the pool.  Only a pool
     // makes a guard, so the state gives no authority.
     ^^fp::detail::SharedPoolState,
