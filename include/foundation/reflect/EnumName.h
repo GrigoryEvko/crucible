@@ -214,6 +214,31 @@ void for_each_single_bit_enumerator_value(F&& f) = delete(CRUCIBLE_LINEAR_BODY_R
 template <ScopedEnum E>
 inline constexpr std::size_t enum_count = std::meta::enumerators_of(^^E).size();
 
+// True when the enumerators of E hold the values 0 to N - 1, each value one
+// time (a dense enum).  A value at or past N, or a value that two
+// enumerators share, leaves a value of 0 to N - 1 with no enumerator.  The
+// walk keeps one bit for each value, so N is at most 64.  Complexity: O(N)
+// at compile time.
+template <ScopedEnum E>
+[[nodiscard]] consteval bool is_dense_enum() {
+    std::uint64_t seen = 0;
+    bool is_dense = true;
+    ::foundation::reflect::for_each_enumerator_value<E>([&seen, &is_dense](E const value) {
+        auto const raw = static_cast<std::uint64_t>(static_cast<std::underlying_type_t<E>>(value));
+        if (raw >= ::foundation::reflect::enum_count<E> || raw >= 64 || ((seen >> raw) & 1U) != 0) {
+            is_dense = false;
+        } else {
+            seen |= std::uint64_t{1} << raw;
+        }
+    });
+    return is_dense;
+}
+
+// A scoped enum whose enumerators hold the values 0 to N - 1, each value one
+// time, with N at most 64: the marks of a word, the rows of a table.
+template <class E>
+concept DenseEnum = ScopedEnum<E> && ::foundation::reflect::is_dense_enum<E>();
+
 namespace detail {
 
 // The text is "<unknown E>" with the unqualified name of E.  It lives

@@ -65,36 +65,14 @@ namespace foundation::core {
 enum class NoMark : std::uint8_t {
 };
 
-namespace detail {
-
-// True when the enumerators of Mark hold the values 0 to N - 1, each value
-// one time.  A value at or past N, or a value that two enumerators share,
-// leaves a value of 0 to N - 1 with no enumerator.  The walk keeps one bit
-// for each value, so N is at most 64.  Complexity: O(N) at compile time.
-template <class Mark>
-consteval bool marks_are_dense_() {
-    std::uint64_t seen = 0;
-    bool is_dense = true;
-    ::foundation::reflect::for_each_enumerator_value<Mark>([&seen, &is_dense](Mark marked) {
-        auto const value = static_cast<std::uint64_t>(static_cast<std::underlying_type_t<Mark>>(marked));
-        if (value >= ::foundation::reflect::enum_count<Mark> || value >= 64 || ((seen >> value) & 1U) != 0) {
-            is_dense = false;
-        } else {
-            seen |= std::uint64_t{1} << value;
-        }
-    });
-    return is_dense;
-}
-
-}  // namespace detail
-
 // The target and the marks of a marked link: T states its brand, Mark is a
-// scoped enum whose enumerators hold the values 0 to N - 1, and the N mark
-// words 1 to N are below the alignment of T, so no address of an object of T
-// equals a mark word.
+// scoped enum whose enumerators hold the values 0 to N - 1 (DenseEnum of
+// foundation/reflect/EnumName.h), and the N mark words 1 to N are below the
+// alignment of T, so no address of an object of T equals a mark word.
 template <class T, class Mark>
-concept MarkedLinkTarget = ::foundation::brand::IsBranded<T> && std::is_object_v<T> && std::is_scoped_enum_v<Mark>
-                        && detail::marks_are_dense_<Mark>() && ::foundation::reflect::enum_count<Mark> < alignof(T);
+concept MarkedLinkTarget =
+    ::foundation::brand::IsBranded<T> && std::is_object_v<T> && ::foundation::reflect::DenseEnum<Mark>
+    && ::foundation::reflect::enum_count<Mark> < alignof(T);
 
 template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>
