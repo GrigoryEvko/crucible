@@ -205,17 +205,15 @@ concept ExactBand = IsBand<B> && std::same_as<B, std::remove_cvref_t<B>>;
 // lattice first, as mint_band<det_safe::Pure<T>>(key, value).
 //
 // A key comes from two doors.  A door that computes a value whose claim
-// holds takes its key from a grant: DetSafeKeyGrant<Grant>,
-// AllocClassKeyGrant<Grant> or PageBackingKeyGrant<Grant>.  The grant of
-// PageBacking belongs to a door that reads the census of the span.  This
-// header declares each grant template and defines none.  Each header of such
-// a door holds one specialization with its own grant tag, whose private
-// member make_ names the doors of that header as its friends.  A home owner
-// row of utils/rule-table.txt names the headers that hold a specialization,
-// so a specialization in another file is a finding of the rule home.  A test
-// takes its key from a context that owns Test (mint_det_safe_key(ctx) and the
-// four others), and only the testing door of foundation/effects/Effect.h
-// makes such a context.
+// holds takes its key from a grant: DetSafeKeyGrant<Grant> or
+// AllocClassKeyGrant<Grant>.  This header declares each grant template and
+// defines none.  Each header of such a door holds one specialization with its
+// own grant tag, whose private member make_ names the doors of that header as
+// its friends.  A home owner row of utils/rule-table.txt names the headers
+// that hold a specialization, so a specialization in another file is a
+// finding of the rule home.  A test takes its key from a context that owns
+// Test (mint_det_safe_key(ctx) and the four others), and only the testing
+// door of foundation/effects/Effect.h makes such a context.
 //
 // The bottom tier of the chain satisfies only the requirement that each
 // band of the lattice satisfies.  It claims nothing that a band with no key
@@ -241,8 +239,6 @@ template <class Grant>
 struct DetSafeKeyGrant;
 template <class Grant>
 struct AllocClassKeyGrant;
-template <class Grant>
-struct PageBackingKeyGrant;
 
 // A context of a test: it owns Test, which only the testing door of
 // foundation/effects/Effect.h gives.
@@ -328,11 +324,9 @@ public:
         delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
-// The key of a PageBacking band above Base: the door that read the census of
-// a span, through its grant, or a test.
+// The key of a PageBacking band above Base.  No door of the tree reads the
+// census of a span into such a value, so only a test makes the key.
 class [[nodiscard]] PageBackingKey final {
-    template <class Grant>
-    friend struct PageBackingKeyGrant;
     template <class Ctx>
         requires CtxMintsTestBandKey<Ctx>
     friend constexpr PageBackingKey mint_page_backing_key(Ctx const& ctx) noexcept;

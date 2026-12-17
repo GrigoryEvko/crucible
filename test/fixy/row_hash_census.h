@@ -2422,9 +2422,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::WaitKey, kPasskey},
     {^^::fixy::OpaqueLifetimeKey, kPasskey},
     {^^::fixy::PageBackingKey, kPasskey},
-    {^^::fixy::PageBackingKeyGrant,
-     "the grant of the key of a PageBacking band: each specialization has a static member only, no object of it "
-     "exists, and it is never a value"},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
                          "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "

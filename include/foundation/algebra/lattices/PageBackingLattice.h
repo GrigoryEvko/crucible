@@ -8,10 +8,10 @@
 //
 // Huge is a measured fact, not a hint: an advice of huge pages gives no
 // huge page when the host has none free.  So the band of fixy/Bands.h mints
-// Huge only with a key.  The grant of the key belongs to a door that reads
-// the census of the span, the census of foundation/os/PageSource.h.  The
-// tier HugePage of AllocClassLattice names the strategy of a mapping with a
-// hint, and it claims no backing.
+// Huge only with a key, which a door that reads the census of the span
+// (foundation/os/PageSource.h) or a test takes.  The tier HugePage of
+// AllocClassLattice names the strategy of a mapping with a hint, and it
+// claims no backing.
 //
 // The Tag suffix keeps the name of the enum clear of the band that carries
 // it.
