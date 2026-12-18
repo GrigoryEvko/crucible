@@ -38,6 +38,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/HugePageBroker.h>
 #include <fixy/os/NumaCounters.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
@@ -755,8 +756,7 @@ void test_end_of_a_large_reservation_writes_no_shadow(::fixy::TestRunnerCtx cons
 // ends when the host refuses the booking.
 [[nodiscard]] os::BookedSpan book_or_end(::fixy::TestRunnerCtx const& test, os::SpanUnits units,
                                          os::Placement placement) noexcept {
-    return os::book_span(test.cap().alloc, test.cap().io, test.cap().block, units, placement)
-        .expect("the host books a span of some units");
+    return ::fixy::concurrent::book_test_span(test, units, placement).expect("the host books a span of some units");
 }
 
 // The census of a range of units with no huge page gives zero huge units, and

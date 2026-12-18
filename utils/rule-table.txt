@@ -517,6 +517,7 @@ home owner foundation::core::GrowTextDoor include/foundation/core/Grow.h | the d
 home owner foundation::core::PathTextDoor include/foundation/os/PathText.h | the door of a PathText to the raw constructor of a CText: CText befriends it, and its one definition gives the characters of a buffer that keeps its zero only to PathText
 home owner foundation::core::RowMismatchTextDoor include/foundation/diag/RowMismatch.h | the door of the text of a block of a row mismatch to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the buffer only to char_buffer
 home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verbs.h | the door of a SurfaceVerdict to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the verdict only to SurfaceVerdict
+home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
@@ -706,6 +707,9 @@ witness <foundation/os/PageSource.h> private | foundation::os::WipeOnForkRegion 
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
 witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foundation::os::StatedCensusDoor{}
+# The key of a booking comes only from the door of fixy/concurrent/HugePageBroker.h.
+witness <foundation/os/PageSource.h> private | foundation::os::BookingKey | foundation::os::BookingKey{}
+witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::os::BookingDoor | foundation::os::BookingDoor{}
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}

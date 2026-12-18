@@ -5,16 +5,10 @@
 //
 // Expected diagnostic: the deleted copy constructor of the booked span.
 
-#include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
 namespace os = ::foundation::os;
 
-int main() {
-    auto const caps = ::foundation::effects::testing::test();
-    os::BookedSpan span =
-        os::book_span(caps.alloc, caps.io, caps.block, os::SpanUnits::constant<1>(), os::Placement::unknown())
-            .expect("the host books a span of one unit");
-    os::BookedSpan second{span};
-    return second.placement() == span.placement() ? 0 : 1;
-}
+[[maybe_unused]] static void copy(os::BookedSpan const& span) { [[maybe_unused]] os::BookedSpan const second{span}; }
+
+int main() { return 0; }

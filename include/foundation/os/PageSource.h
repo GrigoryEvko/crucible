@@ -737,6 +737,28 @@ private:
     core::Result<SpanCensus, Errno> census_;
 };
 
+// The door to the key of a booking.  This layer is below the broker of huge
+// pages, so the class has no definition here.  Its one definition is in
+// fixy/concurrent/HugePageBroker.h, which the home row of
+// utils/rule-table.txt names.  It makes the key for the broker, which books
+// inside the headroom of its cgroup, and for a test.
+class BookingDoor;
+
+// The key of book_span.  The constructors are private, and the one friend is
+// the door above.  The copy is private too, so a key that a caller keeps in a
+// variable passes to no call.  A booking compacts on its thread and can pass
+// the memory.max of the cgroup, so a thread that books by accident could end
+// the process or stall the record of an op.
+class [[nodiscard]] BookingKey final {
+    friend class BookingDoor;
+
+    constexpr BookingKey() noexcept {}
+    constexpr BookingKey(BookingKey const&) noexcept {}
+
+public:
+    BookingKey& operator=(BookingKey const&) = delete("a key of a booking serves one call: make the key in the call");
+};
+
 // Books a span of units whole 2 MiB units at the alignment of a unit, with
 // huge pages where the host gives them (the spans):
 //   1. reserve the span, bind it to the placement, and commit it
@@ -764,10 +786,10 @@ private:
 // thread pays each compaction, so a thread that records or replays never calls
 // it.  A refused reserve or commit gives its error.  The booking maps memory,
 // can wait in a fault, and reads a file of /proc for the census, so it takes
-// the tags Alloc, IO and Block.  Complexity: one write for each page of the
-// base size, and one census.
-[[nodiscard]] core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO, core::Block, SpanUnits units,
-                                                        Placement placement) noexcept;
+// the tags Alloc, IO and Block, and the key of a booking.  Complexity: one
+// write for each page of the base size, and one census.
+[[nodiscard]] core::Result<BookedSpan, Errno> book_span(BookingKey key, core::Alloc, core::IO, core::Block,
+                                                        SpanUnits units, Placement placement) noexcept;
 
 // A region that a child of fork() reads as zeros (MADV_WIPEONFORK): a private
 // map of memory with no file, for reads and writes, of whole pages, that its

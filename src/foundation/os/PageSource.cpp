@@ -540,7 +540,7 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // so each thread that maps or unmaps waits for the whole populate.  A store
 // faults under the lock of its own mapping on Linux 6.10 or later, and under
 // the mmap lock for one fault on an older kernel.
-core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO io, core::Block, SpanUnits units,
+core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, core::Block, SpanUnits units,
                                           Placement placement) noexcept {
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
