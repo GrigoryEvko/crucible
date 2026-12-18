@@ -350,7 +350,9 @@ void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
 // delay is 1.6 s, so no slow step of the test reaches the deadline between
 // the two parks.  The test asserts between the two parks and does not wait
 // out the delay: the end of the broker at the end of the test stops it, and
-// the stop ends the wait at once.
+// the stop ends the wait at once.  The parked mark is enough here: the test
+// of the wait reads only the stop, so the miss cannot end the park in that
+// test, and the word holds parked until the notifier takes it.
 void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::Option<BrokerBox> minted =
         mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
@@ -381,14 +383,21 @@ void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test) {
 // broker feeds one span of huge pages onto the stack in its next round.  The
 // next take gets that span, whose record holds each unit huge.  The test
 // takes spans of two units, a class that no other test takes.
+//
+// The test waits for a rise of the sleeps of the wake word, and not for its
+// parked mark.  The broker marks the word before its test, so a miss in that
+// gap reaches its test, and the broker runs on with no wake.  After a sleep
+// the word holds parked until the notifier takes it, so the miss issues one
+// wake.
 void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& test) {
+    std::uint32_t const sleeps = StatedBroker::count_sleeps();
     ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
     if (minted.is_none()) {
         report_skip();
         return;
     }
     BrokerBox const broker = std::move(minted).expect("a broker of the process");
-    while (!broker->is_parked())
+    while (StatedBroker::count_sleeps() == sleeps)
         CRUCIBLE_SPIN_PAUSE;
     alloc::SpanCounts const before = alloc::process_span_counts();
     std::uint32_t const wakes = broker->count_wakes();
@@ -408,7 +417,10 @@ void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& 
 // While the broker runs, held inside a booking of its stash, a take of the
 // stash gives none at once, and a miss of the allocator issues no futex wake:
 // the wake word holds running.  The broker feeds the demand of the miss in
-// the same round, after the gate opens, with no wake.  The test takes spans
+// the same round, after the gate opens, with no wake.  The parked mark is
+// enough here: the declare after it either wakes the broker or meets its
+// test, and in each case the broker books, and the test waits for that
+// booking before the miss.  The test takes spans
 // of four units, a class that no other test takes.
 void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
@@ -442,7 +454,10 @@ void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& te
 
 // A demand that its lease withdraws while the broker books issues no booking
 // after the one in flight: the broker reads the demand before each booking,
-// and parks when no demand is left.
+// and parks when no demand is left.  The parked mark is enough here: the
+// first wait only lets the broker end its first round, and after the second
+// mark no demand stands, so the broker books nothing more whether it waits
+// or not.
 void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
     if (minted.is_none()) {

@@ -530,12 +530,23 @@ public:
         return DemandLease{cell, count.raw()};
     }
 
-    // True when the thread of the broker parks on the wake word, for a test.
+    // True when the thread of the broker marked the wake word parked, for a
+    // test.  The thread can still find work in its test and run on, so only a
+    // rise of count_sleeps tells that it waits (the parked and asleep of
+    // foundation/os/WakeWord.h).
     [[nodiscard]] bool is_parked() const noexcept { return wake_word_().is_parked(); }
 
     // The futex wakes that the wake word issued, for a test: a miss while the
     // broker runs issues none.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return wake_word_().count_wakes(); }
+
+    // The parks on the wake word that passed their test and waited, for a
+    // test.  The word is the word of the span source of the process, and one
+    // broker of the process parks on it, so a test reads the count before it
+    // mints the broker, and a rise tells that this broker waits.
+    [[nodiscard]] static std::uint32_t count_sleeps() noexcept {
+        return ::foundation::alloc::SpanFeedDoor::wake_word_().count_sleeps();
+    }
 
     // The refused rounds and the delay of the next try, as the last round
     // wrote them.
