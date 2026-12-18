@@ -9749,6 +9749,10 @@ fixy_test(test_concurrent_permission_fork test_concurrent_permission_fork.cpp
           $<TARGET_OBJECTS:fixy_test_thread_limit>)
 fixy_test(test_core_atomic)
 crucible_property_test(test_core_atomic)
+# The slot of a handoff: a fill gives a full slot its value back, and under
+# contention each ticket of one filler reaches one of three takers.
+fixy_test(test_core_handoff_slot)
+set_tests_properties(test_core_handoff_slot PROPERTIES PROCESSORS 4)
 # test_os_wide_atomic runs the two forms of the cell of 128 bits alone,
 # against a plain model and on four threads.
 fixy_test(test_os_wide_atomic)
