@@ -330,7 +330,11 @@ template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
 foundation::core::scope_result_t<Fresh, detail::heap_scope_result_t<Body, Fresh>>
 mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept {
     static_cast<void>(capability);
-    HeapScope<Fresh> scope = detail::HeapScopeDoor::open<Fresh>(::foundation::alloc::thread_heap());
+    ::foundation::alloc::HeapState& heap = ::foundation::alloc::thread_heap();
+    // The lend of the scope: a detach of the heap while it is open ends the
+    // process (the life of a heap of foundation/alloc/HeapState.h).
+    auto const lend = heap.lend_to_scope();
+    HeapScope<Fresh> scope = detail::HeapScopeDoor::open<Fresh>(heap);
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), scope);
 }
 

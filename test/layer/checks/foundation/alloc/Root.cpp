@@ -2,6 +2,8 @@
 
 #include <foundation/alloc/Root.h>
 
+#include <foundation/os/NumaNode.h>
+
 #include <type_traits>
 
 namespace foundation::alloc {
@@ -36,5 +38,15 @@ static_assert(kHeapTableStepBytes / kHeapSlotBytes == 102);
 // lie in the tail of its HeapState, inside its slot.
 static_assert(RecordView<HeapState, HeapSlotTag>::kStride == kHeapSlotBytes);
 static_assert(RecordView<HeapState, HeapSlotTag>::kStride >= sizeof(HeapState) + kBinStackBytes);
+
+// The node of a heap is the index of a NumaNodeId, so the orphan stacks hold
+// one stack for each node that the base names.
+static_assert(kHeapNodeCount == os::kMaxNumaNodes);
+static_assert(std::is_same_v<HeapNode, os::NumaNodeId::index_type>);
+
+// The duty of a thread does not copy, move or start in bytes.
+static_assert(!std::is_copy_constructible_v<ThreadHeapDuty> && !std::is_move_constructible_v<ThreadHeapDuty>);
+static_assert(!std::is_default_constructible_v<ThreadHeapDuty>);
+static_assert(!std::is_trivially_copyable_v<ThreadHeapDuty> && !std::is_implicit_lifetime_v<ThreadHeapDuty>);
 
 }  // namespace foundation::alloc

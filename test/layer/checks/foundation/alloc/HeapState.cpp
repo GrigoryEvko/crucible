@@ -16,11 +16,17 @@ namespace foundation::alloc {
 // facts of the window, the bins with their erased marks in bit 0 of head,
 // the slab heaps, the slab heaps of the large runs, the spare bytes to the
 // end of line 32, the outbox of 64 slots, the inbox with its stub envelope,
-// the spare envelopes, and the 40 tail spare bytes to the end of line 75.
-// NamedBytes names each byte from offset 0 to the end, and has_probe_shape
-// gives the places of the design probe.
+// the spare envelopes, the counts of the census and of the open envelopes,
+// the fields of the life of a heap, and the 8 tail spare bytes to the end of
+// line 75.  NamedBytes names each byte from offset 0 to the end, and
+// has_probe_shape gives the places of the design probe.
 static_assert(sizeof(HeapState) == 4800 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
+
+// A heap of the life of a heap: the node is the slot of a node of a node
+// set, and a new state has no holder and no open scope.
+static_assert(sizeof(HeapNode) == 4);
+static_assert(!HeapState{}.has_open_scope());
 
 // A heap state lives at its place.
 static_assert(!std::is_copy_constructible_v<HeapState> && !std::is_copy_assignable_v<HeapState>);

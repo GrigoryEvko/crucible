@@ -9,14 +9,22 @@
 //   alloc_root_      the root of the process
 //   ensure_root()    initializes the root at its first use, and reads one
 //                    state word after it
+//   begin_thread_heap()
+//                    the duty of a thread of the thread door of fixy to end
+//                    its heap, with the claim of the heap
+//   std::move(duty).end()
+//                    detaches the heap of the thread, whole, onto the orphan
+//                    stack of its node (the life of a heap)
+//   tls_heap_end_    the door that ends the heap of each thread: the duty,
+//                    the exit hook of a foreign thread, or none yet
 //
 // Root
 //   libfoundation.a links into each shared library of the product, and the
 //   tree hides each symbol, so a variable of a source file would exist one
 //   time in each library.  So the allocator keeps no state in a source file.
-//   Each mutable word is reachable from three objects, each inline, constinit
-//   and CRUCIBLE_PROCESS_WIDE: alloc_root_ of this header, and sentinel_heap_
-//   and tls_heap_ of foundation/alloc/HeapState.h.
+//   Each mutable word is reachable from four objects, each inline, constinit
+//   and CRUCIBLE_PROCESS_WIDE: alloc_root_ and tls_heap_end_ of this header,
+//   and sentinel_heap_ and tls_heap_ of foundation/alloc/HeapState.h.
 //
 //   The root starts as zero bytes.  Its first use initializes it behind one
 //   state word: the first thread moves the word from empty to starting,
@@ -63,16 +71,36 @@
 //   through the C library (the sanitizers of foundation/os/PageSource.h), and
 //   the table lives in an Immortal, so no end of the process unmaps it.
 //
-//   A claim takes the next slot with one atomic add.  The table commits the
-//   slots from its front in steps of kHeapTableStepBytes, up to the end of
-//   the step of the slot (the commit of foundation/alloc/RecordTable.h), and
-//   builds the HeapState in the slot.  The claim then writes the chunk map,
-//   the base, the bytes and the views of the records of the host window, the
-//   entry of its id, and the three addresses of each bin.  It writes no word
-//   of the bin stacks.  Then it writes the cell of the thread.  A claim past
-//   the last slot ends the process with the count of the table, and a commit
-//   that the kernel refuses, such as enomem under strict overcommit, ends it
-//   with the error.
+//   A claim takes an orphan heap of the node of its CPU first, then a fresh
+//   slot, and an orphan of another node only when no fresh slot remains (the
+//   order of a claim of foundation/alloc/Orphans.h).  A fresh claim takes the
+//   next slot with a compare-and-swap below the count of the table.  The
+//   table commits the slots from its front in steps of kHeapTableStepBytes,
+//   up to the end of the step of the slot (the commit of
+//   foundation/alloc/RecordTable.h), and builds the HeapState in the slot.
+//   The claim then writes the chunk map, the base, the bytes and the views
+//   of the records of the host window, the entry of its id, its node, and
+//   the three addresses of each bin.  It writes no word of the bin stacks.
+//   Each claim then takes the holder of the heap for the thread, and writes
+//   the cell of the thread.  A claim with no orphan and no fresh slot ends
+//   the process with the count of the table, and a commit that the kernel
+//   refuses, such as enomem under strict overcommit, ends it with the error.
+//
+// Life of a heap
+//   A thread of the thread door of fixy holds a ThreadHeapDuty for the time
+//   of its body, and the end of the duty detaches its heap.  Another thread,
+//   such as a thread of the host of the vessel, registers the exit hook of
+//   foundation/os/ThreadExit.h at its first claim, and the hook detaches the
+//   heap at the end of the thread.  A refusal of the hook ends the process,
+//   because a heap that no detach frees is lost for the life of the process.
+//   The detach puts the heap on the orphan stack of the node of its first
+//   claim, and the next claim of that node takes it whole.  live_heaps()
+//   counts the held heaps.  The heap table thus bounds the live threads, not
+//   the threads in the life of the process.
+//
+//   The heap slot voucher of src/foundation/alloc/Root.cpp gives the Built of
+//   the slot of a heap from its owner entry: a claim built the slot before
+//   it wrote the entry, so the entry is the fact of the build.
 //
 // Envelope table
 //   The root owns one reservation for the envelopes of the remote free
@@ -87,9 +115,12 @@
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Root.cpp holds the cold init.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/Spans.h>
@@ -105,10 +136,9 @@
 
 namespace foundation::alloc {
 
-// The bytes of one slot of the heap table, the guard on each side of it, and
-// the step of a commit of its slots (the heap table).  The slot is 20 KiB
-// (the decision of 2026-11-21), and this constant is its one place.
-inline constexpr std::size_t kHeapSlotBytes = std::size_t{20} << 10;
+// The guard on each side of the slots of the heap table, and the step of a
+// commit of its slots (the heap table).  kHeapSlotBytes, the bytes of one
+// slot, is in foundation/alloc/HeapState.h, beside the tag of the table.
 inline constexpr std::size_t kHeapTableGuardBytes = std::size_t{2} << 20;
 inline constexpr std::size_t kHeapTableStepBytes = std::size_t{2} << 20;
 
@@ -125,12 +155,8 @@ inline constexpr std::size_t kHeapTableSlotsBytes =
 inline constexpr std::uint32_t kEnvelopeCount = std::uint32_t{1} << 21;
 inline constexpr std::size_t kEnvelopeTableBytes = std::size_t{kEnvelopeCount} * sizeof(Envelope);
 
-// The tag of the record table of the heap table (the heap table).  Its
-// stride is the slot, so the tail of the HeapState of a slot holds its bin
-// stacks (the tail of foundation/alloc/Records.h).
-struct HeapSlotTag final {
-    static constexpr std::uint64_t stride = kHeapSlotBytes;
-};
+// The record table of the heap table, of the tag HeapSlotTag of
+// foundation/alloc/HeapState.h (the heap table).
 using HeapSlots = RecordTable<HeapState, HeapSlotTag>;
 
 // The state word of the root (the root).
@@ -172,6 +198,10 @@ public:
     // envelope table).
     [[nodiscard]] std::uint32_t claimed_envelopes() const noexcept { return claimed_envelopes_.load_acquire(); }
 
+    // The count of the heaps that a thread holds: each claim adds one, and
+    // each detach takes one (the life of a heap).
+    [[nodiscard]] std::uint32_t live_heaps() const noexcept { return live_heaps_.load_acquire(); }
+
     // The committed bytes of the slots of the heap table, from the first
     // slot (the heap table).
     [[nodiscard]] ::foundation::core::ByteCount committed_heap_bytes() const noexcept {
@@ -197,6 +227,10 @@ private:
     // envelope table).
     ::foundation::core::Atomic<std::uint32_t> claimed_envelopes_{0};
     ::foundation::core::Immortal<::foundation::os::Reservation> envelope_table_{};
+    // The orphan heaps of each node, and the count of the held heaps (the
+    // life of a heap).
+    NodeStacks<HeapState, HeapSlotTag, detail::HeapOrphanLink::member> orphans_{};
+    ::foundation::core::Atomic<std::uint32_t> live_heaps_{0};
 };
 
 // The root of the process (the root).
@@ -209,5 +243,59 @@ CRUCIBLE_PROCESS_WIDE inline constinit AllocRoot alloc_root_{};
         detail::start_root_();
     }
 }
+
+// Who ends the heap of a thread (the life of a heap).
+enum class ThreadHeapEnd : std::uint8_t {
+    // No door ends it yet: the next claim registers the exit hook.
+    none,
+    // The holder of a ThreadHeapDuty: the thread door of fixy.
+    duty,
+    // The hook that the lazy claim of a foreign thread registered through
+    // foundation/os/ThreadExit.h.  The hook detaches the heap and moves the
+    // thread back to none.
+    exit_hook,
+};
+
+// The end of the heap of each thread (the life of a heap).
+CRUCIBLE_PROCESS_WIDE
+[[gnu::tls_model("initial-exec")]] inline constinit thread_local ThreadHeapEnd tls_heap_end_ = ThreadHeapEnd::none;
+
+class ThreadHeapDuty;
+
+// The duty of the calling thread to end its heap: the thread door of fixy
+// begins it before the body of a thread, and ends it after the body.  The
+// begin claims no heap.  The first allocation or free of the thread claims
+// it on the node of its CPU at that time, as for each thread, and it then
+// registers no exit hook, because the duty ends the heap.  So a thread that
+// never allocates takes no slot.  A begin on a thread that holds a heap or a
+// duty ends the process.  Complexity: O(1).
+[[nodiscard]] ThreadHeapDuty begin_thread_heap() noexcept;
+
+// The duty of a thread to end its heap (begin_thread_heap).  It is linear
+// and owes its consume: only end() ends it, so no path of the thread door
+// leaves a heap held after the body.  It stays on its thread, and it does
+// not copy and does not move.
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                   [[= ::foundation::transfer::not_sendable{}]] ThreadHeapDuty final {
+public:
+    ThreadHeapDuty(ThreadHeapDuty const&) = delete("a thread has one duty to end its heap");
+    ThreadHeapDuty& operator=(ThreadHeapDuty const&) = delete("a thread has one duty to end its heap");
+    // A user-provided destructor and constructor, so no bit_cast and no
+    // start_lifetime_as builds a duty with no begin.
+    constexpr ~ThreadHeapDuty() {}
+
+    // Ends the duty: the calling thread detaches its heap, if it holds one.
+    // The detach ends the process while a HeapScope of the heap is open.
+    // Else it posts the open envelopes, gives the blocks of the bins back to
+    // their slabs, drains the inbox, frees the claim, and puts the heap on
+    // the orphan stack of its node, whole, for the next claim of that node
+    // (foundation/alloc/Orphans.h).  Complexity: linear in the blocks of the
+    // bins and the envelopes of the inbox.
+    void end() && noexcept;
+
+private:
+    friend ThreadHeapDuty begin_thread_heap() noexcept;
+    constexpr ThreadHeapDuty() noexcept {}
+};
 
 }  // namespace foundation::alloc

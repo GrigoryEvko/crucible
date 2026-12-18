@@ -849,6 +849,8 @@ witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::ClaimedChunk 
 # A metadata layout claims the offsets of the sections of a region for its
 # count of chunks.  Only MetadataLayout::of builds one.
 witness <foundation/alloc/Outbox.h> private | foundation::alloc::OutboxFlushed | foundation::alloc::OutboxFlushed{}
+# The duty of a thread to end its heap.  Only begin_thread_heap makes one.
+witness <foundation/alloc/Root.h> private | foundation::alloc::ThreadHeapDuty | foundation::alloc::ThreadHeapDuty{}
 witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayout | foundation::alloc::MetadataLayout{}
 # A Built names a record that its table built.  Only the build of the table
 # makes one, and a RecordLink gives back the Built that it holds.

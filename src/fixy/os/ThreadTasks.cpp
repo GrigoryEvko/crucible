@@ -13,6 +13,7 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/alloc/Root.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
@@ -126,9 +127,11 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started) noexcep
 // The function of each new thread.  The thread sets its alternate signal
 // stack, and it takes its name, so its task reads the name of the call.  It
 // runs its task when the door opens its start gate, and it ends with no task
-// when the door closes the gate.  The stack object ends after the task, and
-// it puts back the alternate stack that the thread had before (the
-// alternate stack of fixy/os/ThreadTasks.h).
+// when the door closes the gate.  The thread holds the duty to end its heap
+// for the time of its task (the life of a heap of foundation/alloc/Root.h),
+// and the end of the duty detaches the heap, as the last act of the task.
+// The stack object ends after the task, and it puts back the alternate stack
+// that the thread had before (the alternate stack of fixy/os/ThreadTasks.h).
 void* start_task(void* argument) noexcept {
     [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
         ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
@@ -137,7 +140,9 @@ void* start_task(void* argument) noexcept {
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);
     }
+    ::foundation::alloc::ThreadHeapDuty heap_duty = ::foundation::alloc::begin_thread_heap();
     task.run(task.frame);
+    static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
     return nullptr;
 }
 

@@ -3967,6 +3967,14 @@ foundation_neg_compile_test(neg_outbox_flushed_made_outside_the_flush
 foundation_neg_compile_test(neg_outbox_flushed_copied
   "use of deleted function .foundation::alloc::OutboxFlushed::OutboxFlushed\\(const foundation::alloc::OutboxFlushed&\\)"
   "neg_outbox_flushed_copied\\.cpp:[0-9]+:[0-9]+: error:")
+# The duty of a thread to end its heap (foundation/alloc/Root.h) does not copy,
+# and its begin refuses a caller that keeps no duty.
+foundation_neg_compile_test(neg_thread_heap_duty_copied
+  "use of deleted function .foundation::alloc::ThreadHeapDuty::ThreadHeapDuty\\(const foundation::alloc::ThreadHeapDuty&\\)"
+  "neg_thread_heap_duty_copied\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_thread_heap_duty_discarded
+  "ignoring return value of .foundation::alloc::ThreadHeapDuty foundation::alloc::begin_thread_heap\\(\\)."
+  "neg_thread_heap_duty_discarded\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
@@ -4015,6 +4023,12 @@ target_link_libraries(test_alloc_root PRIVATE fixy)
 # give back six records with no double hold.
 foundation_test(test_alloc_orphans)
 target_link_libraries(test_alloc_orphans PRIVATE fixy)
+# The life of a heap of foundation/alloc/Root.h: 100,032 threads that reuse
+# the heaps of ended threads, a remote free into an orphan that its adopter
+# holds again, the exit hook of a foreign thread, the lend of a HeapScope,
+# and a detach in an open scope that dies in a child process.
+foundation_test(test_alloc_heap_life)
+target_link_libraries(test_alloc_heap_life PRIVATE fixy)
 # The remote free of foundation/alloc/HeapState.h: 63 threads free into one
 # heap while its owner drains, the first free of a new thread claims its
 # heap, an envelope fills a bin with no bitmap work, envelopes split between

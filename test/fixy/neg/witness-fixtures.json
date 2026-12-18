@@ -112,6 +112,11 @@
       "constructor": "(?<!~)\\bReservedRing\\("
     },
     {
+      "name": "neg_witness_alloc_threadheapduty_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bThreadHeapDuty\\("
+    },
+    {
       "name": "neg_witness_alloc_window_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bWindow\\("
@@ -2682,6 +2687,10 @@
     {
       "type": "foundation::alloc::OutboxFlushed",
       "header": "foundation/alloc/Outbox.h"
+    },
+    {
+      "type": "foundation::alloc::ThreadHeapDuty",
+      "header": "foundation/alloc/Root.h"
     },
     {
       "type": "foundation::alloc::MetadataLayout",

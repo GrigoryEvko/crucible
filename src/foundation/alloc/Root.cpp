@@ -9,16 +9,20 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/ThreadExit.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -36,11 +40,12 @@ struct HeapStateDoor {
     // foundation/alloc/HeapState.h).  It writes the HeapState, and no word of
     // the stacks.
     static void start(RecordView<HeapState, HeapSlotTag> slots, Built<HeapState, HeapSlotTag> slot, HeapId id,
-                      ChunkSource const& source) noexcept {
+                      ChunkSource const& source, HeapNode node) noexcept {
         auto const heap = slots.at(slot);
         WindowRecord const record = source.record();
         heap->chunk_map_ = record.chunk_map();
         heap->self_ = owner_entry_of(id);
+        heap->node_ = node;
         heap->window_base_ = record.base();
         heap->window_bytes_ = record.length().raw();
         heap->slab_records_ = source.slab_view();
@@ -55,7 +60,62 @@ struct HeapStateDoor {
                            .expect("the end of a bin stack is 8 bytes past a word, so it has no mark bit");
         }
     }
+
+    // Takes the holder of a heap that a claim took off a stack or out of the
+    // table, for the calling thread (the life of a heap).
+    static void hold(HeapState& heap) noexcept {
+        if (!heap.holder_.try_claim_by_caller()) {
+            core::fatal("foundation: a claim took the heap {} while a thread held it, so the orphan stacks of the "
+                        "allocator hold a heap that no detach freed",
+                        std::uint32_t{static_cast<std::uint16_t>(heap.self_)});
+        }
+    }
+
+    // Empties the heap of the calling thread and frees its holder (the life
+    // of a heap).  It ends the process while a HeapScope of the heap is
+    // open.  Complexity: linear in the blocks of the bins and the envelopes
+    // of the inbox.
+    static void free_holder(HeapState& heap) noexcept {
+        heap.scope_lends_.refuse_while_lent<&die_detach_in_open_scope>();
+        heap.flush_outbox();
+        heap.flush_bins();
+        heap.holder_.release_by_caller();
+    }
+
+    [[nodiscard]] static HeapNode node_of(HeapState const& heap) noexcept { return heap.node_; }
+
+    [[nodiscard]] static ChunkOwner owner_entry(HeapState const& heap) noexcept { return heap.self_; }
+
+private:
+    [[noreturn]] CRUCIBLE_COLD static void die_detach_in_open_scope() noexcept {
+        core::fatal("foundation: a thread ended its heap while a HeapScope of the heap was open.  End each scope "
+                    "of foundation/heap/HeapScope.h before the end of its thread.");
+    }
 };
+
+// The voucher of the heap table (HeapSlotTag of foundation/alloc/HeapState.h):
+// a claim builds the slot of a heap, and then it writes the owner entry of
+// the id of the slot into self_.  So each entry that names a heap is the
+// fact of the build of its slot.
+struct HeapSlotVoucher {
+    [[nodiscard]] static Built<HeapState, HeapSlotTag> built_of(ChunkOwner owner) noexcept {
+        HeapId const id = heap_of(owner).expect("an owner entry of a heap names the heap");
+        HeapSlot const slot = HeapSlot::check(std::size_t{id.raw()} - kFirstHeapId).expect("a heap id names a slot");
+        return Built<HeapState, HeapSlotTag>{
+            core::narrow<std::uint32_t>(slot.raw()).expect("a slot of the heap table fits in 32 bits")};
+    }
+};
+
+namespace {
+
+// The node of the CPU of the calling thread, or node 0 when the kernel gives
+// none.
+[[nodiscard]] HeapNode node_of_caller() noexcept {
+    return os::current_node().match([](os::NumaNodeId found) noexcept { return found.index(); },
+                                    [](os::Errno) noexcept { return HeapNode{core::StaticIndex<0>{}}; });
+}
+
+}  // namespace
 
 struct RootDoor {
     // The init of the root, on the thread that moved the state word to
@@ -121,45 +181,85 @@ struct RootDoor {
     }
 
     // The address of the HeapState of the heap of an owner entry (the
-    // envelope table).
+    // envelope table): the record of its slot, through the heap slot voucher.
     [[nodiscard]] static std::uint64_t heap_address(AllocRoot& root, ChunkOwner owner) noexcept {
-        HeapId const id = heap_of(owner).expect("an envelope names the heap of a chunk");
-        HeapSlot const slot = HeapSlot::check(std::size_t{id.raw()} - kFirstHeapId).expect("a heap id names a slot");
-        // The first byte of the slot of the heap in the heap table, as a
-        // number: the record of the index of the slot (the heap table).
-        os::Reservation& table = *root.heap_table_.get();
-        return table.address_of(table.whole()) + kHeapTableGuardBytes + std::uint64_t{slot.raw()} * kHeapSlotBytes;
+        HeapState& heap = *root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner));
+        return __builtin_bit_cast(std::uint64_t, &heap);
     }
 
     [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
         return root.state_.cas_acq_rel(RootState::empty, RootState::starting).is_ok();
     }
 
-    // The claim of the heap table for a thread on the sentinel.
-    [[nodiscard]] static HeapState& claim(AllocRoot& root) noexcept {
-        std::uint32_t const taken = root.claimed_heaps_.fetch_add_acq_rel(1);
-        core::Option<HeapSlot> const slot = HeapSlot::check(taken);
-        if (slot.is_none()) {
-            core::fatal("foundation: the heap table of the allocator holds {} heaps, and each one has an owner, so "
-                        "the thread gets no heap",
-                        kHeapCount);
+    // A fresh slot of the heap table, built and started for a heap of the
+    // node, or none when a claim took each slot (the order of a claim).  The
+    // swap keeps the count of the claimed slots at most kHeapCount.
+    [[nodiscard]] static core::Option<Built<HeapState, HeapSlotTag>> take_fresh(AllocRoot& root,
+                                                                                HeapNode node) noexcept {
+        std::uint32_t seen = root.claimed_heaps_.load_acquire();
+        for (;;) {
+            if (seen >= kHeapCount) return core::none;
+            bool const is_taken = root.claimed_heaps_.cas_acq_rel(seen, seen + 1)
+                                      .match([](core::Unit) noexcept { return true; },
+                                             [&seen](core::CasRefusal<std::uint32_t> refusal) noexcept {
+                                                 seen = refusal.observed;
+                                                 return false;
+                                             });
+            if (is_taken) break;
         }
-        HeapSlot const index = core::Option<HeapSlot>{slot}.value_or(HeapSlot{core::StaticIndex<0>{}});
+        HeapSlot const index = HeapSlot::check(seen).expect("the test above holds the slot below the count");
         HeapSlots const& slots = *root.heap_slots_.get();
         // The slot of a heap is the record of its index in the heap table.
         Built<HeapState, HeapSlotTag> const built =
-            slots.build(RecordIndex{taken})
+            slots.build(RecordIndex{seen})
                 .match([](Built<HeapState, HeapSlotTag> slot_built) noexcept { return slot_built; },
                        [](os::Errno error) noexcept -> Built<HeapState, HeapSlotTag> {
                            core::fatal("foundation: the kernel refused the memory of the state of one more heap, "
                                        "with {}",
                                        core::enum_name_text(error));
                        });
-        HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get());
+        HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get(), node);
+        return core::Option<Built<HeapState, HeapSlotTag>>::some(built);
+    }
+
+    // The claim of a heap for a thread on the sentinel, on the node of its
+    // CPU (the order of a claim).
+    [[nodiscard]] static HeapState& claim(AllocRoot& root) noexcept {
+        HeapNode const node = node_of_caller();
+        HeapSlots const& slots = *root.heap_slots_.get();
+        FreshHeaps fresh{.root = root, .node = node};
+        core::Option<RecordClaim<HeapState, HeapSlotTag>> claimed =
+            claim_record(root.orphans_, slots.view(), fresh, os::NumaNodeId{node});
+        if (claimed.is_none()) {
+            core::fatal("foundation: the heap table of the allocator holds {} heaps, and a live thread holds each "
+                        "one, so the thread gets no heap.  Lower the count of the live threads of the process.",
+                        kHeapCount);
+        }
+        Built<HeapState, HeapSlotTag> const built =
+            static_cast<core::Option<RecordClaim<HeapState, HeapSlotTag>>&&>(claimed)
+                .expect("the test above found a claim")
+                .built;
+        HeapState& heap = *slots.at(built);
+        HeapStateDoor::hold(heap);
+        static_cast<void>(root.live_heaps_.fetch_add_acq_rel(1));
         // The cell of the thread names the slot of its heap, which the heap
         // table keeps for the life of the process.
-        tls_heap_ = &*slots.at(built);
-        return *tls_heap_;
+        tls_heap_ = &heap;
+        return heap;
+    }
+
+    // The detach of the heap of the calling thread, if it holds one (the
+    // life of a heap).  The cell names the sentinel before the push, so no
+    // access of this thread reaches the heap after a claim of another
+    // thread takes it off the stack.
+    static void detach(AllocRoot& root) noexcept {
+        HeapState& heap = current_heap();
+        if (is_sentinel(heap)) return;
+        HeapStateDoor::free_holder(heap);
+        tls_heap_ = &sentinel_heap_;
+        static_cast<void>(root.live_heaps_.fetch_sub_acq_rel(1));
+        root.orphans_.push(root.heap_slots_.get()->view(), os::NumaNodeId{HeapStateDoor::node_of(heap)},
+                           HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));
     }
 
     // The take of a chunk of the host window for the heap of the entry (the
@@ -206,6 +306,15 @@ struct RootDoor {
     [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
 
 private:
+    // The fresh slots of the heap table for a claim on the node (the
+    // FreshRecords of foundation/alloc/Orphans.h).
+    struct FreshHeaps {
+        AllocRoot& root;
+        HeapNode node;
+
+        [[nodiscard]] core::Option<Built<HeapState, HeapSlotTag>> take() noexcept { return take_fresh(root, node); }
+    };
+
     // Ends the process for a commit of the path of a chunk that the kernel
     // refused, such as enomem under strict overcommit.
     static void require_commit(core::Result<core::Unit, os::Errno> const& committed) noexcept {
@@ -244,6 +353,29 @@ void start_root_() noexcept {
     }
 }
 
+namespace {
+
+// The exit hook of a foreign thread: it detaches the heap of the thread, and
+// a later claim of the thread registers the hook again.
+void detach_at_thread_exit() noexcept {
+    RootDoor::detach(alloc_root_);
+    tls_heap_end_ = ThreadHeapEnd::none;
+}
+
+// Registers the exit hook for a claim of a thread that no door ends yet.
+void register_exit_detach() noexcept {
+    os::run_at_thread_exit(&detach_at_thread_exit)
+        .match([](core::Unit) noexcept { tls_heap_end_ = ThreadHeapEnd::exit_hook; },
+               [](os::Errno error) noexcept {
+                   core::fatal("foundation: the C library refused the hook that ends the heap of a thread at the "
+                               "end of the thread, with {}, so the heap would stay held for the life of the "
+                               "process",
+                               core::enum_name_text(error));
+               });
+}
+
+}  // namespace
+
 }  // namespace foundation::alloc::detail
 
 namespace foundation::alloc {
@@ -257,7 +389,20 @@ HeapState& claim_thread_heap() noexcept {
     HeapState& current = current_heap();
     if (!is_sentinel(current)) return current;
     ensure_root();
+    if (tls_heap_end_ == ThreadHeapEnd::none) detail::register_exit_detach();
     return detail::RootDoor::claim(alloc_root_);
+}
+
+ThreadHeapDuty begin_thread_heap() noexcept {
+    CRUCIBLE_FATAL_INVARIANT(tls_heap_end_ == ThreadHeapEnd::none && is_sentinel(current_heap()));
+    tls_heap_end_ = ThreadHeapEnd::duty;
+    return ThreadHeapDuty{};
+}
+
+void ThreadHeapDuty::end() && noexcept {
+    CRUCIBLE_FATAL_INVARIANT(tls_heap_end_ == ThreadHeapEnd::duty);
+    detail::RootDoor::detach(alloc_root_);
+    tls_heap_end_ = ThreadHeapEnd::none;
 }
 
 }  // namespace foundation::alloc

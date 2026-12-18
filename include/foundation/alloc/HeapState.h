@@ -125,9 +125,10 @@
 //   counts the chunks of large runs, their live runs, the chunks whose runs
 //   and unit map do not agree, and the bins with the erased mark.  A test
 //   reads it after each step.  It writes nothing, and only the owner thread
-//   calls it.  It reads the map entry of each claimed chunk with a plain
-//   load, also an entry that another heap writes, so its counts hold only
-//   when no other thread takes a chunk during the call.
+//   calls it.  It reads the map entry of each claimed chunk with an acquire
+//   load, also an entry that another heap writes at the same time.  So the
+//   read is no race, but its counts hold only when no other thread takes a
+//   chunk during the call.
 //
 // Cell
 //   tls_heap_ is a thread_local with the initial-exec model and constinit, so
@@ -156,6 +157,27 @@
 //   init of the root writes the map of the sentinel one time, before a thread
 //   can read it.
 //
+// Life of a heap
+//   A thread claims a heap at its first allocation or free, or at its start
+//   through the thread door of fixy (foundation/alloc/Root.h).  The claim
+//   takes an orphan heap of the node of its CPU, else a fresh slot of the
+//   heap table, else an orphan of another node (the order of a claim of
+//   foundation/alloc/Orphans.h).  It stores the identity of the thread in
+//   holder_ with acquire order, so each write of the last holder happens
+//   before each access of the new one.  The heap counts the open HeapScopes
+//   of foundation/heap/HeapScope.h in scope_lends_.
+//
+//   At the end of the thread, the detach ends the process while a scope is
+//   open, because the scope can still hand out blocks of the heap.  Else it
+//   posts the open envelopes, gives each block of each bin back, drains the
+//   inbox, frees holder_ with release order, writes the sentinel into the
+//   cell, and puts the heap on the orphan stack of its node.  The orphan
+//   keeps its chunks, its slabs, its spare envelopes and its inbox.  A remote
+//   free into it waits in the inbox for the next holder, which drains it at
+//   its first refill or flush.  So the heap table holds at most one heap for
+//   each live thread, and 65,534 live threads, not 65,534 threads in the
+//   life of the process.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt, and it
 // includes nothing above foundation/alloc/SlabHeap.h, so the allocation door
 // of foundation/core/Heap.h can read the cell and the fast paths.  The door
@@ -169,8 +191,12 @@
 #include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/LendCount.h>
 #include <foundation/core/MarkedAddress.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
@@ -181,6 +207,38 @@
 namespace foundation::alloc {
 
 class HeapState;
+
+namespace detail {
+
+// The voucher of the heap table: it gives the Built of the slot of a heap
+// whose claim the root proved, from its HeapId (the vouchers of
+// foundation/alloc/Records.h).  src/foundation/alloc/Root.cpp defines it.
+struct HeapSlotVoucher;
+
+// The link of the orphan stacks of the root through a heap (the life of a
+// heap): the definition after HeapState names its member.
+struct HeapOrphanLink;
+
+}  // namespace detail
+
+// The bytes of one slot of the heap table: the HeapState of a heap and its
+// bin stacks (the heap table of foundation/alloc/Root.h).  The slot is 20 KiB
+// (the decision of 2026-11-21), and this constant is its one place.
+inline constexpr std::size_t kHeapSlotBytes = std::size_t{20} << 10;
+
+// The tag of the record table of the heap table.  Its stride is the slot, so
+// the tail of the HeapState of a slot holds its bin stacks (the tail of
+// foundation/alloc/Records.h).  Its voucher gives the slot of a claimed heap.
+struct HeapSlotTag final {
+    static constexpr std::uint64_t stride = kHeapSlotBytes;
+    using voucher = detail::HeapSlotVoucher;
+};
+
+// The node of a heap: the index of a NUMA node, the index_type of NumaNodeId
+// of foundation/os/NumaNode.h, whose count kMaxNumaNodes the check file of
+// foundation/alloc/Root.h compares with this count.
+inline constexpr std::size_t kHeapNodeCount = 254;
+using HeapNode = ::foundation::core::Index<kHeapNodeCount>;
 
 namespace detail {
 
@@ -503,7 +561,18 @@ public:
             && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
     }
 
+    // Opens one lend of the count of the open HeapScopes of the heap, for the
+    // time of the body of one scope (the life of a heap).  A detach while a
+    // lend is open ends the process.
+    [[nodiscard]] ::foundation::core::LendCount<std::uint32_t>::Lend lend_to_scope() & noexcept {
+        return scope_lends_.lend();
+    }
+
+    // True while a HeapScope of the heap is open.  Only the owner thread asks.
+    [[nodiscard]] constexpr bool has_open_scope() const noexcept { return scope_lends_.is_lent(); }
+
 private:
+    friend struct detail::HeapOrphanLink;
     friend struct detail::HeapStateDoor;
     friend class detail::LocalReleaseDoor;
     friend struct detail::GiveBackDoor;
@@ -677,10 +746,34 @@ private:
     // outbox with none open is one load (foundation/alloc/Outbox.h).
     std::uint32_t open_envelopes_ = 0;
     std::uint32_t open_envelopes_padding_ = 0;
+    // The thread that holds the heap, or no thread for the sentinel and for
+    // an orphan (the life of a heap).  Only the holder stores, and it stores
+    // only its own identity.
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
+    // The link of the orphan stack of the node of the heap, which the stacks
+    // of the root write (foundation/alloc/Orphans.h).
+    ::foundation::core::Atomic<RecordLink<HeapState, HeapSlotTag>> orphan_link_{};
+    // The node of the heap: the slot of the NUMA node of its first claim, on
+    // whose orphan stack a detach puts it.
+    HeapNode node_{::foundation::core::StaticIndex<0>{}};
+    // The open HeapScopes of the heap (lend_to_scope).
+    ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
+    std::uint32_t life_padding_ = 0;
     // The bytes to the end of the last cache line, so each byte of the state
     // is a named member.
-    std::uint8_t tail_spare_[32]{};
+    std::uint8_t tail_spare_[8]{};
 };
+
+namespace detail {
+
+// The member of a HeapState that links it into an orphan stack of the root
+// (NodeStacks of foundation/alloc/Orphans.h).  Only the stacks write the
+// link, and only while no thread holds the heap.
+struct HeapOrphanLink final {
+    static constexpr auto member = &HeapState::orphan_link_;
+};
+
+}  // namespace detail
 
 // The heap of each thread before its claim (the sentinel).
 CRUCIBLE_PROCESS_WIDE inline constinit HeapState sentinel_heap_{};
