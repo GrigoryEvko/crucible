@@ -1385,9 +1385,14 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     // a stage, and no stage then leaves that CPU.  A CPU past the capacity of
     // a mask gives the empty mask.
     producer_cpus_ = ::foundation::algebra::lattices::AffinityMask{};
-    for (::fixy::CpuIndex const cpu : ::fixy::sched::read_current_cpu(startup))
+    for (::fixy::CpuIndex const cpu : ::fixy::sched::read_current_cpu(startup)) {
         producer_cpus_ =
             ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(::foundation::algebra::lattices::AffinityMask{});
+        // The producer spins on the hot path, so its core is a spin core: the
+        // claim keeps the pools of the process off it until the stop.
+        ::fixy::FixedArray<::fixy::CpuIndex, 1> const spin_cpu{cpu};
+        producer_claim_ = ::fixy::concurrent::process_cpu_claims()->claim_each(spin_cpu.view(), 1);
+    }
     rearm_stop_();
     bool const is_first_start = !pipeline_state_.has_started;
     pipeline_state_.has_started = true;
@@ -1420,7 +1425,12 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
         .expect("the thread door starts the pipeline thread");
 }
 
-void BackgroundThread::stop_() { thread_.stop_and_join(); }
+void BackgroundThread::stop_() {
+    thread_.stop_and_join();
+    // The stop ends the claim of the core of the producer, so a pool can take
+    // that core again.
+    producer_claim_ = ::fixy::concurrent::CpuSetClaim::none();
+}
 
 BackgroundThread::Running<StartedBackgroundThread::HolderScope>
 StartedBackgroundThread::start_(BackgroundThread& thread, ::fixy::InitLoadCtx const& startup,

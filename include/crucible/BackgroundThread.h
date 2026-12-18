@@ -27,6 +27,7 @@
 #include <fixy/Tags.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
+#include <fixy/concurrent/StageCpus.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
@@ -867,6 +868,12 @@ private:
     // CPU.  No stage pins to it, because a stage that wakes on the CPU of the
     // producer takes its time from each op that the producer records.
     ::foundation::algebra::lattices::AffinityMask producer_cpus_{};
+    // The claim of the CPU of the producer in the table of claimed CPUs of the
+    // process, from a start to its stop.  The producer spins on the hot path,
+    // so a pool that claims its cores (claim_pool_cores of
+    // fixy/concurrent/WorkerPlan.h) keeps off the core of this CPU.  The claim
+    // of no CPU when the start read no CPU or another claim held the CPU.
+    ::fixy::concurrent::CpuSetClaim producer_claim_ = ::fixy::concurrent::CpuSetClaim::none();
 
     // True when the pipeline has a CPU of its own for each stage, beside the
     // producer, so an idle stage spins for SPIN_BUDGET before it parks.  When
