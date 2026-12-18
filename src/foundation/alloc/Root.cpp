@@ -86,6 +86,9 @@ struct HeapStateDoor {
 
     [[nodiscard]] static ChunkOwner owner_entry(HeapState const& heap) noexcept { return heap.self_; }
 
+    // The inbox of a heap, the one part that another thread reaches.
+    [[nodiscard]] static HeapInbox& inbox_of(HeapState& heap) noexcept { return heap.inbox_; }
+
 private:
     [[noreturn]] CRUCIBLE_COLD static void die_detach_in_open_scope() noexcept {
         core::fatal("foundation: a thread ended its heap while a HeapScope of the heap was open.  End each scope "
@@ -180,11 +183,14 @@ struct RootDoor {
         return address;
     }
 
-    // The address of the HeapState of the heap of an owner entry (the
-    // envelope table): the record of its slot, through the heap slot voucher.
-    [[nodiscard]] static std::uint64_t heap_address(AllocRoot& root, ChunkOwner owner) noexcept {
-        HeapState& heap = *root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner));
-        return __builtin_bit_cast(std::uint64_t, &heap);
+    // Pushes the envelope to the inbox of the heap of an owner entry (the
+    // envelope table): the record of its slot, through the heap slot
+    // voucher.  Only this door reaches the HeapState of another thread, and
+    // it reaches the inbox alone.  It pushes, and gives no Ref of the inbox,
+    // because the borrow check reads the Ref of a record as a borrow of a
+    // temporary here.
+    static void push_to_inbox(AllocRoot& root, ChunkOwner owner, Envelope& envelope) noexcept {
+        HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner))).push(envelope);
     }
 
     [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
@@ -342,7 +348,9 @@ core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
 
 std::uint64_t claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
 
-std::uint64_t heap_address_of_(ChunkOwner owner) noexcept { return RootDoor::heap_address(alloc_root_, owner); }
+void push_to_inbox_(ChunkOwner owner, Envelope& envelope) noexcept {
+    RootDoor::push_to_inbox(alloc_root_, owner, envelope);
+}
 
 core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {
     ensure_root();

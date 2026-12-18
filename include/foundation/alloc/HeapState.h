@@ -189,6 +189,7 @@
 // hold the cold bodies.
 
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/Layout.h>
@@ -269,6 +270,29 @@ private:
     ChunkOwner owner_ = ChunkOwner::none;
 };
 
+// The inbox of a heap (the remote free): the one part of a HeapState that
+// another thread reaches.  Any thread pushes an envelope, and only the owner
+// of the heap takes.  The root pushes to the inbox of a heap from its owner
+// entry (push_to_inbox_), so the remote free forms no reference to the
+// HeapState of another thread.  A push writes only the atomic back of the
+// queue and the links of nodes, so two threads can push at one time.  The
+// class states no synchronized: the queue also holds the plain front and stub
+// of its consumer, and its take takes no proof of the consumer yet.
+class HeapInbox final {
+public:
+    constexpr HeapInbox() noexcept = default;
+    HeapInbox(HeapInbox const&) = delete("an inbox lives in its heap, where other threads reach it");
+    HeapInbox& operator=(HeapInbox const&) = delete("an inbox lives in its heap, where other threads reach it");
+
+    // Pushes the envelope.  Complexity: O(1), one exchange.
+    void push(Envelope& envelope) noexcept { queue_.push(envelope); }
+
+private:
+    friend class HeapState;
+
+    ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link> queue_{};
+};
+
 namespace detail {
 
 // The one writer of the fields of a new HeapState.  src/foundation/alloc/Root.cpp
@@ -323,11 +347,13 @@ struct RemoteDoor;
 //   claim_envelope_()      the address of a fresh envelope of the envelope
 //                          table of the root, built in zero bytes.  A full
 //                          table ends the process
-//   heap_address_of_(owner)
-//                          the address of the HeapState of the heap of the
-//                          entry, a heap that a claim took
+//   push_to_inbox_(owner, envelope)
+//                          pushes the envelope to the HeapInbox of the heap
+//                          of the entry, a heap that a claim took, through
+//                          the heap slot voucher of the root.  The caller
+//                          forms no reference to the HeapState
 [[nodiscard, gnu::cold]] std::uint64_t claim_envelope_() noexcept;
-[[nodiscard, gnu::cold]] std::uint64_t heap_address_of_(ChunkOwner owner) noexcept;
+[[gnu::cold]] void push_to_inbox_(ChunkOwner owner, Envelope& envelope) noexcept;
 
 // The doors of the window of a claimed heap for the cold bodies of the refill
 // and the census.  src/foundation/alloc/Root.cpp holds each body, which reads
@@ -474,7 +500,10 @@ private:
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
 // entry at offset 8, the shape of the free test of the design probe.  A state
-// lives at its place, so it does not copy or move.
+// lives at its place, so it does not copy or move.  Only the thread that
+// holds it writes it, apart from the HeapInbox, which other threads reach
+// through the root (the life of a heap).  The class states no thread_bound:
+// the sentinel is one HeapState of static storage that each thread reads.
 class alignas(64) HeapState final {
 public:
     constexpr HeapState() noexcept = default;
@@ -628,7 +657,7 @@ private:
     // two loads and no call (the remote free).  The refill and the flush
     // call it each time.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount drain_linked_inbox_(SizeClass wanted) noexcept {
-        if (!inbox_.has_linked_node()) [[likely]] {
+        if (!inbox_.queue_.has_linked_node()) [[likely]] {
             return ::foundation::core::ElementCount{std::size_t{0}};
         }
         return drain_inbox_(wanted);
@@ -772,7 +801,7 @@ private:
     OutboxSlot outbox_[kOutboxSlots.value()]{};
     // The envelopes that other heaps post to this heap.  Only the owner
     // takes, and any thread pushes.
-    ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link> inbox_{};
+    HeapInbox inbox_{};
     // The address of the first spare envelope of this heap, or zero.  The
     // first word of a spare envelope holds the address of the next one.
     std::uint64_t spare_envelopes_ = 0;

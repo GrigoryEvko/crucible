@@ -72,18 +72,10 @@ namespace detail {
 // HeapState.  foundation/alloc/HeapState.h declares the door, and HeapState
 // befriends it.
 struct RemoteDoor {
-    // The inbox of a heap: the one member of a HeapState that another thread
-    // reaches.
-    using Inbox = decltype(HeapState::inbox_);
-
-    // Pushes the envelope to the inbox of the heap of the entry.  The thread
-    // reaches only the inbox member of the HeapState that the claim built in
-    // the slot, and no other field of the owner.  Complexity: O(1), one
-    // exchange.
-    static void push_to(ChunkOwner owner, Envelope& envelope) noexcept {
-        std::uint64_t const inbox = heap_address_of_(owner) + offsetof(HeapState, inbox_);
-        __builtin_bit_cast(Inbox*, inbox)->push(envelope);
-    }
+    // Pushes the envelope to the inbox of the heap of the entry.  The door of
+    // the root reaches only the HeapInbox of the heap, and no other field of
+    // the owner.  Complexity: O(1), one exchange.
+    static void push_to(ChunkOwner owner, Envelope& envelope) noexcept { push_to_inbox_(owner, envelope); }
 
     // True when the outbox of the heap holds an open envelope: one load.
     [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept { return heap.open_envelopes_ != 0; }
@@ -218,7 +210,7 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
         }
         detail::RemoteDoor::keep_or_return(*this, envelope);
     };
-    while (inbox_.take(give_back) == core::MpscTakeKind::taken) {}
+    while (inbox_.queue_.take(give_back) == core::MpscTakeKind::taken) {}
     return core::ElementCount{filled};
 }
 

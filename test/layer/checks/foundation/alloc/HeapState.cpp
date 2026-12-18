@@ -31,6 +31,16 @@ static_assert(!HeapState{}.has_open_scope());
 // A heap state lives at its place.
 static_assert(!std::is_copy_constructible_v<HeapState> && !std::is_copy_assignable_v<HeapState>);
 
+// The inbox is the one part of a heap that other threads reach, and it lives
+// in its heap (the remote free).  Its queue names each of its bytes.
+static_assert(!std::is_copy_constructible_v<HeapInbox> && !std::is_move_constructible_v<HeapInbox>);
+static_assert(::foundation::reflect::NamedBytes<HeapInbox>);
+
+// The proof of a claim stays in the frame of its test (the claimed heap).
+// Its owner entry names each of its bytes.
+static_assert(!std::is_copy_constructible_v<ClaimedHeap> && !std::is_move_constructible_v<ClaimedHeap>);
+static_assert(::foundation::reflect::NamedBytes<ClaimedHeap>);
+
 // A new state names no window and owns no chunk, so the sentinel starts with
 // no map and the entry none (the sentinel).
 static_assert(HeapState{}.chunk_map().is_empty());
