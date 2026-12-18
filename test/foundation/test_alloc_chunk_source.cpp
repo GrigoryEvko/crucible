@@ -13,9 +13,12 @@
 //   - One thread claims the chunks of a second window in the order of their
 //     index, with the guard of each extent skipped.
 //   - A window that moved has the empty record under its old name.  A second
-//     source that takes the old name claims no chunk and has the empty views,
-//     and a set_owner of the old name ends the process, while the window
-//     lives and after its end.
+//     source that takes the old name claims no chunk and has the empty views.
+//     Only the source writes the map, so the old name writes no entry (the
+//     check file of foundation/alloc/Window.h).
+//   - The owner heap gives its chunk to another heap: the record and the
+//     entry name the new heap, and the owner check of the old heap gives
+//     none.
 //   - The OwnedChunk of a start and the one of the owner check of the map
 //     name the same chunk, and the owner check of another heap gives none.
 //     The check file of foundation/alloc/ChunkMap.h holds that the owner
@@ -203,37 +206,35 @@ void claim_under_two_names(TestRunnerCtx const& test, alloc::Window& window, all
     CRUCIBLE_TEST_ASSERT(test, !first.chunk_view().is_empty() && !first.slab_view().is_empty());
 }
 
-void write_the_map_of_a_live_window(alloc::Window& window, alloc::Window& old_name) noexcept {
-    alloc::ChunkSource source{std::move(window)};
-    old_name.set_owner(alloc::ChunkIndex{0}, alloc::owner_entry_of(alloc::HeapId{7}));
-}
-
-void write_the_map_of_an_ended_window(alloc::Window& window, alloc::Window& old_name) noexcept {
-    { alloc::ChunkSource source{std::move(window)}; }
-    old_name.set_owner(alloc::ChunkIndex{0}, alloc::owner_entry_of(alloc::HeapId{7}));
-}
-
-// The text of the fatal invariant that the empty record of an old name breaks.
-constexpr ::fixy::TextView kNoSuchChunk{"fatal invariant failed: chunk.raw() < record_.chunk_count()"};
-
 void old_name_of_a_window_names_no_chunk(TestRunnerCtx const& test) {
     alloc::Window window = reserve_test_window();
     claim_under_two_names(test, window, window);
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            alloc::Window live = reserve_test_window();
-            write_the_map_of_a_live_window(live, live);
-        },
-        kNoSuchChunk);
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            alloc::Window ended = reserve_test_window();
-            write_the_map_of_an_ended_window(ended, ended);
-        },
-        kNoSuchChunk);
     pass(test, "  old_name_of_a_window_names_no_chunk: PASSED\n");
+}
+
+// The owner heap gives its chunk to another heap: the record and the entry
+// name the new heap, so the owner check of the new heap gives the chunk, and
+// the owner check of the old heap gives none.  The entry of the next chunk
+// stays empty.
+void owner_gives_its_chunk_to_another_heap(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::HeapId const old_heap{3};
+    alloc::HeapId const new_heap{9};
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
+    alloc::ChunkIndex const chunk = claim.chunk();
+    alloc::OwnedChunk const started = source.start_chunk(std::move(claim), alloc::owner_entry_of(old_heap))
+                                          .expect("the kernel commits the records of the test");
+    source.set_owner(started, alloc::owner_entry_of(new_heap));
+    alloc::WindowRecord const record = source.record();
+    alloc::AddressWord const inside{static_cast<std::uint64_t>(record.address_of(chunk)) + 4096};
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(inside) == alloc::owner_entry_of(new_heap));
+    CRUCIBLE_TEST_ASSERT(test, source.chunk_view().at(alloc::ChunkVoucher::chunk_of(started))->owner()
+                                   == alloc::owner_entry_of(new_heap));
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), new_heap).is_some());
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), old_heap).is_none());
+    alloc::ChunkIndex const next{chunk.raw() + 1};
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(next)) == alloc::ChunkOwner::none);
+    pass(test, "  owner_gives_its_chunk_to_another_heap: PASSED\n");
 }
 
 // The text of the fatal invariant that a second start of one slab breaks.
@@ -291,6 +292,7 @@ int main() {
     eight_threads_claim_each_chunk_once(test);
     one_thread_claims_in_order(test);
     old_name_of_a_window_names_no_chunk(test);
+    owner_gives_its_chunk_to_another_heap(test);
     chunk_starts_one_time(test);
     pass(test, "test_alloc_chunk_source: PASSED\n");
     return 0;

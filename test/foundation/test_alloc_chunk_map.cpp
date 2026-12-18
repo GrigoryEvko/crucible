@@ -5,9 +5,9 @@
 //     the process, and the window with no cap has one size of the ladder.
 //   - A cap below the smallest size gives WindowFull and the remedy text in
 //     the diagnostic, and the next call that succeeds empties it.
-//   - The map of a new window reads no owner for each chunk.  A write of an
-//     entry reads back through the record, and an address outside the
-//     window reads none.
+//   - The map of a new window reads no owner for each chunk.  The entry that
+//     the start of a chunk writes reads back through the record, and an
+//     address outside the window reads none.
 //   - On aarch64 an address with a tag byte reads the chunk and the owner of
 //     the same address with no tag.  On x86-64 the checked read refuses it.
 //   - The records of the first and of the last chunk and unit are inside the
@@ -177,23 +177,29 @@ void new_map_reads_no_owner(TestRunnerCtx const& test) {
         if (record.chunk_map().owner_of(address) != alloc::ChunkOwner::none) ++owned;
     }
     CRUCIBLE_TEST_ASSERT(test, owned == 0);
-    // A write of the entry of the last chunk reads back from each byte of
-    // the chunk, and the entry of the chunk below stays empty.
-    alloc::ChunkIndex const last{static_cast<std::uint32_t>(record.chunk_count() - 1)};
+    // The start of the first chunk writes its entry, which reads back from
+    // each byte of the chunk, and the entry of the next chunk stays empty.
+    alloc::ChunkSource source{std::move(window)};
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
+    alloc::ChunkIndex const first = claim.chunk();
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{9});
-    window.set_owner(last, owner);
-    std::uint64_t const last_byte = static_cast<std::uint64_t>(record.address_of(last)) + alloc::kChunkBytes - 1;
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(last)) == owner);
+    static_cast<void>(source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk"));
+    std::uint64_t const last_byte = static_cast<std::uint64_t>(record.address_of(first)) + alloc::kChunkBytes - 1;
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(first)) == owner);
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(alloc::AddressWord{last_byte}) == owner);
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_of(alloc::AddressWord{last_byte}) == last);
-    alloc::ChunkIndex const below{last.raw() - 1};
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(below)) == alloc::ChunkOwner::none);
-    // The checked read refuses the first byte past the window and the byte
-    // below its base.
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_of(alloc::AddressWord{last_byte}) == first);
+    alloc::ChunkIndex const next{first.raw() + 1};
+    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(next)) == alloc::ChunkOwner::none);
+    // The checked read gives the entry of the last byte of the window, and
+    // refuses the first byte past the window and the byte below its base.
     std::uint64_t const base = static_cast<std::uint64_t>(record.base());
+    std::uint64_t const window_end = base + record.chunk_count() * alloc::kChunkBytes;
     CRUCIBLE_TEST_ASSERT(test, record.checked_owner_of(alloc::AddressWord{last_byte}).value_or(alloc::ChunkOwner::none)
                                    == owner);
-    CRUCIBLE_TEST_ASSERT(test, record.checked_owner_of(alloc::AddressWord{last_byte + 1}).is_none());
+    CRUCIBLE_TEST_ASSERT(test,
+                         record.checked_owner_of(alloc::AddressWord{window_end - 1}).value_or(alloc::ChunkOwner::span)
+                             == alloc::ChunkOwner::none);
+    CRUCIBLE_TEST_ASSERT(test, record.checked_owner_of(alloc::AddressWord{window_end}).is_none());
     CRUCIBLE_TEST_ASSERT(test, record.checked_owner_of(alloc::AddressWord{base - 1}).is_none());
     pass(test, "  new_map_reads_no_owner: PASSED\n");
 }
@@ -203,11 +209,12 @@ void new_map_reads_no_owner(TestRunnerCtx const& test) {
 // no tag.  On x86-64 the same word lies outside the window, and the checked
 // read refuses it.
 void tagged_address_reads_its_chunk(TestRunnerCtx const& test) {
-    alloc::Window window = reserve_capped(4 * kGibibyte);
-    alloc::WindowRecord const record = window.record();
-    alloc::ChunkIndex const chunk{7};
+    alloc::ChunkSource source{reserve_capped(4 * kGibibyte)};
+    alloc::WindowRecord const record = source.record();
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
+    alloc::ChunkIndex const chunk = claim.chunk();
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{5});
-    window.set_owner(chunk, owner);
+    static_cast<void>(source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk"));
     std::uint64_t const address = static_cast<std::uint64_t>(record.address_of(chunk)) + 4096;
     alloc::AddressWord const tagged{address | (std::uint64_t{0x5A} << 56)};
     CRUCIBLE_TEST_ASSERT(test, alloc::strip_tag(alloc::AddressWord{address}) == alloc::AddressWord{address});

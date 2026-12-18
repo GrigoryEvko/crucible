@@ -13,8 +13,6 @@
 //                                    the ladder)
 //   window.record()                  the WindowRecord of the window
 //   window.layout()                  the MetadataLayout of its region
-//   window.set_owner(chunk, owner)   writes the entry of the chunk in the
-//                                    chunk map
 //   ChunkSource                      a window, the record tables of its
 //                                    chunk records and slab records, and the
 //                                    words of its commits that many threads
@@ -37,6 +35,9 @@
 //   source.start_slab(owned, unit)   builds the record of a unit of an owned
 //                                    chunk, marks it built, and gives its
 //                                    SlabBuilt
+//   source.set_owner(owned, owner)   gives an owned chunk to another heap:
+//                                    writes the owner into its record and
+//                                    the map (the writers of an entry)
 //   publish_host_window(record, table)
 //                                    writes the record of the host window into
 //                                    the host slot of the table
@@ -111,6 +112,15 @@
 //   words.  A second set of words would give one chunk two claims, and two
 //   heaps would write it.
 //
+// Writers of an entry
+//   One thread writes the entry of a chunk in the chunk map (the map read of
+//   foundation/alloc/ChunkMap.h), and the types hold that rule.  The write
+//   door of a Window is private, and its one caller is the chunk source.
+//   start_chunk takes the linear claim of the chunk, which one thread holds,
+//   and set_owner takes the OwnedChunk, which only the start and the owner
+//   check of the owner heap give.  So only the thread that starts a chunk or
+//   the owner heap of the chunk writes its entry.
+//
 // The thread that reserves a Window owns the reservations: the init of the
 // root, or a test.  The door issues each call through the page source of
 // foundation/os/PageSource.h.  This header is in the layer F0_doors of
@@ -175,7 +185,7 @@ private:
 // A move gives the two reservations to the target and leaves the source with
 // none, and with the empty record.  So a second name of a moved window, such as
 // a second reference parameter that names one object, names no chunk: a
-// set_owner of it ends the process, and a source that takes it claims none.
+// source that takes it claims none, and a write of its map ends the process.
 // The rule use-after-move does not see each such name.
 class [[nodiscard]] Window final {
 public:
@@ -194,17 +204,18 @@ public:
     [[nodiscard]] WindowRecord record() const noexcept { return record_; }
     [[nodiscard]] MetadataLayout layout() const noexcept { return layout_; }
 
-    // Writes the entry of a chunk in the chunk map.  Only the thread that
-    // takes or gives back the chunk calls it (the map read of
-    // foundation/alloc/ChunkMap.h).  Complexity: O(1), one store.
-    void set_owner(ChunkIndex chunk, ChunkOwner owner) noexcept;
-
 private:
     friend struct detail::WindowRecordDoor;
     friend class ChunkSource;
 
     Window(::foundation::os::Reservation&& window, ::foundation::os::Reservation&& region, MetadataLayout layout,
            WindowRecord record) noexcept;
+
+    // Writes the entry of a chunk in the chunk map, with a release store (the
+    // writers of an entry).  The chunk source is its one caller.  A chunk
+    // past the window, such as each chunk of a moved window, ends the
+    // process.  Complexity: O(1), one store.
+    void write_owner_(ChunkIndex chunk, ChunkOwner owner) noexcept;
 
     ::foundation::os::Reservation window_;
     ::foundation::os::Reservation region_;
@@ -232,6 +243,8 @@ private:
 //                            never ended memory
 //   start_slab               gives pages read and write access and builds
 //                            the record of one unit
+//   set_owner                writes the owner of one built record and one
+//                            entry of the chunk map
 // No member decommits, grows, moves or unmaps a page.
 class[[= ::foundation::core::owns_its_storage{}]] ChunkSource final : private detail::OwnedChunkMint,
                                                                       private detail::BuiltUnitsMint {
@@ -300,6 +313,14 @@ public:
     // adds.
     [[nodiscard]] ::foundation::core::Result<SlabBuilt, ::foundation::os::Errno> start_slab(OwnedChunk chunk,
                                                                                             UnitIndex unit) noexcept;
+
+    // Gives an owned chunk to another heap: writes the owner into the record
+    // of the chunk and into its entry in the map (the writers of an entry).
+    // The owner names a heap.  Only the owner heap of the chunk holds its
+    // OwnedChunk, so only that heap calls it, on its own thread.
+    // Complexity: O(1), one plain store into the record and one release
+    // store into the map.
+    void set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept;
 
 private:
     Window window_;

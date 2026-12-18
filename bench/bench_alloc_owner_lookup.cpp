@@ -281,29 +281,39 @@ template <class Read>
     return report;
 }
 
-// The window of the base rows, with an owner in each of its first kBlocks
-// chunks that are not guards, and the table of a random byte of each.
+// The source of the window of the base rows, with an owner in each of its
+// first kBlocks chunks that are not guards, and the table of a random byte of
+// each.  A source does not move, so it lives in a Box.
 struct BaseRows {
-    alloc::Window window;
+    core::Box<alloc::ChunkSource> source;
     core::Box<Picks> picks;
 };
 
-[[nodiscard]] BaseRows build_base_rows() noexcept {
+// The source of a window that the ladder gives under the cap.
+[[nodiscard]] core::Box<alloc::ChunkSource> mint_source(os::ReserveCap cap) noexcept {
     alloc::WindowDiagnostic diagnostic{};
-    core::Result<alloc::Window, alloc::WindowFull> reserved =
-        alloc::reserve_window(os::ReserveCap{kWindowBytes}, core::to(diagnostic));
+    core::Result<alloc::Window, alloc::WindowFull> reserved = alloc::reserve_window(cap, core::to(diagnostic));
     if (reserved.is_err()) fixy::fatal("{}", diagnostic.text());
-    alloc::Window window = std::move(reserved).expect("a window that the ladder gave");
-    alloc::WindowRecord const record = window.record();
+    return core::mint_box<alloc::ChunkSource>(foundation::effects::testing::test().alloc,
+                                              std::move(reserved).expect("a window that the ladder gave"));
+}
+
+// Claims the next chunk of the source and starts it with the owner.  The
+// claim gives the chunks in the order of their index, past each guard.
+[[nodiscard]] alloc::OwnedChunk start_next_chunk(alloc::ChunkSource& source, alloc::ChunkOwner owner) noexcept {
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("the window holds the chunks of the bench");
+    return source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk");
+}
+
+[[nodiscard]] BaseRows build_base_rows() noexcept {
+    core::Box<alloc::ChunkSource> source = mint_source(os::ReserveCap{kWindowBytes});
+    alloc::WindowRecord const record = source->record();
     core::FixedArray<alloc::AddressWord, kBlocks> chunks{};
-    std::size_t taken = 0;
-    for (std::uint32_t index = 0; taken < kBlocks; ++index) {
-        alloc::ChunkIndex const chunk{index};
-        if (alloc::is_guard_chunk(chunk)) continue;
-        window.set_owner(chunk, alloc::owner_entry_of(alloc::HeapId{static_cast<std::uint16_t>(taken % 64 + 1)}));
-        alloc::AddressWord const address = record.address_of(chunk);
-        chunks.set(BlockIndex::check(taken).expect("a block lies below kBlocks"), address);
-        ++taken;
+    for (BlockIndex const block : core::IndexRange<kBlocks>{}) {
+        alloc::ChunkOwner const owner =
+            alloc::owner_entry_of(alloc::HeapId{static_cast<std::uint16_t>(block.raw() % 64 + 1)});
+        alloc::OwnedChunk const started = start_next_chunk(*source, owner);
+        chunks.set(block, record.address_of(started.chunk()));
     }
     core::Box<Picks> picks = core::mint_box<Picks>(foundation::effects::testing::test().alloc);
     picks = core::with_mut(std::move(picks), [&chunks](Picks& held) noexcept {
@@ -315,7 +325,7 @@ struct BaseRows {
             held.addresses.set(pick, alloc::AddressWord{base + offset});
         }
     });
-    return BaseRows{std::move(window), std::move(picks)};
+    return BaseRows{std::move(source), std::move(picks)};
 }
 
 // The row of one reference: kBlocks blocks of kReferenceBlockBytes, the table
@@ -371,6 +381,8 @@ constexpr std::size_t kChainLines = 16384;
 constexpr std::size_t kChaseWords = kChainLines * 16;
 // The order of the positions that a chain visits.
 using ChainOrder = core::FixedArray<std::uint32_t, kChainLines>;
+// The owned chunk of each line of a chain.
+using ChainChunks = core::FixedList<alloc::OwnedChunk, kChainLines>;
 // The steps of one sample of a chain.
 constexpr std::size_t kChainBatch = 256;
 
@@ -584,11 +596,22 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
     unrolled.pct.p99 /= 2.0;
     print_light("throughput, inline by 2   ", unrolled, cycles_per_ns, kUnrolledFloorCycles);
 
-    alloc::WindowDiagnostic diagnostic{};
-    core::Result<alloc::Window, alloc::WindowFull> reserved = alloc::reserve_window(core::to(diagnostic));
-    if (reserved.is_err()) fixy::fatal("{}", diagnostic.text());
-    alloc::Window window = std::move(reserved).expect("a window that the ladder gave");
-    alloc::WindowRecord const record = window.record();
+    core::Box<alloc::ChunkSource> source = mint_source(os::ReserveCap{~std::size_t{0}});
+    alloc::WindowRecord const record = source->record();
+    // The chunk of each line of the largest chain, owned, so the chains can
+    // write its entry (the writers of an entry of foundation/alloc/Window.h).
+    // The claims give the chunks in order, so line k holds the chunk
+    // k * kChainStride, which is never a guard.
+    std::size_t const most_lines =
+        record.chunk_count() / kChainStride < kChainLines ? record.chunk_count() / kChainStride : kChainLines;
+    core::Box<ChainChunks> chain_chunks = core::mint_box<ChainChunks>(foundation::effects::testing::test().alloc);
+    chain_chunks = core::with_mut(std::move(chain_chunks), [&source, most_lines](ChainChunks& held) noexcept {
+        while (held.size() < most_lines) {
+            alloc::OwnedChunk const started = start_next_chunk(*source, alloc::owner_entry_of(alloc::HeapId{1}));
+            if (started.chunk().raw() % kChainStride != 0) continue;
+            static_cast<void>(held.append(started).expect("a chain holds at most kChainLines lines"));
+        }
+    });
     // The order and the chase table are on the heap, and each step reads or
     // writes them in a frame of their Box.
     core::Box<ChainOrder> order = core::mint_box<ChainOrder>(foundation::effects::testing::test().alloc);
@@ -607,8 +630,8 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
         for (std::size_t step = 0; step < lines; ++step) {
             std::uint32_t const here = line_at(order, step);
             std::uint32_t const next = line_at(order, (step + 1) % lines);
-            window.set_owner(alloc::ChunkIndex{static_cast<std::uint32_t>(here * kChainStride)},
-                             alloc::owner_entry_of(alloc::HeapId{static_cast<std::uint16_t>(next + 1)}));
+            source->set_owner(*chain_chunks->view().get(here).expect("a line of a chain has its chunk"),
+                              alloc::owner_entry_of(alloc::HeapId{static_cast<std::uint16_t>(next + 1)}));
             chase = core::with_mut(std::move(chase), [here, next](ChaseTable& table) noexcept {
                 table.next.set(core::Index<kChaseWords>::check(std::size_t{here} * 16).expect("a word of the chase"),
                                next * 16);
@@ -640,7 +663,7 @@ int run_bench() {
                  "window of {} reads\n",
                  kBlocks, kBatch);
     BaseRows const rows = build_base_rows();
-    alloc::BiasedChunkMap const map = rows.window.record().chunk_map();
+    alloc::BiasedChunkMap const map = rows.source->record().chunk_map();
     // The rows read the picks in frames of their Box.  A report owns its
     // samples, so it is no result of a frame: each body moves it into a
     // report of the bench.

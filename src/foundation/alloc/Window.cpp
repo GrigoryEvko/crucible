@@ -166,7 +166,7 @@ core::Result<Window, WindowFull> reserve_window_(os::ReserveCap cap, WindowDiagn
 Window::Window(os::Reservation&& window, os::Reservation&& region, MetadataLayout layout, WindowRecord record) noexcept
     : window_{std::move(window)}, region_{std::move(region)}, layout_{layout}, record_{record} {}
 
-void Window::set_owner(ChunkIndex chunk, ChunkOwner owner) noexcept {
+void Window::write_owner_(ChunkIndex chunk, ChunkOwner owner) noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < record_.chunk_count());
     std::uint64_t const map = static_cast<std::uint64_t>(record_.region_base()) + layout_.map_offset().raw();
     std::uint64_t const entry = map + std::uint64_t{chunk.raw()} * sizeof(ChunkOwner);
@@ -232,8 +232,14 @@ core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ClaimedChunk claime
     auto const meta = chunk_records_.view().at(chunk_built);
     meta->set_owner(owner);
     meta->set_state(ChunkState::owned);
-    window_.set_owner(chunk, owner);
+    window_.write_owner_(chunk, owner);
     return mint_owned_(chunk);
+}
+
+void ChunkSource::set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
+    chunk_records_.view().at(ChunkVoucher::chunk_of(chunk))->set_owner(owner);
+    window_.write_owner_(chunk.chunk(), owner);
 }
 
 core::Result<SlabBuilt, os::Errno> ChunkSource::start_slab(OwnedChunk chunk, UnitIndex unit) noexcept {

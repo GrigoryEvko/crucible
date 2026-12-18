@@ -1,0 +1,40 @@
+// The compile-time checks of foundation/alloc/Window.h.
+
+#include <foundation/alloc/Window.h>
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/core/Index.h>
+
+#include <cstddef>
+#include <type_traits>
+
+namespace foundation::alloc {
+
+// A window owns its two reservations: it moves out of the reserve door, and
+// it has no copy and no assignment.
+static_assert(std::is_nothrow_move_constructible_v<Window>);
+static_assert(!std::is_copy_constructible_v<Window> && !std::is_copy_assignable_v<Window>);
+static_assert(!std::is_move_assignable_v<Window>);
+
+// A source holds atomic words at one address, and it takes its window only
+// by move.
+static_assert(!std::is_copy_constructible_v<ChunkSource> && !std::is_move_constructible_v<ChunkSource>);
+static_assert(std::is_constructible_v<ChunkSource, Window&&> && !std::is_constructible_v<ChunkSource, Window const&>);
+
+// The writers of an entry: no caller writes the map through a Window, and
+// the source gives a chunk to another heap only with the OwnedChunk of the
+// chunk, not with its index.
+template <class W>
+concept WritesTheMap = requires(W& window) { window.write_owner_(ChunkIndex{0}, ChunkOwner::none); };
+static_assert(!WritesTheMap<Window>);
+
+template <class Chunk>
+concept GivesTheChunk = requires(ChunkSource& source, Chunk chunk) { source.set_owner(chunk, ChunkOwner::none); };
+static_assert(GivesTheChunk<OwnedChunk> && !GivesTheChunk<ChunkIndex> && !GivesTheChunk<ClaimedChunk>);
+
+// The diagnostic gives its text only to a caller that holds it.
+template <class D>
+concept ReadsTheText = requires(D&& diagnostic) { static_cast<D&&>(diagnostic).text(); };
+static_assert(ReadsTheText<WindowDiagnostic const&> && !ReadsTheText<WindowDiagnostic const&&>);
+
+}  // namespace foundation::alloc
