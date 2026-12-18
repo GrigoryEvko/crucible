@@ -3,6 +3,8 @@
 #include <foundation/alloc/Records.h>
 
 #include <foundation/core/Atomic.h>
+#include <foundation/reflect/NamedBytes.h>
+#include <foundation/reflect/ZeroImage.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -52,6 +54,15 @@ static_assert(core::AtomicValue<records_check::SampleLink>);
 static_assert(core::AtomicValue<records_check::SampleHead>);
 static_assert(sizeof(records_check::SampleHead) == 8);
 static_assert(!std::is_constructible_v<records_check::SampleHead, std::uint64_t>);
+
+// Each byte of a Built, a link and a head is a named word, and a new link
+// and a new head read zero.  So a record or a stack that holds them starts
+// in zero pages.
+static_assert(::foundation::reflect::NamedBytes<records_check::SampleBuilt>);
+static_assert(::foundation::reflect::NamedBytes<records_check::SampleLink>
+              && ::foundation::reflect::NamedBytes<records_check::SampleHead>);
+static_assert(::foundation::reflect::ZeroImage<records_check::SampleLink>
+              && ::foundation::reflect::ZeroImage<records_check::SampleHead>);
 
 // A view is one word: the stride is a constant of the tag, sizeof(T) when
 // the tag names none.  No number converts to a view.

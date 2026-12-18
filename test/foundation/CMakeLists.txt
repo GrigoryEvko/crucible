@@ -4009,6 +4009,12 @@ foundation_neg_compile_test(neg_scope_permission_key_outside_door
 # fixy.
 foundation_test(test_alloc_root)
 target_link_libraries(test_alloc_root PRIVATE fixy)
+# The orphan stacks of foundation/alloc/Orphans.h over a table of four fake
+# records on two nodes: each node last in first out, the order of a claim
+# with a remote orphan only at a full table, and eight threads that claim and
+# give back six records with no double hold.
+foundation_test(test_alloc_orphans)
+target_link_libraries(test_alloc_orphans PRIVATE fixy)
 # The remote free of foundation/alloc/HeapState.h: 63 threads free into one
 # heap while its owner drains, the first free of a new thread claims its
 # heap, an envelope fills a bin with no bitmap work, envelopes split between
