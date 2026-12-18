@@ -28,9 +28,16 @@
 //   (foundation/SoleWriterProof.h), as the cell of one filler of
 //   foundation/core/Atomic.h does.
 //
+//   The fill keeps the typed pointer that the build of the value gives, and
+//   the taker reads the value through it.  The filler writes the pointer
+//   before its release store of full, and the taker reads it after its
+//   compare-and-swap, so the state word orders the pointer as it orders the
+//   value.
+//
 // Zero
-//   The word of empty is zero, and the storage of an empty slot holds no
-//   value.  So a slot whose bytes read zero holds no value, such as a slot in
+//   The word of empty is zero, the pointer of an empty slot is null, and the
+//   storage of an empty slot holds no value.  So a slot whose bytes read zero
+//   holds no value, such as a slot in
 //   a child of fork() that reads a region of MADV_WIPEONFORK
 //   (foundation/os/WipeOnForkBox.h).  The value that the parent held stays
 //   in no slot of the child, and the child never ends it.
@@ -83,7 +90,7 @@ public:
         if consteval {
             return;
         }
-        if (state_.load_acquire() == HandoffState::full) value_()->~T();
+        if (state_.load_acquire() == HandoffState::full) value_->~T();
     }
 
     // Moves value into an empty slot, with a release store of full, and gives
@@ -91,7 +98,7 @@ public:
     // back (state).
     [[nodiscard]] Option<T> fill(proof_type const& /*proof*/, T&& value) noexcept {
         if (state_.load_acquire() != HandoffState::empty) return Option<T>::some(static_cast<T&&>(value));
-        ::new(static_cast<void*>(storage_)) T(static_cast<T&&>(value));
+        value_ = ::new(static_cast<void*>(storage_)) T(static_cast<T&&>(value));
         state_.store_release(HandoffState::full);
         return Option<T>{};
     }
@@ -101,7 +108,8 @@ public:
     // from (state).
     [[nodiscard]] Option<T> take() noexcept {
         if (state_.cas_acq_rel(HandoffState::full, HandoffState::taking).is_err()) return Option<T>{};
-        T* const held = value_();
+        T* const held = value_;
+        value_ = nullptr;
         Option<T> taken = Option<T>::some(static_cast<T&&>(*held));
         held->~T();
         state_.store_release(HandoffState::empty);
@@ -112,9 +120,9 @@ public:
     [[nodiscard]] bool is_full() const noexcept { return state_.load_acquire() == HandoffState::full; }
 
 private:
-    [[nodiscard]] T* value_() noexcept { return __builtin_launder(static_cast<T*>(static_cast<void*>(storage_))); }
-
     Atomic<HandoffState> state_{};
+    // The value that the last fill built, or null when the slot is empty.
+    T* value_ = nullptr;
     alignas(T) unsigned char storage_[sizeof(T)]{};
 };
 
