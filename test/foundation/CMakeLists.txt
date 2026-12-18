@@ -2893,9 +2893,9 @@ foundation_neg_compile_test(neg_singleton_claim_of_internal_tag
 foundation_neg_compile_test(neg_os_flag_admitted_from_bool
   "no matching function for call to .foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>::FlagAdmitted\\(<brace-enclosed initializer list>\\)."
   "candidate")
-foundation_neg_compile_test(neg_os_flag_admitted_mint_of_no_row
-  "no matching function for call to .mint_flag_admitted<flag>"
-  "required for the satisfaction of .FloorFlag<Flag>.")
+foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_syscall
+  "no matching function for call to .mint_flag_admitted<"
+  "neg_os_flag_admitted_mint_of_a_syscall\\.cpp:13:")
 foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_number
   "neg_os_flag_admitted_mint_of_a_number\\.cpp:11:"
   "KernelVersion")
