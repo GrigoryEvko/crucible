@@ -20,7 +20,8 @@
 //   scope.census(), scope.flush_bins()
 //                                    the testing doors of the heap
 //   LocalBlock<Class, Brand>         one block of the class from the heap of
-//                                    the scope: linear and not sendable
+//                                    the scope: linear, not sendable, and
+//                                    ended only by the release
 //
 // Scope
 //   mint_heap_scope is a scope mint: its last template parameter is the scope
@@ -91,9 +92,14 @@ class HeapScopeDoor;
 
 namespace heap_tag {
 
-// The tag of the permission of the owner thread of a heap.  The permission
-// names no effect, so its row is empty, and a mint takes no context.  The one
-// door that mints the permission on a scope brand is HeapScopeDoor.
+// The tag of the permission of the owner thread of a heap.  The owner
+// allocates from the heap and releases into it, and the authority of those
+// effects is the Alloc capability that mint_heap_scope takes.  The row stays
+// empty, because a tag of a scope mint has the empty row: its door takes the
+// authority of its scope itself (ScopeMintableTag of
+// foundation/permissions/Permission.h).  So a mint of the permission takes
+// no context.  The one door that mints the permission on a scope brand is
+// HeapScopeDoor.
 struct Owner final {
     using permission_row = ::foundation::effects::Row<>;
     using scope_door = detail::HeapScopeDoor;
@@ -165,11 +171,14 @@ namespace foundation::heap {
 
 // One block of a class of the heap from the heap of the scope of Brand (THE
 // SCOPE).  Only a scope makes one, and only the release of a scope of the
-// same brand takes it.
+// same brand takes it.  The block owes its consume (owes_consume of
+// foundation/Linear.h): the release is its one consumer, and no drop door
+// ends it, so no path leaves a block that the heap counts as given out.
 template <::foundation::alloc::SizeClass Class, ::foundation::brand::IsBrand Brand>
     requires HeapSizeClass<Class>
-class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfer::not_sendable{}]]
-                   [[= ::foundation::transfer::not_shareable{}]] LocalBlock final {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                   [[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]]
+    LocalBlock final {
 public:
     using brand_type = Brand;
 
@@ -201,6 +210,10 @@ private:
 
     [[nodiscard]] constexpr explicit LocalBlock(::foundation::alloc::AddressWord address) noexcept
         : address_{address} {}
+
+    // Ends the block after its release gave the address back to the bin: the
+    // consume of the release (HeapScope::release).
+    constexpr void end_released_() && noexcept {}
 
     ::foundation::alloc::AddressWord address_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
@@ -248,7 +261,7 @@ public:
         LocalBlock<Class, Brand> held{std::move(block)};
         ::foundation::alloc::detail::LocalBlockDoor::release_(*heap_, Class, held.address_);
         CRUCIBLE_FATAL_INVARIANT(held.address_ != ::foundation::alloc::AddressWord{});
-        ::foundation::linear::drop(std::move(held));
+        std::move(held).end_released_();
     }
 
     // A named block stays with the caller, so a release of it would leave a

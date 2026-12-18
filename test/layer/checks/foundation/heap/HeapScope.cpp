@@ -29,6 +29,11 @@ static_assert(linear::is_linear_v<heap_scope_check::Block>);
 static_assert(!std::is_copy_constructible_v<heap_scope_check::Block>);
 static_assert(std::is_nothrow_move_constructible_v<heap_scope_check::Block>);
 
+// A block owes its consume: the release is its one consumer, and the drop
+// door does not end it.
+static_assert(linear::owes_consume_at_end(^^heap_scope_check::Block));
+static_assert(!linear::DroppableLinear<heap_scope_check::Block>);
+
 // A move empties the source, so it is not trivial.
 static_assert(!std::is_trivially_move_constructible_v<heap_scope_check::Block>
               && !std::is_trivially_move_assignable_v<heap_scope_check::Block>);

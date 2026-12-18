@@ -4059,6 +4059,11 @@ foundation_neg_compile_test(neg_raw_heap_with_a_background_context
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
+# A block owes its consume, so the drop door does not end it: only the release
+# of its scope does.
+foundation_neg_compile_test(neg_heap_scope_drop_of_a_block
+  "the drop door ends no class that owes a consume at its end"
+  "neg_heap_scope_drop_of_a_block\\.cpp:[0-9]+:[0-9]+:")
 foundation_neg_compile_test(neg_heap_scope_class_out_of_range
   "required for the satisfaction of .HeapSizeClass<Class>. .with Class = \\(foundation::alloc::SizeClass\\)65"
   "neg_heap_scope_class_out_of_range\\.cpp:[0-9]+:[0-9]+: error:")
