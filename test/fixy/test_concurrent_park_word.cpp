@@ -30,6 +30,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstdint>
 #include <utility>
@@ -169,7 +170,48 @@ void test_deadline_ends_a_park_with_no_notify(RaceCtx const& ctx) {
     ParkEnd const next = word.park_unless_until(ctx, deadline_after(ctx, kMinute), []() noexcept { return true; });
     CRUCIBLE_TEST_ASSERT(kTestRunner, next == ParkEnd::had_work);
     word.notify();
+    CRUCIBLE_TEST_ASSERT(kTestRunner, word.count_wakes() == 0U);
     ::fixy::check::pass(kTestRunner, "a park with no notify ends at its deadline and leaves the word running\n");
+}
+
+// A notifier that finds the word running issues no futex wake: many notifies
+// and a wake from any thread of a word that no consumer parks on leave the
+// count of the wakes of the word at zero.
+void test_notify_of_a_running_word_issues_no_wake(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    for (std::uint64_t round = 0; round < kStoresEach; ++round)
+        word.notify();
+    word.wake();
+    CRUCIBLE_TEST_ASSERT(kTestRunner, word.count_wakes() == 0U);
+    ::fixy::check::pass(kTestRunner, "a notify of a word that no consumer parks on issues no futex wake\n");
+}
+
+// A consumer parks on a wake word of another owner through a WordParker, and a
+// notifier with no fence of its own, such as a take of the allocator, wakes it
+// through the word alone.  The park ends before its deadline of one minute,
+// and the notifier issues at most one futex wake.
+void test_parker_on_a_word_of_another_owner(RaceCtx const& ctx) {
+    ::foundation::os::WakeWord const word{};
+    ::fixy::concurrent::WordParker const parker{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    Atomic<bool> is_stored{false};
+    Atomic<bool> has_reached_deadline{false};
+    auto consumer = [&word, &parker, &is_stored, &has_reached_deadline]() noexcept {
+        const RaceCtx own{eff::testing::bg()};
+        ParkEnd const end = parker.park_unless_until(own, word, deadline_after(own, kMinute),
+                                                     [&is_stored]() noexcept { return is_stored.load_acquire(); });
+        has_reached_deadline.store_release(end == ParkEnd::deadline_passed);
+    };
+    auto notifier = [&word, &is_stored]() noexcept {
+        is_stored.store_release(true);
+        word.wake();
+    };
+    ::fixy::thread::run_joined(RaceCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(consumer),
+                               std::move(notifier))
+        .expect("the test starts the consumer and the notifier");
+    CRUCIBLE_TEST_ASSERT(kTestRunner, !has_reached_deadline.load_acquire() && word.count_wakes() <= 1U);
+    ::fixy::check::pass(kTestRunner, "a wake of a word of another owner ends the park of its parker\n");
 }
 
 // A notify from a second thread ends a park before a deadline of one minute.
@@ -203,6 +245,8 @@ int main() {
     const RaceCtx ctx{eff::testing::bg()};
     test_deadline_ends_a_park_with_no_notify(ctx);
     test_notify_ends_a_park_before_its_deadline(ctx);
+    test_notify_of_a_running_word_issues_no_wake(ctx);
+    test_parker_on_a_word_of_another_owner(ctx);
     race_on(::fixy::concurrent::mint_asymmetric_fence(ctx));
     race_on(::fixy::concurrent::mint_fenced_fence(ctx));
     return 0;

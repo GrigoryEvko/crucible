@@ -251,8 +251,8 @@ namespace detail {
 
 // The sources of the keys of the door files of src/foundation/os, which run
 // with no context: the pages, the child door, the guarded region, the file
-// and directory doors, the report of the primitive and the report sink.  Each
-// one is defined only in its own door file.
+// and directory doors, the report of the primitive, the report sink and the
+// wake word.  Each one is defined only in its own door file.
 class PageSourceKey;
 class ChildProcessKey;
 class GuardedRegionKey;
@@ -260,6 +260,7 @@ class FileDoorKey;
 class DirectoryDoorKey;
 class PrimitiveReportKey;
 class ReportSinkKey;
+class WakeWordKey;
 
 }  // namespace detail
 
@@ -284,6 +285,7 @@ private:
     friend class detail::DirectoryDoorKey;
     friend class detail::PrimitiveReportKey;
     friend class detail::ReportSinkKey;
+    friend class detail::WakeWordKey;
 
     // A copy of bytes builds no key (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
