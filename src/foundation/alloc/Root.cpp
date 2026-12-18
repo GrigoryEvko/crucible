@@ -400,12 +400,12 @@ SpanCounts process_span_counts() noexcept {
     return detail::RootDoor::spans(alloc_root_).counts();
 }
 
-HeapState& claim_thread_heap() noexcept {
+HeapState& detail::claim_calling_heap_() noexcept {
     HeapState& current = current_heap();
     if (!is_sentinel(current)) return current;
     ensure_root();
-    if (tls_heap_end_ == ThreadHeapEnd::none) detail::register_exit_detach();
-    return detail::RootDoor::claim(alloc_root_);
+    if (tls_heap_end_ == ThreadHeapEnd::none) register_exit_detach();
+    return RootDoor::claim(alloc_root_);
 }
 
 ThreadHeapDuty begin_thread_heap() noexcept {

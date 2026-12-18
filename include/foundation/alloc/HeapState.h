@@ -17,9 +17,10 @@
 //   tls_heap_          the cell of each thread: the address of its heap
 //   current_heap()     the heap of the calling thread: one read of the cell
 //   is_sentinel(heap)  true for the sentinel heap
-//   claim_thread_heap()
-//                      the heap of the calling thread after its claim
-//   thread_heap()      the same heap, with the claim on a cold branch
+//   claim_thread_heap(alloc)
+//                      the heap of the calling thread after its claim, with
+//                      the allocation capability
+//   thread_heap(alloc) the same heap, with the claim on a cold branch
 //   ClaimedHeap        the proof that a heap is claimed, not the sentinel:
 //                      each chunk path and each window door takes it
 //
@@ -197,6 +198,7 @@
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LendCount.h>
@@ -857,22 +859,41 @@ CRUCIBLE_PROCESS_WIDE
 
 [[nodiscard]] inline bool is_sentinel(HeapState const& heap) noexcept { return &heap == &sentinel_heap_; }
 
+namespace detail {
+
+// The claim of the cold paths of the engine: the refill, the flush and the
+// post of a thread on the sentinel claim its heap and run the call again on
+// it.  Each door that reaches those paths holds the allocation capability at
+// its own call site.  src/foundation/alloc/Root.cpp holds the body (the life
+// of a heap of foundation/alloc/Root.h).
+[[nodiscard, gnu::cold, gnu::noinline]] HeapState& claim_calling_heap_() noexcept;
+
+}  // namespace detail
+
 // The heap of the calling thread after its claim: a thread on the sentinel
-// takes a fresh heap of the heap table of the root and writes the cell, and
-// a thread that holds a heap gets it back.  The cold path of each fast path
-// that meets the sentinel calls it.  src/foundation/alloc/Root.cpp holds the
-// body (the heap table of foundation/alloc/Root.h).
-[[nodiscard, gnu::cold, gnu::noinline]] HeapState& claim_thread_heap() noexcept;
+// takes an orphan heap or a fresh slot of the heap table of the root and
+// writes the cell, and a thread that holds a heap gets it back.  The claim
+// takes the allocation capability, so each claim shows the word Alloc at its
+// call site.  The door is inline and reads nothing of the tag, so no caller
+// takes the address of the tag: the copy of the tag is user-provided, so a
+// call that passed it would pass its address, and the frame of a loop of a
+// scope would get a stack canary.
+[[nodiscard, gnu::always_inline]] inline HeapState&
+claim_thread_heap(::foundation::core::Alloc const& capability) noexcept {
+    static_cast<void>(capability);
+    return detail::claim_calling_heap_();
+}
 
 // The heap of the calling thread after its claim: one read of the cell, and
 // the cold claim only for a thread on the sentinel.  GCC compiles a function
 // that calls a cold function on each path as cold code, and each body that
 // it calls too, so a door that opens a scope reads its heap here.
 // Complexity: O(1).
-[[nodiscard, gnu::always_inline]] inline HeapState& thread_heap() noexcept {
+[[nodiscard, gnu::always_inline]] inline HeapState& thread_heap(::foundation::core::Alloc const& capability) noexcept {
+    static_cast<void>(capability);
     HeapState& heap = current_heap();
     if (is_sentinel(heap)) [[unlikely]] {
-        return claim_thread_heap();
+        return detail::claim_calling_heap_();
     }
     return heap;
 }

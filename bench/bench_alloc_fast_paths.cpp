@@ -149,6 +149,9 @@ namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
+// The allocation capability of the bench, for each claim of a heap.
+[[nodiscard]] core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The operations of one window, the windows of one row, and the windows of
 // the clock (the rows).
 constexpr std::size_t kBatch = 1024;
@@ -604,11 +607,11 @@ void run_owner_measures() {
 int run_bench() {
     bench::elevate_priority();
     core::Box<Blocks> blocks = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
-    alloc::HeapState& heap = alloc::claim_thread_heap();
+    alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
     bench::print("=== alloc_fast_paths: blocks of 16 bytes, the mean of one operation in a window of {} operations\n",
                  kBatch);
     RowSet const hearth =
-        run_rows_in("hearth", [] noexcept { return HearthCalls{alloc::claim_thread_heap()}; }, blocks);
+        run_rows_in("hearth", [] noexcept { return HearthCalls{alloc::claim_thread_heap(grant_alloc())}; }, blocks);
     print_rows("hearth", hearth);
     core::ElementCount const window{kBatch};
     PairLoop<HearthCallCalls> call_pair{HearthCallCalls{heap}};

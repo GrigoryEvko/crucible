@@ -3,6 +3,7 @@
 // that it names.  The one friend of the door is
 // foundation::heap::mint_heap_scope, so the door is private here.
 
+#include <foundation/effects/Effect.h>
 #include <foundation/heap/HeapScope.h>
 
 namespace lookalike {
@@ -11,7 +12,8 @@ struct ForgedBrand {};
 
 struct HeapScopes {
     [[nodiscard]] static auto mint_heap_scope() noexcept {
-        return foundation::heap::heap_tag::Owner::scope_door::open<ForgedBrand>(foundation::alloc::thread_heap());
+        return foundation::heap::heap_tag::Owner::scope_door::open<ForgedBrand>(
+            foundation::alloc::thread_heap(foundation::effects::testing::test().alloc));
     }
 };
 

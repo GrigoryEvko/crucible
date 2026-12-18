@@ -41,6 +41,9 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 
+// The allocation capability of the test, for each claim of a heap.
+[[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The blocks that a test holds at one time, the steps of the Philox
 // sequence, and its key.
 constexpr std::size_t kMostHeld = 64;
@@ -153,8 +156,9 @@ template <class Body>
 void each_class_fills_its_chunk(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
-        [[maybe_unused]] auto [sound_run, scratch] = core::with_mut(
-            std::move(held), [](Held& blocks) noexcept { return fill_each_class(alloc::claim_thread_heap(), blocks); });
+        [[maybe_unused]] auto [sound_run, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+            return fill_each_class(alloc::claim_thread_heap(grant_alloc()), blocks);
+        });
         return sound_run;
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
@@ -170,7 +174,7 @@ void freed_run_is_taken_first(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [sound_run, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::SizeClass const small_run = class_of(53);
             for (std::size_t step = 0; step < 6; ++step) {
                 blocks.blocks.set(held_at(step), heap.allocate(small_run));
@@ -273,8 +277,9 @@ struct Ordinals {
 void sequence_is_the_same_on_two_heaps(TestRunnerCtx const& test) {
     auto const run_on_fresh_heap = [] noexcept {
         core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
-        [[maybe_unused]] auto [trace, scratch] = core::with_mut(
-            std::move(held), [](Held& blocks) noexcept { return run_sequence(alloc::claim_thread_heap(), blocks); });
+        [[maybe_unused]] auto [trace, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+            return run_sequence(alloc::claim_thread_heap(grant_alloc()), blocks);
+        });
         return trace;
     };
     Trace const first = on_other_thread(run_on_fresh_heap);
@@ -301,7 +306,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
                 heap.release(class_of(53), blocks.blocks.at(held_at(0)));
                 heap.flush_bins();
@@ -316,7 +321,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
                 auto const inside = static_cast<std::uint64_t>(blocks.blocks.at(held_at(1))) + kUnitBytes;
                 heap.release(class_of(56), alloc::AddressWord{inside});
@@ -330,7 +335,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
                 auto const inside = static_cast<std::uint64_t>(blocks.blocks.at(held_at(0))) + 4096;
                 heap.release(class_of(53), alloc::AddressWord{inside});
@@ -344,7 +349,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
                 heap.release(class_of(56), blocks.blocks.at(held_at(0)));
                 heap.flush_bins();
@@ -357,10 +362,10 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
-                alloc::AddressWord const foreign =
-                    on_other_thread([] noexcept { return alloc::claim_thread_heap().allocate(class_of(53)); });
+                alloc::AddressWord const foreign = on_other_thread(
+                    [] noexcept { return alloc::claim_thread_heap(grant_alloc()).allocate(class_of(53)); });
                 heap.release(class_of(53), foreign);
                 heap.flush_bins();
             });
@@ -372,7 +377,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         [] noexcept {
             core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_runs(heap, blocks);
                 heap.release(class_of(53), alloc::AddressWord{std::uint64_t{4096}});
                 heap.flush_bins();

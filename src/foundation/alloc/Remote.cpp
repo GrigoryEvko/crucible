@@ -139,7 +139,7 @@ struct RemoteDoor {
 
 void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
     if (is_sentinel(*this)) {
-        claim_thread_heap().release_any(size_class, block);
+        detail::claim_calling_heap_().release_any(size_class, block);
         return;
     }
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {

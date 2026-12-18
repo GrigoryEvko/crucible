@@ -33,6 +33,9 @@ namespace alloc = ::foundation::alloc;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 
+// The allocation capability of the test, for each claim of a heap.
+[[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The value of body, which runs on a second thread that the call joins.
 template <class Body>
 [[nodiscard]] auto on_other_thread(Body body) {
@@ -95,16 +98,16 @@ void threads_see_one_window(TestRunnerCtx const& test) {
 // takes the id 2.  The slots commit one step of 2 MiB from the front.
 void claims_take_the_ids_in_order(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.claimed_heaps() == 0);
-    alloc::HeapState& heap = alloc::claim_thread_heap();
+    alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
     CRUCIBLE_TEST_ASSERT(test, !alloc::is_sentinel(heap) && &alloc::current_heap() == &heap);
     CRUCIBLE_TEST_ASSERT(test, heap.self() == alloc::owner_entry_of(alloc::HeapId{1}));
     CRUCIBLE_TEST_ASSERT(test, heap.chunk_map() == alloc::alloc_root_.window(alloc::kHostWindow).chunk_map());
-    CRUCIBLE_TEST_ASSERT(test, &alloc::claim_thread_heap() == &heap);
+    CRUCIBLE_TEST_ASSERT(test, &alloc::claim_thread_heap(grant_alloc()) == &heap);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.claimed_heaps() == 1);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.committed_heap_bytes().raw() == alloc::kHeapTableStepBytes);
     std::uint16_t const other = on_other_thread([] noexcept {
         bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
-        std::uint16_t const entry = static_cast<std::uint16_t>(alloc::claim_thread_heap().self());
+        std::uint16_t const entry = static_cast<std::uint16_t>(alloc::claim_thread_heap(grant_alloc()).self());
         return was_sentinel ? entry : std::uint16_t{0};
     });
     CRUCIBLE_TEST_ASSERT(test, other == 2);

@@ -59,6 +59,9 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 
+// The allocation capability of the test, for each claim of a heap.
+[[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The freeing threads, the blocks of each one, and the classes of the blocks.
 constexpr std::uint32_t kFreeingThreads = 63;
 constexpr std::size_t kBlocksOfEachThread = 512;
@@ -129,7 +132,7 @@ template <std::uint32_t Index>
         for (std::size_t position = Index; position < kBlocks; position += kFreeingThreads) {
             alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
         }
-        alloc::claim_thread_heap().flush_outbox();
+        alloc::claim_thread_heap(grant_alloc()).flush_outbox();
     };
 }
 
@@ -153,7 +156,7 @@ void sixty_three_threads_free_into_one_heap(TestRunnerCtx const& test) {
     bool const is_home = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_sound, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kBlocks; ++position) {
                 blocks.words.set(block_at(position), heap.allocate(class_at(position)));
             }
@@ -169,7 +172,7 @@ void sixty_three_threads_free_into_one_heap(TestRunnerCtx const& test) {
 
 void first_free_of_a_foreign_block_claims_a_heap(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
-        alloc::HeapState& heap = alloc::claim_thread_heap();
+        alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         alloc::AddressWord const block = heap.allocate(class_of(4));
         heap.flush_bins();
         bool const was_taken = heap.census().taken_slots().raw() == 1;
@@ -196,7 +199,7 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_filled, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::SizeClass const size_class = class_of(kEnvelopeClass);
             take_blocks(heap, size_class, alloc::kEnvelopeBlocks.raw(), blocks);
             bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
@@ -234,7 +237,7 @@ void drain_splits_envelopes_between_the_bin_and_the_slabs(TestRunnerCtx const& t
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_split, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::SizeClass const size_class = class_of(kEnvelopeClass);
             take_blocks(heap, size_class, kSplitBlocks, blocks);
             bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
@@ -272,7 +275,7 @@ void flush_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             constexpr std::size_t kFreed = 10;
             for (std::size_t position = 0; position < kFreed; ++position) {
                 blocks.words.set(block_at(position), heap.allocate(class_at(position)));
@@ -335,7 +338,7 @@ void one_way_frees_reuse_their_envelopes(TestRunnerCtx const& test) {
             std::uint32_t claimed_first = 0;
             std::uint32_t claimed_last = 0;
             auto owner = [&blocks, &turn, &claimed_first, &claimed_last]() noexcept {
-                alloc::HeapState& heap = alloc::claim_thread_heap();
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 for (std::size_t round = 0; round < kReturnRounds; ++round) {
                     while (turn.load_acquire() != ReturnTurn::owner) {
                         CRUCIBLE_SPIN_PAUSE;
@@ -381,7 +384,7 @@ void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
     expect_dies(
         test,
         [] noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::AddressWord const block = heap.allocate(class_of(2));
             static_cast<void>(heap.allocate(class_of(2)));
             heap.flush_bins();
@@ -430,7 +433,7 @@ void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
                 blocks.words.set(block_at(position), heap.allocate(class_at(position)));
             }
@@ -504,7 +507,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
         [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
                 blocks.words.set(block_at(position), heap.allocate(class_at(position)));
             }
@@ -568,7 +571,7 @@ void foreign_address_dies_at_the_ambient_free(TestRunnerCtx const& test) {
     expect_dies(
         test,
         [] noexcept {
-            alloc::HeapState& heap = alloc::claim_thread_heap();
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             static_cast<void>(heap.allocate(class_of(2)));
             alloc::AddressWord const foreign{std::uint64_t{4096}};
             heap.release_any(class_of(2), foreign);

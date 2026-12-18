@@ -2884,7 +2884,7 @@ struct RawHeapState final {
 [[gnu::used]] std::uint64_t heap_scope_pairs_raw(std::uint32_t pairs) noexcept {
     foundation::alloc::HeapState* heap = foundation::alloc::tls_heap_;
     if (heap == &foundation::alloc::sentinel_heap_) [[unlikely]] {
-        heap = &foundation::alloc::claim_thread_heap();
+        heap = &foundation::alloc::claim_thread_heap(foundation::effects::testing::test().alloc);
     }
     std::uint64_t sum = 0;
     for (std::uint32_t index = 0; index < pairs; ++index) {

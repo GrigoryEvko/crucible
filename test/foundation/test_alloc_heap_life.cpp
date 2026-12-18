@@ -41,6 +41,9 @@ using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 using ::foundation::algebra::lattices::AffinityMask;
 
+// The allocation capability of the test, for each claim of a heap.
+[[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The class of each block of the tests.
 constexpr alloc::SizeClass kClass{4};
 
@@ -75,7 +78,7 @@ namespace {
 // A foreign thread claims its heap through a free and an allocation, and
 // reads who ends its heap into foreign_run.
 void* claim_on_foreign_thread(void* /*argument*/) {
-    alloc::HeapState& heap = alloc::thread_heap();
+    alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
     heap.release(kClass, heap.allocate(kClass));
     foreign_run.has_heap = !alloc::is_sentinel(alloc::current_heap());
     foreign_run.is_hooked = alloc::tls_heap_end_ == alloc::ThreadHeapEnd::exit_hook;
@@ -87,7 +90,7 @@ void* claim_on_foreign_thread(void* /*argument*/) {
 // the heap, and ends the duty in the lend.
 void* end_the_duty_in_a_scope(void* /*argument*/) {
     alloc::ThreadHeapDuty duty = alloc::begin_thread_heap();
-    alloc::HeapState& heap = alloc::thread_heap();
+    alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
     auto const lend = heap.lend_to_scope();
     static_cast<alloc::ThreadHeapDuty&&>(duty).end();
     return nullptr;
@@ -151,7 +154,7 @@ struct Kept {
 template <std::uint32_t Starter, std::uint32_t Index>
 [[nodiscard]] auto batch_body(Kept& kept) noexcept {
     return [&kept] noexcept {
-        alloc::HeapState& heap = alloc::thread_heap();
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
         KeptSlot const slot{core::StaticIndex<Starter * kBatchThreads + Index>{}};
         heap.release_any(kClass, kept.blocks.at(slot));
         kept.blocks.set(slot, heap.allocate(kClass));
@@ -196,7 +199,7 @@ void run_starters(Kept& kept, ThreadList<Starters...> /*starters*/) noexcept {
 }
 
 void threads_reuse_the_heaps_of_ended_threads(TestRunnerCtx const& test) {
-    alloc::HeapState& own = alloc::thread_heap();
+    alloc::HeapState& own = alloc::thread_heap(grant_alloc());
     Kept kept{};
     for (KeptSlot const slot : core::IndexRange<kKeptBlocks>{}) {
         kept.blocks.set(slot, own.allocate(kClass));
@@ -234,18 +237,18 @@ struct EndedBlock {
 void remote_free_into_an_orphan_reaches_its_adopter(TestRunnerCtx const& test) {
     ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
     EndedBlock const ended = on_door_thread(pinned, [] noexcept {
-        alloc::HeapState& heap = alloc::thread_heap();
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
         alloc::AddressWord const block = heap.allocate(kClass);
         heap.flush_bins();
         bool const takes_only_the_block = heap.census().taken_slots().raw() == 1;
         return takes_only_the_block ? EndedBlock{.block = block, .owner = heap.self()} : EndedBlock{};
     });
     CRUCIBLE_TEST_ASSERT(test, ended.owner != alloc::ChunkOwner::none);
-    alloc::HeapState& own = alloc::thread_heap();
+    alloc::HeapState& own = alloc::thread_heap(grant_alloc());
     own.release_any(kClass, ended.block);
     own.flush_outbox();
     bool const is_home = on_door_thread(pinned, [ended] noexcept {
-        alloc::HeapState& heap = alloc::thread_heap();
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
         return heap.self() == ended.owner && holds_each_block(heap);
     });
     CRUCIBLE_TEST_ASSERT(test, is_home);
@@ -260,7 +263,7 @@ void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == live_before);
     // A thread of the door holds its duty, so its claim registers no hook.
     bool const is_duty = on_door_thread(::fixy::thread::ThreadOptions{}, [] noexcept {
-        static_cast<void>(alloc::thread_heap());
+        static_cast<void>(alloc::thread_heap(grant_alloc()));
         return alloc::tls_heap_end_ == alloc::ThreadHeapEnd::duty;
     });
     CRUCIBLE_TEST_ASSERT(test, is_duty && alloc::alloc_root_.live_heaps() == live_before);

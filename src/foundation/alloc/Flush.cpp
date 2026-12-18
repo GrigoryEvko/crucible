@@ -120,7 +120,7 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
     if (is_sentinel(*this)) {
-        HeapState& heap = claim_thread_heap();
+        HeapState& heap = detail::claim_calling_heap_();
         if (kind == detail::ReleaseKind::erased) {
             heap.release(size_class, block);
         } else {

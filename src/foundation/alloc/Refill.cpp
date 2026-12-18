@@ -136,7 +136,7 @@ struct RunCover final {
 
 AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     if (is_sentinel(*this)) [[unlikely]] {
-        return claim_thread_heap().allocate(size_class);
+        return detail::claim_calling_heap_().allocate(size_class);
     }
     ClaimedHeap const claimed = claimed_();
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];

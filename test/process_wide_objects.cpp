@@ -90,7 +90,9 @@ int process_wide_sentinel_holds_host_map() noexcept {
     return is_host_map && alloc::sentinel_heap_.self() == alloc::ChunkOwner::none ? 1 : 0;
 }
 
-void process_wide_claim_heap() noexcept { static_cast<void>(::foundation::alloc::claim_thread_heap()); }
+void process_wide_claim_heap() noexcept {
+    static_cast<void>(::foundation::alloc::claim_thread_heap(::foundation::effects::testing::test().alloc));
+}
 
 std::uint16_t process_wide_heap_id() noexcept {
     return static_cast<std::uint16_t>(::foundation::alloc::current_heap().self());

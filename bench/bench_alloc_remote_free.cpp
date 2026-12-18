@@ -55,6 +55,9 @@ namespace {
 namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
 
+// The allocation capability of the bench, for each claim of a heap.
+[[nodiscard]] core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
 // The blocks of one window, the rounds of one row, and the class of each
 // block: 16 bytes (the rows).
 constexpr std::size_t kBatch = 1024;
@@ -135,7 +138,7 @@ void run_rounds(Blocks& blocks, Samples& samples, RowCores cores) {
     double const ns_per_block = bench::Timer::ns_per_cycle() / static_cast<double>(kBatch);
     auto owner = [&blocks, &samples, &turn, ns_per_block, cores] noexcept {
         bench::CoreHold const hold{cores.owner};
-        alloc::HeapState& heap = alloc::claim_thread_heap();
+        alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         for (std::size_t round = 0; round < kRounds; ++round) {
             wait_for_turn(turn, Turn::owner);
             std::uint64_t const start = bench::rdtsc_start();
@@ -149,7 +152,7 @@ void run_rounds(Blocks& blocks, Samples& samples, RowCores cores) {
     };
     auto freeing = [&blocks, &samples, &turn, ns_per_block, cores] noexcept {
         bench::CoreHold const hold{cores.freeing};
-        alloc::HeapState& heap = alloc::claim_thread_heap();
+        alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         for (std::size_t round = 0; round < kRounds; ++round) {
             wait_for_turn(turn, Turn::freeing);
             std::uint64_t const start = bench::rdtsc_start();
