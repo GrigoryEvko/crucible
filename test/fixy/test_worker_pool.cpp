@@ -6,7 +6,9 @@
 // sums of the grains of one Philox stream with 1 to 64 workers: the bits of
 // the result are the same for each count.  A pool on the plan of a planted
 // host of two packages searches by the rings of its steal order, and its
-// reduce gives the same bits.
+// reduce gives the same bits.  A reduce whose range 1 a busy worker owns ends
+// with the same bits, and loops in the grains of a loop run each cell of
+// their grid one time.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -301,6 +303,73 @@ void test_a_cancelled_loop_returns_after_a_late_thief() {
     ::fixy::check::pass(kTestRunner, "  8 cancelled loops return after the late end of a stolen grain\n");
 }
 
+// A loop whose range a busy worker owns.  The caller joins a with b, and the
+// one other worker steals b, which waits for the end of a.  a then runs a
+// reduce of two ranges: the map gives range 1 to the busy worker, which never
+// takes its ticket.  The caller takes each grain of range 1 from its back and
+// takes the ticket back, so the reduce ends, with the bits of a pool of one
+// worker.
+void test_a_busy_owner_blocks_no_range() {
+    std::uint64_t const reference = reduce_bits_of_flat_pool(1);
+    for (std::uint32_t round = 0; round < 8; ++round) {
+        StolenHalf half{};
+        Atomic<std::uint64_t> reduced{0};
+        std::uint64_t const bits = run_pool(2, [&half, &reduced](Worker& caller) noexcept {
+            caller.join(
+                [&half, &reduced](Worker& self) noexcept {
+                    while (!half.has_started.load_acquire())
+                        CRUCIBLE_SPIN_PAUSE;
+                    reduced.store_release(::fixy::bit_cast<std::uint64_t>(reduce_grain_sums(self)));
+                    half.has_ended.store_release(true);
+                },
+                [&half](Worker& /*busy*/) noexcept {
+                    half.has_started.store_release(true);
+                    while (!half.has_ended.load_acquire())
+                        CRUCIBLE_SPIN_PAUSE;
+                });
+            return reduced.load_acquire();
+        });
+        CRUCIBLE_FATAL_INVARIANT(bits == reference);
+    }
+    ::fixy::check::pass(kTestRunner, "  8 reduces end while the owner of their range 1 is busy, with the same bits\n");
+}
+
+// Loops in the grains of a loop: each grain of the outer loop runs a loop of
+// its own on the worker of the grain, which posts its tickets at the next
+// depth.  Each cell of the grid of the two loops runs one time.
+void test_nested_loops_run_each_cell_one_time() {
+    constexpr std::size_t kSide = 96;
+    constexpr std::size_t kCells = kSide * kSide;
+    ::fixy::FixedArray<Atomic<bool>, kCells> marks{};
+    Atomic<std::uint64_t> duplicates{0};
+    bool const is_complete = run_pool(8, [&marks, &duplicates](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        auto const row = [&marks, &duplicates, &scope](Worker& worker, ::foundation::core::GrainId outer) noexcept {
+            auto const cell = [&marks, &duplicates, outer](Worker& /*inner*/,
+                                                           ::foundation::core::GrainId column) noexcept {
+                ::fixy::Index<kCells> const at =
+                    ::fixy::Index<kCells>::check(
+                        ::fixy::strict_add(::fixy::strict_mul(outer.raw(), kSide), column.raw()))
+                        .expect("a cell of the grid");
+                bool const was_marked =
+                    marks.with_element(at, [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
+                if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
+            };
+            static_cast<void>(
+                worker.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, cell));
+        };
+        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, row).is_ok();
+    });
+    std::size_t missing = 0;
+    for (::fixy::Index<kCells> const at : ::foundation::core::IndexRange<kCells>{}) {
+        if (!marks.at(at).load_acquire()) ++missing;
+    }
+    CRUCIBLE_FATAL_INVARIANT(is_complete && missing == 0 && duplicates.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner,
+                        "  loops in the {} grains of a loop with 8 workers run each of {} cells one time\n", kSide,
+                        kCells);
+}
+
 void test_a_pool_of_the_caller_alone() {
     Atomic<std::uint64_t> leaves{0};
     bool const has_counted = run_pool(1, [&leaves](Worker& caller) noexcept {
@@ -326,6 +395,8 @@ int main() {
     test_a_pool_on_a_plan_of_two_packages();
     test_a_cancel_stops_the_grains_that_did_not_start();
     test_joins_deeper_than_the_deque_end();
+    test_a_busy_owner_blocks_no_range();
+    test_nested_loops_run_each_cell_one_time();
     ::fixy::check::pass(kTestRunner, "test_worker_pool: ALL PASSED\n");
     return 0;
 }

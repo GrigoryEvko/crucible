@@ -1028,6 +1028,12 @@ witness <fixy/concurrent/ErasedJob.h> private | fixy::concurrent::ErasedJob<int>
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::PublishKey | fixy::concurrent::JobFrame<int, forge::brand>::PublishKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FramePublisher> const>()}
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey | fixy::concurrent::JobFrame<int, forge::brand>::ThiefKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameThief> const>()}
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey | fixy::concurrent::JobFrame<int, forge::brand>::WaitKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::FrameWaiter> const>()}
+# A ticket of a range comes only from of(), which holds each field to its
+# width and sets the held bit, so no word of a caller names the slot of a
+# call.  The key of the opener of a slot comes only from a proof of the
+# opener, which only the pool mints.
+witness <fixy/concurrent/RangeCall.h> private | fixy::concurrent::Ticket | fixy::concurrent::Ticket{forge::rvalue<fixy::concurrent::TicketBits>()}
+witness <fixy/concurrent/RangeCall.h> private | fixy::concurrent::RangeSlot<fixy::concurrent::RangeArg<int>, forge::brand>::OpenKey | fixy::concurrent::RangeSlot<fixy::concurrent::RangeArg<int>, forge::brand>::OpenKey{forge::lvalue<foundation::SoleWriterProof<forge::brand, fixy::concurrent::CallOpener> const>()}
 # The worker of a thread of a pool: only the pool builds one, over the owner
 # end of the deque of that thread.
 witness <fixy/concurrent/WorkerPool.h> private | fixy::concurrent::PoolWorker<8, 2> | fixy::concurrent::PoolWorker<8, 2>{forge::lvalue<fixy::concurrent::WorkerPool<8, 2> const>(), forge::lvalue<foundation::effects::cap::Nondet const>(), std::uint32_t{0}, forge::lvalue<fixy::concurrent::ChaseLevDeque<fixy::concurrent::TaskIndex, 32>::OwnerEnd>(), forge::lvalue<fixy::concurrent::SleepRoster<10>::Seat>()}

@@ -5,15 +5,18 @@
 //   slot.bind(body)   binds the job of the slot to body, which takes an Arg
 //   slot.run(arg)     calls body(arg)
 //
-// The one route
+// The two routes
 //   A pool that steals work hands the second half of a join to a thief: an
-//   object in the stack of the joiner, which another thread runs.  The base
-//   refuses each other route for that.  A store of the address of a local
-//   frame into a longer object is a finding of the rule view-escape.  An
-//   ErasedAddress is no AtomicValue, and the walk of foundation/Transfer.h
-//   reads no value behind type erasure, so no cell hands an erased address to
-//   a second thread.  An ErasedJob is the one erased value that crosses
-//   threads, for two reasons:
+//   object in the stack of the joiner, which another thread runs.  A grain
+//   loop of a pool hands its ranges to the members of the call in the same
+//   way: the job of the call is an object in the stack of the caller, which
+//   each member of the call runs (SharedJobSlot below).  The base refuses
+//   each other route for that.  A store of the address of a local frame into
+//   a longer object is a finding of the rule view-escape.  An ErasedAddress
+//   is no AtomicValue, and the walk of foundation/Transfer.h reads no value
+//   behind type erasure, so no cell hands an erased address to a second
+//   thread.  An ErasedJob is the one erased value that crosses threads, for
+//   two reasons:
 //     - Its slot binds it only to a body that passes the closure check of a
 //       half of a join (join_half_policy below).  So each borrow of the body
 //       is one that two threads can use at the same time, and each value
@@ -29,6 +32,14 @@
 //   empty state, with no body, is private, only its slot builds it, and only
 //   its slot binds it to a body.  A run of an empty job ends the process.
 //
+//   The job of a grain loop takes the same two reasons in their shared form:
+//     - SharedJobSlot binds it only to a const body that passes the closure
+//       check of a body of a grain (pool_grain_policy below), because each
+//       member of the call runs the one body at the same time.
+//     - The caller keeps the body alive until each member that took a part
+//       of the call settled it: a grain loop of WorkerPool.h returns only
+//       when the count of the pending parts of its slot is zero.
+//
 // The slot
 //   JobSlot<Arg> holds one job, a plain part of a frame of a pool.  The
 //   protocol of the pool hands the job from the joiner to one thief: the
@@ -37,6 +48,12 @@
 //   thief opened the latch of the frame.  The frame reaches the slot only
 //   through its doors that take the key of the publisher and the key of the
 //   thief (JobFrame of fixy/concurrent/WorkerPool.h).
+//
+//   SharedJobSlot<Arg> holds the job of one grain loop.  The caller binds it
+//   before the release post of each ticket of the call, a member runs it
+//   after the acquire take of its ticket, and the caller binds the next job
+//   only after its wait read zero pending parts (RangeSlot of
+//   fixy/concurrent/RangeCall.h).
 
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Closure.h>
@@ -59,6 +76,17 @@ inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
     .calls = ::foundation::closure::QttGrade::One,
 };
 
+// The policy of a body of a grain, of a map of a reduce and of the job of a
+// grain loop: the members of a call call the one object of the body at the
+// same time, many times each (calls_one_object_concurrently of
+// foundation/Closure.h).  So a value that the body owns is read by many
+// threads at the same time, and it must be Shareable as well as Sendable.
+inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
+    .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
+    .calls = ::foundation::closure::QttGrade::Omega,
+    .calls_one_object_concurrently = true,
+};
+
 // A body of an erased job: it takes an Arg by reference, does not throw,
 // gives no value, which the thunk of the job would drop, and passes the
 // closure check of a half of a join.
@@ -70,7 +98,10 @@ concept ErasableJobBody = std::is_nothrow_invocable_v<Body&, Arg&> && std::is_vo
 template <class Arg>
 class JobSlot;
 
-// The job (the one route).
+template <class Arg>
+class SharedJobSlot;
+
+// The job (the two routes).
 template <class Arg>
 class [[nodiscard]] ErasedJob final {
 public:
@@ -94,20 +125,37 @@ private:
     using Thunk = void (*)(::foundation::core::ErasedAddress body, Arg& arg) noexcept;
 
     friend class JobSlot<Arg>;
+    friend class SharedJobSlot<Arg>;
 
-    // The empty job of a slot that holds no job yet (the one route).
+    // The empty job of a slot that holds no job yet (the two routes).
     constexpr ErasedJob() noexcept = default;
 
-    // Binds the job to body, in place in its slot (the one route).
+    // Binds the job to body, in place in its slot (the two routes).
     template <class Body>
     void bind_(Body& body) noexcept {
         address_ = ::foundation::core::mint_erased_address(body);
         thunk_ = &call_<Body>;
     }
 
+    // Binds the shared job to body, in place in its slot (the two routes).  An
+    // erased address holds no const object, so the slot erases the body, and
+    // the thunk calls it through a const reference: each member of the call
+    // calls the const call of the one body.
+    template <class Body>
+    void bind_shared_(Body& body) noexcept {
+        address_ = ::foundation::core::mint_erased_address(body);
+        thunk_ = &call_shared_<Body>;
+    }
+
     template <class Body>
     static void call_(::foundation::core::ErasedAddress body, Arg& arg) noexcept {
         ::foundation::linear::call_lent(::foundation::core::detail::restore_erased_<Body>(body), arg);
+    }
+
+    template <class Body>
+    static void call_shared_(::foundation::core::ErasedAddress body, Arg& arg) noexcept {
+        Body const& callee = ::foundation::core::detail::restore_erased_<Body>(body);
+        ::foundation::linear::call_lent(callee, arg);
     }
 
     ::foundation::core::ErasedAddress address_{};
@@ -129,6 +177,38 @@ public:
     }
 
     // The thief: runs the job with arg.
+    void run(Arg& arg) const noexcept { job_.run(arg); }
+
+private:
+    ErasedJob<Arg> job_{};
+};
+
+// A body of a shared job: the members of a call call the one object at the
+// same time through a const reference, so it takes an Arg by reference
+// through a const reference, does not throw, gives no value, and passes the
+// closure check of a body of a grain.
+template <class Body, class Arg>
+concept SharedJobBody =
+    std::is_nothrow_invocable_v<Body const&, Arg&> && std::is_void_v<std::invoke_result_t<Body const&, Arg&>>
+    && !std::is_const_v<Body>
+    && ::foundation::closure::check_closure(^^Body, pool_grain_policy, "SharedJobSlot::bind").is_admitted();
+
+// The slot of the job of one grain loop (the slot).  Each member of the call
+// runs the one job through a const reference.
+template <class Arg>
+class SharedJobSlot : ::foundation::Pinned<SharedJobSlot<Arg>> {
+public:
+    constexpr SharedJobSlot() noexcept = default;
+
+    // The caller: binds the job of its next call to body (the two routes).
+    // Complexity: O(1).
+    template <class Body>
+        requires SharedJobBody<Body, Arg>
+    void bind(Body& body) noexcept {
+        job_.bind_shared_(body);
+    }
+
+    // A member of the call: runs the job with arg.
     void run(Arg& arg) const noexcept { job_.run(arg); }
 
 private:

@@ -477,6 +477,11 @@
       "constructor": "(?<!~)\\bProducerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_rangeslot_openkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bOpenKey\\("
+    },
+    {
       "name": "neg_witness_concurrent_seatkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSeatKey\\("
@@ -555,6 +560,11 @@
       "name": "neg_witness_concurrent_swmrstage_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSwmrStage\\("
+    },
+    {
+      "name": "neg_witness_concurrent_ticket_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bTicket\\("
     },
     {
       "name": "neg_witness_concurrent_treebarrier_seat_direct_construction",
@@ -3048,6 +3058,14 @@
     {
       "type": "fixy::concurrent::JobFrame<int, forge::brand>::WaitKey",
       "header": "fixy/concurrent/WorkerPool.h"
+    },
+    {
+      "type": "fixy::concurrent::Ticket",
+      "header": "fixy/concurrent/RangeCall.h"
+    },
+    {
+      "type": "fixy::concurrent::RangeSlot<fixy::concurrent::RangeArg<int>, forge::brand>::OpenKey",
+      "header": "fixy/concurrent/RangeCall.h"
     },
     {
       "type": "fixy::concurrent::PoolWorker<8, 2>",

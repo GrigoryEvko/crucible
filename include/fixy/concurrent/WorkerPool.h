@@ -56,18 +56,32 @@
 //   last one.
 //
 // Grains
-//   for_each_grain splits by lazy binary splitting (Tzannes et al., PPoPP
-//   2010): a worker splits its range of grains in half through a join only
-//   while its own deque is empty, and else runs the first grain of the range.
-//   So the split stops at one grain and follows the steals.
+//   for_each_grain and reduce_grains run one call of ranges
+//   (fixy/concurrent/RangeCall.h).  The call cuts its grains into one
+//   contiguous range for each member that can take one, at most one for each
+//   grain, by shard_start of foundation/core/Arithmetic.h.  The caller runs
+//   range 0.  The pool posts the ticket of each other range to the mailbox
+//   of the worker that the map of the caller names, and wakes that worker
+//   alone (wake_one of fixy/concurrent/SleepRoster.h).  The map of a worker
+//   is its steal order, and the map of a caller slot is the workers from
+//   worker 0, so two calls of one caller with one count of grains give each
+//   grain to the same worker first.  The owner of a range takes grains from
+//   its front, and a member that ended its own range takes whole grains from
+//   the back of each other range, so no range blocks the call: a worker that
+//   is busy and never takes its ticket leaves its range to the others, and
+//   the caller takes its ticket back.  The slot of a call is a part of the
+//   pool, one for each member and each depth, and the call returns only when
+//   each grain and each ticket settled.  A call of one range, and a call of a
+//   worker at the depth of its deque, runs the grains inline in order.
 //
 // Determinism
 //   reduce_grains writes map(grain) in the slot of the grain, and the caller
 //   combines the slots with reduce_by_tree of foundation/core/Reduce.h.  The
 //   bounds of a grain come only from the plan, a slot only from its grain,
-//   and the tree only from the slot order.  So a steal changes which worker
-//   computes a slot, and no bit of the result.  The slots are a FixedArray of
-//   MaxGrains values in the frame of the call, so a reduce allocates nothing.
+//   and the tree only from the slot order.  So a take of another member
+//   changes which worker computes a slot, and no bit of the result.  The
+//   slots are a FixedArray of MaxGrains values in the frame of the call, so a
+//   reduce allocates nothing.
 //
 // Scope
 //   A TaskScope holds one cancel word on its own cache line.  A grain reads
@@ -78,8 +92,8 @@
 //   The pool holds one deque for each worker, and its constructor mints the
 //   stealer end of each one (mint_chase_lev_stealer), so each thief can steal
 //   from the start.  A worker mints the owner end of its own deque on its own
-//   thread.  A worker with no work searches by the plan, and parks through
-//   the SleepRoster.  The caller is worker 0 of its own call.  The pool lives
+//   thread.  A worker with no work takes the ticket of its mailbox first,
+//   then searches by the plan, and parks through the SleepRoster.  The caller is worker 0 of its own call.  The pool lives
 //   in the frame of run_worker_pool, which joins each worker before it
 //   returns.
 //
@@ -177,6 +191,7 @@
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
 #include <fixy/concurrent/PairLatch.h>
+#include <fixy/concurrent/RangeCall.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/os/Futex.h>
@@ -417,17 +432,6 @@ template <class Body, class Worker>
 concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, ::foundation::core::GrainId>
                  && std::is_void_v<std::invoke_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
 
-// The policy of a body of a grain and of a map of a reduce (the gate): the
-// workers call the one object of the body at the same time, many times each
-// (calls_one_object_concurrently of foundation/Closure.h).  So a value that
-// the body owns is read by many threads at the same time, and it must be
-// Shareable as well as Sendable.
-inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
-    .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
-    .calls = ::foundation::closure::QttGrade::Omega,
-    .calls_one_object_concurrently = true,
-};
-
 // A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
 // whose bits cross threads in an Atomic of the base.
 template <class Value>
@@ -489,7 +493,10 @@ public:
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_grain");
         static_assert(verdict.is_admitted(), verdict);
-        run_grains_(scope, 0, plan.grain_count(), body);
+        auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
+            worker.run_span_(scope, span, body);
+        };
+        run_call_(plan.grain_count(), each);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
@@ -524,7 +531,10 @@ public:
                 ::foundation::core::Index<MaxGrains>::check(grain.raw()).expect("a grain of the plan has a slot"),
                 [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
         };
-        run_grains_(scope, 0, grains, write);
+        auto const each = [&scope, &write](PoolWorker& worker, GrainSpan span) noexcept {
+            worker.run_span_(scope, span, write);
+        };
+        run_call_(grains, each);
         if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
         ::foundation::core::FixedArray<Value, MaxGrains> values{};
         for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
@@ -578,30 +588,30 @@ private:
         --depth_;
     }
 
-    // The grains [first, end) by lazy binary splitting (the grains).  Each half
-    // runs on the worker that takes it, so a half names no worker of its own.
-    // A worker at the depth of its deque runs both halves of a join inline, so
-    // it does not split: it runs the grains in order.
-    template <class Body>
-    void run_grains_(TaskScope& scope, std::size_t first, std::size_t end, Body const& body) noexcept {
-        while (end - first > 1) {
-            if (scope.is_cancelled(nondet_)) return;
-            if (depth_ < Pool::kDepth && end_.empty_approx(nondet_)) {
-                std::size_t const middle = first + (end - first) / 2;
-                auto left = [&scope, &body, first, middle](PoolWorker& worker) noexcept {
-                    worker.run_grains_(scope, first, middle, body);
-                };
-                auto right = [&scope, &body, middle, end](PoolWorker& worker) noexcept {
-                    worker.run_grains_(scope, middle, end, body);
-                };
-                join_(left, right);
-                return;
-            }
-            ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{first});
-            ++first;
+    // The grains [0, grains) as one call of ranges (the grains): body(worker,
+    // span) runs one time for each span that a member of the call takes.  A
+    // call of one range, and a call of a worker at the depth of its deque,
+    // runs the whole span inline.
+    template <class SpanBody>
+    void run_call_(std::size_t grains, SpanBody const& body) noexcept {
+        if (grains == 0) return;
+        CRUCIBLE_PRE(grains <= kMostCallGrains);
+        std::uint32_t const ranges = pool_.count_call_ranges(*this, grains);
+        if (ranges < 2 || FrameDepth::check(depth_).is_none()) {
+            ::foundation::linear::call_lent(
+                body, *this, GrainSpan{::foundation::core::GrainId{0}, ::foundation::core::GrainId{grains}});
+            return;
         }
-        if (first < end && !scope.is_cancelled(nondet_)) {
-            ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{first});
+        pool_.run_call(*this, grains, ranges, body);
+    }
+
+    // The grains of a span in order (the scope): a grain reads the cancel of
+    // the scope at its start.
+    template <class Body>
+    void run_span_(TaskScope& scope, GrainSpan span, Body const& body) noexcept {
+        for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
+            if (scope.is_cancelled(nondet_)) return;
+            ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{grain});
         }
     }
 
@@ -747,6 +757,48 @@ public:
         frame.rearm(key);
     }
 
+    // The doors of a grain loop of a worker (the grains).  count_call_ranges
+    // gives the ranges of a call of grains grains: one for each member that
+    // can take a range, and at most one for each grain.  run_call runs a call
+    // of ranges ranges with the worker as its caller, at the depth of the
+    // worker, which the worker checked (the life of a call of
+    // fixy/concurrent/RangeCall.h).  It opens the words and the job of the
+    // call, posts the ticket of each range after range 0, runs range 0 and
+    // the backs of the other ranges, takes back each ticket that no member
+    // took, and waits until each part of the call settled.  body(worker,
+    // span) runs one time for each span that a member takes.  Complexity:
+    // O(workers) for the map and the posts, and the grains.
+    [[nodiscard]] std::uint32_t count_call_ranges(Worker const& self, std::size_t grains) const noexcept {
+        std::uint32_t const members = self.index_ < workers_ ? workers_ : workers_ + 1;
+        return grains < members ? static_cast<std::uint32_t>(grains) : members;
+    }
+    template <class SpanBody>
+    void run_call(Worker& self, std::size_t grains, std::uint32_t ranges, SpanBody const& body) const noexcept {
+        // The worker checked that its depth is below the depth of the deque,
+        // so the mask gives the depth itself.  The mask takes no Fmt, so an
+        // instantiation of the call evaluates no constant text of its own.
+        FrameDepth const depth = FrameDepth::mask(self.depth_);
+        CallSlot& slot = call_slot_(self.index_, depth);
+        CallWords<kMembers> const words{grains, ranges};
+        auto job = [&words, &body, &slot](CallArg& arg) noexcept {
+            std::size_t const done = run_ranges_(words, body, arg.worker, arg.range);
+            // The ticket of the member keeps one part of the call pending, so
+            // its grains are never the last parts.
+            if (done != 0) static_cast<void>(slot.settle(done));
+        };
+        // The pool mints the proof of the opener only here, on the thread of
+        // the member of the slot, at the depth of the member.
+        ::foundation::SoleWriterProof<WorkerPool, CallOpener> const proof{};
+        slot.open(typename CallSlot::OpenKey{proof}, job, grains);
+        ++self.depth_;
+        PostedTickets const posted = post_tickets_(self.index_, depth, ranges, slot);
+        std::size_t const done = run_ranges_(words, body, self, 0);
+        if (done != 0) static_cast<void>(slot.settle(done));
+        take_back_tickets_(self.index_, depth, posted, slot);
+        wait_call_(self, slot);
+        --self.depth_;
+    }
+
 private:
     // The frame of one depth of one worker (the join).  The pool mints the
     // proof of the publisher only in publish_job, on the thread of the owner of
@@ -755,6 +807,22 @@ private:
     // mints the proof of the waiter only in wait_stolen, on the thread of the
     // joiner of the frame.
     using JobFrame = ::fixy::concurrent::JobFrame<Worker, WorkerPool>;
+
+    // The slot of the call of one depth of one member (the grains), and what a
+    // member that took a ticket gives its job.
+    using CallArg = RangeArg<Worker>;
+    using CallSlot = RangeSlot<CallArg, WorkerPool>;
+
+    // A ticket that a call posted: the member of its mailbox and its range.
+    struct PostedTicket {
+        std::uint32_t member = 0;
+        std::uint32_t range = 0;
+    };
+    using PostedTickets = ::foundation::core::FixedList<PostedTicket, kMembers>;
+
+    // The end of the wait of a caller of a call: each part of the call
+    // settled.
+    struct CallSettled {};
 
     // A job that a search took: the victim and the depth of its frame.
     struct StolenJob {
@@ -766,8 +834,12 @@ private:
     // place of a job.
     struct PoolStop {};
 
-    // What a search of a worker of the loop found: a job or the stop.
-    using LoopStep = ::foundation::core::OneOf<StolenJob, PoolStop>;
+    // What a search of a worker of the loop found: a job, a ticket of a call,
+    // or the stop.
+    using LoopStep = ::foundation::core::OneOf<StolenJob, Ticket, PoolStop>;
+
+    // What a search of a waiter of a call found: a job or a ticket of a call.
+    using HelpStep = ::foundation::core::OneOf<StolenJob, Ticket>;
 
     // The open of the latch of a joiner, which ends its wait in the roster.
     struct FrameOpened {};
@@ -785,6 +857,193 @@ private:
         return frames_.at(
             ::foundation::core::Index<kMembers * kDepth>::check(std::size_t{worker} * kDepth + depth.raw())
                 .expect("a frame of a worker of the pool has a slot"));
+    }
+    [[nodiscard]] CallSlot& call_slot_(std::uint32_t member, FrameDepth depth) const noexcept {
+        return call_slots_.at(
+            ::foundation::core::Index<kMembers * kDepth>::check(std::size_t{member} * kDepth + depth.raw())
+                .expect("a call of a member of the pool has a slot"));
+    }
+    [[nodiscard]] Mailbox& mailbox_(std::uint32_t worker) const noexcept {
+        return mailboxes_.at(
+            ::foundation::core::Index<MaxWorkers>::check(worker).expect("a worker of the pool has a mailbox"));
+    }
+
+    // The ticket of the mailbox of a member, or no value.  A caller slot has
+    // no mailbox: the map names only workers.
+    [[nodiscard]] ::foundation::core::Option<Ticket> take_ticket_(std::uint32_t member) const noexcept {
+        if (member >= workers_) return ::foundation::core::none;
+        return mailbox_(member).take();
+    }
+
+    // Visits count members of the map of the caller, near first (the map of
+    // fixy/concurrent/RangeCall.h).  A worker visits the other workers in its
+    // steal order, each one time.  A caller slot visits the workers from
+    // worker 0.  So the map depends on the caller alone.  Complexity:
+    // O(workers).
+    template <class Visit>
+    void visit_call_members_(std::uint32_t caller, std::uint32_t count, Visit const& visit) const noexcept {
+        if (caller >= workers_) {
+            for (std::uint32_t member = 0; member < count && member < workers_; ++member) {
+                ::foundation::linear::call_lent(visit, member);
+            }
+            return;
+        }
+        if (count == 0) return;
+        using ::fixy::topology::StealStep;
+        ::foundation::core::BitSet<MaxWorkers> seen{};
+        std::uint32_t visited = 0;
+        auto const visit_victim = [caller, count, &seen, &visited, &visit](VictimWorker victim) noexcept {
+            std::uint32_t const member = victim.worker.raw();
+            ::foundation::core::Index<MaxWorkers> const key =
+                ::foundation::core::Index<MaxWorkers>::check(member).expect("a victim is a worker of the plan");
+            if (member == caller || seen.test(key)) return StealStep::next;
+            seen.set(key);
+            ::foundation::linear::call_lent(visit, member);
+            ++visited;
+            return visited == count ? StealStep::stop : StealStep::next;
+        };
+        plan_.visit_victims(::foundation::core::Option<RosterWorker>::some(RosterWorker{caller}), visit_victim);
+    }
+
+    // Posts the ticket of each range after range 0 to the mailbox of the
+    // member that the map names for it, and wakes that member (the map).  A
+    // full mailbox keeps the ticket of another call, and its range goes to
+    // the takes from its back.  Complexity: O(workers).
+    [[nodiscard]] PostedTickets post_tickets_(std::uint32_t caller, FrameDepth depth, std::uint32_t ranges,
+                                              CallSlot& slot) const noexcept {
+        PostedTickets posted{};
+        std::uint32_t range = 1;
+        visit_call_members_(caller, ranges - 1,
+                            [this, caller, depth, &range, &posted, &slot](std::uint32_t member) noexcept {
+                                Ticket const ticket = Ticket::of(caller, depth.raw(), range);
+                                slot.count_ticket();
+                                if (mailbox_(member).try_post(ticket)) {
+                                    static_cast<void>(posted.append(PostedTicket{.member = member, .range = range})
+                                                          .expect("a call posts one ticket for each member"));
+                                    roster_.wake_one(key_, RosterWorker{member});
+                                } else {
+                                    static_cast<void>(slot.settle(1));
+                                }
+                                ++range;
+                            });
+        return posted;
+    }
+
+    // Takes back each posted ticket that no member took, and settles it (no
+    // range blocks the call).  Complexity: O(ranges).
+    void take_back_tickets_(std::uint32_t caller, FrameDepth depth, PostedTickets const& posted,
+                            CallSlot& slot) const noexcept {
+        for (PostedTicket const& ticket : posted) {
+            if (mailbox_(ticket.member).try_take_back(Ticket::of(caller, depth.raw(), ticket.range))) {
+                static_cast<void>(slot.settle(1));
+            }
+        }
+    }
+
+    // A member that took a ticket runs the job of its call, then settles the
+    // ticket.  The member that settles the last part wakes the caller (the
+    // life of a call).
+    void run_ticket_(Worker& self, Ticket ticket) const noexcept {
+        std::uint32_t const caller = ticket.caller();
+        CallSlot& slot =
+            call_slot_(caller, FrameDepth::check(ticket.depth()).expect("a ticket names a depth of the deque"));
+        CallArg arg{.worker = self, .range = ticket.range()};
+        slot.run(arg);
+        if (slot.settle(1)) roster_.wake_one(key_, RosterWorker{caller});
+    }
+
+    // The takes of one member of a call (the takes of
+    // fixy/concurrent/RangeCall.h): the front of its own range, then the back
+    // of each other range, from the next range on.  Gives the count of the
+    // grains that it ran.  Complexity: the grains that it takes, and
+    // O(ranges) for the empty ranges.
+    template <class SpanBody>
+    [[nodiscard]] static std::size_t run_ranges_(CallWords<kMembers> const& words, SpanBody const& body, Worker& worker,
+                                                 std::uint32_t own) noexcept {
+        std::size_t done = 0;
+        auto const run = [&body, &worker, &done](GrainSpan span) noexcept {
+            ::foundation::linear::call_lent(body, worker, span);
+            done += span.grain_count();
+            return true;
+        };
+        auto const empty = []() noexcept { return false; };
+        while (words.take_front(own).match(run, empty)) {}
+        std::uint32_t const ranges = words.ranges();
+        for (std::uint32_t step = 1; step < ranges; ++step) {
+            std::uint32_t const other = (own + step) % ranges;
+            while (words.take_back(other).match(run, empty)) {}
+        }
+        return done;
+    }
+
+    // A ticket of the mailbox of the member first, then a job of a victim, or
+    // no value (the life of a call).
+    [[nodiscard]] ::foundation::core::Option<HelpStep> find_any_help_(std::uint32_t member) const noexcept {
+        using Answer = ::foundation::core::Option<HelpStep>;
+        ::foundation::core::Option<Ticket> ticket = take_ticket_(member);
+        if (ticket.is_some()) return Answer::some(HelpStep{std::move(ticket).expect("a ticket of the mailbox")});
+        return search_jobs_(member).match([](StolenJob job) noexcept { return Answer::some(HelpStep{job}); },
+                                          []() noexcept { return Answer{}; });
+    }
+
+    void run_help_(Worker& self, HelpStep step) const noexcept {
+        std::move(step).match([this, &self](StolenJob job) noexcept { run_stolen_(self, job); },
+                              [this, &self](Ticket ticket) noexcept { run_ticket_(self, ticket); });
+    }
+
+    // The wait of a caller of a call: it runs the help that find_any_help_
+    // gives until each part of the call settled, and it spins for kJoinSpin
+    // between two steps of help.  When the budget passes with no help, it
+    // searches and parks through the roster as a joiner does, and the member
+    // that settles the last part wakes its slot.
+    void wait_call_(Worker& self, CallSlot const& slot) const noexcept {
+        ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+        ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+        while (!slot.is_settled()) {
+            ::foundation::core::Option<HelpStep> help = find_any_help_(self.index_);
+            if (help.is_some()) {
+                run_help_(self, std::move(help).expect("help for the caller of a call"));
+                deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
+            } else if (deadline.has_passed(nondet_)) {
+                park_call_(self, slot);
+                return;
+            } else {
+                ::foundation::os::spin_turn(arm);
+            }
+        }
+    }
+
+    // The park of a caller of a call: it searches and parks through the roster
+    // until its search reads that each part of the call settled.  A search
+    // reads only the index of the caller, so the seat of the caller is the one
+    // object of the caller that the call of the roster takes.
+    void park_call_(Worker& self, CallSlot const& slot) const noexcept {
+        using Step = ::foundation::core::OneOf<StolenJob, Ticket, CallSettled>;
+        std::uint32_t const index = self.index_;
+        auto const search = [this, index, &slot]() noexcept {
+            using Answer = ::foundation::core::Option<Step>;
+            if (slot.is_settled()) return Answer::some(Step{CallSettled{}});
+            return find_any_help_(index).match(
+                [](HelpStep help) noexcept {
+                    return std::move(help).match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
+                                                 [](Ticket ticket) noexcept { return Answer::some(Step{ticket}); });
+                },
+                []() noexcept { return Answer{}; });
+        };
+        while (true) {
+            Step step = self.seat_.find_work(key_, search).expect("a search of a caller of a call gives a value");
+            bool const has_settled = std::move(step).match(
+                [this, &self](StolenJob job) noexcept {
+                    run_stolen_(self, job);
+                    return false;
+                },
+                [this, &self](Ticket ticket) noexcept {
+                    run_ticket_(self, ticket);
+                    return false;
+                },
+                [](CallSettled) noexcept { return true; });
+            if (has_settled) return;
+        }
     }
 
     // The stealer end of each deque of a worker and of a caller slot, before
@@ -860,16 +1119,22 @@ private:
                     run_stolen_(self, job);
                     return false;
                 },
+                [this, &self](Ticket ticket) noexcept {
+                    run_ticket_(self, ticket);
+                    return false;
+                },
                 [](PoolStop) noexcept { return true; });
             if (has_stopped) return;
         }
     }
 
-    // One search of the worker of the index in the loop: the stop, a job of a
-    // victim, or no value.
+    // One search of the worker of the index in the loop: the stop, the ticket
+    // of its mailbox, a job of a victim, or no value.
     [[nodiscard]] ::foundation::core::Option<LoopStep> search_(std::uint32_t searcher) const noexcept {
         using Answer = ::foundation::core::Option<LoopStep>;
         if (stop_mark_.get() != 0) return Answer::some(LoopStep{PoolStop{}});
+        ::foundation::core::Option<Ticket> ticket = take_ticket_(searcher);
+        if (ticket.is_some()) return Answer::some(LoopStep{std::move(ticket).expect("a ticket of the mailbox")});
         return search_jobs_(searcher).match([](StolenJob job) noexcept { return Answer::some(LoopStep{job}); },
                                             []() noexcept { return Answer{}; });
     }
@@ -1029,6 +1294,10 @@ private:
     mutable SleepRoster<kMembers> roster_;
     mutable ::foundation::core::SharedRow<Deque, kMembers> deques_{};
     mutable ::foundation::core::SharedRow<JobFrame, kMembers * kDepth> frames_{};
+    // The slot of the call of each depth of each member, and the mailbox of
+    // each worker (the grains).
+    mutable ::foundation::core::SharedRow<CallSlot, kMembers * kDepth> call_slots_{};
+    mutable ::foundation::core::SharedRow<Mailbox, MaxWorkers> mailboxes_{};
     ::foundation::core::FixedList<typename Deque::StealerEnd, kMembers> const stealers_;
     // The parts that only the constructor writes, before the lines of the
     // counters, so a write of a counter or of a claim moves no line that a
