@@ -36,6 +36,11 @@ struct NodeSpanDoor {
     static void give_word(SpanSource& source, std::uint32_t word) noexcept {
         source.give_(SpanVoucher::built_of_word_(word));
     }
+
+    // The proof of the record of the word that the state of a NodeSpan holds.
+    [[nodiscard]] static SpanChecked checked_word(SpanSource const& source, std::uint32_t word) noexcept {
+        return source.records_.view().checked(SpanVoucher::built_of_word_(word));
+    }
 };
 
 }  // namespace detail
@@ -215,6 +220,9 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
 void SpanSource::give_(SpanBuilt record) noexcept {
     auto given = records_.view().at(record);
     CRUCIBLE_FATAL_INVARIANT(given->state_ == SpanState::live);
+    // The life of the record ends here, before a push lets another thread take
+    // the record again, so a proof of this life reads as ended from then on.
+    given->generation_.store_release(next_generation(given->generation_.load_acquire()));
     if (given->span_class_ != SpanRecord::kNoClass) {
         os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_);
         given->state_ = SpanState::held;
@@ -238,6 +246,13 @@ void SpanSource::give_(SpanBuilt record) noexcept {
 SpanCounts SpanSource::counts() const noexcept {
     return SpanCounts{fresh_maps_.load_acquire(), stack_takes_.load_acquire(), stack_gives_.load_acquire(),
                       unmaps_.load_acquire(), next_record_.load_acquire()};
+}
+
+bool SpanSource::is_live(SpanChecked checked) const noexcept { return records_.view().check(checked).is_some(); }
+
+SpanChecked NodeSpan::checked() const noexcept {
+    CRUCIBLE_FATAL_INVARIANT(state_.source != nullptr && state_.record != 0);
+    return detail::NodeSpanDoor::checked_word(*state_.source, state_.record);
 }
 
 std::size_t SpanSource::held_on(NodeStackIndex node, SpanClass span_class) const noexcept {

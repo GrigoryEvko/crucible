@@ -22,6 +22,8 @@
 //     of refused takes wraps it back to a live record.
 //   - A fresh span is advised MADV_NOHUGEPAGE (the VmFlags of its record in
 //     /proc/self/smaps).
+//   - The proof of the record of a span ends with the span, also when a later
+//     take gives the record a new life.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -118,6 +120,28 @@ void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(index)) == 1);
     }
     pass(test, "  each_class_is_aligned_and_zero: PASSED\n");
+}
+
+// The proof of the record of a span is live while the span lives, and it
+// reads as ended after the end of the span, also when a later take gives the
+// same record a new life.  The proof of the new life differs from the old
+// proof only in its generation.
+void ended_span_ends_its_proof(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::size_t const bytes = core::kHugePageBytes.raw();
+    core::Option<alloc::SpanChecked> first{};
+    {
+        alloc::NodeSpan const span = source.take(request_of(bytes)).expect("a span of one unit");
+        first = core::Option<alloc::SpanChecked>::some(span.checked());
+    }
+    alloc::SpanChecked const old = std::move(first).expect("the first span gave a proof");
+    CRUCIBLE_TEST_ASSERT(test, !source.is_live(old));
+    alloc::NodeSpan const again = source.take(request_of(bytes)).expect("a span of one unit from the stack");
+    alloc::SpanChecked const fresh = again.checked();
+    CRUCIBLE_TEST_ASSERT(test, source.counts().stack_takes == 1 && fresh.index() == old.index());
+    CRUCIBLE_TEST_ASSERT(test, source.is_live(fresh) && !source.is_live(old) && !(fresh == old));
+    CRUCIBLE_TEST_ASSERT(test, fresh.generation() == alloc::next_generation(old.generation()));
+    pass(test, "  ended_span_ends_its_proof: PASSED\n");
 }
 
 // A fresh span is advised MADV_NOHUGEPAGE, so no fault of a client in it
@@ -349,6 +373,7 @@ int main() {
     full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
     fresh_span_is_advised_no_huge(test);
+    ended_span_ends_its_proof(test);
     stacked_span_reads_zero(test);
     one_size_maps_one_time(test);
     sizes_past_the_classes(test);

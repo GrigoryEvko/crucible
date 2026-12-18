@@ -175,6 +175,7 @@ struct SpanRegistryTag final {
     using voucher = SpanVoucher;
 };
 using SpanBuilt = Built<SpanRecord, SpanRegistryTag>;
+using SpanChecked = CheckedBuilt<SpanRecord, SpanRegistryTag>;
 using SpanLink = RecordLink<SpanRecord, SpanRegistryTag>;
 using StackHead = TaggedLink<SpanRecord, SpanRegistryTag>;
 
@@ -217,6 +218,11 @@ public:
     SpanRecord(SpanRecord const&) = delete("a record lives at its place in the registry: the stacks link it there");
     SpanRecord& operator=(SpanRecord const&) = delete("a record lives at its place in the registry");
 
+    // The count of the ended lives of the record, with acquire order (the
+    // generations of foundation/alloc/Records.h).  A life ends when the
+    // source takes the span back from its owner.
+    [[nodiscard]] LiveGeneration live_generation() const noexcept { return generation_.load_acquire(); }
+
 private:
     friend class SpanSource;
 
@@ -233,7 +239,11 @@ private:
     std::uintptr_t first_ = 0;
     std::size_t mapped_bytes_ = 0;
     ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
-    std::uint8_t spare_[128 - 24 - sizeof(::foundation::core::Option<::foundation::os::Reservation>)]{};
+    // The ended lives of the record.  Only the give of the span writes it, and
+    // a check on another thread reads it.
+    ::foundation::core::Atomic<LiveGeneration> generation_{LiveGeneration{0U}};
+    std::uint8_t spare_[128 - 24 - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
+                        - sizeof(::foundation::core::Atomic<LiveGeneration>)]{};
 };
 
 // The bytes of one record.
@@ -315,6 +325,11 @@ public:
     // of 2 MiB.
     [[nodiscard]] std::uintptr_t address() const noexcept { return __builtin_bit_cast(std::uintptr_t, state_.first); }
 
+    // The proof of the record of the span with the generation of the record
+    // at the call (the generations of foundation/alloc/Records.h).  The span
+    // holds a record.  Complexity: O(1), one acquire load.
+    [[nodiscard]] SpanChecked checked() const noexcept;
+
     // The View of the bytes of the request.  It borrows this span.
     [[nodiscard]] ::foundation::core::View<std::uint8_t> view() & noexcept {
         return ::foundation::core::View<std::uint8_t>{run_key_(), state_.first, state_.bytes};
@@ -370,6 +385,11 @@ public:
 
     // The counts of the source, each one read with acquire.
     [[nodiscard]] SpanCounts counts() const noexcept;
+
+    // True when the record of the proof still holds the life of the proof:
+    // no give took its span back since the proof (the generations of
+    // foundation/alloc/Records.h).  Complexity: O(1), one acquire load.
+    [[nodiscard]] bool is_live(SpanChecked checked) const noexcept;
 
     // The count of the records of the stack of the class on the node, by a
     // walk of its links.  Only a test calls it, when no other thread takes or

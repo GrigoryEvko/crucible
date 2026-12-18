@@ -15,6 +15,8 @@ namespace foundation::alloc {
 // reservation and the spare bytes.
 static_assert(sizeof(SpanRecord) == kSpanRecordBytes && alignof(SpanRecord) == 64);
 static_assert(::foundation::reflect::NamedBytes<SpanRecord>);
+// A span record counts its lives, so a span gives a proof of its record.
+static_assert(CountsLives<SpanRecord> && sizeof(SpanChecked) == 8);
 
 // The classes: 2 MiB times 2^k for k of 0 to 9.  A span of a whole power of
 // two of units takes its own class, one unit more takes the next class, and
