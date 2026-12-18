@@ -14,8 +14,9 @@
 // of a child hold T{}, and the child reads each cell at its value of T{}
 // with no hook of a fork.  A cell whose T{} holds a word other than zero,
 // such as an Option of a niche whose empty word is not zero, fails the gate.
-// T is trivially destructible, so the end of the box unmaps the region and
-// runs no end of T.  T is synchronized (foundation/Transfer.h): each part is
+// The end of the box ends T and then unmaps the region.  In a child T{} holds
+// no value of the parent, so its end there ends no such value.  T is
+// synchronized (foundation/Transfer.h): each part is
 // a cell that many threads write at the same time, so the box lends T to
 // each holder of a box of const.
 //
@@ -42,7 +43,7 @@ namespace foundation::os {
 // A class of cells that a child of fork() reads at T{}: its zero image is
 // T{}, its end does nothing, and many threads write it at the same time.
 template <class T>
-concept WipeOnForkCells = ::foundation::reflect::ZeroImage<T> && std::is_trivially_destructible_v<T>
+concept WipeOnForkCells = ::foundation::reflect::ZeroImage<T> && std::is_nothrow_destructible_v<T>
                        && std::is_nothrow_default_constructible_v<T> && ::foundation::transfer::Synchronized<T>;
 
 template <WipeOnForkCells T>
@@ -63,7 +64,12 @@ public:
     WipeOnForkBox(WipeOnForkBox const&) = delete("a box has one owner, because its region unmaps the cells");
     WipeOnForkBox& operator=(WipeOnForkBox const&) = delete("a box has one owner, because its region unmaps the cells");
     WipeOnForkBox& operator=(WipeOnForkBox&&) = delete("a box owns one region for its life and takes no other region");
-    ~WipeOnForkBox() = default;
+
+    // Ends T, then the region unmaps.  In a child the cells read T{}, so the
+    // end of T ends no value of the parent.
+    ~WipeOnForkBox() {
+        if (cells_ != nullptr) cells_->~T();
+    }
 
     // The cells, which each holder of the box writes through their atomic
     // operations (the box).  A box that moved out holds no cells, and a read
