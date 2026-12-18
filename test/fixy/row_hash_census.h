@@ -2466,6 +2466,27 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::HugeSpanDoor,
      "the door that builds a span of huge pages: it has a static member only, no object of it exists, and it is "
      "never a value"},
+    {^^::fixy::concurrent::SourceKey, kPasskey},
+    {^^::fixy::concurrent::KernelHugePageSource,
+     "the source of spans of a broker that books through the kernel: it holds no state, it lives in its broker, and "
+     "it is never a value in a signature"},
+    {^^::fixy::concurrent::StashRole,
+     "the role of the proof of the one filler of a stash: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::StashFiller,
+     "the door to the proof of the filler of a stash: it has a static member only, no object of it exists, and it "
+     "is never a value"},
+    {^^::fixy::concurrent::StashCells,
+     "the cells of the stash of a broker: a part of the broker, whose spans carry their own bands, and it is never a "
+     "template argument of a kernel signature"},
+    {^^::fixy::concurrent::DemandLease,
+     "the standing demand of a taker: a count on a cell of its broker, and it makes no claim that a grade carries"},
+    {^^::fixy::concurrent::HugePageBrokerTag,
+     "the tag of the singleton claim of the broker of huge pages: it holds no value and makes no claim"},
+    {^^::fixy::concurrent::BrokerThread,
+     "the brand of the thread of the broker of huge pages: it names a thread, and it is never a value"},
+    {^^::fixy::concurrent::HugePageBroker,
+     "the one broker of huge pages of the process: a pinned owner of a thread in a Box, and it is never a template "
+     "argument of a kernel signature"},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
                          "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "

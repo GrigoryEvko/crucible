@@ -6538,7 +6538,15 @@ fixy_test(test_concurrent_park_word)
 set_tests_properties(test_concurrent_park_word PROPERTIES PROCESSORS 4)
 # The broker of huge pages: a span whose census of its own range holds each
 # unit huge is admitted under the tier Huge, and each other span comes back.
+# The thread of a broker fills the stash of a node for its standing demand.
 fixy_test(test_concurrent_huge_page_broker)
+set_tests_properties(test_concurrent_huge_page_broker PROPERTIES PROCESSORS 2)
+fixy_neg_compile_test(neg_concurrent_huge_page_broker_mint_test_ctx
+  "no matching function for call to .mint_huge_page_broker"
+  "CtxStartsBrokerOf")
+fixy_neg_compile_test(neg_concurrent_huge_page_broker_mint_keyless_source
+  "no matching function for call to .mint_huge_page_broker"
+  "HugePageSource")
 fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")

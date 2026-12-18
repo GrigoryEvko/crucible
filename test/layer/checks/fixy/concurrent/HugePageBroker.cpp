@@ -23,4 +23,47 @@ static_assert(sizeof(BackedHugeSpan) == sizeof(HugeSpan));
 static_assert(!std::is_default_constructible_v<::fixy::PageBackingKeyDoor>);
 static_assert(!std::is_default_constructible_v<::foundation::os::BookingDoor>);
 
+// No caller outside a broker builds or copies the key of a source, so only
+// the thread of a broker books through a source.  The kernel source is a
+// source, and it holds no state, because the context of the thread of the
+// broker gives each booking its tags.
+static_assert(!std::is_default_constructible_v<SourceKey> && !std::is_copy_constructible_v<SourceKey>);
+static_assert(HugePageSource<KernelHugePageSource>);
+static_assert(std::is_empty_v<KernelHugePageSource>);
+
+// A source whose doors take no key is no source.
+struct KeylessSource {
+    ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
+    book(::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
+    ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>
+    census_of(::foundation::os::BookedSpan const& span) noexcept;
+};
+static_assert(!HugePageSource<KeylessSource>);
+
+// The cells of the stash read zero at T{}, so a child of fork() reads each
+// slot empty and each demand at zero.
+static_assert(::foundation::os::WipeOnForkCells<StashCells>);
+
+// Only a broker makes the proof of the filler of a stash.
+static_assert(!std::is_default_constructible_v<StashFiller>);
+static_assert(!std::is_constructible_v<::foundation::SoleWriterProof<StashFiller, StashRole>>);
+
+// A lease of a demand holds its count until it ends: it moves, and it does
+// not copy, assign or build from nothing.
+static_assert(std::is_nothrow_move_constructible_v<DemandLease> && !std::is_copy_constructible_v<DemandLease>);
+static_assert(!std::is_move_assignable_v<DemandLease> && !std::is_default_constructible_v<DemandLease>);
+
+// The broker stays at the address of its Box: its thread borrows it.  Two
+// threads write it, so it is Synchronized.
+static_assert(!std::is_copy_constructible_v<HugePageBroker<KernelHugePageSource>>);
+static_assert(!std::is_move_constructible_v<HugePageBroker<KernelHugePageSource>>);
+static_assert(::foundation::transfer::Synchronized<HugePageBroker<KernelHugePageSource>>);
+
+// The gate of the mint asks a context that starts a thread.  The broker
+// context is a background context of the load row.
+namespace eff = ::foundation::effects;
+static_assert(CtxStartsBroker<::fixy::BgLoadCtx>);
+static_assert(!CtxStartsBroker<eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
+                                                            eff::Effect::Block, eff::Effect::Nondet>>>);
+
 }  // namespace fixy::concurrent::detail::huge_page_broker_self_test

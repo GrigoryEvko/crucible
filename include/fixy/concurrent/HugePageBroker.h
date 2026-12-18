@@ -22,19 +22,54 @@
 //   back as it was.  A HugeSpan moves to the thread that takes it, and its
 //   end unmaps the span.
 //
+// Broker
+//   mint_huge_page_broker starts the one broker of the process, in a Box.
+//   Its thread books spans through a source (HugePageSource) for the
+//   standing demand of each node, and it fills the slots of the stash of the
+//   node.  A thread declares a demand with a DemandLease, and it takes a
+//   span with take, which issues no system call when it finds one.  The
+//   stash and the demand words live in a box that a child of fork() reads
+//   empty (foundation/os/WipeOnForkBox.h).  A refused booking waits a
+//   backoff, and a booking that would pass the headroom of the cgroup waits
+//   too.  The THP mode never ends the thread at its start.
+//
 // This header is in the layer X4_concurrent of utils/rule-table.txt.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/AsymmetricFence.h>
+#include <fixy/concurrent/ParkWord.h>
+#include <fixy/os/Cgroup.h>
+#include <fixy/os/ClockSource.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/Membarrier.h>
+#include <fixy/os/OwnedThread.h>
+#include <fixy/os/Pages.h>
+#include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/NoObject.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/HandoffSlot.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/WipeOnForkBox.h>
+#include <foundation/permissions/SingletonClaim.h>
 
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -53,6 +88,8 @@ template <class Ctx>
     requires CtxBooksTestSpan<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
 book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
+
+class KernelHugePageSource;
 
 // The builder of a span of huge pages.  Its member is private, and its one
 // friend is admit_huge_span.
@@ -154,6 +191,7 @@ class foundation::os::BookingDoor final : ::foundation::NoObject<BookingDoor> {
     friend ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
     fixy::concurrent::book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units,
                                      ::foundation::os::Placement placement) noexcept;
+    friend class ::fixy::concurrent::KernelHugePageSource;
 
     [[nodiscard]] static constexpr BookingKey make_() noexcept { return BookingKey{}; }
 };
@@ -171,6 +209,428 @@ book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units, ::foundation::
                                        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
                                        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
                                        eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), units, placement);
+}
+
+// ── Source ──────────────────────────────────────────────────────────
+
+// The brand of the thread of the broker.
+struct BrokerThread final {};
+
+// The context of the thread of the broker: the load row of a background
+// thread.  It books, reads files, waits on a futex and reads the clock.
+using BrokerCtx = ::foundation::effects::child_context_t<::fixy::BgLoadCtx, BrokerThread>;
+
+// The key of a booking of a source (source key).  Its constructors are
+// private, and the broker is its one friend, so only the thread of a broker
+// books through a source.
+class SourceKey;
+
+// A source of spans for the broker (source): it books a span at a placement
+// with the context of the thread of the broker, and it gives the census of a
+// span that it booked.  Each door takes the key of a source, so only a broker
+// calls it.  The kernel source books through the door of the booking and
+// gives the census of the booking.  A test source states its census, so a
+// test runs on a host with no huge page free.
+template <class Source>
+concept HugePageSource =
+    requires(Source& source, SourceKey const& key, BrokerCtx const& ctx, ::foundation::os::SpanUnits units,
+             ::foundation::os::Placement placement, ::foundation::os::BookedSpan const& span) {
+        {
+            source.book(key, ctx, units, placement)
+        } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>>;
+        {
+            source.census_of(key, span)
+        } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>>;
+    };
+
+template <HugePageSource Source>
+class HugePageBroker;
+
+class SourceKey final {
+    template <HugePageSource Source>
+    friend class HugePageBroker;
+
+    constexpr SourceKey() noexcept = default;
+    SourceKey(SourceKey const&) = default;
+
+public:
+    SourceKey& operator=(SourceKey const&) = delete("a key of a source lives for the call of its broker");
+    ~SourceKey() = default;
+};
+
+// The source of the kernel (source): book_span with the key of the door and
+// the tags of the context of the thread of the broker.  Its census is the
+// census of the booking.  It holds no state.
+class KernelHugePageSource final {
+public:
+    [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
+    book(SourceKey const& /*key*/, BrokerCtx const& ctx, ::foundation::os::SpanUnits units,
+         ::foundation::os::Placement placement) noexcept {
+        namespace eff = ::foundation::effects;
+        return ::foundation::os::book_span(::foundation::os::BookingDoor::make_(),
+                                           eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+                                           eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                           eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), units, placement);
+    }
+
+    [[nodiscard]] ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>
+    census_of(SourceKey const& /*key*/, ::foundation::os::BookedSpan const& span) noexcept {
+        return span.census();
+    }
+};
+
+// ── Stash and demand ────────────────────────────────────────────────
+
+// The nodes of a stash, and the slots of each node.
+inline constexpr std::size_t kStashNodes = 8;
+inline constexpr std::size_t kSlotsPerNode = 4;
+
+// The node of a stash.
+using StashNode = ::foundation::core::Index<kStashNodes>;
+
+// The count of spans that one lease of a demand asks for.
+using DemandCount = ::foundation::core::Ranged<1, kSlotsPerNode>;
+
+// The role of the filler of the slots of a stash.
+struct StashRole final {};
+
+// The one filler of the slots of a stash: the thread of a broker.  It makes
+// the proof of the filler, and only a broker calls it.  The owner of the
+// slots is this class and not the broker, so the walks of the transfer
+// properties do not read the broker again through the type of a slot.
+class StashFiller final : ::foundation::NoObject<StashFiller> {
+    template <HugePageSource Source>
+    friend class HugePageBroker;
+
+    [[nodiscard]] static ::foundation::SoleWriterProof<StashFiller, StashRole> prove_() noexcept {
+        return ::foundation::SoleWriterProof<StashFiller, StashRole>{};
+    }
+};
+
+// The slot of a stash that holds one span.
+using StashSlot = ::foundation::core::HandoffSlot<BackedHugeSpan, StashFiller, StashRole>;
+
+// The cells of a stash that a child of fork() reads empty
+// (foundation/os/WipeOnForkBox.h): a slot of a handoff for each span, and the
+// standing demand of each node.  Each cell is alone on its cache line.
+struct StashCells final {
+    ::foundation::core::CacheLine<StashSlot> slots[kStashNodes][kSlotsPerNode]{};
+    ::foundation::core::CacheLine<::foundation::core::Atomic<std::uint32_t>> demand[kStashNodes]{};
+};
+
+// The standing demand of a taker for spans of one node (demand).  The lease
+// adds its count to the demand of its node, and its end takes the count
+// back.  It moves, and it does not copy.  It refers to a cell of its broker,
+// so it ends before the broker ends.
+class [[nodiscard]] DemandLease final {
+public:
+    DemandLease(DemandLease&& other) noexcept : cell_{other.cell_}, count_{other.count_} { other.cell_ = nullptr; }
+    DemandLease(DemandLease const&) = delete("a lease adds its count one time and takes it back one time");
+    DemandLease& operator=(DemandLease const&) = delete("a lease adds its count one time and takes it back one time");
+    DemandLease& operator=(DemandLease&&) = delete("a lease holds the demand of one node for its life");
+
+    ~DemandLease() {
+        if (cell_ != nullptr) static_cast<void>(cell_->fetch_sub_acq_rel(count_));
+    }
+
+private:
+    template <HugePageSource Source>
+    friend class HugePageBroker;
+
+    DemandLease(::foundation::core::Atomic<std::uint32_t>& cell, std::uint32_t count) noexcept
+        : cell_{&cell}, count_{count} {}
+
+    ::foundation::core::Atomic<std::uint32_t>* cell_ = nullptr;
+    std::uint32_t count_ = 0;
+};
+
+// ── Broker ──────────────────────────────────────────────────────────
+
+// The state of a broker, which only its thread writes (broker).
+enum class BrokerStatus : std::uint8_t {
+    running = 0,
+    stopped = 1,
+    thp_never = 2,
+};
+
+// The delay of the next try after a refused booking, in milliseconds.
+using RetryBackoff = ::foundation::core::Backoff<::foundation::core::unit::Millisecond, 100, 30000>;
+
+// The bytes that a booking leaves below the headroom of its cgroup.
+inline constexpr std::uint64_t kHeadroomMarginBytes = std::uint64_t{512} << 20;
+
+// The tag of the one broker of the process (the singleton claim).
+struct HugePageBrokerTag final {};
+
+// A context that starts a broker: it starts threads, allocates, waits on a
+// futex and calls membarrier.
+template <class Ctx>
+concept CtxStartsBroker = ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::futex::CtxMayUseFutex<Ctx>
+                       && ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+                       && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
+
+// The gate of mint_huge_page_broker: a context that starts a broker, and a
+// source of spans that moves.
+template <class Ctx, class Source>
+concept CtxStartsBrokerOf =
+    CtxStartsBroker<Ctx> && HugePageSource<Source> && std::is_nothrow_move_constructible_v<Source>;
+
+// The one broker of huge pages of the process (broker).  Its thread books
+// spans for the standing demand of each node, inside the headroom of its
+// cgroup, and fills the slots of the stash.  Each thread takes a span of its
+// node with take, which issues no system call.  A miss counts and wakes the
+// thread of the broker with at most one futex wake.  A refused booking waits
+// a backoff before its next try.  The THP mode never stops the thread at its
+// start.  The broker does not move, so mint_huge_page_broker builds it in a
+// Box.  Its constructor takes the singleton claim of the broker of the
+// process and the box of its cells, which only their mints make.
+//
+// The source is a plain part that only the thread of the broker writes, and
+// each public door is const, so the class is synchronized{}.
+template <HugePageSource Source>
+class[[= ::foundation::transfer::synchronized{}]] HugePageBroker final {
+public:
+    // Starts the thread of the broker.  A thread that does not start leaves
+    // the broker with no thread (holds_thread).
+    template <class Ctx>
+        requires CtxStartsBroker<Ctx>
+    HugePageBroker(Ctx const& ctx, Source&& source, ::foundation::os::SpanUnits units,
+                   ::foundation::permissions::SingletonClaim<HugePageBrokerTag>&& claim,
+                   ::foundation::os::WipeOnForkBox<StashCells>&& cells, ParkSeed seed) noexcept
+        : source_{static_cast<Source&&>(source)},
+          units_{units},
+          claim_{static_cast<::foundation::permissions::SingletonClaim<HugePageBrokerTag>&&>(claim)},
+          cells_{static_cast<::foundation::os::WipeOnForkBox<StashCells>&&>(cells)},
+          park_{seed} {
+        auto started = ::fixy::thread::mint_owner_thread<&HugePageBroker::thread_, &HugePageBroker::request_stop_>(
+            ctx, ::fixy::thread::ThreadOptions{}, *this, [](HugePageBroker& broker) noexcept {
+                BrokerCtx const broker_ctx{
+                    ::foundation::effects::host::BackgroundOwner::mint_background_context<BrokerThread>()};
+                broker.run_(broker_ctx);
+            });
+        static_cast<void>(started);
+    }
+
+    HugePageBroker(HugePageBroker const&) = delete("the thread of a broker borrows it at one address");
+    HugePageBroker& operator=(HugePageBroker const&) = delete("the thread of a broker borrows it at one address");
+    ~HugePageBroker() = default;
+
+    // True when the thread of the broker runs or has not joined.
+    [[nodiscard]] bool holds_thread() const noexcept { return thread_.holds_thread(); }
+
+    // A span of huge pages of the node, or no value when the stash of the node
+    // holds none.  A take that finds a span issues no system call.  A miss
+    // counts and wakes the thread of the broker, with at most one futex wake.
+    // Complexity: kSlotsPerNode takes at most.
+    [[nodiscard]] ::foundation::core::Option<BackedHugeSpan> take(StashNode node) const noexcept {
+        for (auto& slot : cells_->slots[node.raw()]) {
+            ::foundation::core::Option<BackedHugeSpan> taken = slot->take();
+            if (taken.is_some()) return taken;
+        }
+        misses_.add(1);
+        park_.notify();
+        return ::foundation::core::Option<BackedHugeSpan>{};
+    }
+
+    // Declares a standing demand of count spans of the node, which holds
+    // while the lease lives, and wakes the thread of the broker.
+    [[nodiscard]] DemandLease declare(StashNode node, DemandCount count) const noexcept {
+        ::foundation::core::Atomic<std::uint32_t>& cell = *cells_->demand[node.raw()];
+        static_cast<void>(cell.fetch_add_acq_rel(count.raw()));
+        park_.notify();
+        return DemandLease{cell, count.raw()};
+    }
+
+    // The count of the spans that the stash of the node holds.  A take on
+    // another thread can lower it at once.  Complexity: kSlotsPerNode loads.
+    [[nodiscard]] std::uint32_t held(StashNode node) const noexcept { return held_spans_(node.raw()); }
+
+    // The state of the broker, which its thread sets.
+    [[nodiscard]] BrokerStatus status() const noexcept { return status_.load_acquire(); }
+
+    // The count of the takes that found no span.
+    [[nodiscard]] std::uint64_t misses() const noexcept { return misses_.read(); }
+
+    // The count of the bookings that the headroom, the source or the
+    // admission refused.
+    [[nodiscard]] std::uint64_t refusals() const noexcept { return refusals_.read(); }
+
+private:
+    // The stop hook of the thread: the body reads the stop at its next round.
+    void request_stop_() noexcept {
+        should_stop_.store_release(true);
+        park_.wake();
+    }
+
+    // The count of the full slots of the node.
+    [[nodiscard]] std::uint32_t held_spans_(std::size_t node) const noexcept {
+        std::uint32_t held = 0;
+        for (auto const& slot : cells_->slots[node])
+            held += slot->is_full() ? 1U : 0U;
+        return held;
+    }
+
+    // The spans that the demand of the node asks its slots to hold: at most
+    // the count of the slots of a node.
+    [[nodiscard]] std::uint32_t wanted_spans_(std::size_t node) const noexcept {
+        return ::foundation::core::min(cells_->demand[node]->load_acquire(), std::uint32_t{kSlotsPerNode});
+    }
+
+    // True when the demand of a node passes the spans that its slots hold.
+    // Complexity: kStashNodes × kSlotsPerNode loads.
+    [[nodiscard]] bool lacks_spans_() const noexcept {
+        for (std::size_t node = 0; node < kStashNodes; ++node) {
+            if (held_spans_(node) < wanted_spans_(node)) return true;
+        }
+        return false;
+    }
+
+    // True when a node has a standing demand.  Complexity: kStashNodes loads.
+    [[nodiscard]] bool has_demand_() const noexcept {
+        for (std::size_t node = 0; node < kStashNodes; ++node) {
+            if (wanted_spans_(node) != 0) return true;
+        }
+        return false;
+    }
+
+    // Parks the thread until a demand, a miss or a stop.  With a standing
+    // demand, the park also ends at the deadline of the backoff, so the thread
+    // refills a slot that a take emptied with no wake from the take.
+    void wait_for_work_(BrokerCtx const& ctx, RetryBackoff backoff) noexcept {
+        auto const has_work = [](HugePageBroker& broker) noexcept {
+            return broker.should_stop_.load_acquire() || broker.lacks_spans_();
+        };
+        if (!has_demand_()) {
+            static_cast<void>(park_.park_unless(ctx, has_work, *this));
+            return;
+        }
+        ::fixy::futex::Deadline const until =
+            ::fixy::futex::Deadline::after(
+                ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                backoff.delay().raw() * kNanosecondsPerMillisecond)
+                .expect("the monotonic clock gives a reading");
+        static_cast<void>(park_.park_unless_until(ctx, until, has_work, *this));
+    }
+
+    // True when the headroom of the cgroup holds one more span and the
+    // margin.  A host with no limit, or a cgroup that the door cannot read,
+    // gives true.
+    [[nodiscard]] bool has_headroom_(BrokerCtx const& ctx) const noexcept {
+        std::uint64_t const needed = units_.raw() * ::foundation::core::kHugePageBytes.raw() + kHeadroomMarginBytes;
+        return ::fixy::cgroup::read_memory_headroom(ctx).match(
+            [needed](::foundation::core::Option<::foundation::core::ByteCount> room) noexcept {
+                return room.match(
+                    [needed](::foundation::core::ByteCount bytes) noexcept { return bytes.raw() >= needed; },
+                    []() noexcept { return true; });
+            },
+            [](::foundation::os::Errno) noexcept { return true; });
+    }
+
+    // Books one span for the node and fills a slot of the node.  True when a
+    // slot holds the span.  A span that the census does not admit, and each
+    // refused booking, give false.
+    [[nodiscard]] bool book_for_(BrokerCtx const& ctx, std::size_t node) noexcept {
+        if (!has_headroom_(ctx)) return false;
+        SourceKey const key{};
+        ::foundation::os::Placement const placement = ::foundation::os::NumaNodeId::check(node).match(
+            [](::foundation::os::NumaNodeId id) noexcept { return ::foundation::os::Placement::on_node(id); },
+            []() noexcept { return ::foundation::os::Placement::unknown(); });
+        ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno> booked =
+            source_.book(key, ctx, units_, placement);
+        CRUCIBLE_LET_ELSE(span, std::move(booked).ok(), false);
+        ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno> counted =
+            source_.census_of(key, span);
+        CRUCIBLE_LET_ELSE(census, std::move(counted).ok(), false);
+        AdmittedSpan admitted = admit_huge_span(std::move(span), census);
+        if (!admitted.template is<BackedHugeSpan>()) return false;
+        ::foundation::SoleWriterProof<StashFiller, StashRole> const proof = StashFiller::prove_();
+        return fill_from_(proof, node, 0, std::move(admitted).template expect<BackedHugeSpan>("an admitted span"));
+    }
+
+    // Fills the first slot of the node at or after the slot that is not
+    // full.  False when each such slot is full, and the span then ends.  A
+    // span does not assign, so each slot that gives it back hands it to the
+    // next call.  Complexity: kSlotsPerNode fills at most.
+    [[nodiscard]] bool fill_from_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node,
+                                  std::size_t slot, BackedHugeSpan&& span) noexcept {
+        ::foundation::core::Option<BackedHugeSpan> back = cells_->slots[node][slot]->fill(proof, std::move(span));
+        if (back.is_none()) return true;
+        if (slot + 1 == kSlotsPerNode) return false;
+        return fill_from_(proof, node, slot + 1,
+                          std::move(back).expect("a slot that is not empty gives the span back"));
+    }
+
+    // The body of the thread (broker).  The THP mode never ends it at its
+    // start.  Each round books for each node that lacks spans, then parks.  A
+    // round with a refused booking doubles the backoff, and each other round
+    // starts it again at its first delay.
+    void run_(BrokerCtx const& ctx) noexcept {
+        bool const is_thp_never = ::fixy::pages::read_thp_mode(ctx).match(
+            [](::fixy::pages::ThpMode mode) noexcept { return mode == ::fixy::pages::ThpMode::never; },
+            [](::foundation::os::Errno) noexcept { return false; });
+        if (is_thp_never) {
+            status_.store_release(BrokerStatus::thp_never);
+            return;
+        }
+        RetryBackoff backoff = RetryBackoff::first();
+        while (!should_stop_.load_acquire()) {
+            bool is_refused = false;
+            for (std::size_t node = 0; node < kStashNodes && !is_refused; ++node) {
+                while (!is_refused && held_spans_(node) < wanted_spans_(node) && !should_stop_.load_acquire()) {
+                    is_refused = !book_for_(ctx, node);
+                }
+            }
+            if (is_refused) refusals_.add(1);
+            backoff = is_refused ? backoff.doubled() : RetryBackoff::first();
+            wait_for_work_(ctx, backoff);
+        }
+        status_.store_release(BrokerStatus::stopped);
+    }
+
+    static constexpr std::uint64_t kNanosecondsPerMillisecond = 1000000U;
+
+    Source source_;
+    ::foundation::os::SpanUnits const units_;
+    ::foundation::permissions::SingletonClaim<HugePageBrokerTag> const claim_;
+    ::foundation::os::WipeOnForkBox<StashCells> const cells_;
+    ParkWord const park_;
+    mutable ::foundation::core::Tally misses_{};
+    ::foundation::core::Tally refusals_{};
+    ::foundation::core::Atomic<bool> should_stop_{false};
+    ::foundation::core::Atomic<BrokerStatus> status_{BrokerStatus::running};
+    ::fixy::thread::OwnerThread<HugePageBroker> thread_{};
+};
+
+// The broker of the process, with spans of units units, in a Box (broker).
+// The proofs tell that the kernel faults a fresh mapping under the lock of
+// the mapping and gives the census of a span.  No value when the base page is
+// not 4 KiB, when another broker lives, when the cells do not map, or when
+// the thread does not start.  Complexity: two system calls of the map and one
+// start of a thread.
+template <class Ctx, class Source>
+    requires CtxStartsBrokerOf<Ctx, Source>
+[[nodiscard]] ::foundation::core::Option<::foundation::core::Box<HugePageBroker<Source>>>
+mint_huge_page_broker(Ctx const& ctx, Source source, ::foundation::os::SpanUnits units,
+                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::per_vma_anonymous_fault> /*fault*/,
+                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::pagemap_scan> /*census*/) noexcept {
+    namespace eff = ::foundation::effects;
+    using Broker = HugePageBroker<Source>;
+    using Minted = ::foundation::core::Option<::foundation::core::Box<Broker>>;
+    std::uint64_t const page =
+        ::foundation::os::read_auxiliary(::foundation::os::AuxiliaryEntry::page_size).value_or(0);
+    if (page != ::foundation::os::kHugeUnitPageBytes) return Minted{};
+    CRUCIBLE_LET_ELSE(claim, ::foundation::permissions::mint_singleton_claim<HugePageBrokerTag>(), Minted{});
+    ::foundation::core::Result<::foundation::os::WipeOnForkBox<StashCells>, ::foundation::os::Errno> mapped =
+        ::foundation::os::map_wipe_on_fork_box<StashCells>(eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));
+    CRUCIBLE_LET_ELSE(cells, std::move(mapped).ok(), Minted{});
+    ParkSeed const seed = mint_park_seed(ctx, mint_asymmetric_fence(ctx));
+    ::foundation::core::Box<Broker> broker = ::foundation::core::mint_box_built<Broker>(
+        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx), [&ctx, &source, units, &claim, &cells, seed]() noexcept {
+            return Broker{ctx, std::move(source), units, std::move(claim), std::move(cells), seed};
+        });
+    if (!broker->holds_thread()) return Minted{};
+    return Minted::some(std::move(broker));
 }
 
 }  // namespace fixy::concurrent
