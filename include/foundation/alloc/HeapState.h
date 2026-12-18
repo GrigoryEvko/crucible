@@ -147,6 +147,17 @@
 //   read is no race, but its counts hold only when no other thread takes a
 //   chunk during the call.
 //
+// Ticks
+//   A heap counts its slow paths: each refill, each flush of a full bin and
+//   each post of the ambient free.  At each kHeapTickPeriod-th one, the tick
+//   posts each open envelope of the outbox and drains the inbox.  So a busy
+//   thread that never parks, such as a pool worker that steals, holds an
+//   envelope of a remote free for at most kHeapTickPeriod slow paths, not
+//   for as long as it stays busy.  The count is a HeapTick, a Stamp of 64
+//   bits, which no process passes.  No tick reads a clock or issues a system
+//   call, so a replay ticks in the same order (DetSafe).  The fast paths do
+//   not count.
+//
 // Cell
 //   tls_heap_ is a thread_local with the initial-exec model and constinit, so
 //   a read is the load of its offset and one load through the thread pointer,
@@ -219,6 +230,7 @@
 #include <foundation/core/MarkedAddress.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Stamp.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -252,6 +264,13 @@ struct HeapSlotTag final {
     static constexpr std::uint64_t stride = kHeapSlotBytes;
     using voucher = detail::HeapSlotVoucher;
 };
+
+// The clock of the ticks of a heap: the count of its slow paths (the ticks).
+struct HeapTickTag final {};
+using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
+
+// The slow paths of a heap from one tick to the next (the ticks).
+inline constexpr std::uint64_t kHeapTickPeriod = 1024;
 
 // The node of a heap: the index of a NUMA node, the index_type of NumaNodeId
 // of foundation/os/NumaNode.h, whose count kMaxNumaNodes the check file of
@@ -511,6 +530,8 @@ public:
     // is not none: the two counts agree in a sound heap (the remote free).
     [[nodiscard]] constexpr ::foundation::core::ElementCount open_envelopes() const noexcept { return open_envelopes_; }
     [[nodiscard]] constexpr ::foundation::core::ElementCount keyed_slots() const noexcept { return keyed_slots_; }
+    // The slow paths of the heap since its claim (the ticks).
+    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return ticks_; }
 
 private:
     friend class HeapState;
@@ -535,6 +556,7 @@ private:
     ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
     ::foundation::core::ElementCount open_envelopes_{std::size_t{0}};
     ::foundation::core::ElementCount keyed_slots_{std::size_t{0}};
+    HeapTick ticks_{};
 };
 
 // The state of one heap (the cell).  The map word is at offset 0 and the own
@@ -555,6 +577,10 @@ public:
 
     // The owner entry of the chunks of this heap, or none for the sentinel.
     [[nodiscard]] constexpr ChunkOwner self() const noexcept { return self_; }
+
+    // The slow paths of the heap since its first claim (the ticks).  Only the
+    // owner thread reads it.  Complexity: one load.
+    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return ticks_; }
 
     // Posts each open envelope of the outbox to the inbox of its owner, so
     // no remote free stays in this heap (the remote free).  A pipeline stage
@@ -692,6 +718,21 @@ private:
     // sentinel, else posts the open envelope of the slot of (owner, class),
     // opens an envelope of the key and writes the block into it.
     [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
+
+    // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
+    // (the ticks).  Each slow path of a claimed heap calls it first.
+    // Complexity: O(1) between two ticks.
+    void count_slow_path_() noexcept {
+        ticks_ = ticks_.advanced(std::uint64_t{1});
+        if (ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
+            tick_();
+        }
+    }
+
+    // The tick (Remote.cpp): posts each open envelope of the outbox, and
+    // drains the inbox.  It reads no clock and issues no system call.
+    // Complexity: O(kOutboxSlots) and O(n) for n words of the inbox.
+    [[gnu::cold, gnu::noinline]] void tick_() noexcept;
 
     // Gives each envelope of the inbox back (Remote.cpp).  An envelope of the
     // class wanted fills the empty bin of the class first, with the erased
@@ -893,9 +934,9 @@ private:
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
     std::uint32_t life_padding_ = 0;
-    // The bytes to the end of the last cache line, so each byte of the state
-    // is a named member.
-    std::uint8_t tail_spare_[8]{};
+    // The slow paths of the heap since its claim (the ticks), to the end of
+    // the last cache line.
+    HeapTick ticks_{};
 };
 
 namespace detail {

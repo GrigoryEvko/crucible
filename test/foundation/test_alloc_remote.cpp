@@ -24,6 +24,8 @@
 //   - flush_thread_outbox posts each open envelope, and on a thread with no
 //     heap it changes nothing.  The count of open envelopes agrees with the
 //     keyed slots of the outbox in each census.
+//   - A busy thread that never parks keeps its envelopes open until the
+//     tick of its slow paths, and the tick posts each one.
 //   - A wait of an event count, a park of a park word and a park of a seat
 //     of a sleep roster post each open envelope before they can park.
 
@@ -468,6 +470,86 @@ void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
     pass(test, "  flush_thread_outbox_posts_each_open_envelope: PASSED\n");
 }
 
+// The class of the blocks that step the ticks of a heap, and the blocks that
+// a step holds at most, in the words of Blocks from kOpenBlocks on.  A take
+// that finds the bin empty is a refill, and a give-back that finds it full is
+// a flush: each one slow path.
+constexpr std::uint32_t kTickClass = 12;
+constexpr std::size_t kStepBlocks = 512;
+
+// The blocks that the steps hold, and whether the steps take or give back.
+struct TickSteps {
+    std::size_t held = 0;
+    bool is_taking = true;
+};
+
+// One step: takes kStepBlocks blocks of kTickClass one at a time, then gives
+// them back one at a time, so the bin of the class empties and fills in turn.
+void step_once(alloc::HeapState& heap, Blocks& blocks, TickSteps& steps) noexcept {
+    if (steps.is_taking) {
+        blocks.words.set(block_at(kOpenBlocks + steps.held), allocate_raw(heap, class_of(kTickClass)));
+        ++steps.held;
+        steps.is_taking = steps.held != kStepBlocks;
+        return;
+    }
+    --steps.held;
+    release_raw(heap, class_of(kTickClass), blocks.words.at(block_at(kOpenBlocks + steps.held)));
+    steps.is_taking = steps.held == 0;
+}
+
+// Steps until the count of the ticks of the heap is at the phase, modulo
+// kHeapTickPeriod.  Complexity: O(kStepBlocks) for each slow path.
+void step_until_phase(alloc::HeapState& heap, Blocks& blocks, TickSteps& steps, std::uint64_t phase) noexcept {
+    while (heap.ticks().word() % alloc::kHeapTickPeriod != phase) {
+        step_once(heap, blocks, steps);
+    }
+}
+
+// Gives each block that the steps hold back, and each block of the bins back
+// to its slab, so a later adopter of the heap finds no taken slot.
+void end_steps(alloc::HeapState& heap, Blocks& blocks, TickSteps& steps) noexcept {
+    while (steps.held != 0) {
+        --steps.held;
+        release_raw(heap, class_of(kTickClass), blocks.words.at(block_at(kOpenBlocks + steps.held)));
+    }
+    heap.flush_bins();
+}
+
+// A busy thread that never parks and never flushes posts its open envelopes at
+// a tick of its slow paths.  The inner thread steps its ticks to the phase 1,
+// opens kClasses envelopes with the frees of the blocks of the outer heap, and
+// steps until one slow path before the tick: each envelope is still open.  The
+// next slow path is the tick, and no envelope is open after it.  The steps
+// give each block back, so a later adopter of the heap finds no taken slot.
+void tick_posts_the_open_envelopes(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_ticked = on_other_thread([&blocks] noexcept {
+                alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+                TickSteps steps{};
+                step_until_phase(own, blocks, steps, 1);
+                free_open(blocks);
+                step_until_phase(own, blocks, steps, alloc::kHeapTickPeriod - 1);
+                bool const was_open = open_envelopes_of_thread() == kClasses;
+                step_until_phase(own, blocks, steps, 0);
+                bool const is_posted_at_tick = open_envelopes_of_thread() == 0;
+                end_steps(own, blocks, steps);
+                return was_open && is_posted_at_tick;
+            });
+            return is_ticked && holds_each_block(heap);
+        });
+        return is_posted;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  tick_posts_the_open_envelopes: PASSED\n");
+}
+
 // A seat of a sleep roster on the calling thread searches until the outbox of
 // the thread holds no open envelope.  Each search before the first park reads
 // the open envelopes of the frees of the caller, so the seat parks, and a
@@ -608,6 +690,7 @@ int main() {
     second_remote_free_dies_at_the_drain(test);
     foreign_address_dies_at_the_ambient_free(test);
     flush_thread_outbox_posts_each_open_envelope(test);
+    tick_posts_the_open_envelopes(test);
     parks_post_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;

@@ -163,6 +163,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     // A child of a fork with no hook repairs before its first post, so the
     // post knows the sealed heaps.
     detail::repair_after_fork_();
+    count_slow_path_();
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
         die_outside_window(block, self_);
     }
@@ -186,6 +187,13 @@ void HeapState::flush_outbox() noexcept {
         if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
     }
     CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
+}
+
+void HeapState::tick_() noexcept {
+    // The tick posts first, so the drain can keep the spares that the posts
+    // need next.
+    if (open_envelopes_ != 0) flush_outbox();
+    static_cast<void>(drain_linked_inbox_(SizeClass{}));
 }
 
 OutboxFlushed detail::flush_calling_outbox_() noexcept {

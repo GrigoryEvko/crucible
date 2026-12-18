@@ -130,6 +130,7 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     }
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
+    count_slow_path_();
     // The envelopes of the inbox go back to their slabs first (the remote
     // free).  The class zero names no envelope, so no word goes to a bin.
     static_cast<void>(drain_linked_inbox_(SizeClass{}));

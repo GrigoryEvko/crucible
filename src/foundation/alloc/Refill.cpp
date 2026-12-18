@@ -140,6 +140,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     }
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
+    count_slow_path_();
     ClaimedHeap const claimed = claimed_();
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.
@@ -408,6 +409,7 @@ HeapCensus HeapState::census() const noexcept {
     counts.erased_bins_ = core::ElementCount{erased_bins};
     counts.envelope_refills_ = core::ElementCount{envelope_refills_};
     counts.open_envelopes_ = core::ElementCount{open_envelopes_};
+    counts.ticks_ = ticks_;
     std::size_t keyed = 0;
     for (OutboxSlot const& slot : outbox_) {
         if (slot.key != EnvelopeKey::none) ++keyed;
