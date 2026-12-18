@@ -290,7 +290,10 @@ struct OwnedThreadState {
 
     // Waits for the end of the body, and then ends the frame and the body on
     // the thread that joins.  In a child of a fork the thread does not run,
-    // so the release neither joins nor ends the frame (the fork).
+    // so the release neither joins nor ends the frame (the fork).  The frame
+    // and its body leak in the child, by intent: a join would wait for ever
+    // for a thread that the child lacks, and the end of the body would run
+    // over state that the thread left half written at the fork.
     static void release(OwnedThreadState const& state) noexcept {
         if (state.task == nullptr || !runs_here(state)) return;
         ::fixy::thread::detail::join_thread_task(state.handle);
