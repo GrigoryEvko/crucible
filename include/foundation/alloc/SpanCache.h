@@ -56,6 +56,9 @@
 #include <foundation/core/List.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -446,6 +449,17 @@ public:
     [[nodiscard]] SpanCacheCounts counts(CtxT const& ctx) noexcept {
         return with_counts(ctx, [](SpanCacheCounts const& read) noexcept { return read; });
     }
+
+    // The fork rule of the lock of the cache (the fork of foundation/Locked.h):
+    // the prepare hook of the cache of the process holds the lock across the
+    // fork, and the parent hook and the child hook give it back.  The wait of
+    // the hold lasts at most the longest section, a scan of max_held spans
+    // with no system call, because a dropped span unmaps after the lock.
+    template <::foundation::SpinWaitCtx CtxT>
+    void hold_for_fork(CtxT const& ctx, ::foundation::detail::LockedForkKey key) noexcept {
+        state_.hold_for_fork(ctx, key);
+    }
+    void give_after_fork(::foundation::detail::LockedForkKey key) noexcept { state_.give_after_fork(key); }
 };
 
 namespace detail {
@@ -457,9 +471,46 @@ namespace detail {
 // code, and the first call fills it.  The start of the static flag orders
 // that fill before each later call.  The writers are the threads that mint
 // or end an owner of pages, one at a time under the lock of the cache.
+CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SpanCache& process_spans_() noexcept;
+
+// The prepare hook of a fork for the cache of the process (the fork of
+// foundation/Locked.h): it holds the lock of the cache, so no section is open
+// at the fork.  A hook is an entry that the base starts, so it takes the
+// background context, as the entry of a thread does, and narrows it to Bg
+// and Div.  The mint of the context builds a value with no allocation, no
+// system call and no lock (mint_context of foundation/effects/Effect.h), so it
+// runs inside fork before the C library takes its own locks.
+inline void hold_spans_for_fork_() noexcept {
+    effects::Ctx<effects::Bg, effects::Row<effects::Effect::Bg, effects::Effect::Div>> const ctx{
+        effects::host::BackgroundOwner::mint_background_context()};
+    process_spans_().hold_for_fork(ctx, ::foundation::detail::LockedForkKey{});
+}
+
+// The parent hook and the child hook of a fork for the cache of the process:
+// the holder gives the lock back.  In the child, the one thread holds the
+// claim of the forking thread.
+inline void give_spans_after_fork_() noexcept {
+    process_spans_().give_after_fork(::foundation::detail::LockedForkKey{});
+}
+
+// The fill of the holder registers the fork hooks of the cache, so each fork
+// after the first use of the cache runs them.  A table of hooks with no free
+// row ends the process with its reason, and a C library that refuses the
+// handlers is a broken host.
+[[nodiscard]] inline bool fill_process_spans_(core::Immortal<SpanCache>& holder) noexcept {
+    static_cast<void>(holder.fill(SpanCacheLimits{}));
+    os::register_fork_hooks(os::ForkHooks{
+                                .prepare = &hold_spans_for_fork_,
+                                .parent = &give_spans_after_fork_,
+                                .child = &give_spans_after_fork_,
+                            })
+        .expect("the C library registers the fork handlers");
+    return true;
+}
+
 CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SpanCache& process_spans_() noexcept {
     constinit static core::Immortal<SpanCache> holder{};
-    static bool const is_filled = (static_cast<void>(holder.fill(SpanCacheLimits{})), true);
+    static bool const is_filled = fill_process_spans_(holder);
     static_cast<void>(is_filled);
     return *holder.get();
 }
