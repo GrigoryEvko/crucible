@@ -3937,6 +3937,25 @@ target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # Built made from a number, and a read by a raw index, do not compile.
 foundation_test(test_alloc_record_table)
 target_link_libraries(test_alloc_record_table PRIVATE fixy)
+# The state leases of foundation/alloc/RecordLease.h: each edge moves the state
+# word, the end of a life steps the generation, a mint on a held record dies
+# in a child process, and two threads run lives on disjoint records.  The
+# fixtures: an edge with the wrong proofs, a copy of a lease, a mint of a
+# state with no edge from the start, and a mint of a record with no cell.
+foundation_test(test_alloc_record_lease)
+target_link_libraries(test_alloc_record_lease PRIVATE fixy)
+foundation_neg_compile_test(neg_alloc_record_lease_edge_not_listed
+  "no matching function for call to .*to<.*Spent"
+  "neg_alloc_record_lease_edge_not_listed\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_record_lease_copied
+  "use of deleted function .foundation::alloc::RecordLease<T, Tag, State>::RecordLease\\(const foundation::alloc::RecordLease<T, Tag, State>&\\)"
+  "neg_alloc_record_lease_copied\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_record_lease_mint_past_the_start_edges
+  "no matching function for call to .mint_record_lease<.*Spent>"
+  "neg_alloc_record_lease_mint_past_the_start_edges\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_record_lease_mint_of_a_record_with_no_cell
+  "no matching function for call to .mint_record_lease<.*Held>"
+  "neg_alloc_record_lease_mint_of_a_record_with_no_cell\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_record_table_built_from_number
   "is private within this context"
   "neg_record_table_built_from_number\\.cpp:[0-9]+:[0-9]+: error:")
