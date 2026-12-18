@@ -48,4 +48,11 @@ static_assert(Placement::interleaved(set_of_node_one()).kind() == PlacementKind:
 static_assert(Placement::interleaved(set_of_node_one()).nodes() == set_of_node_one());
 static_assert(Placement{} == Placement::unknown());
 
+// The floor of a booking holds only proofs that a mint made: no constructor
+// of it takes no proof, and it holds from Linux 6.10, where both rows hold.
+static_assert(!std::is_default_constructible_v<BookingFloor>);
+static_assert(std::is_nothrow_copy_constructible_v<BookingFloor>);
+static_assert(booking_floor_of(KernelVersion{6, 10, 0}).is_some());
+static_assert(booking_floor_of(KernelVersion{6, 9, 12}).is_none());
+
 }  // namespace foundation::os

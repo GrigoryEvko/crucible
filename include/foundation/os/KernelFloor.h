@@ -309,7 +309,8 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {6, 7, 0},
                              .need = FlagNeed::fallback,
                              .word = "PAGEMAP_SCAN, PAGE_IS_HUGE",
-                             .fallback = "The census of a span gives enosys, and no span is known to hold huge pages."};
+                             .fallback = "No broker of huge pages starts, because the census of a span takes the "
+                                         "proof of this row. The allocator takes spans of base pages."};
         // Linux 6.4 takes the lock of one mapping for an anonymous fault, but
         // lock_vma_under_rcu refuses a mapping with no anon_vma, so the first
         // fault of a fresh mapping, the fault of a booking, retries under the
@@ -323,8 +324,9 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {6, 10, 0},
                              .need = FlagNeed::fallback,
                              .word = "the lock of one mapping of an anonymous fault",
-                             .fallback = "The booking of a span advises no huge page, so no fault of it compacts under "
-                                         "the mmap lock. The span gets pages of the base size."};
+                             .fallback = "No broker of huge pages starts, because a booking takes the proof of this "
+                                         "row, so no fault of a booking compacts under the mmap lock. The allocator "
+                                         "takes spans of base pages."};
         case KernelFlag::resolve_beneath:
             return FlagFloor{
                 .release = {5, 6, 0}, .need = FlagNeed::each_call, .word = "RESOLVE_BENEATH, RESOLVE_NO_MAGICLINKS"};

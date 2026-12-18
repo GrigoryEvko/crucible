@@ -100,7 +100,8 @@ concept CtxBooksTestSpan = ::foundation::effects::IsCtx<Ctx>
 template <class Ctx>
     requires CtxBooksTestSpan<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
+book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
+               ::foundation::os::Placement placement) noexcept;
 
 class KernelHugePageSource;
 
@@ -202,8 +203,8 @@ class foundation::os::BookingDoor final : ::foundation::NoObject<BookingDoor> {
     template <class Ctx>
         requires ::fixy::concurrent::CtxBooksTestSpan<Ctx>
     friend ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-    fixy::concurrent::book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units,
-                                     ::foundation::os::Placement placement) noexcept;
+    fixy::concurrent::book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor,
+                                     ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
     friend class ::fixy::concurrent::KernelHugePageSource;
 
     [[nodiscard]] static constexpr BookingKey make_() noexcept { return BookingKey{}; }
@@ -211,17 +212,18 @@ class foundation::os::BookingDoor final : ::foundation::NoObject<BookingDoor> {
 
 namespace fixy::concurrent {
 
-// Books a span for a test (booking): book_span with the key of the door and
-// the tags of the context.
+// Books a span for a test (booking): book_span with the key of the door, the
+// tags of the context and the proofs of the floor that the test minted.
 template <class Ctx>
     requires CtxBooksTestSpan<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept {
+book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
+               ::foundation::os::Placement placement) noexcept {
     namespace eff = ::foundation::effects;
     return ::foundation::os::book_span(::foundation::os::BookingDoor::make_(),
                                        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
                                        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
-                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), units, placement);
+                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), floor, units, placement);
 }
 
 // ── Source ──────────────────────────────────────────────────────────
@@ -248,8 +250,8 @@ class SourceKey;
 // test runs each arm of the broker on a host with no huge page free.
 template <class Source>
 concept HugePageSource = requires(Source& source, SourceKey const& key, BrokerCtx const& ctx,
-                                  ::foundation::os::SpanUnits units, ::foundation::os::Placement placement,
-                                  ::foundation::os::BookedSpan const& span) {
+                                  ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
+                                  ::foundation::os::Placement placement, ::foundation::os::BookedSpan const& span) {
     {
         source.thp_mode(key, ctx)
     } noexcept -> std::same_as<::foundation::core::Result<::fixy::pages::ThpMode, ::foundation::os::Errno>>;
@@ -258,7 +260,7 @@ concept HugePageSource = requires(Source& source, SourceKey const& key, BrokerCt
     } noexcept -> std::same_as<
         ::foundation::core::Result<::foundation::core::Option<::foundation::core::ByteCount>, ::foundation::os::Errno>>;
     {
-        source.book(key, ctx, units, placement)
+        source.book(key, ctx, floor, units, placement)
     } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>>;
     {
         source.census_of(key, span)
@@ -329,13 +331,13 @@ public:
     }
 
     [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-    book(SourceKey const& /*key*/, BrokerCtx const& ctx, ::foundation::os::SpanUnits units,
-         ::foundation::os::Placement placement) noexcept {
+    book(SourceKey const& /*key*/, BrokerCtx const& ctx, ::foundation::os::BookingFloor const& floor,
+         ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept {
         namespace eff = ::foundation::effects;
-        return ::foundation::os::book_span(::foundation::os::BookingDoor::make_(),
-                                           eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
-                                           eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
-                                           eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), units, placement);
+        return ::foundation::os::book_span(
+            ::foundation::os::BookingDoor::make_(), eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+            eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
+            floor, units, placement);
     }
 
     [[nodiscard]] ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>
@@ -476,10 +478,12 @@ public:
     template <class Ctx>
         requires CtxStartsBroker<Ctx>
     HugePageBroker(Ctx const& ctx, Source&& source, ::foundation::os::SpanUnits units,
+                   ::foundation::os::BookingFloor const& floor,
                    ::foundation::permissions::SingletonClaim<HugePageBrokerTag>&& claim,
                    ::foundation::os::WipeOnForkBox<StashCells>&& cells, ParkSeed seed) noexcept
         : source_{static_cast<Source&&>(source)},
           units_{units},
+          floor_{floor},
           claim_{static_cast<::foundation::permissions::SingletonClaim<HugePageBrokerTag>&&>(claim)},
           cells_{static_cast<::foundation::os::WipeOnForkBox<StashCells>&&>(cells)},
           parker_{seed} {
@@ -670,7 +674,7 @@ private:
         ::foundation::os::Placement const placement = ::foundation::os::NumaNodeId::check(node).match(
             [](::foundation::os::NumaNodeId id) noexcept { return ::foundation::os::Placement::on_node(id); },
             []() noexcept { return ::foundation::os::Placement::unknown(); });
-        return source_.book(key, ctx, units, placement).ok();
+        return source_.book(key, ctx, floor_, units, placement).ok();
     }
 
     // Books one span of the huge class on the node for the span source, and
@@ -778,6 +782,8 @@ private:
 
     Source source_;
     ::foundation::os::SpanUnits const units_;
+    // The proofs that the broker was minted with: each booking takes them.
+    ::foundation::os::BookingFloor const floor_;
     ::foundation::permissions::SingletonClaim<HugePageBrokerTag> const claim_;
     ::foundation::os::WipeOnForkBox<StashCells> const cells_;
     WordParker const parker_;
@@ -801,8 +807,8 @@ template <class Ctx, class Source>
     requires CtxStartsBrokerOf<Ctx, Source>
 [[nodiscard]] ::foundation::core::Option<::foundation::core::Box<HugePageBroker<Source>>>
 mint_huge_page_broker(Ctx const& ctx, Source source, ::foundation::os::SpanUnits units,
-                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::per_vma_anonymous_fault> /*fault*/,
-                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::pagemap_scan> /*census*/) noexcept {
+                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::per_vma_anonymous_fault> fault,
+                      ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::pagemap_scan> census) noexcept {
     namespace eff = ::foundation::effects;
     using Broker = HugePageBroker<Source>;
     using Minted = ::foundation::core::Option<::foundation::core::Box<Broker>>;
@@ -814,9 +820,11 @@ mint_huge_page_broker(Ctx const& ctx, Source source, ::foundation::os::SpanUnits
         ::foundation::os::map_wipe_on_fork_box<StashCells>(eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));
     CRUCIBLE_LET_ELSE(cells, std::move(mapped).ok(), Minted{});
     ParkSeed const seed = mint_park_seed(ctx, mint_asymmetric_fence(ctx));
+    ::foundation::os::BookingFloor const floor{fault, census};
     ::foundation::core::Box<Broker> broker = ::foundation::core::mint_box_built<Broker>(
-        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx), [&ctx, &source, units, &claim, &cells, seed]() noexcept {
-            return Broker{ctx, std::move(source), units, std::move(claim), std::move(cells), seed};
+        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+        [&ctx, &source, units, &floor, &claim, &cells, seed]() noexcept {
+            return Broker{ctx, std::move(source), units, floor, std::move(claim), std::move(cells), seed};
         });
     if (!broker->holds_thread()) return Minted{};
     return Minted::some(std::move(broker));

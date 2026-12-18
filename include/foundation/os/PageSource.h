@@ -77,9 +77,10 @@
 // Spans
 //   A span is a reservation of whole 2 MiB units at the alignment of a unit,
 //   one mapping of its own.  book_span makes one with huge pages where the
-//   host gives them, and its census tells which units got one.  booking_arm_of
-//   tells whether the booking asks for huge pages at all: only from Linux 6.10
-//   with pages of 4 KiB, where one unit is one huge page.  A fault of a
+//   host gives them, and its census tells which units got one.  A booking
+//   takes the proofs of Linux 6.10 and 6.7 (BookingFloor), and booking_arm_of
+//   asks for huge pages only with pages of 4 KiB, where one unit is one huge
+//   page.  A fault of a
 //   range with MADV_HUGEPAGE can run compaction and reclaim on the faulting
 //   thread, so only a thread that may wait calls book_span, and the span then
 //   holds MADV_NOHUGEPAGE: no later fault of it waits for compaction.
@@ -142,6 +143,7 @@
 #include <foundation/core/Side.h>
 #include <foundation/core/Stamp.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/NumaNode.h>
 
@@ -573,13 +575,16 @@ public:
     // The census of a committed range of whole 2 MiB units (the spans), by
     // PAGEMAP_SCAN with PAGE_IS_HUGE on /proc/self/pagemap.  A range that is
     // not whole units at an address of a unit, or that holds more than
-    // kMaxSpanUnits units, gives einval.  A kernel below 6.7 gives enosys (the
-    // row pagemap_scan of foundation/os/KernelFloor.h).  The census reads no
-    // smaps there: the smaps file holds a record of each mapping of the
-    // process, so its size has no bound, and a read of one record would take
-    // a buffer of no bound.  The census reads a file of /proc, so it takes the
-    // tag IO.  Complexity: one open, one ioctl and one close.
-    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO, CommittedRange const& range) noexcept;
+    // kMaxSpanUnits units, gives einval.  The census takes the proof that the
+    // kernel has PAGEMAP_SCAN, Linux 6.7 (the row pagemap_scan of
+    // foundation/os/KernelFloor.h), so a call on an older kernel does not
+    // compile.  The census reads no smaps there: the smaps file holds a
+    // record of each mapping of the process, so its size has no bound, and a
+    // read of one record would take a buffer of no bound.  The census reads a
+    // file of /proc, so it takes the tag IO.  Complexity: one open, one ioctl
+    // and one close.
+    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO, CommittedRange const& range,
+                                                         FlagAdmitted<KernelFlag::pagemap_scan> const& scan) noexcept;
 
     // Makes huge pages of each whole huge page of the range before the call
     // returns.  A range with no whole huge page gets the base pages and
@@ -685,24 +690,57 @@ enum class BookingArm : std::uint8_t {
 // 16 KiB or 64 KiB gives a huge page of 32 MiB or 512 MiB.
 inline constexpr std::size_t kHugeUnitPageBytes = std::size_t{4} << 10;
 
-// The arm of a booking on the release RUNNING with base pages of PAGE_SIZE.
-// A booking asks for huge pages only where the fault of a unit runs under the
-// lock of its own mapping (per_vma_anonymous_fault, Linux 6.10), and where a
-// unit is one huge page.  With larger base pages, a fault under MADV_HUGEPAGE
-// would compact far more than one unit.
-[[nodiscard]] constexpr BookingArm booking_arm_of(KernelVersion running, ByteCount page_size) noexcept {
-    bool const has_mapping_lock = judge_flag(KernelFlag::per_vma_anonymous_fault, running) == FlagVerdict::admitted;
+// The proofs of the floor that a booking needs (book_span): the fault of a
+// unit runs under the lock of its own mapping (per_vma_anonymous_fault, Linux
+// 6.10), and the kernel gives the census of a span (pagemap_scan, Linux 6.7).
+// The broker of huge pages holds the proofs that it was minted with.
+class BookingFloor final {
+public:
+    constexpr BookingFloor(FlagAdmitted<KernelFlag::per_vma_anonymous_fault> fault,
+                           FlagAdmitted<KernelFlag::pagemap_scan> census) noexcept
+        : fault_{fault}, census_{census} {}
+
+    [[nodiscard]] constexpr FlagAdmitted<KernelFlag::per_vma_anonymous_fault> fault() const noexcept { return fault_; }
+    [[nodiscard]] constexpr FlagAdmitted<KernelFlag::pagemap_scan> census() const noexcept { return census_; }
+
+private:
+    FlagAdmitted<KernelFlag::per_vma_anonymous_fault> fault_;
+    FlagAdmitted<KernelFlag::pagemap_scan> census_;
+};
+
+// The proofs of the floor of a booking on the release RUNNING, or none where
+// the release lacks one of the two rows.  A caller of the process passes
+// running_kernel().  Complexity: two judges of a row.
+[[nodiscard]] constexpr core::Option<BookingFloor> booking_floor_of(KernelVersion running) noexcept {
+    using Floor = core::Option<BookingFloor>;
+    return mint_flag_admitted<KernelFlag::per_vma_anonymous_fault>(running).match(
+        [running](FlagAdmitted<KernelFlag::per_vma_anonymous_fault> fault) noexcept {
+            return mint_flag_admitted<KernelFlag::pagemap_scan>(running).match(
+                [fault](FlagAdmitted<KernelFlag::pagemap_scan> census) noexcept {
+                    return Floor::some(BookingFloor{fault, census});
+                },
+                []() noexcept { return Floor{}; });
+        },
+        []() noexcept { return Floor{}; });
+}
+
+// The arm of a booking with base pages of PAGE_SIZE.  The proof of the fault
+// under the lock of its own mapping lets a booking ask for huge pages, where
+// a unit is one huge page.  With larger base pages, a fault under
+// MADV_HUGEPAGE would compact far more than one unit.
+[[nodiscard]] constexpr BookingArm
+booking_arm_of(ByteCount page_size, FlagAdmitted<KernelFlag::per_vma_anonymous_fault> const& /*fault*/) noexcept {
     bool const is_unit_one_huge_page = page_size.raw() == kHugeUnitPageBytes;
-    return has_mapping_lock && is_unit_one_huge_page ? BookingArm::huge_units : BookingArm::base_pages;
+    return is_unit_one_huge_page ? BookingArm::huge_units : BookingArm::base_pages;
 }
 
 // A span that a booking made (book_span): its reservation, the committed
 // range of the whole reservation, the placement that the bind gave, and the
 // census of the range.  Only the door makes one, so each BookedSpan holds a
 // span that a booking populated and advised MADV_NOHUGEPAGE.  The census is
-// the error of the census where it failed, such as enosys on a kernel below
-// 6.7, which has no PAGEMAP_SCAN.  The bind gives the unknown placement where
-// the kernel refused it (the fallbacks).
+// the error of the census where it failed, such as an open of
+// /proc/self/pagemap that the kernel refused.  The bind gives the unknown
+// placement where the kernel refused it (the fallbacks).
 class [[nodiscard]] BookedSpan final {
 public:
     BookedSpan(BookedSpan&&) noexcept = default;
@@ -778,9 +816,9 @@ public:
 //   2. advise MADV_HUGEPAGE, and write one byte of each unit, so each fault
 //      takes a huge page under the lock of the mapping of the span alone, and
 //      its compaction runs on the calling thread and holds no lock of another
-//      thread.  The booking skips this step where booking_arm_of gives
-//      base_pages: a kernel below 6.10 has no such lock of one mapping, and
-//      with base pages larger than 4 KiB a unit is no huge page.
+//      thread.  The booking takes the proof of that lock (BookingFloor), and
+//      it skips this step where booking_arm_of gives base_pages: with base
+//      pages larger than 4 KiB a unit is no huge page.
 //   3. advise MADV_NOHUGEPAGE, also when step 2 did not run, so no store of
 //      step 4 and no later fault of the span compacts, and khugepaged does not
 //      collapse the span
@@ -799,10 +837,12 @@ public:
 // thread pays each compaction, so a thread that records or replays never calls
 // it.  A refused reserve or commit gives its error.  The booking maps memory,
 // can wait in a fault, and reads a file of /proc for the census, so it takes
-// the tags Alloc, IO and Block, and the key of a booking.  Complexity: one
-// write for each page of the base size, and one census.
+// the tags Alloc, IO and Block, the key of a booking and the proofs of its
+// floor.  Complexity: one write for each page of the base size, and one
+// census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(BookingKey key, core::Alloc, core::IO, core::Block,
-                                                        SpanUnits units, Placement placement) noexcept;
+                                                        BookingFloor const& floor, SpanUnits units,
+                                                        Placement placement) noexcept;
 
 // A region that a child of fork() reads as zeros (MADV_WIPEONFORK): a private
 // map of memory with no file, for reads and writes, of whole pages, that its

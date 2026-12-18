@@ -346,16 +346,14 @@ core::Result<core::Unit, Errno> Reservation::advise_wipe_on_fork(ReservedRange c
 // The scan gives at most one run for each unit, because a run is a stretch of
 // units of one category.  The runs of huge pages start and end at a unit,
 // because a huge page maps one whole unit.
-core::Result<SpanCensus, Errno> Reservation::census(core::IO, CommittedRange const& range) noexcept {
+core::Result<SpanCensus, Errno> Reservation::census(core::IO, CommittedRange const& range,
+                                                    FlagAdmitted<KernelFlag::pagemap_scan> const& /*scan*/) noexcept {
     std::uint8_t* const first = first_of_(range);
     std::uintptr_t const start = word_of(first);
     std::size_t const bytes = range.size().raw();
     bool const is_whole_units = start % core::kHugePageBytes.raw() == 0 && bytes % core::kHugePageBytes.raw() == 0;
     if (!is_whole_units) return core::err(Errno::einval);
     CRUCIBLE_LET_ELSE(units, SpanUnits::check(bytes / core::kHugePageBytes.raw()), core::err(Errno::einval));
-    if (judge_flag(KernelFlag::pagemap_scan, running_kernel()) != FlagVerdict::admitted) {
-        return core::err(Errno::enosys);
-    }
     CRUCIBLE_TRY(descriptor, result_of(raw_syscall(key_of<Syscall::openat>(), kAtCurrentDirectory, "/proc/self/pagemap",
                                                    kOpenReadOnly | kOpenCloseOnExec)));
     KernelPageRegion runs[kMaxSpanUnits]{};
@@ -538,17 +536,17 @@ void store_zero_each(core::View<std::uint8_t> span, std::size_t step) noexcept {
 // The booking fills the span with stores and not with MADV_POPULATE_WRITE.  A
 // populate holds the mmap lock of the process for reading until its last page,
 // so each thread that maps or unmaps waits for the whole populate.  A store
-// faults under the lock of its own mapping on Linux 6.10 or later, and under
-// the mmap lock for one fault on an older kernel.
-core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, core::Block, SpanUnits units,
-                                          Placement placement) noexcept {
+// faults under the lock of its own mapping: the floor of the booking proves
+// Linux 6.10 or later.
+core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, core::Block, BookingFloor const& floor,
+                                          SpanUnits units, Placement placement) noexcept {
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
     CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
     ReservedRange const whole = reservation.whole();
     Placement const placed =
         placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);
     CRUCIBLE_TRY(range, reservation.commit(whole));
-    bool const is_huge_arm = booking_arm_of(running_kernel(), reservation.page_size()) == BookingArm::huge_units;
+    bool const is_huge_arm = booking_arm_of(reservation.page_size(), floor.fault()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);
     if (is_huge_arm && reservation.advise_huge(whole) == HugePageAdvice::advised) {
         store_zero_each(span, core::kHugePageBytes.raw());
@@ -558,7 +556,7 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
     // huge page advice.
     static_cast<void>(reservation.advise_no_huge(whole));
     store_zero_each(span, reservation.page_size().raw());
-    core::Result<SpanCensus, Errno> census = reservation.census(io, range);
+    core::Result<SpanCensus, Errno> census = reservation.census(io, range, floor.census());
     return detail::PageSourceDoor::booked(std::move(reservation), range, placed, std::move(census));
 }
 

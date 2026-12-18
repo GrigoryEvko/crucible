@@ -36,10 +36,17 @@ namespace os = ::foundation::os;
 namespace alloc = ::foundation::alloc;
 namespace concurrent = ::fixy::concurrent;
 
-// A booking of two units, which ends the test when the host refuses it.
-[[nodiscard]] os::BookedSpan book_two_units(::fixy::TestRunnerCtx const& test) noexcept {
-    return concurrent::book_test_span(test, os::SpanUnits::constant<2>(), os::Placement::unknown())
+// A booking of two units with the proofs of the floor, which ends the test
+// when the host refuses it.
+[[nodiscard]] os::BookedSpan book_two_units(::fixy::TestRunnerCtx const& test, os::BookingFloor const& floor) noexcept {
+    return concurrent::book_test_span(test, floor, os::SpanUnits::constant<2>(), os::Placement::unknown())
         .expect("the host books a span of two units");
+}
+
+// The line of a test that the host cannot run.
+void report_skip() noexcept {
+    ::fixy::report(::fixy::Sink::Err,
+                   "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
 }
 
 // The stated census of the span, with the huge units of the test.
@@ -49,7 +56,8 @@ namespace concurrent = ::fixy::concurrent;
 }
 
 void a_census_of_each_unit_huge_admits_the_span(::fixy::TestRunnerCtx const& test) {
-    os::BookedSpan span = book_two_units(test);
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
+    os::BookedSpan span = book_two_units(test, floor);
     os::SpanUnitSet each{};
     each.set(::fixy::index<0>());
     each.set(::fixy::index<1>());
@@ -65,7 +73,8 @@ void a_census_of_each_unit_huge_admits_the_span(::fixy::TestRunnerCtx const& tes
 }
 
 void a_unit_of_base_pages_gives_the_span_back(::fixy::TestRunnerCtx const& test) {
-    os::BookedSpan span = book_two_units(test);
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
+    os::BookedSpan span = book_two_units(test, floor);
     os::SpanUnitSet first_only{};
     first_only.set(::fixy::index<0>());
     os::SpanCensus const census = census_of(test, span, first_only);
@@ -78,8 +87,9 @@ void a_unit_of_base_pages_gives_the_span_back(::fixy::TestRunnerCtx const& test)
 }
 
 void a_census_of_another_span_gives_the_span_back(::fixy::TestRunnerCtx const& test) {
-    os::BookedSpan span = book_two_units(test);
-    os::BookedSpan other = book_two_units(test);
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
+    os::BookedSpan span = book_two_units(test, floor);
+    os::BookedSpan other = book_two_units(test, floor);
     os::SpanUnitSet each{};
     each.set(::fixy::index<0>());
     each.set(::fixy::index<1>());
@@ -118,10 +128,9 @@ public:
         return ::foundation::core::Result<Headroom, os::Errno>{headroom_};
     }
 
-    [[nodiscard]] ::foundation::core::Result<os::BookedSpan, os::Errno> book(concurrent::SourceKey const& /*key*/,
-                                                                             concurrent::BrokerCtx const& /*ctx*/,
-                                                                             os::SpanUnits units,
-                                                                             os::Placement placement) noexcept {
+    [[nodiscard]] ::foundation::core::Result<os::BookedSpan, os::Errno>
+    book(concurrent::SourceKey const& /*key*/, concurrent::BrokerCtx const& /*ctx*/, os::BookingFloor const& floor,
+         os::SpanUnits units, os::Placement placement) noexcept {
         bool const has_no_room = headroom_.match(
             [](::foundation::core::ByteCount bytes) noexcept {
                 return bytes.raw() < ::foundation::core::kHugePageBytes.raw();
@@ -133,7 +142,7 @@ public:
         static_cast<void>(bookings.fetch_add_acq_rel(1U));
         while (is_booking_held.load_acquire())
             CRUCIBLE_SPIN_PAUSE;
-        return concurrent::book_test_span(test_, units, placement);
+        return concurrent::book_test_span(test_, floor, units, placement);
     }
 
     [[nodiscard]] ::foundation::core::Result<os::SpanCensus, os::Errno> census_of(concurrent::SourceKey const& /*key*/,
@@ -175,13 +184,9 @@ using StartCtx =
 // broker lives.
 [[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test, ThpMode mode,
                                                                        Headroom headroom) noexcept {
-    using os::KernelFlag;
-    auto fault = os::mint_flag_admitted<KernelFlag::per_vma_anonymous_fault>(os::running_kernel());
-    auto census = os::mint_flag_admitted<KernelFlag::pagemap_scan>(os::running_kernel());
-    if (fault.is_none() || census.is_none()) return ::foundation::core::Option<BrokerBox>{};
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), ::foundation::core::Option<BrokerBox>{});
     return concurrent::mint_huge_page_broker(StartCtx{eff::testing::bg()}, StatedSource{test, mode, headroom},
-                                             os::SpanUnits::constant<1>(), std::move(fault).expect("the fault proof"),
-                                             std::move(census).expect("the census proof"));
+                                             os::SpanUnits::constant<1>(), floor.fault(), floor.census());
 }
 
 // A broker of a host with THP on and no limit of memory.
@@ -210,12 +215,6 @@ using StartCtx =
                              now.huge_takes - before.huge_takes,
                              now.huge_misses - before.huge_misses,
                              now.feeds - before.feeds};
-}
-
-// The line of a test that the host cannot run.
-void report_skip() noexcept {
-    ::fixy::report(::fixy::Sink::Err,
-                   "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
 }
 
 // Spins until the stash of the node holds count spans.  False when the broker
