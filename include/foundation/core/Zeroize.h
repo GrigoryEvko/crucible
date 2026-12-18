@@ -1,9 +1,12 @@
 #pragma once
 
 // zeroize_bytes(object) writes zero to each byte of a trivially copyable
-// object, with stores that the optimizer keeps.  A key, a tag or a state of a
-// keyed hash ends with it, so no copy of a secret stays in memory that a later
-// read can see.
+// object with stores that the optimizer keeps.  zeroize_range(bytes) of
+// foundation/core/Region.h writes zero to each byte of a View of bytes with
+// the same kept clear, zeroize_storage_ below.  A key, a tag or a state of a
+// keyed hash ends with them, so no copy of a secret stays in memory that a
+// later read can see.  This header includes no header of a View, so the
+// owners of the Region family can include it.
 //
 // A holder of a secret, such as fixy::Secret, clears its value after a move
 // from it and at its end.  ClearsOnEnd<T> holds for each value that such a
@@ -23,6 +26,26 @@
 #include <type_traits>
 
 namespace foundation::core {
+
+namespace detail {
+
+// Writes zero to count bytes from first with one memset, and then reads the
+// bytes in an empty asm statement.  The operand of the statement has the type
+// of an array of unknown bound of unsigned char, which GCC reads as an access
+// of unknown length (the GCC manual, "Extended Asm").  Thus the stores of the
+// memset stay live, also where the life of the object ends after the clear,
+// and dead-store elimination keeps them.  The statement reads only the
+// cleared bytes, so each other value stays in its register.  The bit cast
+// gives the operand its pointer type with no reinterpret_cast.  The caller
+// gives a first byte that is not null and a count that is not zero.
+// Complexity: one memset of count bytes.
+inline void zeroize_storage_(void* first, std::size_t count) noexcept {
+    __builtin_memset(first, 0, count);
+    auto* const region = __builtin_bit_cast(unsigned char const(*)[], static_cast<void const*>(first));
+    __asm__ __volatile__("" : : "m"(*region));
+}
+
+}  // namespace detail
 
 // Writes zero to each byte of the object.  The writes are volatile, so the
 // optimizer cannot drop a clear whose result no read uses.  The cast chain

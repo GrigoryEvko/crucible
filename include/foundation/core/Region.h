@@ -39,6 +39,9 @@
 //                     input overlaps the output
 //   fill(dst, value) of a ViewMut
 //                     the fill of a View into the run of a frame
+//   zeroize_range(bytes) of a View or a ViewMut of bytes
+//                     zero into each byte, with the clear of
+//                     foundation/core/Zeroize.h that the optimizer keeps
 //   copy(dst, src) of a ViewMut and a View of one fixed extent
 //                     the copy of two Views of one fixed extent into the
 //                     run of a frame, which cannot fail
@@ -174,6 +177,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/core/Values.h>
 #include <foundation/core/Walk.h>
+#include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -3600,6 +3604,37 @@ template <class T, class Brand, std::size_t Extent>
     requires RegionCopyElement<T>
 constexpr void fill(ViewMut<T, Brand, Extent> dst, std::type_identity_t<T> const& value) noexcept {
     ::foundation::core::fill(detail::run_of_(dst), value);
+}
+
+// A byte that zeroize_range writes: unsigned char or std::byte, with no const.
+template <typename Byte>
+concept ClearableByte = std::is_same_v<Byte, unsigned char> || std::is_same_v<Byte, std::byte>;
+
+// Writes zero to each byte of the view, with the kept clear of
+// foundation/core/Zeroize.h: one memset, and an asm statement that reads the
+// bytes, so the optimizer keeps the stores also where the life of the bytes
+// ends after the clear.  A fill of zero bytes is no such clear.  An empty
+// view writes nothing.  A constant evaluation writes zero to each byte
+// through the view.  Complexity: one memset of bytes.size() bytes.
+template <ClearableByte Byte, std::size_t Extent>
+constexpr void zeroize_range(View<Byte, Extent> bytes) noexcept {
+    if consteval {
+        for (Byte& byte : bytes) {
+            byte = Byte{};
+        }
+    } else {
+        if (bytes.size() == 0) return;
+        ::foundation::core::detail::zeroize_storage_(static_cast<void*>(first_of_(detail::BaseLayerRead{}, bytes)),
+                                                     bytes.size());
+    }
+}
+
+// Writes zero to each byte of the run of a ViewMut, as zeroize_range of a
+// View does.  The door takes the ViewMut by value, as fill does.
+// Complexity: one memset of bytes.size() bytes.
+template <ClearableByte Byte, class Brand, std::size_t Extent>
+constexpr void zeroize_range(ViewMut<Byte, Brand, Extent> bytes) noexcept {
+    ::foundation::core::zeroize_range(detail::run_of_(bytes));
 }
 
 // The bytes of a run of unsigned chars, as a View of std::byte of the same

@@ -1011,6 +1011,31 @@ static_assert(ChunkBody<KeepsPartByReference<int>, int, UniqueBrand, 4>);
 static_assert(!ChunkPairMutBody<KeepsPartByReference<KeptView>, int, UniqueBrand, int const, 4>);
 static_assert(ChunkPairMutBody<KeepsPartByReference<int>, int, UniqueBrand, int const, 4>);
 
+// zeroize_range takes a View of unsigned char or of std::byte, of a dynamic or
+// a fixed extent.  A View of const bytes and a View of wider elements do not
+// match.
+template <class Bytes>
+concept clears_range = requires(Bytes bytes) { ::foundation::core::zeroize_range(bytes); };
+static_assert(clears_range<View<std::uint8_t>> && clears_range<View<std::byte>>);
+static_assert(clears_range<View<std::uint8_t, 4>> && clears_range<View<std::byte, 16>>);
+static_assert(!clears_range<View<std::uint8_t const>> && !clears_range<View<std::byte const, 4>>);
+static_assert(!clears_range<View<std::uint16_t>> && !clears_range<View<char>>);
+
+// A constant evaluation writes zero to each byte of the run of a build.
+[[nodiscard]] consteval bool clears_in_a_constant_evaluation() {
+    FixedArray<std::uint8_t, 8> const bytes = build_fixed_array<std::uint8_t, 8>([](auto run) noexcept {
+        for (std::uint8_t& byte : run) {
+            byte = std::uint8_t{0x5A};
+        }
+        ::foundation::core::zeroize_range(std::move(run));
+    });
+    for (std::uint8_t const byte : bytes.view()) {
+        if (byte != 0) return false;
+    }
+    return true;
+}
+static_assert(clears_in_a_constant_evaluation());
+
 }  // namespace detail::region_checks
 
 }  // namespace foundation::core

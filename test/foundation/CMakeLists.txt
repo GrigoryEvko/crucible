@@ -6548,6 +6548,10 @@ foundation_test(test_core_bit_set_runs)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)
+# zeroize_range writes zero to each byte of a window of a block, and to no
+# byte outside it, through a View of unsigned char, a View of std::byte and
+# the run of a build.
+foundation_test(test_core_zeroize)
 # Two counts of two domains do not add, and convert takes no step from one
 # domain to another.
 foundation_neg_compile_test(neg_core_count_of_two_domains_added
