@@ -18,7 +18,7 @@
 // Reads
 //   word()                     the word
 //   advanced(steps)            the stamp steps later.  The clock never passes
-//                              the top of the word: a contract
+//                              the top of the word: a fatal invariant
 //   steps_since(earlier)       the steps from earlier to this stamp, or no
 //                              value when earlier is later than this stamp,
 //                              such as a stamp of a clock that a test stepped
@@ -26,7 +26,6 @@
 //   ==, <, <=, >, >=           the order of the words
 
 #include <foundation/Platform.h>
-#include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Number.h>
@@ -58,9 +57,11 @@ public:
     [[nodiscard]] constexpr Word word() const noexcept { return word_; }
 
     // The stamp steps later.  A Word narrower than int promotes, and the
-    // contract keeps the sum inside the Word.
+    // check keeps the sum inside the Word.  The cold bodies of the static
+    // library foundation call it from noexcept code, so the check is a fatal
+    // invariant in each build, which adds no call of std::terminate.
     [[nodiscard]] constexpr Stamp advanced(Word steps) const noexcept {
-        CRUCIBLE_PRE(steps <= ::foundation::core::wrapping_narrow<Word>(max_of<Word> - word_));
+        CRUCIBLE_FATAL_INVARIANT(steps <= ::foundation::core::wrapping_narrow<Word>(max_of<Word> - word_));
         return Stamp{::foundation::core::wrapping_narrow<Word>(word_ + steps)};
     }
 

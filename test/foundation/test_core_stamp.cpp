@@ -4,8 +4,8 @@
 // the earlier stamp is not later, and no value otherwise, and the order of
 // the stamps is the order of their words.  advanced agrees with the sum at
 // each stamp and each step that stays inside the word.  A step past the top
-// of the word breaks the contract of advanced, and a child that takes it
-// ends with no clean exit.
+// of the word breaks the fatal invariant of advanced, and a child that takes
+// it ends with no clean exit.
 
 #include <foundation/core/Stamp.h>
 
