@@ -142,6 +142,10 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
         return word.word_.load_acquire() == WakeWord::kParked;
     }
 
+    // Counts one sleep: the test of the consumer failed, and the consumer
+    // waits next (the parked and asleep of foundation/os/WakeWord.h).
+    static void count_sleep_(WakeWord const& word) noexcept { static_cast<void>(word.sleeps_.fetch_add_acq_rel(1U)); }
+
     // The word for the futex wait of the consumer.
     [[nodiscard]] static ::fixy::futex::FutexWord const& futex_word_(WakeWord const& word
                                                                      CRUCIBLE_LIFETIMEBOUND) noexcept {
@@ -201,6 +205,7 @@ public:
             Door::mark_running_(word);
             return true;
         }
+        Door::count_sleep_(word);
         while (Door::is_parked_(word)) {
             static_cast<void>(::fixy::futex::wait(ctx, Door::futex_word_(word), Door::kParked));
         }
@@ -230,6 +235,7 @@ public:
             Door::mark_running_(word);
             return ParkEnd::had_work;
         }
+        Door::count_sleep_(word);
         while (Door::is_parked_(word)) {
             bool const has_passed =
                 ::fixy::futex::wait(ctx, Door::futex_word_(word), Door::kParked, ::foundation::core::some(deadline))
@@ -305,6 +311,10 @@ public:
 
     // The futex wakes that the word issued, for a test.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return word_.count_wakes(); }
+
+    // The parks that passed their test and waited, for a test (the parked and
+    // asleep of foundation/os/WakeWord.h).
+    [[nodiscard]] std::uint32_t count_sleeps() const noexcept { return word_.count_sleeps(); }
 
     // The kind of the fence of the word.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return parker_.fence_kind(); }

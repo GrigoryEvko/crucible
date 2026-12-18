@@ -12,6 +12,10 @@
 // The restart: the same word serves a second run after the first ends, with
 // no stale parked mark, as the word of a pipeline that starts again does.
 //
+// The sleeps: a park whose test finds work counts no sleep, and a park with
+// no work counts one sleep before its wait, so a notify after the rise of the
+// count issues one wake.
+//
 // The deadline: a park with no notify ends at its deadline and leaves the
 // word running, a park whose condition holds ends at once, and a notify ends
 // a park before a deadline far away.  The race runs again with a consumer
@@ -239,10 +243,52 @@ void test_notify_ends_a_park_before_its_deadline(RaceCtx const& ctx) {
     ::fixy::check::pass(kTestRunner, "a notify ends a park before its deadline\n");
 }
 
+// A park whose test finds work marks the word parked and counts no sleep: the
+// consumer runs on with no wait.  So the parked mark tells no test that the
+// consumer waits, and the count of the sleeps does not move.
+void test_park_with_work_counts_no_sleep(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    std::uint32_t const sleeps = word.count_sleeps();
+    bool const had_work = word.park_unless(ctx, []() noexcept { return true; });
+    ParkEnd const end = word.park_unless_until(ctx, deadline_after(ctx, kMinute), []() noexcept { return true; });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, had_work && end == ParkEnd::had_work);
+    CRUCIBLE_TEST_ASSERT(kTestRunner, word.count_sleeps() == sleeps && word.count_wakes() == 0U);
+    ::fixy::check::pass(kTestRunner, "a park whose test finds work counts no sleep\n");
+}
+
+// A park with no work counts one sleep before its wait.  A notifier that
+// waits for the rise of the count finds the word parked, and its notify
+// issues exactly one futex wake, which ends the park before its deadline.
+void test_park_with_no_work_counts_one_sleep(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    std::uint32_t const sleeps = word.count_sleeps();
+    Atomic<bool> has_reached_deadline{false};
+    auto consumer = [&word, &has_reached_deadline]() noexcept {
+        const RaceCtx own{eff::testing::bg()};
+        ParkEnd const end = word.park_unless_until(own, deadline_after(own, kMinute), []() noexcept { return false; });
+        has_reached_deadline.store_release(end == ParkEnd::deadline_passed);
+    };
+    auto notifier = [&word, sleeps]() noexcept {
+        while (word.count_sleeps() == sleeps)
+            CRUCIBLE_SPIN_PAUSE;
+        word.notify();
+    };
+    ::fixy::thread::run_joined(RaceCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(consumer),
+                               std::move(notifier))
+        .expect("the test starts the consumer and the notifier");
+    CRUCIBLE_TEST_ASSERT(kTestRunner, !has_reached_deadline.load_acquire());
+    CRUCIBLE_TEST_ASSERT(kTestRunner, word.count_sleeps() == sleeps + 1U && word.count_wakes() == 1U);
+    ::fixy::check::pass(kTestRunner, "a park with no work counts one sleep, and the notify after it issues one wake\n");
+}
+
 }  // namespace
 
 int main() {
     const RaceCtx ctx{eff::testing::bg()};
+    test_park_with_work_counts_no_sleep(ctx);
+    test_park_with_no_work_counts_one_sleep(ctx);
     test_deadline_ends_a_park_with_no_notify(ctx);
     test_notify_ends_a_park_before_its_deadline(ctx);
     test_notify_of_a_running_word_issues_no_wake(ctx);

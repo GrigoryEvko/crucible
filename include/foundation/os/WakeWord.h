@@ -9,6 +9,8 @@
 //                           caller stored first: a sequentially consistent
 //                           fence, then the load of wake_if_parked
 //   word.count_wakes()      the futex wakes that the word issued, for a test
+//   word.count_sleeps()     the parks that passed their test and waited, for
+//                           a test
 //
 // Protocol
 //   The consumer half is ParkWord of fixy/concurrent/ParkWord.h: the consumer
@@ -21,6 +23,17 @@
 //   word held parked.  So many notifiers that race one park issue at most one
 //   futex wake, and a notifier that finds the word running issues no system
 //   call.
+//
+// Parked and asleep
+//   "Parked" means that the consumer marked the word.  The consumer marks the
+//   word before its heavy fence and before its test, so the word reads parked
+//   also while the consumer can still find work and run on with no wait.  A
+//   notifier whose cause the test of the consumer reads then finds the word
+//   running and issues no wake, and that is the protocol.  So is_parked()
+//   tells no test that the consumer waits.  The consumer counts a sleep after
+//   its test fails and before its wait, and only a rise of count_sleeps()
+//   tells that the consumer passed its test: from there the word holds parked
+//   until a notifier takes it, so the next notify issues one wake.
 //
 // Fork
 //   A word in memory that a child of fork() copies keeps the parked mark of
@@ -69,14 +82,19 @@ public:
         wake_if_parked();
     }
 
-    // True when the word holds parked, with acquire order: a consumer parks
-    // or is about to test its condition, for a test.
+    // True when the word holds parked, with acquire order: the consumer marked
+    // the word, and it waits or is about to test its condition (parked and
+    // asleep), for a test.
     [[nodiscard]] bool is_parked() const noexcept { return word_.load_acquire() == kParked; }
 
     // The futex wakes that the word issued, modulo 2^32, with acquire order: a
     // test reads that a notifier that found the word running issued no system
     // call.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return wakes_.load_acquire(); }
+
+    // The parks of the consumer that passed their test and waited, modulo
+    // 2^32, with acquire order (parked and asleep), for a test.
+    [[nodiscard]] std::uint32_t count_sleeps() const noexcept { return sleeps_.load_acquire(); }
 
 private:
     friend class WakeWordDoor;
@@ -96,6 +114,7 @@ private:
 
     mutable ::foundation::core::Atomic<std::uint32_t> word_{kRunning};
     mutable ::foundation::core::Atomic<std::uint32_t> wakes_{0U};
+    mutable ::foundation::core::Atomic<std::uint32_t> sleeps_{0U};
 };
 
 }  // namespace foundation::os
