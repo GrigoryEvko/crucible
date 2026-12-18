@@ -549,13 +549,15 @@ private:
     // The join (the join, the life of a published job).
     template <class A, class B>
     void join_(A& a, B& b) noexcept {
-        ::foundation::core::Option<FrameDepth> next = FrameDepth::check(depth_);
-        if (next.is_none()) [[unlikely]] {
+        if (FrameDepth::check(depth_).is_none()) [[unlikely]] {
             ::foundation::linear::call_lent(a, *this);
             ::foundation::linear::call_lent(b, *this);
             return;
         }
-        FrameDepth const depth = std::move(next).expect("a free frame below the depth of the deque");
+        // The check above proves that depth_ is below the depth of the deque,
+        // so the mask gives depth_ itself.  The mask takes no Fmt, so an
+        // instantiation of the join evaluates no constant text of its own.
+        FrameDepth const depth = FrameDepth::mask(depth_);
         pool_.publish_job(*this, depth, b);
         ++depth_;
         if (end_.push_bottom(TaskIndex{static_cast<std::uint32_t>(depth.raw())}).is_err()) [[unlikely]]
