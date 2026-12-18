@@ -114,6 +114,27 @@
 //   forks reaches the report.  A refused arm ends the process with the
 //   error, because a fork could then leave a child that spins.
 //
+// Repair after a fork
+//   A heap of a thread that the child lacks can be in the middle of a change
+//   of its owner, so the child never reads it.  The init maps one page with
+//   MADV_WIPEONFORK and writes the live word to it, and a child reads zero
+//   there.  The repair runs at the first read of zero: the child hook of the
+//   root runs it at once after a fork of the C library, and each slow path
+//   of a heap reads the canary for a fork with no hook.  The fast paths read
+//   no canary: they touch only the heap of the calling thread.  One thread
+//   takes the repair with a compare-and-swap of the word, and a thread that
+//   reads the repair in progress waits for the live word, because the
+//   repairing thread is in its process.
+//
+//   The repair seals each slot that a claim took, but the heap of the
+//   calling thread: the root keeps the count of the taken slots and the
+//   kept heap, one word each, so the seal writes no slot.  It empties the
+//   orphan stacks, so no claim adopts a sealed heap, and a fresh claim takes
+//   a slot past the seal.  The held heaps are then the kept heap alone.  A
+//   free into a sealed heap drops its blocks and counts them in
+//   dropped_blocks().  The memory of a sealed heap stays mapped until the
+//   child ends or calls exec.
+//
 // Envelope table
 //   The root owns one reservation for the envelopes of the remote free
 //   (foundation/alloc/Envelope.h), apart from each block of a heap, so a
@@ -224,6 +245,14 @@ private:
     std::uint64_t word_ = 0;
 };
 
+// The word of the canary of a fork (the repair after a fork).  A child of a
+// fork reads it as wiped, the zero bytes of a page of MADV_WIPEONFORK.
+enum class CanaryWord : std::uint64_t {
+    wiped = 0,
+    live = 1,
+    repairing = 2,
+};
+
 namespace detail {
 
 // The one writer of the root.  src/foundation/alloc/Root.cpp defines it.
@@ -276,6 +305,14 @@ public:
         return heap_slots_.get()->committed_bytes();
     }
 
+    // The count of the repairs after a fork in this process (the repair
+    // after a fork).
+    [[nodiscard]] std::uint32_t repairs() const noexcept { return repairs_.load_acquire(); }
+
+    // The blocks that a free into a sealed heap dropped in this process (the
+    // repair after a fork).
+    [[nodiscard]] std::uint64_t dropped_blocks() const noexcept { return dropped_blocks_.load_acquire(); }
+
 private:
     friend struct detail::RootDoor;
     friend class detail::RootTestingDoor;
@@ -300,6 +337,17 @@ private:
     // life of a heap).
     NodeStacks<HeapState, HeapSlotTag, detail::HeapOrphanLink::member> orphans_{};
     ::foundation::core::Atomic<std::uint32_t> live_heaps_{0};
+    // The canary of a fork: the page that a child reads as zeros, and the
+    // address of its word, which the init writes before ready (the repair
+    // after a fork).
+    ::foundation::core::Immortal<::foundation::os::Reservation> canary_page_{};
+    std::uint64_t canary_address_ = 0;
+    // The seal of the last repair: each slot below the count is sealed, but
+    // the kept heap.  The count stays 0 until a repair.
+    ::foundation::core::Atomic<std::uint32_t> sealed_below_{0};
+    ::foundation::core::Atomic<ChunkOwner> kept_heap_{ChunkOwner::none};
+    ::foundation::core::Atomic<std::uint32_t> repairs_{0};
+    ::foundation::core::Atomic<std::uint64_t> dropped_blocks_{0};
 };
 
 // The root of the process (the root).

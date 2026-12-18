@@ -138,6 +138,8 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     if (is_sentinel(*this)) [[unlikely]] {
         return detail::claim_calling_heap_().allocate(size_class);
     }
+    // A child of a fork with no hook repairs before its first drain.
+    detail::repair_after_fork_();
     ClaimedHeap const claimed = claimed_();
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.

@@ -12,6 +12,8 @@
 //                                    or none
 //   stacks.pop_other(view, node)     the top record of the first stack of
 //                                    another node that holds one, or none
+//   stacks.clear_after_fork()        empties each stack, in a child after a
+//                                    fork
 //   claim_record(stacks, view, fresh, node)
 //                                    a record for a claim on the node: an
 //                                    orphan of the node, else a fresh record,
@@ -144,6 +146,16 @@ public:
             if (popped.is_some()) return popped;
         }
         return ::foundation::core::none;
+    }
+
+    // Empties each stack, in a child after a fork (the repair of
+    // foundation/alloc/Root.h).  The records of the stacks stay where they
+    // are, and no pop reaches them.  Each move raises the tag of the head.
+    // Only the thread of the repair calls it.  Complexity: O(kMaxNumaNodes).
+    void clear_after_fork() noexcept {
+        for (::foundation::core::Atomic<head_type>& head : heads_) {
+            head.store_release(head.load_acquire().moved_to(link_type{}));
+        }
     }
 
 private:

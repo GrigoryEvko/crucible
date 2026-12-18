@@ -166,7 +166,98 @@ struct RootDoor {
                                    kEnvelopeTableBytes, core::enum_name_text(error));
                    });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
+        start_canary(root);
+        os::register_fork_hooks(os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = &repair_after_fork_})
+            .match([](core::Unit) noexcept {},
+                   [](os::Errno error) noexcept {
+                       core::fatal("foundation: the C library refused the fork handlers of the root of the "
+                                   "allocator, with {}, so a child of a fork would read the heaps of threads that "
+                                   "it lacks",
+                                   core::enum_name_text(error));
+                   });
         root.state_.store_release(RootWord::ready());
+    }
+
+    // The bytes of the page of the canary: 4 KiB, which the reservation
+    // rounds up to a whole page of the host.
+    static constexpr core::ByteCount kCanaryBytes{std::size_t{4} << 10};
+
+    // The slot of the heap of an owner entry.
+    [[nodiscard]] static std::uint32_t slot_of_owner(ChunkOwner owner) noexcept {
+        HeapId const id = heap_of(owner).expect("an owner entry of a heap names the heap");
+        return core::narrow<std::uint32_t>(std::size_t{id.raw()} - kFirstHeapId)
+            .expect("a slot of the heap table fits in 32 bits");
+    }
+
+    // Maps the page of the canary with MADV_WIPEONFORK, and writes the live
+    // word to it.  A refused map or advice ends the process, because a child
+    // could then read the heaps of threads that it lacks.
+    static void start_canary(AllocRoot& root) noexcept {
+        os::reserve_read_write(kCanaryBytes, os::ReserveAlignment::page)
+            .match([&root](os::Reservation page) noexcept { root.canary_page_.fill(std::move(page)); },
+                   [](os::Errno error) noexcept {
+                       core::fatal("foundation: the root of the allocator got no page for its fork canary, with {}",
+                                   core::enum_name_text(error));
+                   });
+        os::Reservation& page = *root.canary_page_.get();
+        page.advise_wipe_on_fork(page.whole())
+            .match([](core::Unit) noexcept {},
+                   [](os::Errno error) noexcept {
+                       core::fatal("foundation: the kernel refused MADV_WIPEONFORK for the fork canary of the "
+                                   "allocator, with {}.  The allocator needs Linux 4.14 or a later version",
+                                   core::enum_name_text(error));
+                   });
+        std::uint64_t const address = page.address_of(page.whole());
+        ::new(__builtin_bit_cast(void*, address)) core::Atomic<CanaryWord>{CanaryWord::live};
+        root.canary_address_ = address;
+    }
+
+    // The word of the canary.  The init wrote its address before ready.
+    [[nodiscard]] static core::Atomic<CanaryWord>& canary(AllocRoot& root) noexcept {
+        return *__builtin_bit_cast(core::Atomic<CanaryWord>*, root.canary_address_);
+    }
+
+    // The repair after a fork, when the canary reads other than live (the
+    // repair after a fork of foundation/alloc/Root.h).  The thread that moves
+    // the word from wiped to repairing seals each taken slot but its own heap,
+    // empties the orphan stacks and counts its heap as the one held heap.  A
+    // thread that reads repairing waits for live: the repairing thread is in
+    // its process.  Complexity: O(kMaxNumaNodes).
+    static void repair(AllocRoot& root) noexcept {
+        core::Atomic<CanaryWord>& word = canary(root);
+        if (word.load_acquire() == CanaryWord::live) [[likely]] {
+            return;
+        }
+        if (word.cas_acq_rel(CanaryWord::wiped, CanaryWord::repairing).is_err()) {
+            while (word.load_acquire() != CanaryWord::live) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            return;
+        }
+        HeapState const& caller = current_heap();
+        ChunkOwner const kept = is_sentinel(caller) ? ChunkOwner::none : caller.self();
+        root.kept_heap_.store_release(kept);
+        root.sealed_below_.store_release(root.claimed_heaps_.load_acquire());
+        root.orphans_.clear_after_fork();
+        root.live_heaps_.store_release(kept == ChunkOwner::none ? std::uint32_t{0} : std::uint32_t{1});
+        static_cast<void>(root.repairs_.fetch_add_acq_rel(std::uint32_t{1}));
+        word.store_release(CanaryWord::live);
+    }
+
+    // True when the heap of the entry is sealed: its slot is below the seal
+    // of the last repair, and it is not the kept heap.  Complexity: two loads.
+    [[nodiscard]] static bool is_sealed(AllocRoot const& root, ChunkOwner owner) noexcept {
+        std::uint32_t const sealed_below = root.sealed_below_.load_acquire();
+        if (sealed_below == 0) [[likely]] {
+            return false;
+        }
+        if (owner == root.kept_heap_.load_acquire()) return false;
+        return slot_of_owner(owner) < sealed_below;
+    }
+
+    // Counts the blocks that a free into a sealed heap dropped.
+    static void count_dropped(AllocRoot& root, std::uint64_t blocks) noexcept {
+        static_cast<void>(root.dropped_blocks_.fetch_add_acq_rel(blocks));
     }
 
     // The address of a fresh envelope of the table, built in its zero bytes
@@ -238,6 +329,10 @@ struct RootDoor {
     // The claim of a heap for a thread on the sentinel, on the node of its
     // CPU (the order of a claim).
     [[nodiscard]] static HeapState& claim(AllocRoot& root) noexcept {
+        // A claim reads the canary first, so a child of a fork with no hook
+        // empties the orphan stacks before a claim adopts a heap of a thread
+        // that the child lacks.
+        repair(root);
         HeapNode const node = node_of_caller();
         HeapSlots const& slots = *root.heap_slots_.get();
         FreshHeaps fresh{.root = root, .node = node};
@@ -372,6 +467,12 @@ void arm_fork_epoch_of_root_() noexcept {
                                                "a child that waits for the init for ever",
                                                core::enum_name_text(error));
                                });
+}
+
+void repair_after_fork_() noexcept {
+    AllocRoot& root = alloc_root_;
+    if (!root.is_ready()) return;
+    RootDoor::repair(root);
 }
 
 namespace {

@@ -916,6 +916,14 @@ namespace detail {
 // of a heap of foundation/alloc/Root.h).
 [[nodiscard, gnu::cold, gnu::noinline]] HeapState& claim_calling_heap_() noexcept;
 
+// The repair after a fork (the repair after a fork of
+// foundation/alloc/Root.h): the child hook of the root runs it at once after
+// a fork of the C library, and each slow path of a heap runs it, so a fork
+// with no hook repairs at the first slow path of the child.  It reads the
+// canary and returns when the canary is live, before the init, and after the
+// repair of this process.  src/foundation/alloc/Root.cpp holds the body.
+[[gnu::cold, gnu::noinline]] void repair_after_fork_() noexcept;
+
 }  // namespace detail
 
 // The heap of the calling thread after its claim: a thread on the sentinel

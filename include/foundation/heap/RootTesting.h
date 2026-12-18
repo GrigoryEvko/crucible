@@ -7,6 +7,17 @@
 //                                   of an empty root for the calling
 //                                   process, with no init: true when the
 //                                   root was empty
+//   RootTesting::wipe_canary(test)  writes the wiped word into the canary of
+//                                   a ready root, as a child of a fork with
+//                                   no hook reads it
+//
+// Wiped canary
+//   A child of a fork of the C library repairs at once, in the child hook of
+//   the root.  A fork with no hook, such as a raw clone, leaves the repair to
+//   the first slow path of the child.  The door gives a test the state of
+//   such a child with no raw call: the next claim or slow path reads the
+//   wiped word and runs the repair.  A test wipes the canary in a child
+//   process, because the repair seals the heaps of the other threads.
 //
 // Taken start
 //   A test of a fork during the init needs a root whose word reads starting
@@ -45,6 +56,12 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     [[nodiscard]] static bool take_start_(::foundation::os::ForkEpoch epoch) noexcept {
         return alloc_root_.state_.cas_acq_rel(RootWord{}, RootWord::starting_in(epoch)).is_ok();
     }
+
+    static void wipe_canary_() noexcept {
+        CRUCIBLE_PRE(alloc_root_.is_ready());
+        __builtin_bit_cast(::foundation::core::Atomic<CanaryWord>*, alloc_root_.canary_address_)
+            ->store_release(CanaryWord::wiped);
+    }
 };
 
 }  // namespace foundation::alloc::detail
@@ -63,6 +80,14 @@ public:
         static_cast<void>(test);
         ::foundation::alloc::detail::arm_fork_epoch_of_root_();
         return ::foundation::alloc::detail::RootTestingDoor::take_start_(::foundation::os::current_fork_epoch());
+    }
+
+    // Writes the wiped word into the canary of a ready root, as a child of a
+    // fork with no hook reads it, so the next claim runs the repair (the
+    // wiped canary).  Complexity: one store.
+    static void wipe_canary(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RootTestingDoor::wipe_canary_();
     }
 };
 
