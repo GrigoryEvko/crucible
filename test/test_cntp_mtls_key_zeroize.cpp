@@ -1,6 +1,6 @@
 // The private key of mTLS leaves no byte of the key in its storage after its
 // end, and the source of a move holds zero bytes.  The key clears its bytes
-// with the volatile clear of foundation/core/Zeroize.h, so the optimizer keeps
+// with the kept clear of foundation/core/Zeroize.h, so the optimizer keeps
 // the clear of an object whose life ends.  The old key cleared its bytes with
 // a plain loop, and at -O3 GCC removed the stores of the destructor (lifetime
 // dead-store elimination), so the bytes of the key stayed in its storage.

@@ -125,7 +125,7 @@ struct MtlsPrivateKeyBytes {
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return nbytes; }
 
-    // Clears each field with the volatile clear of the base, so the optimizer
+    // Clears each field with the kept clear of the base, so the optimizer
     // keeps the clear also in the destructor, where the life of the key ends.
     // A plain store there is dead, and GCC removes it at -O3.  The zero byte of
     // the algorithm is MtlsKeyAlgorithm::Ed25519.  It is the clear door of the

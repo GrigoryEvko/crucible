@@ -548,7 +548,7 @@ public:
     // such as fixy::Secret, calls it after a move from the wrapper and at
     // the end of the wrapper, so a Linear of a key leaves no byte of the
     // key in a dead wrapper.  The door writes zero to each byte of the
-    // value with the volatile clear, and the consume state stays as it is.
+    // value with the kept clear, and the consume state stays as it is.
     // A live Linear owes its consume, and a clear drops its value, so the
     // tracked build reports a clear of a live Linear as an open obligation.
     // The report comes before the clear, because zero bytes can be the

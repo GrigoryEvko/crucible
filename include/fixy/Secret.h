@@ -221,7 +221,7 @@ concept SecretDeriver = std::invocable<F, T const&> && !std::is_reference_v<std:
 
 // A payload that a Secret can hold: a value that the Secret clears after a
 // move from it and at its end (ClearsOnEnd of foundation/core/Zeroize.h).  A
-// trivially copyable payload clears byte by byte.  A payload of another kind
+// trivially copyable payload clears with zeroize_bytes.  A payload of another kind
 // states a clear door, as the mTLS private key and a Linear of a trivially
 // copyable value do.  A payload that the Secret could not clear would leave
 // the bytes of a secret in a dead object, so it does not compile.
@@ -547,7 +547,7 @@ public:
     }
 
     // Overwrites the payload with zero bytes, through clear_value of
-    // foundation/core/Zeroize.h: the volatile clear of a trivially copyable
+    // foundation/core/Zeroize.h: the kept clear of a trivially copyable
     // payload, or the clear door of its class.  A move and the end of a
     // Secret call it too.  Reaching the mutable storage is admitted here
     // because the substrate's mutation gate also accepts an empty grade,

@@ -10,8 +10,8 @@
 //
 // A holder of a secret, such as fixy::Secret, clears its value after a move
 // from it and at its end.  ClearsOnEnd<T> holds for each value that such a
-// holder can clear: a trivially copyable value, which zeroize_bytes clears
-// byte by byte, or a class that states a clear door.  A clear door is a public
+// holder can clear: a trivially copyable value, which zeroize_bytes clears,
+// or a class that states a clear door.  A clear door is a public
 // member function named zeroize that carries the annotation clear_door, takes
 // no argument, runs on an lvalue and does not throw.  clear_value(object)
 // clears a value of either kind.  The reflection walk below reads the
@@ -47,28 +47,23 @@ inline void zeroize_storage_(void* first, std::size_t count) noexcept {
 
 }  // namespace detail
 
-// Writes zero to each byte of the object.  The writes are volatile, so the
-// optimizer cannot drop a clear whose result no read uses.  The cast chain
-// adds the volatile qualifier by implicit conversion and then narrows through
-// a volatile void pointer, which keeps the qualifier all the way down without
-// reinterpreting or casting away a qualifier.  A constant evaluation writes
-// nothing, because its bytes never reach memory that a later read can see.
-// Complexity: one write for each byte of T.
+// Writes zero to each byte of the object, with the kept clear of
+// zeroize_storage_.  A const object does not convert to the void pointer of
+// the clear, so it does not compile.  A constant evaluation writes nothing,
+// because its bytes never reach memory that a later read can see.
+// Complexity: one memset of sizeof(T) bytes.
 template <typename T>
     requires std::is_trivially_copyable_v<T>
 constexpr void zeroize_bytes(T& object) noexcept {
     if !consteval {
-        volatile T* const target = __builtin_addressof(object);
-        volatile auto* const bytes = static_cast<volatile unsigned char*>(static_cast<volatile void*>(target));
-        for (std::size_t index = 0; index < sizeof(T); ++index)
-            bytes[index] = 0;
+        ::foundation::core::detail::zeroize_storage_(static_cast<void*>(__builtin_addressof(object)), sizeof(T));
     }
 }
 
 // The annotation of the clear door of a class: a public member function named
 // zeroize that writes zero to each byte of the value that the class holds,
-// with the volatile clear of zeroize_bytes.  The class states it on the
-// function:
+// with the kept clear of zeroize_bytes or zeroize_range.  The class states it
+// on the function:
 //
 //     [[= ::foundation::core::clear_door{}]] constexpr void zeroize() & noexcept;
 struct clear_door final {};
@@ -112,10 +107,10 @@ concept StatesClearDoor = std::is_class_v<T> && detail::states_one_clear_door_(^
 template <typename T>
 concept ClearsOnEnd = std::is_trivially_copyable_v<T> || StatesClearDoor<T>;
 
-// Writes zero to each byte of the value: the volatile clear of a trivially
+// Writes zero to each byte of the value: the kept clear of a trivially
 // copyable value, or the clear door of its class.  A holder calls it after a
-// move from the value and at the end of the value.  Complexity: one write for
-// each byte of the value, or the cost of the door.
+// move from the value and at the end of the value.  Complexity: one memset of
+// the bytes of the value, or the cost of the door.
 template <ClearsOnEnd T>
 constexpr void clear_value(T& object) noexcept {
     if constexpr (std::is_trivially_copyable_v<T>) {
