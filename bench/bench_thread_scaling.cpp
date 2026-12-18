@@ -31,6 +31,9 @@
 //   fp scope           with_fp_scope of foundation/os/FpControl.h in the mode
 //                      that the register holds, with an empty body: the epoch
 //                      of the scope and no write of the register
+//   clock read         the mint of a MonotonicClock of fixy/os/Time.h and one
+//                      read of it: the read of the clock of the vDSO and the
+//                      clamp of the floor of the reader of the thread
 //   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
@@ -200,6 +203,7 @@
 #include <fixy/concurrent/SpscRing.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Sharded.h>
@@ -229,9 +233,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 30 ops.
+// The rows of one op, at most, and the latency reports of the 31 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 30 * kMaxRows;
+constexpr std::size_t kMaxReports = 31 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -355,6 +359,7 @@ enum class OpKind : std::uint8_t {
     PoolUpgrade,
     IdentityMint,
     FpScope,
+    ClockRead,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -415,7 +420,8 @@ template <OpKind Kind>
 inline constexpr bool kHasConsumer =
     Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax
     && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord && Kind != OpKind::PoolLend
-    && Kind != OpKind::PoolUpgrade && Kind != OpKind::IdentityMint && Kind != OpKind::FpScope;
+    && Kind != OpKind::PoolUpgrade && Kind != OpKind::IdentityMint && Kind != OpKind::FpScope
+    && Kind != OpKind::ClockRead;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -698,6 +704,14 @@ template <OpKind Kind, class Line>
             [](::foundation::os::FpScope<::foundation::core::kFpModeIeee> const& scope) noexcept {
                 bench::do_not_optimize(scope.epoch());
             });
+    } else if constexpr (Kind == OpKind::ClockRead) {
+        // A reader stays on the thread that mints it, so each op mints the
+        // reader of its thread.  The mint builds a key and a floor of zero.
+        ::fixy::BgObserveCtx const observe{eff::testing::bg()};
+        auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(observe);
+        bench::do_not_optimize(clock.read(eff::extract_bare_from_ctx<eff::Effect::Nondet>(observe))
+                                   .expect("the monotonic clock gives a reading")
+                                   .peek());
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
@@ -1002,6 +1016,7 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::PoolUpgrade) return ::fixy::TextView{"pool upgrade"};
     if constexpr (Kind == OpKind::IdentityMint) return ::fixy::TextView{"identity mint"};
     if constexpr (Kind == OpKind::FpScope) return ::fixy::TextView{"fp scope"};
+    if constexpr (Kind == OpKind::ClockRead) return ::fixy::TextView{"clock read"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1764,6 +1779,8 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
                                          reports);
         run_op_rows<OpKind::IdentityMint>(spread, counts, "identity mint: the next id of the process", reports);
         run_op_rows<OpKind::FpScope>(spread, counts, "fp scope: an FP scope in the mode of the register", reports);
+        run_op_rows<OpKind::ClockRead>(spread, counts, "clock read: the mint and one read of a monotonic clock",
+                                       reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
