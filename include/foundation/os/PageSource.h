@@ -50,6 +50,10 @@
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
 //   advise_no_huge(range)  MADV_NOHUGEPAGE
+//   advise_wipe_on_fork(range)
+//                          MADV_WIPEONFORK: a child of fork() reads the range
+//                          as zeros.  map_wipe_on_fork_region gives an owner
+//                          of such a range
 //   census(range)          PAGEMAP_SCAN with PAGE_IS_HUGE: the 2 MiB units
 //                          of the range that a huge page maps (the spans).
 //                          state_census(key, range, huge) gives a census
@@ -551,6 +555,11 @@ public:
     // takes a huge page or enters compaction.
     [[nodiscard]] HugePageAdvice advise_no_huge(ReservedRange const& range) noexcept;
 
+    // Asks the kernel to give a child of fork() zero pages for the range
+    // (MADV_WIPEONFORK, Linux 4.14).  The error is the error of the kernel,
+    // such as einval for a range that is no private anonymous mapping.
+    [[nodiscard]] core::Result<core::Unit, Errno> advise_wipe_on_fork(ReservedRange const& range) noexcept;
+
     // The census of a committed range of whole 2 MiB units (the spans), by
     // PAGEMAP_SCAN with PAGE_IS_HUGE on /proc/self/pagemap.  A range that is
     // not whole units at an address of a unit, or that holds more than
@@ -759,6 +768,46 @@ private:
 // base size, and one census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO, core::Block, SpanUnits units,
                                                         Placement placement) noexcept;
+
+// A region that a child of fork() reads as zeros (MADV_WIPEONFORK): a private
+// map of memory with no file, for reads and writes, of whole pages, that its
+// owner holds for its life.  State in it, such as the slots of a stash and the
+// words of a demand, reads empty in a child at no cost: the kernel gives the
+// child fresh zero pages, and no hook of a fork runs.  The parent keeps its
+// bytes.  Only map_wipe_on_fork_region makes one.
+class [[nodiscard]] WipeOnForkRegion final {
+public:
+    WipeOnForkRegion(WipeOnForkRegion&&) noexcept = default;
+    WipeOnForkRegion(WipeOnForkRegion const&) = delete("a region has one owner, because its reservation unmaps it");
+    WipeOnForkRegion&
+    operator=(WipeOnForkRegion const&) = delete("a region has one owner, because its reservation unmaps it");
+    WipeOnForkRegion&
+    operator=(WipeOnForkRegion&&) = delete("a region owns one map for its life and takes no other map");
+    ~WipeOnForkRegion() = default;
+
+    // The bytes of the region.  The View borrows this region.
+    [[nodiscard]] core::View<std::uint8_t> bytes() & noexcept { return reservation_.bytes_of(range_); }
+    void bytes() && = delete("a View of a temporary region points into an unmapped range");
+
+    // The count of the bytes, a whole count of pages.
+    [[nodiscard]] ByteCount size() const noexcept { return range_.size(); }
+
+private:
+    friend struct detail::PageSourceDoor;
+
+    WipeOnForkRegion(Reservation&& reservation, CommittedRange const& range) noexcept
+        : reservation_{static_cast<Reservation&&>(reservation)}, range_{range} {}
+
+    Reservation reservation_;
+    CommittedRange range_;
+};
+
+// Maps a region of bytes, rounded up to whole pages, for reads and writes, and
+// advises MADV_WIPEONFORK (the wipe on fork).  A refused map gives its error.
+// A refused advice gives its error and unmaps the region, so no region of
+// this type keeps its bytes in a child.  The map takes the tag Alloc.
+// Complexity: two system calls.
+[[nodiscard]] core::Result<WipeOnForkRegion, Errno> map_wipe_on_fork_region(core::Alloc, ByteCount bytes) noexcept;
 
 // The clock CLOCK_MONOTONIC, in nanoseconds.
 struct MonotonicClockTag final {};

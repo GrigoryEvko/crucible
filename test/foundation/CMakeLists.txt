@@ -2899,6 +2899,9 @@ foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_syscall
 foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_number
   "neg_os_flag_admitted_mint_of_a_number\\.cpp:11:"
   "KernelVersion")
+foundation_neg_compile_test(neg_os_wipe_on_fork_region_copied
+  "use of deleted function .foundation::os::WipeOnForkRegion::WipeOnForkRegion\\(const foundation::os::WipeOnForkRegion&\\)"
+  "a region has one owner, because its reservation unmaps it")
 foundation_neg_compile_test(neg_os_booked_span_copied
   "use of deleted function .foundation::os::BookedSpan::BookedSpan\\(const foundation::os::BookedSpan&\\)"
   "a span has one owner, because its reservation unmaps it")

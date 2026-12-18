@@ -46,6 +46,11 @@ struct PageSourceDoor {
         return BookedSpan{std::move(reservation), range, placement, std::move(census)};
     }
 
+    [[nodiscard]] static WipeOnForkRegion wiped_on_fork(Reservation&& reservation,
+                                                        CommittedRange const& range) noexcept {
+        return WipeOnForkRegion{std::move(reservation), range};
+    }
+
     [[nodiscard]] static bool is_census_of(SpanCensus const& census, CommittedRange const& range) noexcept {
         RangeStart const start = range.start();
         bool const is_same_start = census.start_.value().raw() == start.value().raw();
@@ -333,6 +338,11 @@ HugePageAdvice Reservation::advise_no_huge(ReservedRange const& range) noexcept 
              : HugePageAdvice::refused;
 }
 
+core::Result<core::Unit, Errno> Reservation::advise_wipe_on_fork(ReservedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseWipeOnFork));
+}
+
 // The scan gives at most one run for each unit, because a run is a stretch of
 // units of one category.  The runs of huge pages start and end at a unit,
 // because a huge page maps one whole unit.
@@ -550,6 +560,15 @@ core::Result<BookedSpan, Errno> book_span(core::Alloc, core::IO io, core::Block,
     store_zero_each(span, reservation.page_size().raw());
     core::Result<SpanCensus, Errno> census = reservation.census(io, range);
     return detail::PageSourceDoor::booked(std::move(reservation), range, placed, std::move(census));
+}
+
+core::Result<WipeOnForkRegion, Errno> map_wipe_on_fork_region(core::Alloc, ByteCount bytes) noexcept {
+    CRUCIBLE_TRY(reservation, reserve_read_write(bytes, ReserveAlignment::page));
+    ReservedRange const whole = reservation.whole();
+    CRUCIBLE_TRY(advised, reservation.advise_wipe_on_fork(whole));
+    static_cast<void>(advised);
+    CRUCIBLE_TRY(range, reservation.commit(whole));
+    return detail::PageSourceDoor::wiped_on_fork(std::move(reservation), range);
 }
 
 }  // namespace foundation::os

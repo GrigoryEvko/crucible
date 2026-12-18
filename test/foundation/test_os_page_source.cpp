@@ -23,6 +23,9 @@
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
 //
+// The wipe on fork: a region of MADV_WIPEONFORK keeps its bytes in the
+// parent, and a child of fork() reads it as zeros.
+//
 // The booking: a census reads the units of a span, a booking gives a whole
 // span that reads zero, each page of the span has a frame, the census agrees
 // with the count of huge pages of the kernel, the booking keeps the placement
@@ -845,6 +848,31 @@ void test_stated_census_reports_the_units_of_a_test(::fixy::TestRunnerCtx const&
                               "of no whole units and a unit past the range\n");
 }
 
+// A region of MADV_WIPEONFORK keeps its bytes in the parent, and a child of
+// fork() reads each byte of it as zero.  The child ends through fatal with a
+// text that names what it read, and the parent reads that text
+// (expect_dies).  A map of zero bytes is refused.
+void test_wipe_on_fork_region_reads_zero_in_a_child(::fixy::TestRunnerCtx const& test) {
+    os::WipeOnForkRegion region = os::map_wipe_on_fork_region(test.cap().alloc, ByteCount{3 * host_page_bytes() + 1})
+                                      .expect("the host maps a region of four pages");
+    CRUCIBLE_TEST_ASSERT(test, region.size().raw() == 4 * host_page_bytes());
+    CRUCIBLE_TEST_ASSERT(test, reads_zero(region.bytes()));
+    write_each_page(region.bytes(), 0x5A);
+    ::fixy::check::expect_dies(
+        test,
+        [&region] noexcept {
+            ::foundation::core::fatal("the child reads zero in each byte of the region: {}",
+                                      reads_zero(region.bytes()) ? 1 : 0);
+        },
+        ::fixy::TextView{"the child reads zero in each byte of the region: 1"});
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(region.bytes(), 0x5A));
+    CRUCIBLE_TEST_ASSERT(
+        test, os::map_wipe_on_fork_region(test.cap().alloc, ByteCount{0}).is_err_and([](os::Errno error) noexcept {
+            return error == os::Errno::einval;
+        }));
+    ::fixy::check::pass(test, "a region of MADV_WIPEONFORK keeps its bytes in the parent and reads zero in a child\n");
+}
+
 // The count of the units of a census whose kind is huge.  Complexity: one
 // read for each unit.
 [[nodiscard]] std::size_t count_huge_kinds(os::SpanCensus const& census) noexcept {
@@ -983,6 +1011,7 @@ int main() {
     test_end_of_a_large_reservation_writes_no_shadow(test);
     test_census_reads_each_unit(test);
     test_stated_census_reports_the_units_of_a_test(test);
+    test_wipe_on_fork_region_reads_zero_in_a_child(test);
     test_booking_gives_a_whole_span(test);
     test_booking_keeps_its_placement(test);
     test_booking_arm_of_each_floor(test);
