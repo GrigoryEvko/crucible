@@ -409,6 +409,7 @@ that the axis does not apply to the row.
 | `mint_partition_plan` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_power_of_two` | `include/foundation/core/PowerOfTwo.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_product_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
+| `mint_random_stream` | `include/foundation/core/RandomStream.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_run_address(const foundation::core::ViewMut<T0_0, T0_1, T0_2>&, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_run_address(foundation::core::View<T0_0, T0_1>, std::size_t)` | `include/foundation/core/DataAddress.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_scan_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 4 |
@@ -483,4 +484,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 234 | 89 | 141 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 235 | 89 | 142 | 4 | 0 | 0 |

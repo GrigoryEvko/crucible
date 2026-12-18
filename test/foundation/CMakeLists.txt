@@ -8708,6 +8708,19 @@ foundation_neg_compile_test(neg_slot_rows_of_a_wide_row
   "no matching function for call to .mint_slot_rows<uint64_t, "
   "required for the satisfaction of .SlotRowsShape<T, N>.")
 
+# The random stream of one op of a region: the golden key and blocks, a key
+# that each part moves, and a random kernel with the serial bits on 1, 2, 4
+# and 64 workers.  A stream that a raw worker index keys and a draw at a grain
+# do not compile.
+foundation_test(test_random_stream)
+target_link_libraries(test_random_stream PRIVATE fixy)
+foundation_neg_compile_test(neg_random_stream_keyed_by_a_worker_index
+  "no matching function for call to .mint_random_stream"
+  "RandomStreamKey")
+foundation_neg_compile_test(neg_random_stream_drawn_at_a_grain
+  "cannot convert .Id<foundation::core::GrainTag"
+  "initializing argument 1 of .constexpr uint32_t foundation::core::RandomStream::word")
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.

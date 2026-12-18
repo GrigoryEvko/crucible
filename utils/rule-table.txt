@@ -786,6 +786,9 @@ witness <foundation/core/PowerOfTwo.h> private | foundation::core::PowerOfTwoKey
 # names.  Only the class builds the key of its private constructor.
 witness <foundation/core/MarkedAddress.h> no-match | foundation::core::MarkedAddress<forge::brand, foundation::core::MarkBit> | foundation::core::MarkedAddress<forge::brand, foundation::core::MarkBit>{forge::rvalue<unsigned long>()}
 witness <foundation/core/MarkedAddress.h> private | foundation::core::MarkedAddressKey | foundation::core::MarkedAddressKey{}
+# A random stream comes only from mint_random_stream, which folds a seed, a
+# region and an op into its key, so no caller states a key of its own.
+witness <foundation/core/RandomStream.h> private | foundation::core::RandomStream | foundation::core::RandomStream{forge::rvalue<unsigned long>()}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.
