@@ -7817,6 +7817,9 @@ fixy_neg_compile_test(neg_os_empty_ptp_clock_reader_bg_ctx
   "required for the satisfaction of .CtxFitsEmptyPtpClockReaderMint<Ctx>.")
 fixy_test(test_os_sched)
 fixy_test(test_os_grant_key_set)
+# The memory headroom of the cgroup of the process: the parse of each file,
+# and the read of the host.
+fixy_test(test_os_cgroup)
 fixy_test(test_os_pages)
 # qemu-user has no mlock2, and it refuses the THP options of prctl with
 # einval.  The page test accepts those two refusals only under the emulator.
