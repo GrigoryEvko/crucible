@@ -2541,6 +2541,17 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::CpuFacts,
      "the facts of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
      "argument of a kernel signature"},
+    {^^::fixy::topology::CacheLevelTag, "the tag of the level of a cache: it holds no value and makes no claim"},
+    {^^::fixy::topology::DieSlotTag, "the tag of the slot of a die: it holds no value and makes no claim"},
+    {^^::fixy::topology::CpuCapacityTag, "the tag of the capacity of a CPU: it holds no value and makes no claim"},
+    {^^::fixy::topology::PreferredRankTag,
+     "the tag of the preferred rank of a core: it holds no value and makes no claim"},
+    {^^::fixy::topology::CacheGroup,
+     "one cache of the map of a topology: a plain value that makes no claim and is never a template argument of a "
+     "kernel signature"},
+    {^^::fixy::topology::CpuTraits,
+     "the traits of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
+     "argument of a kernel signature"},
     {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},
     {^^::fixy::topology::RingVictim,
      "a victim of a walk of the rings of a steal order: a plain value that makes no claim"},

@@ -34,8 +34,9 @@
 //   the process with the raw system call primitive.  Each read gives a Result,
 //   and an error keeps the fallback of the fact that the read gives.  The
 //   probe reads each file one time: the table of the packages keeps the id
-//   of each CPU after its read (package_of_cpu_), and the walk of the cache
-//   geometry keeps the L3 list of its CPU for the walk of the L3 groups.  No
+//   of each CPU after its read (package_of_cpu_), the table of the caches
+//   keeps each cache, and a CPU of a cache or a die already read reads no
+//   list of it again.  No
 //   read throws, so the probe has no handler of an exception.  The groups and the
 //   nodes live in HeapArrays of the allocation door, with the tag Alloc of the
 //   context, and a failed allocation ends the process, as each failed
@@ -92,6 +93,17 @@
 //   packages, and a CPU of a group or of a node whose package no CPU of the
 //   probe names.  A refused probe gives no package, so a caller never reads
 //   the facts of a socket that sysfs does not give.
+//
+// Dies, clusters and traits
+//   The kernel reads the die of each CPU from the extended topology of the
+//   CPU and writes it in topology/die_cpus_list, so the probe reads that list
+//   and no CPUID leaf: a probe of a tree under another root never reads the
+//   host.  A tree with no die list gives each L3 group as a die.  A cluster is
+//   the list topology/cluster_cpus_list of a CPU whose cluster_id names one.
+//   The type of a core comes from the CPU lists of the core PMUs of a hybrid
+//   part (devices/cpu_core and devices/cpu_atom), the capacity from
+//   cpu_capacity, and the preferred rank from the ranking of the AMD driver,
+//   else from the highest performance of ACPI CPPC.
 
 namespace fixy::topology {
 
@@ -615,15 +627,6 @@ constinit std::size_t process_cpu_count_at_load = 0;
     return os_door::read_auxiliary(os_door::AuxiliaryEntry::page_size).value_or(kFallbackPageSize);
 }
 
-// The kernel writes all three settings and brackets the active one, as in
-// "always [madvise] never".  Either "always" or "madvise" counts as
-// available, the second one when the allocation asks for it.
-[[nodiscard]] bool probe_hugepage_2mb_available_(PathBuilder const& root) noexcept {
-    Value const contents = read_value(PathBuilder{root}.add("/kernel/mm/transparent_hugepage/enabled"));
-    base_core::TextView const text = text_of(contents.text());
-    return base_core::find(text, "[always]").is_some() || base_core::find(text, "[madvise]").is_some();
-}
-
 // The text of a line of /proc/cpuinfo after its colon and the space after
 // it, when the line starts with key.  No text when the line is another line.
 [[nodiscard]] std::string_view field_of(std::string_view line, std::string_view key) noexcept {
@@ -670,78 +673,163 @@ void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, std::st
     return names;
 }
 
-// The cache sizes and the line size that the probe found.  The probe sets
-// each field to the value that the topology already holds, so a field that
-// sysfs does not give keeps the fallback.
-// The walk also keeps the CPU list of the first L3 cache of its CPU, so the
-// walk of the L3 groups reads no file of that CPU again.
-struct CacheGeometry {
-    std::size_t l1d = 0;
-    std::size_t l1i = 0;
-    std::size_t l2 = 0;
-    std::size_t l3 = 0;
-    std::size_t line = 0;
-    Value l3_cpus{};
-    bool is_l3_found = false;
+// Each step of the probe below is a function of its own.  noinline prevents
+// an inline expansion of the steps into probe_linux_.  One function with all
+// the steps has more than 60 KB of machine code in a Debug build, and the
+// debug-information passes become slow on it.
+
+// The kind of a cache from the type text of its index.  A tree with no type
+// file gives a unified cache, and a type that names no cache gives no kind.
+[[nodiscard]] base_core::Option<CacheKind> kind_of_type(base_core::TextView type) noexcept {
+    if (type == base_core::TextView{"Data"}) return base_core::Option<CacheKind>::some(CacheKind::Data);
+    if (type == base_core::TextView{"Instruction"}) return base_core::Option<CacheKind>::some(CacheKind::Instruction);
+    if (type == base_core::TextView{"Unified"} || type.size() == 0) {
+        return base_core::Option<CacheKind>::some(CacheKind::Unified);
+    }
+    return base_core::none;
+}
+
+// The most cache indexes of one CPU that the probe keeps: an L1 data and an L1
+// instruction cache, an L2, an L3 and an L4 fit with room.
+constexpr std::size_t kCacheIndexesPerCpu = 8;
+
+// The caches that the probe read: the first count slots, in the order of the
+// reads.
+struct CacheScratch {
+    base_core::HeapArray<CacheGroup> slots{};
+    std::size_t count = 0;
 };
 
-// Each of the four steps of the probe below is a function of its own.
-// noinline prevents an inline expansion of the four steps into probe_linux_.
-// One function with all four steps has more than 60 KB of machine code in a
-// Debug build, and the debug-information passes become slow on it.
+// The cache of the level and the kind that holds the CPU among the caches, or
+// no value.  A unified cache also answers for the data and the instruction
+// kinds.  Complexity: linear in the caches.
+[[nodiscard]] base_core::Option<CacheGroup> find_cache(base_core::View<CacheGroup const> caches, CpuIndex cpu,
+                                                       CacheLevel level, CacheKind kind) noexcept {
+    base_core::Option<CacheGroup> unified{};
+    for (CacheGroup const& group : caches) {
+        if (group.level != level || !group.cpus.holds(cpu)) continue;
+        if (group.kind == kind) return base_core::Option<CacheGroup>::some(group);
+        if (group.kind == CacheKind::Unified && unified.is_none()) unified = base_core::Option<CacheGroup>::some(group);
+    }
+    return unified;
+}
 
-// Reads the cache directory of one CPU into geometry.  A CPU with no cache
-// directory keeps the fallback sizes.  An entry of the directory is an index
-// directory when its name is "index" and at least one more character.
-[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, CpuIndex cpu, CacheGeometry& geometry) noexcept {
+// The caches of one CPU, read into the scratch: each index of a level and a
+// kind that no cache of the scratch gives the CPU yet.  A CPU has one cache of
+// each level and kind, so the first list that names the CPU wins, and the
+// probe reads the size, the line and the list of a cache one time.  A cache
+// holds the online CPUs of its list and the CPU itself.  An index with no list
+// gives no cache.  An entry of the directory is an index directory when its
+// name is "index" and at least one more character.
+[[gnu::noinline]] void probe_caches_of_cpu_(PathBuilder const& root, AffinityMask const& cpus, CpuIndex cpu,
+                                            CacheScratch& caches, ListRefusal& refusal) noexcept {
     PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
     if (!cache_dir.is_whole()) return;
+    AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
     auto visit_index = [&](base_core::CText name) noexcept {
-        std::string_view const entry = view_of(name.view());
-        if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
+        base_core::TextView const entry = name.view();
+        if (entry.size() < 6 || !base_core::starts_with(entry, base_core::TextView{"index"})) {
+            return os_door::Visit::proceed;
+        }
         PathBuilder index_dir = cache_dir;
         index_dir.add("/").add(name);
         Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
         Value const type_text = read_value(PathBuilder{index_dir}.add("/type"));
+        ParsedInt const level = parse_leading_int(level_text.text());
+        base_core::Option<CacheKind> const kind = kind_of_type(text_of(type_text.text()));
+        if (!level.is_number || level.value < 1 || level.value > 0xFFFF || kind.is_none()) {
+            return os_door::Visit::proceed;
+        }
+        CacheLevel const at{base_core::wrapping_narrow<std::uint16_t>(level.value)};
+        CacheKind const held = base_core::Option<CacheKind>{kind}.value_or(CacheKind::Unified);
+        base_core::View<CacheGroup const> const read =
+            caches.slots.view().window(0, caches.count).expect("the scratch holds count caches");
+        bool const is_known = find_cache(read, cpu, at, held).is_some_and([held](CacheGroup const& group) noexcept {
+            return group.kind == held;
+        });
+        if (is_known) return os_door::Visit::proceed;
+        if (caches.count == caches.slots.size()) return os_door::Visit::stop;
+        Value const shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
+        AffinityMask const shared = cpus_or_refusal(text_of(shared_text.text()), refusal);
+        if (shared == AffinityMask{}) return os_door::Visit::proceed;
         Value const size_text = read_value(PathBuilder{index_dir}.add("/size"));
         Value const line_text = read_value(PathBuilder{index_dir}.add("/coherency_line_size"));
-
-        ParsedInt const level = parse_leading_int(level_text.text());
-        std::size_t const size = size_of_suffixed(size_text.text());
         ParsedSize const line = parse_leading_size(line_text.text());
-
-        // The first L3 of the walk, in the order of the listing, as the walk
-        // of the L3 groups takes it (probe_l3_groups_).
-        if (level.is_number && level.value == 3 && !geometry.is_l3_found) {
-            geometry.l3_cpus = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
-            geometry.is_l3_found = true;
-        }
-        if (line.is_number && line.value > 0) geometry.line = line.value;
-        if (size == 0) return os_door::Visit::proceed;
-
-        int const level_value = level.is_number ? level.value : 0;
-        std::string_view const type = type_text.text();
-        if (level_value == 1) {
-            // Sysfs reports the two halves of L1 as separate entries.  Some
-            // designs report one unified cache instead, which stands for
-            // both.
-            if (type == "Data") {
-                geometry.l1d = size;
-            } else if (type == "Instruction") {
-                geometry.l1i = size;
-            } else if (type == "Unified") {
-                geometry.l1d = size;
-                geometry.l1i = size;
-            }
-        } else if (level_value == 2) {
-            geometry.l2 = size;
-        } else if (level_value == 3) {
-            geometry.l3 = size;
-        }
+        std::uint32_t const line_bytes =
+            line.is_number ? base_core::narrow<std::uint32_t>(line.value).value_or(0) : std::uint32_t{0};
+        caches.slots.set(caches.count, CacheGroup{
+                                           .cpus = AffinityLattice::join(AffinityLattice::meet(shared, cpus), self),
+                                           .size_bytes = size_of_suffixed(size_text.text()),
+                                           .line_bytes = line_bytes,
+                                           .level = at,
+                                           .kind = held,
+                                       });
+        ++caches.count;
         return os_door::Visit::proceed;
     };
     static_cast<void>(
         os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
+}
+
+// The caches of the online CPUs, in the order of the level, then of the kind,
+// then of the first CPU (the caches).  The sort runs on a key of the three and
+// the position of the read, so two caches of one key keep their order.
+// Complexity: linear in the CPUs times their indexes for the reads, times the
+// caches for each look-up, and n log n in the caches for the sort.
+[[nodiscard, gnu::noinline]] base_core::HeapArray<CacheGroup>
+probe_cache_table_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
+    CacheScratch caches{.slots = base_core::mint_heap_array(
+                            alloc, base_core::ElementCount{cpus.popcount() * kCacheIndexesPerCpu}, CacheGroup{})};
+    for (CpuIndex const cpu : cpus) {
+        probe_caches_of_cpu_(root, cpus, cpu, caches, refusal);
+    }
+    base_core::ElementCount const count{caches.count};
+    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(alloc, count, std::uint64_t{0});
+    for (std::size_t position = 0; position < caches.count; ++position) {
+        CacheGroup const& group = *caches.slots.view().get(position).expect("the scratch holds count caches");
+        std::uint64_t const first = group.cpus.first().map([](CpuIndex cpu) noexcept { return cpu.raw(); }).value_or(0);
+        keys.set(position, (std::uint64_t{group.level.raw()} << 48)
+                               | (std::uint64_t{static_cast<std::uint16_t>(group.kind)} << 32) | (first << 16)
+                               | position);
+    }
+    base_core::HeapArray<std::uint64_t> scratch = base_core::mint_heap_array(alloc, count, std::uint64_t{0});
+    keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
+        scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
+            base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
+                .expect("a sort of the keys with a scratch of the same count");
+        });
+    });
+    base_core::HeapArray<CacheGroup> table = base_core::mint_heap_array(alloc, count, CacheGroup{});
+    std::size_t position = 0;
+    for (std::uint64_t const key : keys.view()) {
+        table.set(position, *caches.slots.view().get(key & 0xFFFF).expect("a key holds the position of its read"));
+        ++position;
+    }
+    return table;
+}
+
+// The size of the cache of the level and the kind that holds the CPU, or the
+// fallback when no cache gives a size.
+[[nodiscard]] std::size_t size_at(base_core::View<CacheGroup const> caches, CpuIndex cpu, CacheLevel level,
+                                  CacheKind kind, std::size_t fallback) noexcept {
+    std::size_t const size = find_cache(caches, cpu, level, kind)
+                                 .map([](CacheGroup group) noexcept { return group.size_bytes; })
+                                 .value_or(0);
+    return size == 0 ? fallback : size;
+}
+
+// The line of the caches of the CPU: the line of its L1 data cache, else of
+// any cache of the CPU, else the fallback.
+[[nodiscard]] std::size_t line_of(base_core::View<CacheGroup const> caches, CpuIndex cpu,
+                                  std::size_t fallback) noexcept {
+    std::uint32_t const l1 = find_cache(caches, cpu, CacheLevel{1}, CacheKind::Data)
+                                 .map([](CacheGroup group) noexcept { return group.line_bytes; })
+                                 .value_or(0);
+    if (l1 != 0) return l1;
+    for (CacheGroup const& group : caches) {
+        if (group.cpus.holds(cpu) && group.line_bytes != 0) return group.line_bytes;
+    }
+    return fallback;
 }
 
 // The entry of a CPU whose package id the probe has not read.  A read id is
@@ -879,70 +967,34 @@ struct L3Groups {
     std::size_t count = 0;
 };
 
-// True when the first count groups hold group.  Complexity: linear in the
-// groups.
-[[nodiscard]] bool holds_group(L3Groups const& groups, AffinityMask const& group) noexcept {
-    std::size_t position = 0;
-    for (AffinityMask const& held : groups.slots.view()) {
-        if (position == groups.count) return false;
-        if (held == group) return true;
-        ++position;
-    }
-    return false;
-}
-
-// Every CPU that shares one L3 reports the same set in shared_cpu_list, so
-// the set of each CPU, with each repeat dropped, leaves one entry for each
-// L3.  The groups keep the order in which a CPU first reports them, and the
-// storage holds one slot for each CPU, the most groups that the CPUs give.
-//
-// The walk of the cache geometry read the L3 list of the CPU first_cpu
-// (CacheGeometry), so the walk below reads no file of that CPU.
-//
-// No group when no CPU gives an L3.  Each CPU also places its group in a
-// package (the packages).  Complexity: linear in the CPUs times the groups.
-[[nodiscard, gnu::noinline]] L3Groups probe_l3_groups_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus,
-                                                       CpuIndex first_cpu, CacheGeometry const& first,
-                                                       PackageTable& table, ListRefusal& refusal) noexcept {
+// The L3 groups are the L3 caches of the cache table, in the order of their
+// first CPU.  Each CPU also places its group in a package (the packages): the
+// first CPU of the group gives the package, and a group counts one time.  No
+// group when no CPU gives an L3.  Complexity: linear in the CPUs times the
+// caches.
+[[nodiscard, gnu::noinline]] L3Groups l3_groups_of_(Alloc alloc, base_core::View<CacheGroup const> caches,
+                                                    AffinityMask const& cpus, PackageTable& table) noexcept {
     L3Groups groups{.slots =
                         base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{})};
+    for (CacheGroup const& cache : caches) {
+        if (cache.level != CacheLevel{3} || cache.kind == CacheKind::Instruction) continue;
+        if (groups.count == groups.slots.size()) break;
+        groups.slots.set(groups.count, cache.cpus);
+        ++groups.count;
+    }
+    base_core::HeapArray<std::uint8_t> is_placed =
+        base_core::mint_heap_array(alloc, base_core::ElementCount{groups.count}, std::uint8_t{0});
     for (CpuIndex const cpu : cpus) {
-        PathBuilder const cache_dir =
-            PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
-        if (!cache_dir.is_whole()) continue;
-        // The listing keeps the CPU list of the first L3 of the CPU, and the
-        // group comes from that list after the listing.  A visitor of the
-        // listing stores no borrow outside it (for_each_entry).
-        Value shared_text{};
-        bool is_l3_found = false;
-        if (cpu == first_cpu) {
-            shared_text = first.l3_cpus;
-            is_l3_found = first.is_l3_found;
-        } else {
-            auto visit_index = [&cache_dir, &shared_text, &is_l3_found](base_core::CText name) noexcept {
-                std::string_view const entry = view_of(name.view());
-                if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
-                PathBuilder index_dir = cache_dir;
-                index_dir.add("/").add(name);
-                Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
-                ParsedInt const level = parse_leading_int(level_text.text());
-                if (!level.is_number || level.value != 3) return os_door::Visit::proceed;
-
-                shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
-                is_l3_found = true;
-                return os_door::Visit::stop;  // one L3 for each CPU
-            };
-            static_cast<void>(
-                os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
-        }
-        if (!is_l3_found) continue;
-        AffinityMask const group = cpus_or_refusal(text_of(shared_text.text()), refusal);
-        if (group == AffinityMask{}) continue;
-        bool const is_new = !holds_group(groups, group);
-        place_l3_group_(cpu, *group.begin(), is_new, table);
-        if (is_new && groups.count < groups.slots.size()) {
-            groups.slots.set(groups.count, group);
-            ++groups.count;
+        std::size_t position = 0;
+        for (AffinityMask const& group : groups.slots.view()) {
+            if (position == groups.count) break;
+            if (group.holds(cpu)) {
+                bool const is_new = *is_placed.view().get(position).expect("a flag of each group") == 0;
+                is_placed.set(position, std::uint8_t{1});
+                place_l3_group_(cpu, *group.begin(), is_new, table);
+                break;
+            }
+            ++position;
         }
     }
     return groups;
@@ -1065,6 +1117,179 @@ struct CoreTable {
         }
     }
     return table;
+}
+
+// The groups of a list file of each CPU, such as the die list: the first count
+// masks, and the slot of the group of each CPU.  A CPU whose file does not
+// read has no slot.
+struct ListedGroups {
+    base_core::HeapArray<AffinityMask> masks{};
+    std::size_t count = 0;
+    SlotOfCpu slot_of_cpu{};
+};
+
+// The value of a cluster id that names no cluster, as the kernel writes it on
+// a host whose firmware gives no cluster.
+constexpr int kNoClusterId = 0xFFFF;
+
+// True when a table of cpu_capacity entries gives the CPU a slot.
+[[nodiscard]] bool is_slotted(SlotOfCpu const& slots, CpuIndex cpu) noexcept {
+    return *slots.view().get(cpu.raw()).expect("a CPU of a mask has an entry of the table") != CpuFacts::kNoSlot;
+}
+
+// Whether the CPU has a cluster: a cluster id file whose number is a cluster.
+// A file that does not read, a negative id and the id of no cluster read as no
+// cluster.
+[[nodiscard]] bool has_cluster_id(PathBuilder const& cpu_dir) noexcept {
+    Value const id_text = read_value(PathBuilder{cpu_dir}.add("/topology/cluster_id"));
+    ParsedInt const id = parse_leading_int(id_text.text());
+    return id.is_number && id.value >= 0 && id.value != kNoClusterId;
+}
+
+// Which CPUs read a list of groups: each CPU, or only a CPU with a cluster id.
+enum class ListReaders : std::uint8_t {
+    Each,
+    Clustered,
+};
+
+// The groups of the list file at leaf under the directory of each CPU, such as
+// topology/die_cpus_list.  A CPU of a group already read reads no file, so
+// the probe reads each list one time.  A group holds the online CPUs of its
+// list and the CPU itself, in the order of the first CPU that reads it.  With
+// the readers Clustered, a CPU with no cluster id reads no list.  Complexity:
+// linear in the CPUs times the CPUs of each group.
+[[nodiscard, gnu::noinline]] ListedGroups probe_listed_groups_(Alloc alloc, PathBuilder const& root,
+                                                               AffinityMask const& cpus, base_core::CText leaf,
+                                                               ListReaders readers, ListRefusal& refusal) noexcept {
+    bool const needs_cluster = readers == ListReaders::Clustered;
+    ListedGroups groups{
+        .masks = base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{}),
+        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot),
+    };
+    for (CpuIndex const cpu : cpus) {
+        if (is_slotted(groups.slot_of_cpu, cpu)) continue;
+        PathBuilder const cpu_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw());
+        if (needs_cluster && !has_cluster_id(cpu_dir)) continue;
+        AffinityMask const listed = cpus_of_file(PathBuilder{cpu_dir}.add(leaf), refusal);
+        if (listed == AffinityMask{}) continue;
+        AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
+        AffinityMask const group = AffinityLattice::join(AffinityLattice::meet(listed, cpus), self);
+        std::uint16_t const slot = base_core::wrapping_narrow<std::uint16_t>(groups.count);
+        groups.masks.set(groups.count, group);
+        ++groups.count;
+        for (CpuIndex const member : group) {
+            if (!is_slotted(groups.slot_of_cpu, member)) groups.slot_of_cpu.set(member.raw(), slot);
+        }
+    }
+    return groups;
+}
+
+// The first count masks of a table as an array of their own.
+[[nodiscard]] base_core::HeapArray<AffinityMask> first_masks(Alloc alloc, base_core::View<AffinityMask const> masks,
+                                                             std::size_t count) noexcept {
+    base_core::HeapArray<AffinityMask> kept =
+        base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
+    std::size_t position = 0;
+    for (AffinityMask const& mask : masks) {
+        if (position == count) break;
+        kept.set(position, mask);
+        ++position;
+    }
+    return kept;
+}
+
+// The number of a file under a directory of a CPU, or no value when the file
+// does not read or holds no number of the range [0, limit).
+[[nodiscard]] base_core::Option<std::uint32_t> number_of_file(PathBuilder const& file, std::uint64_t limit) noexcept {
+    Value const text = read_value(file);
+    ParsedSize const parsed = parse_leading_size(text.text());
+    if (!parsed.is_number || parsed.value >= limit) return base_core::none;
+    return base_core::narrow<std::uint32_t>(parsed.value);
+}
+
+// The traits of each online CPU: the type of its core from the CPU lists of
+// the two core PMUs of a hybrid part, its capacity, and its preferred rank
+// from the ranking of the AMD driver, else from the highest performance of
+// CPPC.  Complexity: linear in the CPUs.
+[[nodiscard, gnu::noinline]] base_core::HeapArray<CpuTraits>
+probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
+    base_core::HeapArray<CpuTraits> traits =
+        base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuTraits{});
+    AffinityMask const performance = cpus_of_file(PathBuilder{root}.add("/devices/cpu_core/cpus"), refusal);
+    AffinityMask const efficiency = cpus_of_file(PathBuilder{root}.add("/devices/cpu_atom/cpus"), refusal);
+    for (CpuIndex const cpu : cpus) {
+        PathBuilder const cpu_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw());
+        CoreType const type = performance.holds(cpu) ? CoreType::Performance
+                            : efficiency.holds(cpu)  ? CoreType::Efficiency
+                                                     : CoreType::Uniform;
+        auto const capacity_of = [](std::uint32_t raw) noexcept {
+            return CpuCapacity{base_core::wrapping_narrow<std::uint16_t>(raw)};
+        };
+        auto const rank_of = [](std::uint32_t raw) noexcept { return PreferredRank{raw}; };
+        base_core::Option<CpuCapacity> const capacity =
+            number_of_file(PathBuilder{cpu_dir}.add("/cpu_capacity"), CpuTraits::kNoCapacity).map(capacity_of);
+        base_core::Option<std::uint32_t> rank =
+            number_of_file(PathBuilder{cpu_dir}.add("/cpufreq/amd_pstate_prefcore_ranking"), CpuTraits::kNoRank);
+        if (rank.is_none()) {
+            rank = number_of_file(PathBuilder{cpu_dir}.add("/acpi_cppc/highest_perf"), CpuTraits::kNoRank);
+        }
+        traits.set(cpu.raw(), CpuTraits{type, capacity, std::move(rank).map(rank_of)});
+    }
+    return traits;
+}
+
+// The mode of transparent huge pages: the kernel writes each mode and brackets
+// the active one, as in "always [madvise] never".
+[[nodiscard]] ThpMode probe_thp_mode_(PathBuilder const& root) noexcept {
+    Value const contents = read_value(PathBuilder{root}.add("/kernel/mm/transparent_hugepage/enabled"));
+    base_core::TextView const text = text_of(contents.text());
+    if (base_core::find(text, base_core::TextView{"[always]"}).is_some()) return ThpMode::Always;
+    if (base_core::find(text, base_core::TextView{"[madvise]"}).is_some()) return ThpMode::Madvise;
+    if (base_core::find(text, base_core::TextView{"[never]"}).is_some()) return ThpMode::Never;
+    return ThpMode::Unknown;
+}
+
+// The sizes of the huge pages of the host, in ascending order, from the names
+// of the entries of the hugepages directory, as in "hugepages-2048kB".  An
+// entry of another name, and a size past the capacity of the list, give no
+// size.  Complexity: linear in the entries times the sizes.
+[[nodiscard]] base_core::FixedList<std::size_t, Topology::huge_page_size_capacity>
+probe_huge_page_sizes_(PathBuilder const& root) noexcept {
+    base_core::FixedList<std::size_t, Topology::huge_page_size_capacity> sizes{};
+    PathBuilder const directory = PathBuilder{root}.add("/kernel/mm/hugepages");
+    if (!directory.is_whole()) return sizes;
+    auto visit_entry = [&sizes](base_core::CText name) noexcept {
+        base_core::TextView const entry = name.view();
+        base_core::TextView const head{"hugepages-"};
+        base_core::TextView const tail{"kB"};
+        bool const is_named = entry.size() > head.size() + tail.size() && base_core::starts_with(entry, head)
+                           && base_core::ends_with(entry, tail);
+        if (!is_named) return os_door::Visit::proceed;
+        base_core::TextView const digits =
+            entry.suffix_after(head.size()).prefix_up_to(entry.size() - head.size() - tail.size());
+        ParsedInt const kilobytes = parse_leading_int(view_of(digits));
+        std::size_t const count = kilobytes.is_number && kilobytes.used == digits.size()
+                                    ? base_core::narrow<std::size_t>(kilobytes.value).value_or(0)
+                                    : 0;
+        std::size_t bytes = 0;
+        bool const is_size = count > 0 && !__builtin_mul_overflow(count, std::size_t{1024}, &bytes);
+        if (!is_size || sizes.size() == Topology::huge_page_size_capacity) return os_door::Visit::proceed;
+        std::size_t position = 0;
+        for (std::size_t const held : sizes.view()) {
+            if (held >= bytes) break;
+            ++position;
+        }
+        bool const is_inserted = base_core::Index<Topology::huge_page_size_capacity>::check(position).match(
+            [&sizes, bytes](base_core::Index<Topology::huge_page_size_capacity> at) noexcept {
+                return sizes.insert(at, bytes).is_ok();
+            },
+            [] noexcept { return false; });
+        CRUCIBLE_FATAL_INVARIANT(is_inserted);
+        return os_door::Visit::proceed;
+    };
+    static_cast<void>(
+        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry));
+    return sizes;
 }
 
 // The facts of the map and the level order of the host.
@@ -1191,7 +1416,9 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     page_size_ = topology_detail::probe_page_size_();
 
     topology_detail::PathBuilder const root{io, block, sysfs_root};
-    hugepage_2mb_ = topology_detail::probe_hugepage_2mb_available_(root);
+    thp_mode_ = topology_detail::probe_thp_mode_(root);
+    hugepage_2mb_ = thp_mode_ == ThpMode::Always || thp_mode_ == ThpMode::Madvise;
+    huge_page_sizes_ = topology_detail::probe_huge_page_sizes_(root);
 
     topology_detail::CpuNames const names = topology_detail::probe_cpu_vendor_and_model_(io, block);
     cpu_vendor_ = names.vendor;
@@ -1209,6 +1436,7 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     // The fallback map: the CPUs of the one fallback node, with that node as
     // their one fact.
     online_ = *cores_on_node_.view().get(0).expect("the fallback holds one node");
+    present_ = online_;
     facts_ = mint_heap_array(alloc, ElementCount{::foundation::algebra::lattices::cpu_capacity}, CpuFacts{});
     for (CpuIndex const cpu : online_) {
         facts_.set(cpu.raw(), CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<0>()),
@@ -1303,6 +1531,22 @@ Option<CpuFacts> Topology::facts_of(CpuIndex cpu) const noexcept {
     return Option<CpuFacts>::some(*facts_.view().get(cpu.raw()).expect("a CPU of a mask has an entry of the map"));
 }
 
+Option<CacheGroup> Topology::cache_of(CpuIndex cpu, CacheLevel level, CacheKind kind) const noexcept {
+    return topology_detail::find_cache(cache_groups_.view(), cpu, level, kind);
+}
+
+Option<DieSlot> Topology::die_of(CpuIndex cpu) const noexcept {
+    if (!online_.holds(cpu) || cpu.raw() >= die_of_cpu_.size()) return none;
+    std::uint16_t const slot = *die_of_cpu_.view().get(cpu.raw()).expect("the test above bounds the CPU");
+    if (slot == CpuFacts::kNoSlot) return none;
+    return Option<DieSlot>::some(DieSlot{slot});
+}
+
+Option<CpuTraits> Topology::traits_of(CpuIndex cpu) const noexcept {
+    if (!online_.holds(cpu) || cpu.raw() >= traits_.size()) return none;
+    return Option<CpuTraits>::some(*traits_.view().get(cpu.raw()).expect("the test above bounds the CPU"));
+}
+
 AffinityMask Topology::siblings_of(CpuIndex cpu) const noexcept {
     AffinityMask siblings{};
     for (CpuFacts const& facts : facts_of(cpu)) {
@@ -1388,10 +1632,9 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     }
     NodeNumbers const nodes = std::move(listed_nodes).value_or(NodeNumbers{});
 
-    // Reading one CPU's caches assumes every core has the same hierarchy.  A
-    // part that mixes performance and efficiency cores would need each core
-    // probed separately.
-
+    // The probe reads the caches of each CPU, so a part whose groups differ,
+    // such as one with stacked cache on one die, gives each cache its own
+    // size.  The scalar sizes are the sizes of the caches of the first CPU.
     // A CPU with no cache directory keeps the fallback sizes, and the probe
     // goes on to the cores, the L3 groups and the NUMA nodes.  The probe reads
     // each list of the tree before it writes a fact of the topology, so a list
@@ -1399,15 +1642,19 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     // The slots of the packages are written early, but packages() shows them
     // only after the count of the packages is written below.
     CpuIndex const first_cpu = *cpus.begin();
-    CacheGeometry geometry{.l1d = l1d_, .l1i = l1i_, .l2 = l2_, .l3 = l3_, .line = line_};
-    probe_cache_geometry_(root, first_cpu, geometry);
-
     ListRefusal refusal{};
+    base_core::HeapArray<CacheGroup> caches = probe_cache_table_(alloc, root, cpus, refusal);
     CoreTable core_table = probe_cores_(alloc, root, cpus, refusal);
     AffinityMask const isolated = ::foundation::algebra::lattices::AffinityLattice::meet(
         cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/isolated"), refusal));
     AffinityMask const nohz_full = ::foundation::algebra::lattices::AffinityLattice::meet(
         cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/nohz_full"), refusal));
+    ListedGroups die_groups =
+        probe_listed_groups_(alloc, root, cpus, "/topology/die_cpus_list", ListReaders::Each, refusal);
+    ListedGroups cluster_groups =
+        probe_listed_groups_(alloc, root, cpus, "/topology/cluster_cpus_list", ListReaders::Clustered, refusal);
+    base_core::HeapArray<CpuTraits> traits = probe_traits_(alloc, root, cpus, refusal);
+    AffinityMask const present = cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/present"), refusal);
 
     PackageTable table{
         .slots = packages_,
@@ -1415,7 +1662,7 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
         .id_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, kUnreadPackage),
     };
     const std::size_t physical_cores = count_cores_and_packages_(alloc, root, cpus, table);
-    L3Groups groups = probe_l3_groups_(alloc, root, cpus, first_cpu, geometry, table, refusal);
+    L3Groups groups = l3_groups_of_(alloc, caches.view(), cpus, table);
     NumaTables numa = probe_numa_tables_(alloc, root, nodes, table, refusal);
     if (refusal.is_cpu_past_capacity) {
         source_ = Source::CpuPastCapacity;
@@ -1426,11 +1673,12 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     // but only because `enumerate_cpus_` filters on `cpuN/online`.  The
     // directory glob on its own counts unplugged CPUs.
     threads_ = cpus.popcount();
-    l1d_ = geometry.l1d;
-    l1i_ = geometry.l1i;
-    l2_ = geometry.l2;
-    l3_ = geometry.l3;
-    line_ = geometry.line;
+    l1d_ = size_at(caches.view(), first_cpu, CacheLevel{1}, CacheKind::Data, l1d_);
+    l1i_ = size_at(caches.view(), first_cpu, CacheLevel{1}, CacheKind::Instruction, l1i_);
+    l2_ = size_at(caches.view(), first_cpu, CacheLevel{2}, CacheKind::Data, l2_);
+    l3_ = size_at(caches.view(), first_cpu, CacheLevel{3}, CacheKind::Data, l3_);
+    line_ = line_of(caches.view(), first_cpu, line_);
+    cache_groups_ = std::move(caches);
     if (physical_cores != 0) {
         cores_ = physical_cores;
     }
@@ -1438,6 +1686,18 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
         l3_groups_ = std::move(groups.slots);
         l3_group_count_ = groups.count;
     }
+    if (die_groups.count != 0) {
+        dies_ = first_masks(alloc, die_groups.masks.view(), die_groups.count);
+        die_of_cpu_ = std::move(die_groups.slot_of_cpu);
+        die_source_ = DieSource::Sysfs;
+    } else {
+        dies_ = first_masks(alloc, l3_groups(), l3_group_count_);
+        die_of_cpu_ = slots_of_groups(alloc, dies_.view());
+        die_source_ = DieSource::L3Groups;
+    }
+    clusters_ = first_masks(alloc, cluster_groups.masks.view(), cluster_groups.count);
+    traits_ = std::move(traits);
+    present_ = ::foundation::algebra::lattices::AffinityLattice::join(present, cpus);
     if (numa.node_ids.size() != 0) {
         numa_node_ids_ = std::move(numa.node_ids);
         cores_on_node_ = std::move(numa.cores_on_node);

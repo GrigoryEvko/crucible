@@ -152,6 +152,117 @@ private:
     std::uint8_t flags_ = 0;
 };
 
+// The kind of one cache: the data half or the instruction half of a level, or
+// one cache for both, as sysfs writes the type of a cache index.
+enum class CacheKind : std::uint16_t {
+    Data,
+    Instruction,
+    Unified,
+};
+
+// The level of a cache: 1 for the cache next to a core, and more for a cache
+// farther from it.
+struct CacheLevelTag final {};
+using CacheLevel = ::foundation::core::Id<CacheLevelTag, std::uint16_t>;
+
+// One cache of the host: its level, its kind, its size, its line, and the
+// online CPUs that share it.  The caches of one level can differ, as on a part
+// with stacked cache on one of its dies, so each cache keeps its own size.
+struct CacheGroup {
+    AffinityMask cpus{};
+    std::size_t size_bytes = 0;
+    std::uint32_t line_bytes = 0;
+    CacheLevel level{0};
+    CacheKind kind = CacheKind::Unified;
+};
+
+// The position of a die in dies().  A slot is a position, not an id of the
+// kernel.
+struct DieSlotTag final {};
+using DieSlot = ::foundation::core::Id<DieSlotTag, std::uint16_t>;
+
+// Where the dies of a topology come from: the die lists of sysfs, or the L3
+// groups when sysfs gives no die list, so each L3 group is then a die.
+enum class DieSource : std::uint8_t {
+    Sysfs,
+    L3Groups,
+};
+
+// The type of a core on a host with more than one type: a performance core or
+// an efficiency core.  Uniform on a host whose sysfs names no type.
+enum class CoreType : std::uint16_t {
+    Uniform,
+    Performance,
+    Efficiency,
+};
+
+// The capacity of a CPU that the kernel gives on a host of mixed cores, such
+// as an aarch64 part: 1024 for the largest core, and less for a smaller one.
+struct CpuCapacityTag final {};
+using CpuCapacity = ::foundation::core::Id<CpuCapacityTag, std::uint16_t>;
+
+// The rank of a core in the order of preference of the firmware: a core of a
+// higher rank runs at a higher clock.
+struct PreferredRankTag final {};
+using PreferredRank = ::foundation::core::Id<PreferredRankTag, std::uint32_t>;
+
+// The traits of one online CPU in 8 bytes: the type of its core, its capacity
+// and its preferred rank.  A trait that no file of sysfs gave has no value.
+class CpuTraits {
+public:
+    // The values that no file gives, behind the Option of each accessor.
+    static constexpr std::uint16_t kNoCapacity = 0xFFFF;
+    static constexpr std::uint32_t kNoRank = 0xFFFFFFFF;
+
+    constexpr CpuTraits() noexcept = default;
+
+    // A capacity of kNoCapacity and a rank of kNoRank read as no value, so the
+    // probe passes no such value.
+    constexpr CpuTraits(CoreType type, Option<CpuCapacity> capacity, Option<PreferredRank> rank) noexcept
+        : rank_{raw_rank_(rank)}, capacity_{raw_capacity_(capacity)}, type_{type} {}
+
+    [[nodiscard]] constexpr CoreType core_type() const noexcept { return type_; }
+    [[nodiscard]] constexpr Option<CpuCapacity> capacity() const noexcept {
+        if (capacity_ == kNoCapacity) return none;
+        return Option<CpuCapacity>::some(CpuCapacity{capacity_});
+    }
+    [[nodiscard]] constexpr Option<PreferredRank> preferred_rank() const noexcept {
+        if (rank_ == kNoRank) return none;
+        return Option<PreferredRank>::some(PreferredRank{rank_});
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(CpuTraits const&, CpuTraits const&) noexcept = default;
+
+private:
+    [[nodiscard]] static constexpr std::uint32_t raw_rank_(Option<PreferredRank> const& rank) noexcept {
+        std::uint32_t raw = kNoRank;
+        for (PreferredRank const held : rank) {
+            raw = held.raw();
+        }
+        return raw;
+    }
+    [[nodiscard]] static constexpr std::uint16_t raw_capacity_(Option<CpuCapacity> const& capacity) noexcept {
+        std::uint16_t raw = kNoCapacity;
+        for (CpuCapacity const held : capacity) {
+            raw = held.raw();
+        }
+        return raw;
+    }
+
+    std::uint32_t rank_ = kNoRank;
+    std::uint16_t capacity_ = kNoCapacity;
+    CoreType type_ = CoreType::Uniform;
+};
+
+// The mode of transparent huge pages: always, on a request of the madvise
+// call, or never.  Unknown when the probe read no mode.
+enum class ThpMode : std::uint8_t {
+    Unknown,
+    Always,
+    Madvise,
+    Never,
+};
+
 // How near two CPUs are: the finest level of the topology that holds both.
 // Same is one CPU, Sibling is one core, L3Group is one L3 cache, Node is one
 // NUMA node and Package is one socket.  Remote shares none of them, and a
@@ -349,6 +460,17 @@ public:
     // ask-for-it mode.
     [[nodiscard]] bool hugepage_2mb_available() const noexcept { return hugepage_2mb_; }
 
+    // The mode of transparent huge pages.
+    [[nodiscard]] ThpMode thp_mode() const noexcept { return thp_mode_; }
+
+    // The most sizes of huge pages that the probe keeps.
+    static constexpr std::size_t huge_page_size_capacity = 8;
+
+    // The sizes of the huge pages of the host in bytes, in ascending order,
+    // from the hugepages directory of sysfs.  Empty when the tree names none.
+    [[nodiscard]] View<std::size_t const> huge_page_sizes() const& noexcept { return huge_page_sizes_.view(); }
+    void huge_page_sizes() const&& = delete("the View names the storage of a temporary topology");
+
     // The vendor and the model of the first CPU of /proc/cpuinfo, or the
     // empty text when the probe read none.
     [[nodiscard]] TextView cpu_vendor() const& noexcept { return cpu_vendor_.view(); }
@@ -407,6 +529,41 @@ public:
 
     // The CPUs of the map: the CPUs that were online at the probe.
     [[nodiscard]] AffinityMask online_cpus() const noexcept { return online_; }
+
+    // The CPUs that the kernel holds as present, online or not, from the
+    // present list of sysfs.  The online CPUs when the tree gives no list.
+    [[nodiscard]] AffinityMask present_cpus() const noexcept { return present_; }
+
+    // Each cache of the online CPUs, one entry for each cache, in the order
+    // of the level, then of the kind, then of the first CPU (the caches in
+    // src/fixy/os/Topology.cpp).  Empty when sysfs names no cache.
+    [[nodiscard]] View<CacheGroup const> cache_groups() const& noexcept { return cache_groups_.view(); }
+    void cache_groups() const&& = delete("the View names the storage of a temporary topology");
+
+    // The cache of the level and the kind that holds the CPU, or no value.  A
+    // unified cache also answers for the data and the instruction kinds.
+    // Complexity: linear in the caches.
+    [[nodiscard]] Option<CacheGroup> cache_of(CpuIndex cpu, CacheLevel level, CacheKind kind) const noexcept;
+
+    // The dies of the online CPUs: one bandwidth group to the IO die or the
+    // memory of the package, which can hold more than one L3 group, as on a
+    // part with two L3 groups on each die.  In the order of the first CPU.
+    [[nodiscard]] View<AffinityMask const> dies() const& noexcept { return dies_.view(); }
+    void dies() const&& = delete("the View names the storage of a temporary topology");
+    [[nodiscard]] DieSource die_source() const noexcept { return die_source_; }
+
+    // The die of the CPU, or no value for a CPU of no die.  Complexity: O(1).
+    [[nodiscard]] Option<DieSlot> die_of(CpuIndex cpu) const noexcept;
+
+    // The clusters of the online CPUs that sysfs names with a cluster id: the
+    // cores that share one L2 cache, such as the efficiency cores of a hybrid
+    // part or the cores of an aarch64 cluster.  Empty when sysfs names none.
+    [[nodiscard]] View<AffinityMask const> clusters() const& noexcept { return clusters_.view(); }
+    void clusters() const&& = delete("the View names the storage of a temporary topology");
+
+    // The traits of a CPU that was online at the probe, or no value for each
+    // other CPU.  Complexity: O(1).
+    [[nodiscard]] Option<CpuTraits> traits_of(CpuIndex cpu) const noexcept;
 
     // The other hardware threads of the core of the CPU, as the probe read
     // them, or the empty mask for a CPU with no core or with no sibling.
@@ -519,6 +676,18 @@ private:
     AffinityMask isolated_{};
     AffinityMask nohz_full_{};
     LevelOrder level_order_ = LevelOrder::L3InNode;
+
+    // The caches, the dies and their slot of each CPU id, the clusters, the
+    // traits of each CPU id, the present CPUs and the pages.
+    HeapArray<CacheGroup> cache_groups_{};
+    HeapArray<AffinityMask> dies_{};
+    HeapArray<std::uint16_t> die_of_cpu_{};
+    DieSource die_source_ = DieSource::L3Groups;
+    HeapArray<AffinityMask> clusters_{};
+    HeapArray<CpuTraits> traits_{};
+    AffinityMask present_{};
+    ThpMode thp_mode_ = ThpMode::Unknown;
+    FixedList<std::size_t, huge_page_size_capacity> huge_page_sizes_{};
 
     // The position of a node id, or no value for an id that names no node.
     // Complexity: linear in the nodes.

@@ -1289,8 +1289,8 @@ void test_two_probes_give_one_map() {
 
 // A tree of count CPUs in two packages, with one L3 group for each pair of
 // CPUs, a core of its own for each CPU, and one node.  Each CPU has five
-// files that the probe reads: its core id, its package id, its SMT siblings,
-// and the level and the CPU list of its L3 cache.  It has no online file.
+// files: its core id, its package id, its SMT siblings, and the level and the
+// CPU list of its L3 cache.  It has no online file.
 void plant_pairs_host(FakeSysfsTree const& tree, std::uint32_t count) {
     for (std::uint32_t cpu = 0; cpu < count; ++cpu) {
         std::uint32_t const first = cpu - cpu % 2;
@@ -1334,10 +1334,14 @@ void plant_pairs_host(FakeSysfsTree const& tree, std::uint32_t count) {
     return after - before - of_count;
 }
 
-// The probe reads each file of a CPU one time.  The read calls of a tree of 8
-// CPUs less those of a tree of 4 CPUs are the reads of the files of 4 CPUs,
-// because each other read of the probe, of the host and of the counts is the
-// same for the two trees.  Each CPU of the trees has five files.
+// The probe reads each file of a CPU one time, and the CPU list of a cache one
+// time for the cache.  The read calls of a tree of 8 CPUs less those of a tree
+// of 4 CPUs are the reads of the files of 4 CPUs, because each other read of
+// the probe, of the host and of the counts is the same for the two trees.
+// Each CPU of the trees has four files of its own: its core id, its package
+// id, its SMT siblings and the level of its L3 cache.  The two CPUs of a pair
+// share the list of their L3 cache, so the probe reads that list for the first
+// CPU of the pair alone.  So 4 CPUs give 4 * 4 + 2 reads.
 void test_probe_reads_each_file_of_a_cpu_once() {
     std::uint64_t const per_file = read_calls_of_one_file();
     if (per_file == 0) {
@@ -1346,7 +1350,7 @@ void test_probe_reads_each_file_of_a_cpu_once() {
     }
     std::uint64_t const small = read_calls_of_probe(4);
     std::uint64_t const large = read_calls_of_probe(8);
-    CRUCIBLE_TEST_ASSERT(kTest, large - small == 4 * 5 * per_file);
+    CRUCIBLE_TEST_ASSERT(kTest, large - small == (4 * 4 + 2) * per_file);
 }
 
 }  // namespace

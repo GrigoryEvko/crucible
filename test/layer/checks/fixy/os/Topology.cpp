@@ -37,4 +37,23 @@ static_assert(CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::co
                   .is_some_and([](NumaNodeId node) noexcept { return node == NumaNodeId::constant<253>(); }));
 static_assert(CpuFacts{none, none, none, none, Isolation::Shared, Tick::Periodic}.node().is_none());
 
+// The traits of one CPU take 8 bytes with no padding, and the traits of no
+// file have no value.
+static_assert(sizeof(CpuTraits) == 8);
+static_assert(CpuTraits{}.core_type() == CoreType::Uniform && CpuTraits{}.capacity().is_none()
+              && CpuTraits{}.preferred_rank().is_none());
+static_assert(CpuTraits{CoreType::Efficiency, Option<CpuCapacity>::some(CpuCapacity{512}),
+                        Option<PreferredRank>::some(PreferredRank{196})}
+                  .capacity()
+                  .is_some_and([](CpuCapacity held) noexcept { return held == CpuCapacity{512}; }));
+static_assert(CpuTraits{CoreType::Efficiency, none, Option<PreferredRank>::some(PreferredRank{0})}
+                  .preferred_rank()
+                  .is_some_and([](PreferredRank held) noexcept { return held == PreferredRank{0}; }));
+
+// A cache holds its mask, its size, its line, its level and its kind with no
+// padding byte.
+static_assert(sizeof(CacheGroup)
+              == sizeof(AffinityMask) + sizeof(std::size_t) + sizeof(std::uint32_t) + sizeof(CacheLevel)
+                     + sizeof(CacheKind));
+
 }  // namespace fixy::topology

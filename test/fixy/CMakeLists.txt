@@ -6923,6 +6923,10 @@ crucible_planted_sysfs_cpu("${_split_l3_root}" 0 0 0 "0-1")
 crucible_planted_sysfs_cpu("${_split_l3_root}" 1 1 0 "0-1")
 target_compile_definitions(test_topology PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}"
                                                  SPLIT_L3_SYSFS_ROOT="${_split_l3_root}")
+# The facts of the CPU map on planted trees of each shape of host: the caches
+# of each level for each group, the dies, the clusters, the traits of each
+# core, the present CPUs and the pages.
+fixy_test(test_topology_shapes)
 
 # Topology::probe_tree reads a sysfs tree under another root, and only a
 # context that owns the Test capability reaches it.
