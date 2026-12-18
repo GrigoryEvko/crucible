@@ -660,9 +660,11 @@ public:
     using FrameDepth = ::foundation::core::Index<kDepth>;
     using Seat = typename SleepRoster<kMembers>::Seat;
 
-    // Takes the key of the futex call and the bare tag of Nondet from the
-    // context (the gate), and a copy of the plan of the workers (the plan).
-    // Only an owner of a pool builds the key (the doors of the pool).
+    // Takes the key of the futex call and the bare tags of Nondet and Alloc
+    // from the context (the gate), and a copy of the plan of the workers (the
+    // plan).  The tag of Alloc is the capability of the flush of the outbox
+    // at each park and at the end of a caller run.  Only an owner of a pool
+    // builds the key (the doors of the pool).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
@@ -671,6 +673,7 @@ public:
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
+          alloc_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx)},
           workers_{
               ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {}
 
@@ -1031,7 +1034,8 @@ private:
                 []() noexcept { return Answer{}; });
         };
         while (true) {
-            Step step = self.seat_.find_work(key_, search).expect("a search of a caller of a call gives a value");
+            Step step =
+                self.seat_.find_work(key_, alloc_, search).expect("a search of a caller of a call gives a value");
             bool const has_settled = std::move(step).match(
                 [this, &self](StolenJob job) noexcept {
                     run_stolen_(self, job);
@@ -1074,7 +1078,7 @@ private:
         auto result = ::foundation::linear::call_lent(body, self);
         std::move(seat).release();
         std::move(ends.owner).release();
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc_);
         static_cast<void>(flushed);
         return result;
     }
@@ -1112,7 +1116,7 @@ private:
     void serve_(Worker& self) const noexcept {
         std::uint32_t const index = self.index_;
         while (true) {
-            LoopStep step = self.seat_.find_work(key_, [this, index]() noexcept { return search_(index); })
+            LoopStep step = self.seat_.find_work(key_, alloc_, [this, index]() noexcept { return search_(index); })
                                 .expect("a search of a worker gives a value");
             bool const has_stopped = std::move(step).match(
                 [this, &self](StolenJob job) noexcept {
@@ -1247,7 +1251,7 @@ private:
         std::uint32_t const index = self.index_;
         while (true) {
             Step step = self.seat_
-                            .find_work(key_,
+                            .find_work(key_, alloc_,
                                        [this, index, &frame, &key]() noexcept {
                                            using Answer = ::foundation::core::Option<Step>;
                                            if (frame.is_open(key)) return Answer::some(Step{FrameOpened{}});
@@ -1304,6 +1308,7 @@ private:
     // search or a post reads them from.
     ::fixy::futex::FutexKey const key_;
     ::foundation::effects::cap::Nondet const nondet_;
+    ::foundation::effects::cap::Alloc const alloc_;
     std::uint32_t const workers_ = 0;
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
     // 0 until the first stop, then 1 for good: the mark only moves forward,

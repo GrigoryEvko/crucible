@@ -55,8 +55,10 @@ using ::foundation::core::Atomic;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 // The context of the bodies: Block and Nondet admit the park of SpinThenPark
-// and the futex of its wake.
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
+// and the futex of its wake, and Alloc admits the flush of the outbox before
+// the park.
+using WorkerCtx =
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 // A budget of no spin, so each wait of the parking runs parks at once.

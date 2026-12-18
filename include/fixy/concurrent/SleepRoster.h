@@ -27,7 +27,8 @@
 //
 // Worker
 //   seat.find_work(ctx, search) enters the searching count and calls search
-//   until it gives a value:
+//   until it gives a value.  The context owns Alloc, the capability of the
+//   flush of step 5:
 //     1. kRoundsUntilSleepy rounds of search, with a spin pause after each.
 //     2. The worker becomes sleepy: it reads the events counter, and an even
 //        counter becomes odd, so a post sees that a worker watches it.
@@ -192,20 +193,26 @@ public:
         [[nodiscard]] RosterWorker worker() const noexcept { return worker_; }
 
         // Searches, and parks when it finds no work, until search gives a
-        // value (the worker).  The call gives that value.  The form with a
-        // key takes the key of the futex call that a context minted, as a
-        // pool holds it for its workers (the gate).
+        // value (the worker).  The call gives that value.  The park flushes
+        // the outbox of the heap of the thread, so the call takes the
+        // allocation capability.  The form with a key takes the key of the
+        // futex call and the tag of Alloc that a context gave, as a pool
+        // holds them for its workers (the gate).
         template <class Ctx, WorkSearch Search>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
+                  && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
         [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
-            return roster_->search_and_park_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
-                                             worker_, static_cast<Search&&>(search));
+            return roster_->search_and_park_(
+                ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), worker_,
+                static_cast<Search&&>(search));
         }
         template <WorkSearch Search>
-        [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, Search&& search) noexcept {
+        [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, ::foundation::effects::cap::Alloc const& alloc,
+                                     Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
-            return roster_->search_and_park_(key, worker_, static_cast<Search&&>(search));
+            return roster_->search_and_park_(key, alloc, worker_, static_cast<Search&&>(search));
         }
 
         // Gives the slot back and ends this seat (the seats), so the next
@@ -416,7 +423,8 @@ private:
 
     // The search and the park of the worker of a seat (the worker).
     template <WorkSearch Search>
-    [[nodiscard]] auto search_and_park_(::fixy::futex::FutexKey key, RosterWorker worker, Search&& search) noexcept {
+    [[nodiscard]] auto search_and_park_(::fixy::futex::FutexKey key, ::foundation::effects::cap::Alloc const& alloc,
+                                        RosterWorker worker, Search&& search) noexcept {
         CRUCIBLE_PRE(worker.raw() < workers_);
         static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
         while (true) {
@@ -428,7 +436,7 @@ private:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox());
+            if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox(alloc));
         }
     }
 

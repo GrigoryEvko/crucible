@@ -6542,6 +6542,11 @@ fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
 fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")
+# A park on a word flushes the outbox of the heap first, so park_unless
+# refuses a context with no Alloc.
+fixy_neg_compile_test(neg_concurrent_park_word_park_without_alloc
+  "no matching function for call to .*park_unless"
+  "CtxMayParkOnWord")
 # test_pair_latch runs the latch of two parties: an open before the wait, an
 # open after the spin budget that wakes a parked waiter, opens that race a
 # wait that parks and a wait that spins, and opens that land between the test
@@ -6677,6 +6682,11 @@ fixy_neg_compile_test(neg_event_count_park_from_the_foreground
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")
 fixy_neg_compile_test(neg_event_count_park_without_nondet
+  "no matching function for call to .wait_for"
+  "required for the satisfaction of .CtxFitsWaitPolicy<")
+# A context with Block and Nondet and no Alloc cannot park through wait_for,
+# because the park flushes the outbox of the heap first.
+fixy_neg_compile_test(neg_event_count_park_without_alloc
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")
 # A condition of wait_for that holds a token by value: the linear twin of the

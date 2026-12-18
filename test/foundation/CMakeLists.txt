@@ -3978,6 +3978,14 @@ foundation_neg_compile_test(neg_outbox_flushed_made_outside_the_flush
 foundation_neg_compile_test(neg_outbox_flushed_copied
   "use of deleted function .foundation::alloc::OutboxFlushed::OutboxFlushed\\(const foundation::alloc::OutboxFlushed&\\)"
   "neg_outbox_flushed_copied\\.cpp:[0-9]+:[0-9]+: error:")
+# The flush of the outbox takes the allocation capability: a flush with no tag
+# and a flush with the IO tag do not compile.
+foundation_neg_compile_test(neg_outbox_flush_without_alloc
+  "too few arguments to function .*foundation::alloc::flush_thread_outbox\\(const foundation::core::Alloc&\\)"
+  "neg_outbox_flush_without_alloc\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_outbox_flush_with_io_tag
+  "invalid initialization of reference of type .const foundation::core::Alloc&."
+  "neg_outbox_flush_with_io_tag\\.cpp:[0-9]+:[0-9]+: error:")
 # The duty of a thread to end its heap (foundation/alloc/Root.h) does not copy,
 # and its begin refuses a caller that keeps no duty.
 foundation_neg_compile_test(neg_thread_heap_duty_copied

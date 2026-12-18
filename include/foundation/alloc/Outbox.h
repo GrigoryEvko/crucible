@@ -3,9 +3,10 @@
 // The flush of the outbox of the heap of the calling thread, and its proof
 // (the remote free of foundation/alloc/HeapState.h).
 //
-//   flush_thread_outbox()   posts each open envelope of the outbox of the heap
-//                           of the calling thread to its owner, and gives an
-//                           OutboxFlushed
+//   flush_thread_outbox(alloc)
+//                           posts each open envelope of the outbox of the heap
+//                           of the calling thread to its owner, with the
+//                           allocation capability, and gives an OutboxFlushed
 //   OutboxFlushed           the proof that the outbox of the calling thread
 //                           held no open envelope at the end of the flush
 //
@@ -25,8 +26,15 @@
 //   envelopes posts each one with one exchange.  No path takes a lock, waits
 //   or calls the kernel.  A thread on the sentinel heap holds no envelope.
 //
+// Capability
+//   A flush gives the blocks of other heaps back to their owners, so it is an
+//   allocation door: it takes the allocation capability, as the claim of a
+//   heap does, and each flush shows the word Alloc at its call site.  A park
+//   door that flushes takes the tag from its context, or from the pool that
+//   took it from the context of its mint.
+//
 // Proof
-//   An OutboxFlushed has no copy and no move, and only flush_thread_outbox
+//   An OutboxFlushed has no copy and no move, and only the body of the flush
 //   makes one.  So a door that takes one by value, such as the park of a pool
 //   seat, gets it from a call of the flush in its argument list, and no free
 //   runs between the flush and the door.
@@ -36,15 +44,19 @@
 // src/foundation/alloc/Remote.cpp holds the body of the flush.
 
 #include <foundation/Platform.h>
+#include <foundation/core/AllocTag.h>
 
 namespace foundation::alloc {
 
 class OutboxFlushed;
 
-// Posts each open envelope of the outbox of the heap of the calling thread to
-// its owner (the open envelopes).  Complexity: O(1) with no open envelope,
-// else one exchange for each open envelope and O(64) slot reads.
-[[nodiscard]] OutboxFlushed flush_thread_outbox() noexcept;
+namespace detail {
+
+// The body of the flush (src/foundation/alloc/Remote.cpp).  Each door that
+// reaches it holds the allocation capability at its own call site.
+[[nodiscard]] OutboxFlushed flush_calling_outbox_() noexcept;
+
+}  // namespace detail
 
 // The proof that the outbox of the calling thread held no open envelope at
 // the end of a flush (the proof).
@@ -58,8 +70,20 @@ public:
     constexpr ~OutboxFlushed() {}
 
 private:
-    friend OutboxFlushed flush_thread_outbox() noexcept;
+    friend OutboxFlushed detail::flush_calling_outbox_() noexcept;
     constexpr OutboxFlushed() noexcept {}
 };
+
+// Posts each open envelope of the outbox of the heap of the calling thread to
+// its owner (the open envelopes), with the allocation capability (the
+// capability).  The door is inline and reads nothing of the tag, so no caller
+// takes the address of the tag, as for claim_thread_heap of
+// foundation/alloc/HeapState.h.  Complexity: O(1) with no open envelope, else
+// one exchange for each open envelope and O(64) slot reads.
+[[nodiscard, gnu::always_inline]] inline OutboxFlushed
+flush_thread_outbox(::foundation::core::Alloc const& capability) noexcept {
+    static_cast<void>(capability);
+    return detail::flush_calling_outbox_();
+}
 
 }  // namespace foundation::alloc

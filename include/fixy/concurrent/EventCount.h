@@ -323,12 +323,15 @@ template <class Policy>
 concept WaitPolicy = detail::is_wait_policy<Policy>;
 
 // A context that may wait by POLICY: each context for Spin, and a context
-// that owns Nondet and Block for a policy that parks.
+// that owns Nondet, Block and Alloc for a policy that parks.  A park flushes
+// the outbox of the heap of the thread first, and Alloc is the capability of
+// that flush.
 template <class Ctx, class Policy>
 concept CtxFitsWaitPolicy = ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Policy>
                          && (!Policy::should_park
                              || ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Block,
-                                                                    ::foundation::effects::Effect::Nondet>);
+                                                                    ::foundation::effects::Effect::Nondet,
+                                                                    ::foundation::effects::Effect::Alloc>);
 
 // A condition of a wait: a call with no argument that gives a bool and does
 // not throw.
@@ -359,7 +362,8 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
         }
         // The thread posts its open envelopes before it parks, so no remote
         // free waits in its outbox while it sleeps (foundation/alloc/Outbox.h).
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         static_cast<void>(flushed);
         for (;;) {
             EventWait const entry = events.prepare_wait();

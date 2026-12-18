@@ -72,6 +72,13 @@ template <class Ctx>
     requires ::fixy::futex::CtxMayUseFutex<Ctx>
 [[nodiscard]] ParkSeed mint_park_seed(Ctx const& ctx, AsymmetricFence fence) noexcept;
 
+// A context that may park a consumer on a word: it may use the futex, and it
+// owns Alloc, because a park flushes the outbox of the heap of the thread
+// first (foundation/alloc/Outbox.h).
+template <class Ctx>
+concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
+
 // How a park with a deadline ended (the deadline).
 enum class ParkEnd : std::uint8_t {
     had_work,  // the condition held after the heavy side, and no wait ran
@@ -130,7 +137,7 @@ public:
     // that the check reads and that the caller owns, such as the end of a
     // channel, so the check captures no such end.
     template <class Ctx, class HasWork, class... Parts>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx> && requires(HasWork&& check, Parts&... parts) {
+        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
             { static_cast<HasWork&&>(check)(parts...) } noexcept;
             static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
         }
@@ -138,7 +145,8 @@ public:
         // The consumer posts its open envelopes before it can park, so no
         // remote free waits in its outbox while it sleeps
         // (foundation/alloc/Outbox.h).
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         static_cast<void>(flushed);
         word_.store_release(kParked);
         fence_.heavy();
@@ -158,13 +166,14 @@ public:
     // other error for a word of the process and a deadline of its clock, so
     // an error ends the process.
     template <class Ctx, class HasWork, class... Parts>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx> && requires(HasWork&& check, Parts&... parts) {
+        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
             { static_cast<HasWork&&>(check)(parts...) } noexcept;
             static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
         }
     [[nodiscard]] ParkEnd park_unless_until(Ctx const& ctx, ::fixy::futex::Deadline deadline, HasWork&& has_work,
                                             Parts&... parts) const noexcept {
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         static_cast<void>(flushed);
         word_.store_release(kParked);
         fence_.heavy();

@@ -166,7 +166,7 @@ void HeapState::flush_outbox() noexcept {
     CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
 }
 
-OutboxFlushed flush_thread_outbox() noexcept {
+OutboxFlushed detail::flush_calling_outbox_() noexcept {
     HeapState& heap = current_heap();
     if (detail::RemoteDoor::has_open_envelope(heap)) [[unlikely]] {
         heap.flush_outbox();

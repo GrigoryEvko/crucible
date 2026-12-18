@@ -697,7 +697,7 @@ public:
     // through wake_consumer.  True when the ring held an entry or stop() held,
     // and the consumer did not wait.
     template <class Ctx, class Stop>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
     static bool park_consumer(Consumer& consumer, Ctx const& ctx, Stop&& stop) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *consumer.owner_;
         uint64_t const own_tail = consumer.state_.own_tail.get();

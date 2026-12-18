@@ -451,12 +451,12 @@ void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
             }
             heap.flush_bins();
             bool const is_counted = on_other_thread([&blocks] noexcept {
-                alloc::OutboxFlushed const first = alloc::flush_thread_outbox();
+                alloc::OutboxFlushed const first = alloc::flush_thread_outbox(grant_alloc());
                 static_cast<void>(first);
                 bool const was_quiet = alloc::is_sentinel(alloc::current_heap());
                 free_open(blocks);
                 bool const was_open = open_envelopes_of_thread() == kClasses;
-                alloc::OutboxFlushed const flushed = alloc::flush_thread_outbox();
+                alloc::OutboxFlushed const flushed = alloc::flush_thread_outbox(grant_alloc());
                 static_cast<void>(flushed);
                 return was_quiet && was_open && open_envelopes_of_thread() == 0;
             });

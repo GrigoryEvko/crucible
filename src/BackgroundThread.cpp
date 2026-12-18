@@ -253,10 +253,12 @@ namespace {
 
 // Posts the open envelopes of the thread of a stage at the end of a batch, so
 // the remote frees of the batch reach their owner heaps before the stage
-// waits for its next item (foundation/alloc/Outbox.h).  With no open
-// envelope, the call reads one word.
-void post_open_envelopes() noexcept {
-    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox();
+// waits for its next item (foundation/alloc/Outbox.h).  The flush takes the
+// tag of Alloc from the context of the stage.  With no open envelope, the
+// call reads one word.
+void post_open_envelopes(auto const& ctx) noexcept {
+    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
     static_cast<void>(flushed);
 }
 
@@ -273,7 +275,7 @@ void post_open_envelopes() noexcept {
 // envelopes of its thread (post_open_envelopes).
 template <class Producer, class T>
 void push_item(auto const& ctx, Producer& producer, ::fixy::Box<T>&& item, bool can_spin) noexcept {
-    post_open_envelopes();
+    post_open_envelopes(ctx);
     const auto end_on_refusal = [](auto pushed) noexcept {
         std::move(pushed).match([](::fixy::Unit /*pushed*/) noexcept {},
                                 [](::fixy::concurrent::PushRefused<::fixy::Box<T>> /*refused*/) noexcept {
@@ -1344,7 +1346,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park") : in.try_receive(ctx);
         step = std::move(received).match(publish_message, park_or_end);
         // Each message ends a batch of the publish stage.
-        detail::bg_pipeline::post_open_envelopes();
+        detail::bg_pipeline::post_open_envelopes(ctx);
         if (step == StageStep::Park && !idle.spins(ctx))
             static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in));
     }
