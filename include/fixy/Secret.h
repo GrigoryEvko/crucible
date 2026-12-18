@@ -260,9 +260,12 @@ template <typename Make>
     requires std::is_object_v<Make> && ::foundation::core::LinearBody<Make> && std::is_invocable_v<Make&&>
 void mint_secret_from_call(Make make) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// The annotation secret_payload of foundation/core/Zeroize.h tells each typed
+// release door of the base that a block of a Secret, or of a type that holds
+// one, holds a secret, so the door clears the block before it goes back.
 template <typename T>
     requires SecretPayload<T>
-class [[nodiscard]] Secret
+class [[nodiscard]][[= ::foundation::core::secret_payload{}]] Secret
     : public graded_facade<
           ::foundation::algebra::ModalityKind::Comonad,
           ::foundation::algebra::lattices::ConfLattice::At<::foundation::algebra::lattices::Conf::Secret>, T> {

@@ -17,9 +17,17 @@
 // clears a value of either kind.  The reflection walk below reads the
 // annotation, so no code of this header names a holder, and a holder names no
 // type that it holds.
+//
+// A class whose value is a secret carries the annotation secret_payload, as
+// fixy::Secret does.  HoldsSecret<T> holds for such a class and for each type
+// that holds one by value.  Each typed release door of the base, such as the
+// end of a Box or of a HeapArray, clears the bytes of a block of such a type
+// with zeroize_storage_ before the block goes back, in an if constexpr, so
+// each other type pays nothing.
 
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
+#include <foundation/reflect/HoldsAnnotated.h>
 
 #include <cstddef>
 #include <meta>
@@ -119,5 +127,20 @@ constexpr void clear_value(T& object) noexcept {
         object.zeroize();
     }
 }
+
+// The annotation of a class whose value is a secret, such as fixy::Secret.
+// The class states it on its definition:
+//
+//     class [[= ::foundation::core::secret_payload{}]] Key { ... };
+struct secret_payload final {};
+
+// A type that holds a secret by value: a class that carries secret_payload,
+// or a type with a base or a member, private ones too, that holds one, or an
+// array of such elements (HoldsAnnotated of foundation/reflect/HoldsAnnotated.h).
+// A pointer and a reference hold no secret by value.  Each typed release door
+// of the base clears the bytes of a block of such a type before the block
+// goes back, so no byte of a secret stays in a free block.
+template <class T>
+concept HoldsSecret = ::foundation::reflect::HoldsAnnotated<T, secret_payload>;
 
 }  // namespace foundation::core

@@ -234,4 +234,12 @@ static_assert(!SecretPayload<detail::secret_payload_witness::OwnerWithTwoDoors>,
               "two clear doors state no door: a holder cannot tell which one clears the value");
 static_assert(!SecretPayload<detail::secret_payload_witness::OwnerWithPrivateDoor>);
 
+// A Secret carries secret_payload of foundation/core/Zeroize.h, so a block of
+// a Secret, or of a record that holds one, is a block that each typed release
+// door of the base clears.  Its payload alone holds no secret.
+static_assert(::foundation::core::HoldsSecret<Secret<int>>
+              && ::foundation::core::HoldsSecret<Secret<detail::secret_payload_witness::PlainKey>>);
+static_assert(!::foundation::core::HoldsSecret<int>
+              && !::foundation::core::HoldsSecret<detail::secret_payload_witness::PlainKey>);
+
 }  // namespace fixy
