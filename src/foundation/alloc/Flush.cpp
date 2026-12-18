@@ -130,7 +130,7 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     }
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
-    count_slow_path_();
+    count_slow_path_(size_class);
     // The envelopes of the inbox go back to their slabs first (the remote
     // free).  The class zero names no envelope, so no word goes to a bin.
     static_cast<void>(drain_linked_inbox_(SizeClass{}));
@@ -155,6 +155,36 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, head))
                    .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
                    .with_mark(has_mark ? detail::BinMark::erased : detail::BinMark::none);
+}
+
+void HeapState::shrink_idle_bins_() noexcept {
+    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
+        bool const is_active =
+            active_classes_.test(ActiveClassIndex::check(std::size_t{value} - 1U).expect("a class lies in 1 to 64"));
+        if (is_active) continue;
+        Bin& bin = bins_[value];
+        auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
+        auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
+        std::size_t const count =
+            core::narrow<std::size_t>(empty_end - top).expect("the top of a bin stack lies at or below its empty end");
+        std::size_t const given = count / 2;
+        if (given == 0) continue;
+        // The older half lies next to empty_end, and it goes back with the
+        // checks of the bin.  The newer half moves up to end at empty_end.
+        // The run moves up, so the copy starts at its last word.
+        give_back_marked_(checks_of_(bin), SizeClass{core::wrapping_narrow<std::uint8_t>(value)}, empty_end - given,
+                          core::ElementCount{given});
+        std::size_t const kept = count - given;
+        for (std::size_t index = kept; index-- > 0;) {
+            top[given + index] = top[index];
+        }
+        // The kept half keeps each word of an erased release that it held,
+        // so the mark stays as it is.
+        bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(
+                       __builtin_bit_cast(std::uint64_t, top + given))
+                       .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
+                       .with_mark(bin.head.mark());
+    }
 }
 
 void HeapState::flush_bins() noexcept {

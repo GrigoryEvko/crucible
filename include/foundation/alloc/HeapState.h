@@ -158,6 +158,14 @@
 //   call, so a replay ticks in the same order (DetSafe).  The fast paths do
 //   not count.
 //
+//   The tick also gives back the blocks that a bin held for no use.  A class
+//   whose bin had no refill and no flush in the period of the tick is idle:
+//   its bin never ran empty or full, so its blocks sat between the two.  The
+//   tick gives the older half of each idle bin back to its slabs, so a class
+//   that a thread stops to use holds half as many blocks after each period.
+//   The slow paths record the active classes in active_classes_, and the
+//   fast paths record nothing, so they do not change.
+//
 // Cell
 //   tls_heap_ is a thread_local with the initial-exec model and constinit, so
 //   a read is the load of its offset and one load through the thread pointer,
@@ -225,6 +233,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LendCount.h>
 #include <foundation/core/MarkedAddress.h>
@@ -271,6 +280,11 @@ using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
 
 // The slow paths of a heap from one tick to the next (the ticks).
 inline constexpr std::uint64_t kHeapTickPeriod = 1024;
+
+// The classes of a heap with a refill or a flush in the period of a tick: the
+// key of class c is c - 1, below kSizeClassCount (the ticks).
+using ActiveClassIndex = ::foundation::core::Index<kSizeClassCount>;
+using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, ActiveClassIndex>;
 
 // The node of a heap: the index of a NUMA node, the index_type of NumaNodeId
 // of foundation/os/NumaNode.h, whose count kMaxNumaNodes the check file of
@@ -582,6 +596,14 @@ public:
     // owner thread reads it.  Complexity: one load.
     [[nodiscard]] constexpr HeapTick ticks() const noexcept { return ticks_; }
 
+    // The blocks in the bin of the class (the bins).  Only the owner thread
+    // reads it.  Complexity: two loads and one subtraction.
+    [[nodiscard]] ::foundation::core::ElementCount bin_blocks(SizeClass size_class) const noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
+        Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        return ::foundation::core::ElementCount{(bin.empty_end - bin.head.address()) / sizeof(AddressWord)};
+    }
+
     // Posts each open envelope of the outbox to the inbox of its owner, so
     // no remote free stays in this heap (the remote free).  A pipeline stage
     // or a pool worker calls it before it parks, and at a task boundary.
@@ -722,17 +744,38 @@ private:
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
     // (the ticks).  Each slow path of a claimed heap calls it first.
     // Complexity: O(1) between two ticks.
-    void count_slow_path_() noexcept {
+    // The class of the slow path, a refill or a flush of its bin, is active
+    // in the period of the tick.  A post names the class zero, which names no
+    // class.
+    void count_slow_path_(SizeClass active) noexcept {
+        note_active_(active);
         ticks_ = ticks_.advanced(std::uint64_t{1});
         if (ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
-            tick_();
+            tick_(active);
         }
     }
 
-    // The tick (Remote.cpp): posts each open envelope of the outbox, and
-    // drains the inbox.  It reads no clock and issues no system call.
-    // Complexity: O(kOutboxSlots) and O(n) for n words of the inbox.
-    [[gnu::cold, gnu::noinline]] void tick_() noexcept;
+    // Puts the class into the active classes of the period, unless it is the
+    // class zero.  Complexity: O(1).
+    void note_active_(SizeClass active) noexcept {
+        std::uint8_t const value = static_cast<std::uint8_t>(active);
+        if (value == 0) return;
+        active_classes_.set(ActiveClassIndex::check(std::size_t{value} - 1U).expect("a class lies in 1 to 64"));
+    }
+
+    // The tick (Remote.cpp): posts each open envelope of the outbox, drains
+    // the inbox, gives half of each idle bin back to its slabs, and starts a
+    // new period with the active class alone.  It reads no clock and issues
+    // no system call.  Complexity: O(kOutboxSlots), O(n) for n words of the
+    // inbox, and O(m) for m blocks of the idle bins.
+    [[gnu::cold, gnu::noinline]] void tick_(SizeClass active) noexcept;
+
+    // Gives the older half of the blocks of each bin whose class had no
+    // refill and no flush in the period back to their slabs (Flush.cpp, the
+    // ticks).  An active bin keeps its blocks, so the bin of a refill or of a
+    // flush in progress does not change.  Complexity: O(m) for m blocks of
+    // the idle bins.
+    void shrink_idle_bins_() noexcept;
 
     // Gives each envelope of the inbox back (Remote.cpp).  An envelope of the
     // class wanted fills the empty bin of the class first, with the erased
@@ -885,7 +928,9 @@ private:
     std::uint64_t window_bytes_{0};
     SlabView slab_records_{};
     ChunkView chunk_records_{};
-    std::uint8_t header_spare_[8]{};
+    // The classes with a refill or a flush of their bin in the period of the
+    // tick: the bit of class c is c - 1 (the ticks).
+    ActiveClasses active_classes_{};
     // The bin of each class, at the index of the class.  Index 0 names no
     // class.
     Bin bins_[kSizeClassCount + 1]{};

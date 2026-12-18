@@ -26,6 +26,8 @@
 //     keyed slots of the outbox in each census.
 //   - A busy thread that never parks keeps its envelopes open until the
 //     tick of its slow paths, and the tick posts each one.
+//   - A bin whose class had no refill and no flush in a period loses the
+//     older half of its blocks at the tick, and an active bin keeps them.
 //   - A wait of an event count, a park of a park word and a park of a seat
 //     of a sleep roster post each open envelope before they can park.
 
@@ -550,6 +552,38 @@ void tick_posts_the_open_envelopes(TestRunnerCtx const& test) {
     pass(test, "  tick_posts_the_open_envelopes: PASSED\n");
 }
 
+// The class of the bin that turns idle in the test of the idle bins.
+constexpr std::uint32_t kIdleClass = 20;
+
+// A bin whose class had a refill in the period of a tick keeps its blocks at
+// that tick.  In the next period the class has no refill and no flush, and
+// its tick gives the older half of the bin back to its slabs.
+void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_halved, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const idle = class_of(kIdleClass);
+            BlockIndex const idle_block = block_at(kOpenBlocks + kStepBlocks);
+            TickSteps steps{};
+            step_until_phase(own, blocks, steps, 1);
+            blocks.words.set(idle_block, allocate_raw(own, idle));
+            release_raw(own, idle, blocks.words.at(idle_block));
+            std::size_t const filled = own.bin_blocks(idle).raw();
+            step_until_phase(own, blocks, steps, 0);
+            bool const is_kept_while_active = own.bin_blocks(idle).raw() == filled;
+            step_until_phase(own, blocks, steps, 1);
+            step_until_phase(own, blocks, steps, 0);
+            bool const is_halved_when_idle = own.bin_blocks(idle).raw() == filled - filled / 2;
+            end_steps(own, blocks, steps);
+            return filled >= 2 && is_kept_while_active && is_halved_when_idle;
+        });
+        return is_halved;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  tick_halves_an_idle_bin: PASSED\n");
+}
+
 // A seat of a sleep roster on the calling thread searches until the outbox of
 // the thread holds no open envelope.  Each search before the first park reads
 // the open envelopes of the frees of the caller, so the seat parks, and a
@@ -691,6 +725,7 @@ int main() {
     foreign_address_dies_at_the_ambient_free(test);
     flush_thread_outbox_posts_each_open_envelope(test);
     tick_posts_the_open_envelopes(test);
+    tick_halves_an_idle_bin(test);
     parks_post_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
