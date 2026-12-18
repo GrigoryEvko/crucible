@@ -8,7 +8,10 @@
 // huge page free.
 //
 // The broker: its thread books through a source that states each unit huge,
-// and it fills the stash of a node for the standing demand of the node.
+// and it fills the stash of a node for the standing demand of the node.  The
+// source also states the THP mode and the headroom of the host, so the test
+// runs the arms of THP off and of no headroom, where the broker books
+// nothing and each take misses.
 
 #include <fixy/concurrent/HugePageBroker.h>
 
@@ -81,16 +84,41 @@ void a_census_of_another_span_gives_the_span_back(::fixy::TestRunnerCtx const& t
     ::fixy::check::pass(test, "a census of another span gives the span back\n");
 }
 
-// A source that books through the test door and states each unit of its
-// spans huge, so the broker admits each span on each host.
+using ::fixy::pages::ThpMode;
+using Headroom = ::foundation::core::Option<::foundation::core::ByteCount>;
+
+// A source that states the THP mode and the headroom of the host, books
+// through the test door, and states each unit of its spans huge, so the
+// broker admits each span on each host.  With the mode never, or with a
+// headroom of less than one unit, the broker must book nothing, so a booking
+// there ends the process.
 class StatedSource final {
 public:
-    explicit StatedSource(::fixy::TestRunnerCtx test) noexcept : test_{test} {}
+    StatedSource(::fixy::TestRunnerCtx test, ThpMode mode, Headroom headroom) noexcept
+        : test_{test}, mode_{mode}, headroom_{headroom} {}
+
+    [[nodiscard]] ::foundation::core::Result<ThpMode, os::Errno>
+    thp_mode(concurrent::SourceKey const& /*key*/, concurrent::BrokerCtx const& /*ctx*/) noexcept {
+        return ::foundation::core::Result<ThpMode, os::Errno>{mode_};
+    }
+
+    [[nodiscard]] ::foundation::core::Result<Headroom, os::Errno>
+    memory_headroom(concurrent::SourceKey const& /*key*/, concurrent::BrokerCtx const& /*ctx*/) noexcept {
+        return ::foundation::core::Result<Headroom, os::Errno>{headroom_};
+    }
 
     [[nodiscard]] ::foundation::core::Result<os::BookedSpan, os::Errno> book(concurrent::SourceKey const& /*key*/,
                                                                              concurrent::BrokerCtx const& /*ctx*/,
                                                                              os::SpanUnits units,
                                                                              os::Placement placement) noexcept {
+        bool const has_no_room = headroom_.match(
+            [](::foundation::core::ByteCount bytes) noexcept {
+                return bytes.raw() < ::foundation::core::kHugePageBytes.raw();
+            },
+            []() noexcept { return false; });
+        if (mode_ == ThpMode::never || has_no_room) {
+            ::foundation::core::fatal("the broker booked a span with THP off or with no headroom");
+        }
         return concurrent::book_test_span(test_, units, placement);
     }
 
@@ -112,6 +140,8 @@ public:
 
 private:
     ::fixy::TestRunnerCtx test_;
+    ThpMode mode_ = ThpMode::madvise;
+    Headroom headroom_{};
 };
 
 namespace eff = ::foundation::effects;
@@ -125,17 +155,23 @@ using StartCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
-// A broker of spans of one unit with the stated source, or no value when the
-// kernel is older than its floor, when the base page is not 4 KiB, or when
-// another broker lives.
-[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test) noexcept {
+// A broker of spans of one unit with a source of the mode and the headroom,
+// or no value when the kernel is older than its floor, when the base page is
+// not 4 KiB, or when another broker lives.
+[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test, ThpMode mode,
+                                                                       Headroom headroom) noexcept {
     using os::KernelFlag;
     auto fault = os::mint_flag_admitted<KernelFlag::per_vma_anonymous_fault>(os::running_kernel());
     auto census = os::mint_flag_admitted<KernelFlag::pagemap_scan>(os::running_kernel());
     if (fault.is_none() || census.is_none()) return ::foundation::core::Option<BrokerBox>{};
-    return concurrent::mint_huge_page_broker(StartCtx{eff::testing::bg()}, StatedSource{test},
+    return concurrent::mint_huge_page_broker(StartCtx{eff::testing::bg()}, StatedSource{test, mode, headroom},
                                              os::SpanUnits::constant<1>(), std::move(fault).expect("the fault proof"),
                                              std::move(census).expect("the census proof"));
+}
+
+// A broker of a host with THP on and no limit of memory.
+[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test) noexcept {
+    return mint_stated_broker(test, ThpMode::madvise, Headroom{});
 }
 
 // Spins until the stash of the node holds count spans.  False when the broker
@@ -177,12 +213,7 @@ void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
         concurrent::StashNode const node = ::fixy::index<0>();
         CRUCIBLE_TEST_ASSERT(test, broker->take(empty_node).is_none() && broker->misses() == 1);
         concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<2>());
-        bool const is_filled = wait_until_held(*broker, node, 2);
-        if (broker->status() == concurrent::BrokerStatus::thp_never) {
-            ::fixy::report(::fixy::Sink::Err, "[skipped] the broker: the THP mode of the host is never\n");
-            return;
-        }
-        CRUCIBLE_TEST_ASSERT(test, is_filled && broker->refusals() == 0);
+        CRUCIBLE_TEST_ASSERT(test, wait_until_held(*broker, node, 2) && broker->refusals() == 0);
         ::fixy::check::expect_dies(
             test,
             [&broker, node] noexcept {
@@ -200,6 +231,50 @@ void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
                               "of the process lives at a time\n");
 }
 
+// With THP off, the thread of the broker ends at its start and books
+// nothing: a demand fills no slot, and each take misses, so the taker takes
+// base pages.  The source ends the process at a booking.
+void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, ThpMode::never, Headroom{});
+    if (minted.is_none()) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    while (broker->status() == concurrent::BrokerStatus::running)
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(test, broker->status() == concurrent::BrokerStatus::thp_never);
+    concurrent::StashNode const node = ::fixy::index<0>();
+    concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<2>());
+    CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none() && broker->misses() == 1);
+    CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0 && broker->refusals() == 0);
+    ::fixy::check::pass(test, "with THP off the broker books nothing, and each take misses\n");
+}
+
+// With a headroom of the cgroup of less than one span and its margin, each
+// round refuses its booking before the source books: a demand fills no slot,
+// and each take misses, so the taker takes base pages.  The source ends the
+// process at a booking.
+void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted =
+        mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
+    if (minted.is_none()) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    concurrent::StashNode const node = ::fixy::index<0>();
+    concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<2>());
+    while (broker->refusals() == 0)
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(test, broker->status() == concurrent::BrokerStatus::running);
+    CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none() && broker->misses() == 1);
+    CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0);
+    ::fixy::check::pass(test, "with no headroom the broker refuses each booking, and each take misses\n");
+}
+
 }  // namespace
 
 int main() {
@@ -208,5 +283,7 @@ int main() {
     a_unit_of_base_pages_gives_the_span_back(test);
     a_census_of_another_span_gives_the_span_back(test);
     a_demand_fills_the_stash_of_its_node(test);
+    thp_off_books_nothing(test);
+    zero_headroom_books_nothing(test);
     return 0;
 }

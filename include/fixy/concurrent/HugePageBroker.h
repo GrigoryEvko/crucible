@@ -225,23 +225,32 @@ using BrokerCtx = ::foundation::effects::child_context_t<::fixy::BgLoadCtx, Brok
 // books through a source.
 class SourceKey;
 
-// A source of spans for the broker (source): it books a span at a placement
-// with the context of the thread of the broker, and it gives the census of a
-// span that it booked.  Each door takes the key of a source, so only a broker
-// calls it.  The kernel source books through the door of the booking and
-// gives the census of the booking.  A test source states its census, so a
-// test runs on a host with no huge page free.
+// A source of spans for the broker (source): the host as the broker reads
+// it.  It gives the THP mode of the system and the memory headroom of the
+// cgroup, it books a span at a placement with the context of the thread of
+// the broker, and it gives the census of a span that it booked.  Each door
+// takes the key of a source, so only a broker calls it.  The kernel source
+// reads the files of the kernel, books through the door of the booking, and
+// gives the census of the booking.  A test source states each answer, so a
+// test runs each arm of the broker on a host with no huge page free.
 template <class Source>
-concept HugePageSource =
-    requires(Source& source, SourceKey const& key, BrokerCtx const& ctx, ::foundation::os::SpanUnits units,
-             ::foundation::os::Placement placement, ::foundation::os::BookedSpan const& span) {
-        {
-            source.book(key, ctx, units, placement)
-        } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>>;
-        {
-            source.census_of(key, span)
-        } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>>;
-    };
+concept HugePageSource = requires(Source& source, SourceKey const& key, BrokerCtx const& ctx,
+                                  ::foundation::os::SpanUnits units, ::foundation::os::Placement placement,
+                                  ::foundation::os::BookedSpan const& span) {
+    {
+        source.thp_mode(key, ctx)
+    } noexcept -> std::same_as<::foundation::core::Result<::fixy::pages::ThpMode, ::foundation::os::Errno>>;
+    {
+        source.memory_headroom(key, ctx)
+    } noexcept -> std::same_as<
+        ::foundation::core::Result<::foundation::core::Option<::foundation::core::ByteCount>, ::foundation::os::Errno>>;
+    {
+        source.book(key, ctx, units, placement)
+    } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>>;
+    {
+        source.census_of(key, span)
+    } noexcept -> std::same_as<::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>>;
+};
 
 template <HugePageSource Source>
 class HugePageBroker;
@@ -258,11 +267,23 @@ public:
     SourceKey& operator=(SourceKey const&) = delete("a key of a source lives for the call of its broker");
 };
 
-// The source of the kernel (source): book_span with the key of the door and
-// the tags of the context of the thread of the broker.  Its census is the
-// census of the booking.  It holds no state.
+// The source of the kernel (source): the THP mode of the system file, the
+// headroom of the cgroup of the process, and book_span with the key of the
+// door and the tags of the context of the thread of the broker.  Its census
+// is the census of the booking.  It holds no state.
 class KernelHugePageSource final {
 public:
+    [[nodiscard]] ::foundation::core::Result<::fixy::pages::ThpMode, ::foundation::os::Errno>
+    thp_mode(SourceKey const& /*key*/, BrokerCtx const& ctx) noexcept {
+        return ::fixy::pages::read_thp_mode(ctx);
+    }
+
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Option<::foundation::core::ByteCount>,
+                                             ::foundation::os::Errno>
+    memory_headroom(SourceKey const& /*key*/, BrokerCtx const& ctx) noexcept {
+        return ::fixy::cgroup::read_memory_headroom(ctx);
+    }
+
     [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
     book(SourceKey const& /*key*/, BrokerCtx const& ctx, ::foundation::os::SpanUnits units,
          ::foundation::os::Placement placement) noexcept {
@@ -514,11 +535,11 @@ private:
     }
 
     // True when the headroom of the cgroup holds one more span and the
-    // margin.  A host with no limit, or a cgroup that the door cannot read,
+    // margin.  A host with no limit, or a cgroup that the source cannot read,
     // gives true.
-    [[nodiscard]] bool has_headroom_(BrokerCtx const& ctx) const noexcept {
+    [[nodiscard]] bool has_headroom_(SourceKey const& key, BrokerCtx const& ctx) noexcept {
         std::uint64_t const needed = units_.raw() * ::foundation::core::kHugePageBytes.raw() + kHeadroomMarginBytes;
-        return ::fixy::cgroup::read_memory_headroom(ctx).match(
+        return source_.memory_headroom(key, ctx).match(
             [needed](::foundation::core::Option<::foundation::core::ByteCount> room) noexcept {
                 return room.match(
                     [needed](::foundation::core::ByteCount bytes) noexcept { return bytes.raw() >= needed; },
@@ -532,8 +553,8 @@ private:
     // booking.  A span that finds no empty slot ends: a take on another
     // thread holds a slot for a moment, and the next booking fills it.
     [[nodiscard]] bool book_for_(BrokerCtx const& ctx, std::size_t node) noexcept {
-        if (!has_headroom_(ctx)) return false;
         SourceKey const key{};
+        if (!has_headroom_(key, ctx)) return false;
         ::foundation::os::Placement const placement = ::foundation::os::NumaNodeId::check(node).match(
             [](::foundation::os::NumaNodeId id) noexcept { return ::foundation::os::Placement::on_node(id); },
             []() noexcept { return ::foundation::os::Placement::unknown(); });
@@ -566,7 +587,8 @@ private:
     // round with a refused booking doubles the backoff, and each other round
     // starts it again at its first delay.
     void run_(BrokerCtx const& ctx) noexcept {
-        bool const is_thp_never = ::fixy::pages::read_thp_mode(ctx).match(
+        SourceKey const key{};
+        bool const is_thp_never = source_.thp_mode(key, ctx).match(
             [](::fixy::pages::ThpMode mode) noexcept { return mode == ::fixy::pages::ThpMode::never; },
             [](::foundation::os::Errno) noexcept { return false; });
         if (is_thp_never) {
