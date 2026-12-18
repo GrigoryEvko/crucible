@@ -849,6 +849,9 @@ witness <foundation/alloc/ChunkMap.h> private | foundation::alloc::ClaimedChunk 
 # A metadata layout claims the offsets of the sections of a region for its
 # count of chunks.  Only MetadataLayout::of builds one.
 witness <foundation/alloc/Outbox.h> private | foundation::alloc::OutboxFlushed | foundation::alloc::OutboxFlushed{}
+# The proof of a claimed heap.  Only the test of the owner entry of a heap
+# makes one.
+witness <foundation/alloc/HeapState.h> private | foundation::alloc::ClaimedHeap | foundation::alloc::ClaimedHeap{forge::rvalue<foundation::alloc::ChunkOwner>()}
 # The duty of a thread to end its heap.  Only begin_thread_heap makes one.
 witness <foundation/alloc/Root.h> private | foundation::alloc::ThreadHeapDuty | foundation::alloc::ThreadHeapDuty{}
 witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayout | foundation::alloc::MetadataLayout{}

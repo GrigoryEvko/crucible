@@ -23,7 +23,21 @@ struct Ending final {
 // destructor.  The holder is const, so no code fills it.
 constinit inline Immortal<Ending> const held{};
 
+// A proof class of a holder.
+struct ReadProof final {};
+
+// True when a holder reads with a proof of the class.
+template <class Holder, class Proof>
+concept HasProofRead = requires(Holder& holder, Proof const& proof) { holder.get(proof); };
+
 }  // namespace immortal_check
+
+// A holder with a proof class has the proof read, and a holder with none has
+// no such read (the proof read).
+static_assert(
+    immortal_check::HasProofRead<Immortal<std::uint64_t, immortal_check::ReadProof>, immortal_check::ReadProof>);
+static_assert(!immortal_check::HasProofRead<Immortal<std::uint64_t>, immortal_check::ReadProof>);
+static_assert(std::is_same_v<immortal_proof_t<void>, detail::NoImmortalProof>);
 
 // The destructor of a holder is trivial for a payload with a destructor, so
 // the destructor of the payload never runs (the storage).

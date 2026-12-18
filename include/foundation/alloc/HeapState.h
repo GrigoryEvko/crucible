@@ -20,6 +20,8 @@
 //   claim_thread_heap()
 //                      the heap of the calling thread after its claim
 //   thread_heap()      the same heap, with the claim on a cold branch
+//   ClaimedHeap        the proof that a heap is claimed, not the sentinel:
+//                      each chunk path and each window door takes it
 //
 // Bins
 //   A bin is a stack of the addresses of free blocks of one class: three
@@ -240,6 +242,33 @@ struct HeapSlotTag final {
 inline constexpr std::size_t kHeapNodeCount = 254;
 using HeapNode = ::foundation::core::Index<kHeapNodeCount>;
 
+// The proof that a heap is a claimed heap, not the sentinel (the claimed
+// heap).  A claim builds a heap after the init of the root, on a thread that
+// read the ready state of the root, so the root is ready while a proof
+// lives.  The window doors of the root take the proof, and the chunk paths
+// of a heap take it, so the sentinel reaches no chunk path.  Only the test of
+// the owner entry of a heap makes one (HeapState::claimed_): the sentinel has
+// the entry none, and each claimed heap the entry of its id.  The proof stays
+// in the frame of its test: it does not copy, move or cross to another
+// thread.
+class[[= ::foundation::transfer::not_sendable{}]] ClaimedHeap final {
+public:
+    ClaimedHeap(ClaimedHeap const&) = delete("a proof of a claim holds in the frame of its test");
+    ClaimedHeap& operator=(ClaimedHeap const&) = delete("a proof of a claim holds in the frame of its test");
+    // A user-provided destructor, so no bit_cast and no start_lifetime_as
+    // builds a proof with no test.
+    constexpr ~ClaimedHeap() {}
+
+    // The owner entry of the claimed heap.
+    [[nodiscard]] constexpr ChunkOwner owner() const noexcept { return owner_; }
+
+private:
+    friend class HeapState;
+    constexpr explicit ClaimedHeap(ChunkOwner owner) noexcept : owner_{owner} {}
+
+    ChunkOwner owner_ = ChunkOwner::none;
+};
+
 namespace detail {
 
 // The one writer of the fields of a new HeapState.  src/foundation/alloc/Root.cpp
@@ -300,24 +329,27 @@ struct RemoteDoor;
 [[nodiscard, gnu::cold]] std::uint64_t claim_envelope_() noexcept;
 [[nodiscard, gnu::cold]] std::uint64_t heap_address_of_(ChunkOwner owner) noexcept;
 
-// The doors of the window of a heap for the cold bodies of the refill and the
-// census.  src/foundation/alloc/Root.cpp holds each body, which reads the chunk
-// source of the host window in the root.  No fast path calls one.
-//   claim_window_chunk_(owner)       a chunk of the window for the heap of
-//                                    the entry: claimed, its extent
-//                                    committed, and started, so its record is
-//                                    built and its record and its entry name
-//                                    the owner.  A full window or a refusal
-//                                    of the kernel ends the process
-//   start_window_slab_(chunk, unit)  the record of a unit of a chunk of the
+// The doors of the window of a claimed heap for the cold bodies of the refill
+// and the census.  src/foundation/alloc/Root.cpp holds each body, which reads
+// the chunk source of the host window in the root through the proof read of
+// foundation/core/Immortal.h.  No fast path calls one.
+//   claim_window_chunk_(claimed)     a chunk of the window for the claimed
+//                                    heap: claimed, its extent committed, and
+//                                    started, so its record is built and its
+//                                    record and its entry name the owner of
+//                                    the heap.  A full window or a refusal of
+//                                    the kernel ends the process
+//   start_window_slab_(claimed, chunk, unit)
+//                                    the record of a unit of a chunk of the
 //                                    heap, built in zero bytes and marked
 //                                    built.  A refusal of the kernel ends the
 //                                    process
-//   claimed_window_chunks_()         the chunks below the claim index of the
+//   claimed_window_chunks_(claimed)  the chunks below the claim index of the
 //                                    window
-[[nodiscard, gnu::cold]] OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept;
-[[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(OwnedChunk chunk, UnitIndex unit) noexcept;
-[[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_() noexcept;
+[[nodiscard, gnu::cold]] OwnedChunk claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
+[[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
+                                                      UnitIndex unit) noexcept;
+[[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept;
 
 // The first word of the stack of each class in the bin stacks, and the count
 // of the words of each stack before it, at the index of the class.  Index 0
@@ -654,14 +686,22 @@ private:
     [[nodiscard]] ::foundation::core::ElementCount take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,
                                                                ::foundation::core::NonZeroCount wanted) noexcept;
 
+    // The proof that this heap is claimed (the claimed heap): the test of the
+    // owner entry, which the sentinel does not pass.  Each caller tests the
+    // sentinel first, so the check never fails in correct code.
+    [[nodiscard]] ClaimedHeap claimed_() const noexcept {
+        CRUCIBLE_FATAL_INVARIANT(self_ != ChunkOwner::none);
+        return ClaimedHeap{self_};
+    }
+
     // A slab of the class with each slot free, in the partial heap of the
     // class: an empty slab of its kind, or a fresh one (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_slab_(SizeClass size_class) noexcept;
+    [[nodiscard]] SlabBuilt start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept;
 
     // The next unit of the chunk of small slabs as a fresh slab, and a fresh
     // medium slab of a whole chunk (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_small_unit_() noexcept;
-    [[nodiscard]] SlabBuilt start_medium_chunk_() noexcept;
+    [[nodiscard]] SlabBuilt start_small_unit_(ClaimedHeap const& claimed) noexcept;
+    [[nodiscard]] SlabBuilt start_medium_chunk_(ClaimedHeap const& claimed) noexcept;
 
     // Gives the count blocks of the class from first back to their slabs or
     // to their chunks of large runs, with the checks that the erased mark of
@@ -681,11 +721,11 @@ private:
     // One run of a class of the large runs: the lowest run of its units in
     // the lowest chunk of large runs that holds one, or in a fresh chunk
     // (Refill.cpp, the large runs).
-    [[nodiscard]] AddressWord take_run_(SizeClass size_class) noexcept;
+    [[nodiscard]] AddressWord take_run_(ClaimedHeap const& claimed, SizeClass size_class) noexcept;
 
     // A fresh chunk of large runs with each unit free, in the slab heap of
     // the runs of 32 units, as the record of its unit 0 (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_large_chunk_() noexcept;
+    [[nodiscard]] SlabBuilt start_large_chunk_(ClaimedHeap const& claimed) noexcept;
 
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A

@@ -3975,6 +3975,14 @@ foundation_neg_compile_test(neg_thread_heap_duty_copied
 foundation_neg_compile_test(neg_thread_heap_duty_discarded
   "ignoring return value of .foundation::alloc::ThreadHeapDuty foundation::alloc::begin_thread_heap\\(\\)."
   "neg_thread_heap_duty_discarded\\.cpp:[0-9]+:[0-9]+: error:")
+# Only a claimed heap reaches a chunk path: the proof of a claim has no
+# constructor outside the test of a heap, and no bit cast builds one.
+foundation_neg_compile_test(neg_claimed_heap_made_for_the_sentinel
+  "foundation::alloc::ClaimedHeap::ClaimedHeap\\(foundation::alloc::ChunkOwner\\).* is private within this context"
+  "neg_claimed_heap_made_for_the_sentinel\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_claimed_heap_from_bytes
+  "__builtin_bit_cast.*foundation::alloc::ClaimedHeap.*is not trivially copyable"
+  "neg_claimed_heap_from_bytes\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")

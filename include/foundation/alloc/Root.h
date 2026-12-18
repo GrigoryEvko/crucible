@@ -215,7 +215,7 @@ private:
     WindowTable windows_{};
     // The host window with the words of its commits, which each heap changes
     // when it takes a chunk (the chunk source of foundation/alloc/Window.h).
-    ::foundation::core::Immortal<ChunkSource> host_source_{};
+    ::foundation::core::Immortal<ChunkSource, ClaimedHeap> host_source_{};
     ::foundation::core::Atomic<std::uint32_t> claimed_heaps_{0};
     // The reservation of the heap table, and the record table of its slots.
     ::foundation::core::Immortal<::foundation::os::Reservation> heap_table_{};

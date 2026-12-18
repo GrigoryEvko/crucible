@@ -138,6 +138,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     if (is_sentinel(*this)) [[unlikely]] {
         return claim_thread_heap().allocate(size_class);
     }
+    ClaimedHeap const claimed = claimed_();
     Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
     // A bin holds at least two addresses, so the half is at least one.
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
@@ -159,7 +160,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     AddressWord* const first = empty_end - wanted;
     if (is_large_class(size_class)) {
         for (std::size_t filled = 0; filled < wanted; ++filled) {
-            first[filled] = take_run_(size_class);
+            first[filled] = take_run_(claimed, size_class);
         }
     } else {
         std::size_t filled = 0;
@@ -170,7 +171,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
             if (rest.is_none()) break;
             SlabLink const lowest = partial_[static_cast<std::uint8_t>(size_class)].min();
             SlabBuilt const slab = lowest.is_none()
-                                     ? start_slab_(size_class)
+                                     ? start_slab_(claimed, size_class)
                                      : lowest.built().expect("a partial heap that is not empty names a built slab");
             core::NonZeroCount const wanted_now =
                 static_cast<core::Option<core::NonZeroCount>&&>(rest).expect("the rest is not zero");
@@ -185,7 +186,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     return *first;
 }
 
-AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
+AddressWord HeapState::take_run_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
     std::uint32_t const units = large_run_units(size_class);
     // The lowest chunk whose longest free run holds the run.  A link keeps
     // the order of the addresses, so the lowest link is the lowest chunk.
@@ -196,7 +197,7 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
         if (lowest.is_none() || candidate < lowest) lowest = candidate;
     }
     SlabBuilt const first_unit =
-        lowest.is_none() ? start_large_chunk_()
+        lowest.is_none() ? start_large_chunk_(claimed)
                          : lowest.built().expect("a slab heap of the large runs names the unit 0 of a built chunk");
     // The record of a unit of a chunk is built, so the record of the chunk is
     // built too (the voucher of foundation/alloc/Metadata.h).
@@ -215,13 +216,13 @@ AddressWord HeapState::take_run_(SizeClass size_class) noexcept {
     return AddressWord{slab_first_byte(window_base_, run)};
 }
 
-SlabBuilt HeapState::start_large_chunk_() noexcept {
-    OwnedChunk const chunk = detail::claim_window_chunk_(self_);
+SlabBuilt HeapState::start_large_chunk_(ClaimedHeap const& claimed) noexcept {
+    OwnedChunk const chunk = detail::claim_window_chunk_(claimed);
     ++chunks_taken_;
     // Each record of the units starts in zero bytes: the class zero at each
     // unit, and no link at the unit 0.
     for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-        static_cast<void>(detail::start_window_slab_(chunk, unit));
+        static_cast<void>(detail::start_window_slab_(claimed, chunk, unit));
     }
     auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
     record->set_role(ChunkRole::large_runs);
@@ -282,21 +283,21 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
     return core::ElementCount{taken};
 }
 
-SlabBuilt HeapState::start_slab_(SizeClass size_class) noexcept {
+SlabBuilt HeapState::start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
     bool const is_small = static_cast<std::uint8_t>(size_class) <= kLastSmallClass;
     SlabHeap& empties = is_small ? empty_small_ : empty_medium_;
     SlabLink const empty = empties.pop_min(slab_records_);
     SlabBuilt const slab = !empty.is_none() ? empty.built().expect("an empty heap gave a built slab")
-                         : is_small         ? start_small_unit_()
-                                            : start_medium_chunk_();
+                         : is_small         ? start_small_unit_(claimed)
+                                            : start_medium_chunk_(claimed);
     start_bitmap(*slab_records_.at(slab), size_class);
     partial_[static_cast<std::uint8_t>(size_class)].insert(slab_records_, slab);
     return slab;
 }
 
-SlabBuilt HeapState::start_small_unit_() noexcept {
+SlabBuilt HeapState::start_small_unit_(ClaimedHeap const& claimed) noexcept {
     if (small_units_ == kUnitsPerChunk) {
-        small_chunk_ = detail::claim_window_chunk_(self_).chunk();
+        small_chunk_ = detail::claim_window_chunk_(claimed).chunk();
         small_units_ = 0;
         ++chunks_taken_;
     }
@@ -311,19 +312,19 @@ SlabBuilt HeapState::start_small_unit_() noexcept {
             .owned_chunk_of(first_byte, window_base_,
                             heap_of(self_).expect("a heap that starts a slab has the entry of a heap"))
             .expect("the heap owns its chunk of small slabs");
-    return detail::start_window_slab_(chunk, unit);
+    return detail::start_window_slab_(claimed, chunk, unit);
 }
 
-SlabBuilt HeapState::start_medium_chunk_() noexcept {
-    OwnedChunk const chunk = detail::claim_window_chunk_(self_);
+SlabBuilt HeapState::start_medium_chunk_(ClaimedHeap const& claimed) noexcept {
+    OwnedChunk const chunk = detail::claim_window_chunk_(claimed);
     ++chunks_taken_;
-    return detail::start_window_slab_(chunk, kFirstUnit);
+    return detail::start_window_slab_(claimed, chunk, kFirstUnit);
 }
 
 HeapCensus HeapState::census() const noexcept {
     HeapCensus counts{};
     if (is_sentinel(*this)) return counts;
-    std::size_t const claimed = detail::claimed_window_chunks_().raw();
+    std::size_t const claimed = detail::claimed_window_chunks_(claimed_()).raw();
     HeapId const self_id = heap_of(self_).expect("a heap past the sentinel has the entry of a heap");
     std::size_t chunks = 0;
     std::size_t slabs = 0;

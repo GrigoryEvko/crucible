@@ -6,11 +6,15 @@
 //   Immortal<T>          storage for one T.  A constant initializer gives an
 //                        empty holder, and the destructor of the holder is
 //                        trivial
+//   Immortal<T, Proof>   the same storage, with the proof read for a reader
+//                        that holds a Proof
 //   holder.fill(args)    builds the T in the storage, one time, and gives a
 //                        Ref to the T: the view that reads it
 //   holder.get()         a Ref to the T, with the fresh brand of the call.
 //                        In product code, only the root of the allocator
 //                        reads through it
+//   holder.get(proof)    the same Ref with no test of the fill (the proof
+//                        read)
 //   holder.is_filled()   true after the fill
 //
 // Storage
@@ -40,6 +44,17 @@
 //   holder, and each reader reads it after a publish that happens after the
 //   fill, such as the state word of the root.  The holder does not copy or
 //   move, because the address of the T is in its storage.
+//
+// Proof read
+//   A holder can name a proof class in its second argument: a class whose
+//   object exists only after the fill, on a thread that read the publish of
+//   the fill.  get(proof) takes such an object and reads the address with no
+//   test, so the read is one load.  The owner of the holder states why each
+//   object of the proof class comes after the fill.  The claimed heap of
+//   foundation/alloc/HeapState.h is the one proof class: a claim of a heap
+//   runs after the init of the root, so the window doors of a claimed heap
+//   read the chunk source of the root with no test.  A holder with no proof
+//   class has no proof read.
 
 #include <foundation/Brand.h>
 #include <foundation/NoObject.h>
@@ -56,8 +71,20 @@ namespace foundation::core {
 template <class T>
 concept ImmortalPayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>;
 
-template <ImmortalPayload T>
+template <ImmortalPayload T, class Proof = void>
 class Immortal;
+
+namespace detail {
+
+// The parameter of the proof read of a holder with no proof class: a class
+// with no object, so no call reaches that read.
+class NoImmortalProof final : ::foundation::NoObject<NoImmortalProof> {};
+
+}  // namespace detail
+
+// The parameter type of the proof read of a holder (the proof read).
+template <class Proof>
+using immortal_proof_t = std::conditional_t<std::is_void_v<Proof>, detail::NoImmortalProof, Proof>;
 
 // The door of an Immortal to the door of a Ref (the doors of the owners above
 // foundation/core/Ref.h).  Its one member is private, and Immortal is its one
@@ -67,7 +94,7 @@ class Immortal;
 // the call.  A home owner row of utils/rule-table.txt keeps this definition
 // in this header.
 class ImmortalRefDoor final : ::foundation::NoObject<ImmortalRefDoor> {
-    template <ImmortalPayload T>
+    template <ImmortalPayload T, class Proof>
     friend class Immortal;
 
     // The object of a filled holder, as a Ref of the brand.
@@ -77,7 +104,7 @@ class ImmortalRefDoor final : ::foundation::NoObject<ImmortalRefDoor> {
     }
 };
 
-template <ImmortalPayload T>
+template <ImmortalPayload T, class Proof>
 class Immortal final {
 public:
     // The empty holder (the storage).
@@ -109,12 +136,10 @@ public:
     // the process (the rules).  The pack refuses each explicit argument, so
     // no caller names the brand.
     //
-    // In product code, one holder reads through this door.  The root of the
-    // allocator reads after the acquire load of its state word.  A proof of
-    // that load cannot be honest yet: the sentinel heap exists before the
-    // root, so no token can live in each heap until a claimed heap has its own
-    // type, which the allocator line has as a task.  Each other holder keeps
-    // the Ref of its fill.
+    // In product code, one owner reads through this door: the root of the
+    // allocator, after the acquire load of its state word, at its init and at
+    // the claim of a heap.  The window doors of a claimed heap take the proof
+    // read.  Each other holder keeps the Ref of its fill.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>> get() noexcept {
@@ -125,6 +150,17 @@ public:
     [[nodiscard]] Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>> get() const noexcept {
         T const& object = *held_();
         return ImmortalRefDoor::lend_<Fresh>(object);
+    }
+
+    // The T as a Ref with the fresh brand of the call, with no test of the
+    // fill, for a reader that holds an object of the proof class of the
+    // holder (the proof read).  A holder with no proof class has no such
+    // read.  Complexity: one load.
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0 && !std::is_void_v<Proof>)
+    [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
+    get(immortal_proof_t<Proof> const& /*proof*/) noexcept {
+        return ImmortalRefDoor::lend_<Fresh>(*object_);
     }
 
 private:

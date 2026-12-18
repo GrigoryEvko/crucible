@@ -262,10 +262,12 @@ struct RootDoor {
                            HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));
     }
 
-    // The take of a chunk of the host window for the heap of the entry (the
-    // doors of the window of foundation/alloc/HeapState.h).
-    [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ChunkOwner owner) noexcept {
-        ChunkSource& source = *root.host_source_.get();
+    // The take of a chunk of the host window for the claimed heap (the doors
+    // of the window of foundation/alloc/HeapState.h).  The proof of the claim
+    // reads the chunk source with no test of its fill.
+    [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ClaimedHeap const& heap) noexcept {
+        ChunkOwner const owner = heap.owner();
+        ChunkSource& source = *root.host_source_.get(heap);
         core::Option<ClaimedChunk> claimed = source.claim_chunk();
         if (claimed.is_none()) {
             core::fatal(
@@ -287,8 +289,9 @@ struct RootDoor {
 
     // The start of the record of a unit of a chunk of a heap (the doors of
     // the window of foundation/alloc/HeapState.h).
-    [[nodiscard]] static SlabBuilt start_slab(AllocRoot& root, OwnedChunk chunk, UnitIndex unit) noexcept {
-        return root.host_source_.get()
+    [[nodiscard]] static SlabBuilt start_slab(AllocRoot& root, ClaimedHeap const& heap, OwnedChunk chunk,
+                                              UnitIndex unit) noexcept {
+        return root.host_source_.get(heap)
             ->start_slab(chunk, unit)
             .match([](SlabBuilt built) noexcept { return built; },
                    [](os::Errno error) noexcept -> SlabBuilt {
@@ -298,8 +301,8 @@ struct RootDoor {
                    });
     }
 
-    [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root) noexcept {
-        return root.host_source_.get()->claimed_chunks();
+    [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root, ClaimedHeap const& heap) noexcept {
+        return root.host_source_.get(heap)->claimed_chunks();
     }
 
     // The span source of the process, after the init.
@@ -325,13 +328,17 @@ private:
     }
 };
 
-OwnedChunk claim_window_chunk_(ChunkOwner owner) noexcept { return RootDoor::claim_chunk(alloc_root_, owner); }
-
-SlabBuilt start_window_slab_(OwnedChunk chunk, UnitIndex unit) noexcept {
-    return RootDoor::start_slab(alloc_root_, chunk, unit);
+OwnedChunk claim_window_chunk_(ClaimedHeap const& claimed) noexcept {
+    return RootDoor::claim_chunk(alloc_root_, claimed);
 }
 
-core::ElementCount claimed_window_chunks_() noexcept { return RootDoor::claimed_chunks(alloc_root_); }
+SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk, UnitIndex unit) noexcept {
+    return RootDoor::start_slab(alloc_root_, claimed, chunk, unit);
+}
+
+core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
+    return RootDoor::claimed_chunks(alloc_root_, claimed);
+}
 
 std::uint64_t claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
 

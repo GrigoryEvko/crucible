@@ -57,6 +57,11 @@
       "constructor": "(?<!~)\\bClaimedChunk\\("
     },
     {
+      "name": "neg_witness_alloc_claimedheap_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bClaimedHeap\\("
+    },
+    {
       "name": "neg_witness_alloc_dirtyspan_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bDirtySpan\\("
@@ -2687,6 +2692,10 @@
     {
       "type": "foundation::alloc::OutboxFlushed",
       "header": "foundation/alloc/Outbox.h"
+    },
+    {
+      "type": "foundation::alloc::ClaimedHeap",
+      "header": "foundation/alloc/HeapState.h"
     },
     {
       "type": "foundation::alloc::ThreadHeapDuty",

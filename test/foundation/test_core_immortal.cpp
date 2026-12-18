@@ -2,6 +2,7 @@
 //
 //   - A fill builds the payload in the storage and gives the Ref of it, and
 //     get() reads it through a Ref, also from a const holder.
+//   - The proof read of a holder with a proof class gives the same object.
 //   - The end of a holder runs no destructor of its payload.
 //   - A second fill and a read before the fill each end the child process
 //     with the text of the fatal exit.
@@ -74,6 +75,21 @@ void fill_gives_the_object(TestRunnerCtx const& test) {
     pass(test, "  fill_gives_the_object: PASSED\n");
 }
 
+// The proof class of a holder of the test: an object of it exists only after
+// the fill in the test below.
+struct FillProof final {};
+
+// The proof read gives the object that the fill built, as get() does.
+void proof_read_gives_the_object(TestRunnerCtx const& test) {
+    core::Immortal<Counted, FillProof> holder{};
+    holder.fill(std::uint64_t{0x77});
+    FillProof const proof{};
+    CRUCIBLE_TEST_ASSERT(test, holder.get(proof)->word == 0x77);
+    holder.get(proof)->word = 0x78;
+    CRUCIBLE_TEST_ASSERT(test, holder.get()->word == 0x78);
+    pass(test, "  proof_read_gives_the_object: PASSED\n");
+}
+
 void end_runs_no_destructor(TestRunnerCtx const& test) {
     std::uint32_t const before = ended;
     {
@@ -113,6 +129,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     fill_then_read(test);
     fill_gives_the_object(test);
+    proof_read_gives_the_object(test);
     end_runs_no_destructor(test);
     second_fill_dies(test);
     read_before_fill_dies(test);
