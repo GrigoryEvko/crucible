@@ -29,7 +29,8 @@
 //                                  a head that the caller read (the testing
 //                                  door of the tag)
 //   NodeSpan                       the owner of one span: the View of its
-//                                  bytes, and the give at its end
+//                                  bytes, the units that a census measured
+//                                  huge (huge_units), and the give at its end
 //   mint_node_span(alloc, request) a NodeSpan of the span source of the
 //                                  process, or the AllocError of the request
 //   process_span_counts()          the counts of the span source of the
@@ -46,8 +47,8 @@
 //   which the give unmaps.  A fresh span is a reservation at the alignment of
 //   a huge page, bound to its node, committed, and advised MADV_NOHUGEPAGE: no
 //   fault of a client in the span compacts, and khugepaged does not collapse
-//   it.  A thread that may wait books huge spans (book_span of
-//   foundation/os/PageSource.h) and gives them to the same stacks.
+//   it.  A broker thread, which may wait, books huge spans (book_span of
+//   foundation/os/PageSource.h) and feeds them onto the huge stacks.
 //
 // Node stacks
 //   Each node has one stack for each class.  A stack is a list of records,
@@ -59,6 +60,21 @@
 //   head again: the tag refuses the ABA step.  The tag wraps after 2^32 moves
 //   of one stack between the read and the swap of one pop.  No lock guards a
 //   stack, and no link lies in the memory of a span.
+//
+// Huge stacks and demand
+//   Each node also has one huge stack for each class of 1 to 64 units: the
+//   spans that a broker of huge pages booked, whose census measured their own
+//   range and held each unit huge.  The record of a span keeps the units that
+//   a census measured huge, so NodeSpan::huge_units() tells the taker the kind
+//   of its pages, and the give puts a span back onto the huge stack only when
+//   each unit is huge.  A take of such a class pops the huge stack first.  A
+//   take that finds it empty raises the demand word of that stack by one, up
+//   to the spans of kHugeDemandBytes, and wakes the broker through the wake
+//   word of the source (foundation/os/WakeWord.h).  The broker reads the demand
+//   words, books spans for them, and feeds each one onto its huge stack, which
+//   lowers the demand by one.  This layer names no broker: SpanFeedDoor, whose
+//   one definition is in fixy/concurrent/HugePageBroker.h, is the one door to
+//   the demand words, the wake word and the feed.
 //
 // Bound
 //   No byte cap bounds the stacks.  A free span of a class serves the next
@@ -112,6 +128,7 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -139,6 +156,27 @@ node_stack_of(::foundation::os::NumaNodeId node) noexcept {
 // The bytes of the largest class: 1 GiB.
 inline constexpr std::size_t kLargestClassedSpanBytes = ::foundation::core::kHugePageBytes.raw()
                                                      << (kSpanClassCount - 1);
+
+// The classes of the huge stacks: the classes of 1 to 64 units, which a
+// booking of foundation/os/PageSource.h can make (kMaxSpanUnits).
+inline constexpr std::size_t kHugeSpanClassCount = 7;
+using HugeSpanClass = ::foundation::core::Index<kHugeSpanClassCount>;
+
+// The huge class of a class, or none for a class past 64 units.
+[[nodiscard]] constexpr ::foundation::core::Option<HugeSpanClass> huge_class_of(SpanClass span_class) noexcept {
+    return HugeSpanClass::check(span_class.raw());
+}
+
+// The bytes of huge spans that the demand of one node asks for, at most, in
+// each huge class (the demand).
+inline constexpr std::size_t kHugeDemandBytes = std::size_t{64} << 20;
+
+// The most demand of one huge class on one node: the spans of the class in
+// kHugeDemandBytes, and at least one.
+[[nodiscard]] constexpr std::uint32_t huge_demand_cap(HugeSpanClass huge_class) noexcept {
+    std::size_t const spans = kHugeDemandBytes / (::foundation::core::kHugePageBytes.raw() << huge_class.raw());
+    return spans == 0 ? 1U : ::foundation::core::wrapping_narrow<std::uint32_t>(spans);
+}
 
 // The class whose span holds units units, which are above zero: the power
 // of two at or above units, or none past 1 GiB.  Complexity: O(1).
@@ -208,6 +246,11 @@ struct SpanCounts final {
     // The records of the registry that the bump built: at most the records
     // of the registry, also after many refused takes.
     std::uint64_t built_records = 0;
+    // Takes from a huge stack, takes of a huge class that found the huge
+    // stack empty, and booked spans that a broker fed onto a huge stack.
+    std::uint64_t huge_takes = 0;
+    std::uint64_t huge_misses = 0;
+    std::uint64_t feeds = 0;
 };
 
 // The record of one span (the registry): two cache lines.  Only the source
@@ -239,11 +282,14 @@ private:
     std::uintptr_t first_ = 0;
     std::size_t mapped_bytes_ = 0;
     ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
+    // The units of the span that a census measured huge (huge stacks and
+    // demand).  A fresh mapping, advised MADV_NOHUGEPAGE, holds none.
+    ::foundation::os::SpanUnitSet huge_units_{};
     // The ended lives of the record.  Only the give of the span writes it, and
     // a check on another thread reads it.
     ::foundation::core::Atomic<LiveGeneration> generation_{LiveGeneration{0U}};
     std::uint8_t spare_[128 - 24 - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
-                        - sizeof(::foundation::core::Atomic<LiveGeneration>)]{};
+                        - sizeof(::foundation::core::Atomic<LiveGeneration>) - sizeof(::foundation::os::SpanUnitSet)]{};
 };
 
 // The bytes of one record.
@@ -330,6 +376,12 @@ public:
     // holds a record.  Complexity: O(1), one acquire load.
     [[nodiscard]] SpanChecked checked() const noexcept;
 
+    // The units of the span that a census measured huge, as the record of the
+    // span holds them: none for a fresh mapping, and each unit for a span that
+    // a broker booked and fed (the census of a span).  The span holds a record.
+    // Complexity: O(1).
+    [[nodiscard]] ::foundation::os::SpanUnitSet huge_units() const noexcept;
+
     // The View of the bytes of the request.  It borrows this span.
     [[nodiscard]] ::foundation::core::View<std::uint8_t> view() & noexcept {
         return ::foundation::core::View<std::uint8_t>{run_key_(), state_.first, state_.bytes};
@@ -357,6 +409,13 @@ class SpanVoucher final : ::foundation::NoObject<SpanVoucher> {
 
     [[nodiscard]] static constexpr SpanBuilt built_of_word_(std::uint32_t word) noexcept { return SpanBuilt{word - 1}; }
 };
+
+// The door of a broker of huge pages to a source (the demand): the demand
+// words, the wake word and the feed of a booked span.  This layer names no
+// type of fixy, so the class has no definition here.  Its one definition is in
+// fixy/concurrent/HugePageBroker.h, and an owner row of the rule home in
+// utils/rule-table.txt names that header as its one home.
+class SpanFeedDoor;
 
 // The registry, the node stacks and the counts of one source (the node
 // stacks).  A source holds atomic words that other threads reach at their
@@ -411,12 +470,16 @@ public:
 
 private:
     friend struct detail::NodeSpanDoor;
+    friend class SpanFeedDoor;
 
-    // The heads of the stacks of one node, on lines of their own, and the
-    // bytes to the end of the second line.
+    // The heads of the stacks of one node, the heads of its huge stacks, and
+    // the demand word of each huge class, on lines of their own, and the
+    // bytes to the end of the third line.
     struct alignas(64) NodeStacks final {
         ::foundation::core::Atomic<StackHead> heads[kSpanClassCount]{};
-        std::uint8_t spare[128 - 8 * kSpanClassCount]{};
+        ::foundation::core::Atomic<StackHead> huge_heads[kHugeSpanClassCount]{};
+        ::foundation::core::Atomic<std::uint32_t> huge_demand[kHugeSpanClassCount]{};
+        std::uint8_t spare[192 - 8 * kSpanClassCount - 8 * kHugeSpanClassCount - 4 * kHugeSpanClassCount]{};
     };
 
     // The span of a record back onto the stack of its class on its node, or
@@ -433,6 +496,26 @@ private:
     map_fresh_(SpanRequest request, std::size_t mapped_bytes, std::uint8_t span_class, std::uint16_t node) noexcept;
     [[nodiscard]] NodeSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes, SpanOrigin origin) noexcept;
 
+    // The units that the census of the span of the record measured huge.
+    [[nodiscard]] ::foundation::os::SpanUnitSet huge_units_of_(SpanBuilt record) const noexcept;
+
+    // A miss of the huge stack of the class on the node: one more span of
+    // demand, up to its cap, and the wake of a parked broker (the demand).
+    void note_huge_miss_(NodeStacks& node, HugeSpanClass huge_class) noexcept;
+
+    // The demand of the huge class on the node, with acquire order.
+    [[nodiscard]] std::uint32_t huge_demand_(NodeStackIndex node, HugeSpanClass huge_class) const noexcept {
+        return nodes_[node.raw()].huge_demand[huge_class.raw()].load_acquire();
+    }
+
+    // The feed of a broker (the demand): puts a booked span on the huge stack
+    // of its class on its node, and lowers the demand of that stack by one.
+    // The span comes back when its census did not measure its own range or
+    // holds a unit of base pages, when its units are no class, when it is
+    // bound to no node with stacks, or when the registry holds no free record.
+    [[nodiscard]] ::foundation::core::Option<::foundation::os::BookedSpan>
+    feed_(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept;
+
     // The registry and its table, which do not move, and the stacks, the free
     // records and the counts, each one atomic.
     ::foundation::os::Reservation registry_;
@@ -444,6 +527,15 @@ private:
     ::foundation::core::Atomic<std::uint64_t> stack_takes_{0U};
     ::foundation::core::Atomic<std::uint64_t> stack_gives_{0U};
     ::foundation::core::Atomic<std::uint64_t> unmaps_{0U};
+    ::foundation::core::Atomic<std::uint64_t> huge_takes_{0U};
+    ::foundation::core::Atomic<std::uint64_t> huge_misses_{0U};
+    ::foundation::core::Atomic<std::uint64_t> feeds_{0U};
+    // The word on which a broker that feeds the source parks.  A miss of a
+    // huge stack wakes it after it raised a demand word (the demand).  The
+    // source lives in plain memory, so a child of fork() inherits its parked
+    // mark: the first miss of the child issues one futex wake with no waiter,
+    // which is harmless.
+    alignas(64)::foundation::os::WakeWord demand_wake_{};
 };
 
 namespace detail {

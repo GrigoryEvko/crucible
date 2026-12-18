@@ -155,6 +155,27 @@ void fresh_span_is_advised_no_huge(TestRunnerCtx const& test) {
     pass(test, "  fresh_span_is_advised_no_huge: PASSED\n");
 }
 
+// A fresh span holds no unit that a census measured huge, and a take of a
+// huge class, which finds no span of huge pages, counts a miss of the huge
+// stack.  A class past 64 units has no huge stack, so its take counts none.
+// A fresh span goes back to the stack of its class, so the next take of the
+// class misses the huge stack again and takes it from there.
+void fresh_span_holds_no_huge_unit(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    {
+        alloc::NodeSpan const span = source.take(request_of(core::kHugePageBytes.raw())).expect("a span of one unit");
+        CRUCIBLE_TEST_ASSERT(test, span.huge_units().size() == 0);
+    }
+    alloc::NodeSpan const again = source.take(request_of(core::kHugePageBytes.raw())).expect("a span of one unit");
+    CRUCIBLE_TEST_ASSERT(test, again.huge_units().size() == 0);
+    alloc::NodeSpan const past = source.take(request_of(256 * kMiB)).expect("a span of 128 units");
+    CRUCIBLE_TEST_ASSERT(test, past.huge_units().size() == 0);
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.huge_misses == 2 && counts.huge_takes == 0 && counts.feeds == 0);
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 2 && counts.stack_takes == 1);
+    pass(test, "  fresh_span_holds_no_huge_unit: PASSED\n");
+}
+
 void stacked_span_reads_zero(TestRunnerCtx const& test) {
     alloc::SpanSource source{fresh_registry()};
     std::uintptr_t first_address = 0;
@@ -373,6 +394,7 @@ int main() {
     full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
     fresh_span_is_advised_no_huge(test);
+    fresh_span_holds_no_huge_unit(test);
     ended_span_ends_its_proof(test);
     stacked_span_reads_zero(test);
     one_size_maps_one_time(test);

@@ -12,7 +12,7 @@ namespace foundation::alloc {
 
 // A record is two cache lines, and each byte is a named member: the link,
 // the node, the class, the state, the first byte, the mapped bytes, the
-// reservation and the spare bytes.
+// reservation, the huge units, the generation and the spare bytes.
 static_assert(sizeof(SpanRecord) == kSpanRecordBytes && alignof(SpanRecord) == 64);
 static_assert(::foundation::reflect::NamedBytes<SpanRecord>);
 // A span record counts its lives, so a span gives a proof of its record.
