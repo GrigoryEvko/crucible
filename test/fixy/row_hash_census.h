@@ -194,6 +194,7 @@
 #include <foundation/effects/Resources.h>
 #include <foundation/effects/Row.h>
 #include <foundation/effects/ThreadClaim.h>
+#include <foundation/IdBatch.h>
 #include <foundation/Locked.h>
 #include <foundation/NoObject.h>
 #include <foundation/permissions/Fwd.h>
@@ -1032,6 +1033,13 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::SlotOffset,
      "the offset of one cell in each slot block, which its owner holds in place: process state, never a value in a "
      "kernel signature"},
+    {^^::foundation::StaticSlotCell,
+     "a cell of each slot block for an object of static storage: process state, never a value in a kernel "
+     "signature"},
+    {^^::foundation::IdRange, "the range of ids of one slot of a domain: process state, never a value in a kernel "
+                              "signature"},
+    {^^::foundation::IdDomain, "a domain of the ids of the process: process state, never a value in a kernel "
+                               "signature"},
     {^^::foundation::SlotRowsKey, kPasskey},
     {^^::foundation::SlotRows,
      "the rows of words of each thread slot in one reservation, which its owner holds: process state, never a value "

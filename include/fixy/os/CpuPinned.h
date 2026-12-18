@@ -63,6 +63,7 @@
 // from mint_affinity, and skips when the cpuset refuses.
 
 #include <fixy/os/GrantKey.h>
+#include <foundation/IdBatch.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
@@ -107,22 +108,24 @@ using PinProofUnit = int;
 namespace detail {
 
 // The pin event in force on a thread that never pinned through the
-// affinity door, and the event of a proof that a move emptied.  The count
-// starts at no_pin_event and each event adds one, so no event is
-// no_pin_event.  At one event each nanosecond, the count gets to
-// released_pin_event after more than 500 years, so no event of a process
-// is released_pin_event.  A thread never has released_pin_event in force,
+// affinity door, and the event of a proof that a move emptied.  The events
+// are the ids of a domain that starts after no_pin_event, so no event is
+// no_pin_event.  At one batch of events each nanosecond, the domain gets to
+// released_pin_event after more than half a million years, so no event of a
+// process is released_pin_event.  A thread never has released_pin_event in force,
 // and a proof never names no_pin_event.  So one comparison tells an emptied
 // proof, a proof of another thread and a stale proof from a proof in
 // force.
 inline constexpr std::uint64_t no_pin_event = 0;
 inline constexpr std::uint64_t released_pin_event = ~std::uint64_t{0};
 
-// One count for the process, whatever shared library pins a thread.  Two
-// copies of the count, one in each library, could give two threads one
-// event value, and a proof of one thread would then be in force on the
-// other.  Only sched_setaffinity_sys changes it.
-CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint64_t> pin_event_count{no_pin_event};
+// One domain of ids for the process, whatever shared library pins a thread
+// (foundation/IdBatch.h).  Two copies of the domain, one in each library,
+// could give two threads one event value, and a proof of one thread would
+// then be in force on the other.  Only sched_setaffinity_sys takes from it.
+// A reader compares an event only for equality, so the batches of the
+// domain keep each meaning of an event.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::IdDomain const pin_events{no_pin_event + 1};
 
 // The pin event in force on the calling thread.  is_in_force() reads it in
 // the header, so a read of the TSC pays one load of it and no call.  Only

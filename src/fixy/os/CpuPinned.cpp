@@ -43,7 +43,7 @@ sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_s
                                                       static_cast<void const*>(&mask));
     return ::foundation::os::result_of(answer).match(
         [](std::uint64_t) noexcept -> ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> {
-            std::uint64_t const event = pin_event_count.fetch_add_acq_rel(std::uint64_t{1}) + 1;
+            std::uint64_t const event = pin_events.take();
             tls_pin_event = event;
             return event;
         },

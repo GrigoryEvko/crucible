@@ -1038,23 +1038,27 @@ public:
 
 namespace detail {
 
-// The counter of the run-time ids of the process (misc/12_10_2026_linear.md,
-// phase B).  mint_sole_writer() and mint_identity() of
-// foundation/core/Identity.h take its next value, so no two mints give one
-// id.  It is one object for the process (CRUCIBLE_PROCESS_WIDE), also when two
-// shared libraries include this header, and it starts at 1, because 0 is the
-// id of a moved-from writer and of an emptied right.  A counter of 64 bits
-// does not wrap: at one mint in each nanosecond, it gets to 2^64 after 584
-// years.
+// The first run-time id of the process (misc/12_10_2026_linear.md, phase B).
+// The ids start at 1, because 0 is the id of a moved-from writer and of an
+// emptied right.
 inline constexpr std::uint64_t first_identity_word = 1;
-CRUCIBLE_PROCESS_WIDE inline constinit Atomic<std::uint64_t> next_identity_{first_identity_word};
+
+// The next run-time id of the process.  mint_sole_writer() and mint_identity()
+// of foundation/core/Identity.h take it, so no two mints give one id.  The ids
+// come from the domain identity_ids of foundation/IdBatch.h, in a batch for
+// each thread slot.  This header is below the thread slots, so the take is
+// out of line, in src/foundation/IdBatch.cpp.  The ids of two threads do not
+// keep the order of their mints, so a reader compares an id only for
+// equality.  Complexity: one call, and one fetch_add of the domain for each
+// batch of the ids of a slot.
+[[nodiscard]] std::uint64_t take_identity_word() noexcept;
 
 }  // namespace detail
 
 template <class Role, class... Arguments, class Brand>
     requires detail::SoleWriterMint<Role, Arguments...>
 [[nodiscard]] SoleWriter<Role, ::foundation::brand::undeducible_brand_t<Brand>> mint_sole_writer() noexcept {
-    return SoleWriter<Role, Brand>{sole_writer_key{}, detail::next_identity_.fetch_add_acq_rel(1)};
+    return SoleWriter<Role, Brand>{sole_writer_key{}, detail::take_identity_word()};
 }
 
 // The cell of one writer (the cell of one writer).  The parameter of the

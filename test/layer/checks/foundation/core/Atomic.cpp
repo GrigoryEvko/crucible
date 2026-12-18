@@ -381,8 +381,9 @@ static_assert(claim_cell_builds_in_a_constant_evaluation());
     static_assert(!std::is_constructible_v<HeadCell, TailWriter const&, std::uint64_t>);
 
     // The writers and the identities of foundation/core/Identity.h take
-    // their run-time ids from one atomic counter.
-    static_assert(std::is_same_v<decltype(detail::next_identity_), Atomic<std::uint64_t>>);
+    // their run-time ids from one domain of the process, a word each.
+    static_assert(std::is_same_v<decltype(detail::take_identity_word()), std::uint64_t>);
+    static_assert(noexcept(detail::take_identity_word()));
 
     // The operations of the writer take its proof, and the cell has no
     // read-modify-write operation.

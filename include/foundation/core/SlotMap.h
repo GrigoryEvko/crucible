@@ -249,10 +249,10 @@ struct SlotDomain final {};
 template <class Tag, ::foundation::brand::IsBrand Brand>
 using SlotWord = Id<SlotDomain<Tag, Brand>, std::uint64_t>;
 
-// The identity of the slots of one map: one word of the identity counter of
-// the process (next_identity_ of foundation/core/Atomic.h), or the word zero
-// for a map with no slots.  The counter starts at 1 and does not wrap, so no
-// two calls of take_next give one word, and none gives zero.  The class is
+// The identity of the slots of one map: one run-time id of the process
+// (take_identity_word of foundation/core/Atomic.h), or the word zero for a map
+// with no slots.  The ids start at 1 and do not wrap, so no two calls of
+// take_next give one word, and none gives zero.  The class is
 // trivially copyable, because the state of an owner is (OwnerState of
 // foundation/core/Owner.h), and an Identity of foundation/core/Identity.h is
 // not.  No Identity and no id of a sole writer has the word of a map.  A
@@ -268,10 +268,8 @@ public:
     // The identity of no slots.
     constexpr SlotMapIdentity() noexcept = default;
 
-    // A fresh identity.  The cost is one atomic add.
-    [[nodiscard]] static SlotMapIdentity take_next() noexcept {
-        return SlotMapIdentity{detail::next_identity_.fetch_add_acq_rel(1)};
-    }
+    // A fresh identity.  The cost is the take of one run-time id.
+    [[nodiscard]] static SlotMapIdentity take_next() noexcept { return SlotMapIdentity{detail::take_identity_word()}; }
 
     // The identity that no map holds: the largest word.  A map with no slots
     // holds zero, and the counter does not get to the largest word.

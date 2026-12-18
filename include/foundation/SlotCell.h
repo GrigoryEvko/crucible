@@ -16,6 +16,9 @@
 //                                gives body the cell of each slot that a
 //                                thread ever held, for a read of a sharded
 //                                object (foundation/Sharded.h)
+//   StaticSlotCell<T>            a cell of each block for an object of static
+//                                storage, which takes its run at its first
+//                                use and keeps it for the process
 //
 // Map of the offsets
 //   A process-wide map of 2048 units of 8 bytes holds the runs that an offset
@@ -51,6 +54,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/ThreadSlot.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 
@@ -192,5 +196,54 @@ void for_each_slot_cell(SlotOffset<T> const& offset, Body&& body) noexcept {
             body, *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char const*>(cell), 1));
     }
 }
+
+// A cell of T in each block for an object of static storage, such as the ids
+// of a domain of the process (foundation/IdBatch.h).  The object is constinit
+// and holds no run until its first use: the first call of own() in the
+// process takes a run of the map (cold), and the object keeps the run for the
+// process.  Two threads that race the first use each take a run.  One of them
+// wins the compare-and-swap of the offset, and the other gives its run back.
+// Each later use is one load of the offset.  The object holds the offset as a
+// word and not as a SlotOffset, because a SlotOffset comes only from a mint
+// at run time.  Many threads use one object (synchronized): each one writes
+// only its own cell, and the one part of the object is the atomic offset.
+template <SlotCell T>
+class[[= ::foundation::transfer::synchronized{}]] StaticSlotCell {
+public:
+    constexpr StaticSlotCell() noexcept = default;
+    StaticSlotCell(StaticSlotCell const&) = delete("a static cell names one run for the process, and a copy a second");
+    StaticSlotCell& operator=(StaticSlotCell const&) = delete("a static cell keeps its one run for the process");
+    ~StaticSlotCell() = default;
+
+    // The cell of T in the block of the calling thread, which writes it with
+    // no other writer.  The first use of a thread claims its slot.  The
+    // lifetime of the cell starts over its bytes at each call, as in
+    // own_slot_cell.  Complexity: one load of the offset, one load of the
+    // thread storage and one add, after the first use.
+    [[nodiscard, gnu::always_inline]] inline T& own() const noexcept {
+        std::uint32_t taken = offset_plus_one_.load_acquire();
+        if (taken == 0) [[unlikely]] {
+            taken = take_run_();
+        }
+        detail::SlotBlock* const block = detail::ThreadSlotDoor::own_block();
+        void* const cell = __builtin_assume_aligned(&block->bytes[taken - 1], alignof(T));
+        [[assume(cell != nullptr)]];
+        return *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char*>(cell), 1);
+    }
+
+private:
+    // Takes a run for the object, or reads the run of the thread that won the
+    // race of the first use (the cold path).
+    [[gnu::cold, gnu::noinline]] std::uint32_t take_run_() const noexcept {
+        std::uint32_t const offset =
+            detail::SlotCellDoor::take_run(detail::SlotCellDoor::units_of<T>, detail::SlotCellDoor::align_units_of<T>);
+        if (offset_plus_one_.cas_acq_rel(0, offset + 1).is_ok()) return offset + 1;
+        detail::SlotCellDoor::give_run(offset, detail::SlotCellDoor::units_of<T>);
+        return offset_plus_one_.load_acquire();
+    }
+
+    // The byte offset of the run plus one, or zero before the first use.
+    mutable core::Atomic<std::uint32_t> offset_plus_one_{0};
+};
 
 }  // namespace foundation

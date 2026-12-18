@@ -59,6 +59,7 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.  It needs no
 // system header: each access is a builtin or one instruction.
 
+#include <foundation/IdBatch.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -241,10 +242,12 @@ namespace detail {
 CRUCIBLE_PROCESS_WIDE
 [[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t fp_scope_epoch_of_thread = 0;
 
-// The source of the epochs.  Each scope of the process takes the next
-// value, so no two scopes of the process share an epoch, and zero names no
-// scope.
-CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> fp_scope_epochs{std::uint64_t{0}};
+// The source of the epochs: a domain of ids of the process
+// (foundation/IdBatch.h), in a batch for each thread slot.  Each scope of the
+// process takes the next id of the range of its thread, so no two scopes of
+// the process share an epoch.  The ids start at 1, so zero names no scope.  A
+// reader compares an epoch only for equality.
+CRUCIBLE_PROCESS_WIDE inline constinit IdDomain const fp_scope_epochs{std::uint64_t{1}};
 
 }  // namespace detail
 
@@ -318,7 +321,7 @@ private:
     FpScope() noexcept
         : previous_word_{FpControlWord::read()},
           previous_epoch_{detail::fp_scope_epoch_of_thread},
-          epoch_{detail::fp_scope_epochs.fetch_add_acq_rel(1) + 1} {
+          epoch_{detail::fp_scope_epochs.take()} {
         if (previous_word_.mode() != Mode) write_(previous_word_.with_mode(Mode));
         detail::fp_scope_epoch_of_thread = epoch_;
     }

@@ -8725,6 +8725,13 @@ foundation_neg_compile_test(neg_sharded_cell_of_a_foreign_monoid
   "template constraint failure for .template<class Monoid, class T>  requires"
   "ShardMonoid<Monoid>")
 
+# The ids in batches of each thread slot: the ids of 64 threads in two rounds
+# are each taken one time, the ids of one thread follow each other across the
+# batches, and a reused slot takes the rest of the range of its last owner.
+# A static cell gives each thread a cell of its own.
+foundation_test(test_id_batch)
+target_link_libraries(test_id_batch PRIVATE fixy)
+
 # The rows of words of each thread slot: zero words, a row of each thread,
 # the walk of the rows, a warm row, and the words of an ended thread in a
 # reused slot.  The mint takes only an unsigned word and a row of at most
