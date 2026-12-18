@@ -472,10 +472,11 @@ core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexc
     return RootDoor::spans(alloc_root_).take(request);
 }
 
-// The source is a part of a static object, so GCC 16 at -O3 proves the
-// reference not null and suggests the attribute returns_nonnull.  GCC
-// refuses that attribute on a function that gives a reference, so the
-// suggestion is off for this body, as in src/foundation/os/Heap.cpp.
+// GCC 16 at -O3 suggests the attribute returns_nonnull for this body, but
+// the function gives a reference, and GCC refuses that attribute on such a
+// function.  So the suggestion is a defect of the compiler and not of the
+// code, and it is off for this body.  src/foundation/os/Heap.cpp turns off
+// the same suggestion for the same reason: a defect of GCC 16.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsuggest-attribute=returns_nonnull"
 SpanSource& process_span_source_() noexcept {
