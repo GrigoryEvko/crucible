@@ -2356,6 +2356,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::PageRange,
      "a range of the pages of an owner: an address word and a count that only the page doors give to the kernel, "
      "which carries no claim to fold, and it is never a template argument of a kernel signature"},
+    {^^::fixy::pages::PageRangeSlot,
+     "a slot of one page range and its label that a table of the process holds: process state, never a value in a "
+     "kernel signature"},
+    {^^::fixy::pages::PageRangeReading,
+     "the range and the label of one fill of a slot of a page range, which carries no claim to fold, and it is never "
+     "a template argument of a kernel signature"},
     {^^::fixy::pages::ThpModeOfText,
      "the validator of the text of the THP mode: it has a static check only, no object of it exists, and it is "
      "never a value"},

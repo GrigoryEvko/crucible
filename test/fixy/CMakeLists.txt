@@ -7861,6 +7861,9 @@ fixy_test(test_os_grant_key_set)
 # and the read of the host.
 fixy_test(test_os_cgroup)
 fixy_test(test_os_pages)
+# The slot of a page range: a fill, a read and an empty, and readers that
+# race one writer and see only the range and the label of one fill.
+fixy_test(test_os_page_range_slot)
 # qemu-user has no mlock2, and it refuses the THP options of prctl with
 # einval.  The page test accepts those two refusals only under the emulator.
 crucible_test_reads_emulator(test_os_pages)

@@ -40,13 +40,58 @@
 //   never".  read_thp_mode reads the file as a text from outside the process
 //   (a Tagged External text), and parse_thp_mode admits it into ThpMode.  The
 //   read is one read of a small file, so its gate is IO and Block.
+//
+// Slot of a page range
+//   A PageRangeSlot<Label> holds one page range and a label of one byte, and
+//   many threads read it with no lock, while one writer at a time fills it:
+//
+//     slot.try_fill(range, label)   the live generation of the range, or no
+//                                   value when the slot is not free
+//     slot.try_empty(generation)    true when the slot held the range of the
+//                                   generation, which it then drops
+//     slot.try_empty_range(range)   true when the slot held a range with the
+//                                   start and the length of range, which it
+//                                   then drops
+//     slot.read()                   the range and the label of a live slot, or
+//                                   no value
+//
+//   The state word holds the generation of the slot in bits 0-31
+//   (foundation/core/Generation.h): even while the slot is free, odd while it
+//   holds a range.  Bit 32 is the mark of the one writer that fills the slot.
+//   A fill takes a free slot with no mark by one compare-and-swap that sets
+//   the mark, so one writer at a time writes the words of the slot.  Each
+//   word store is a release store, so a reader that loads a word of the fill
+//   also sees the mark at its second load of the state.  The release store of
+//   the live generation with no mark publishes the words.  A read loads the
+//   state, loads each word with acquire order, and loads the state again.
+//   Each word load is an acquire load, so the second load of the state comes
+//   after each of them.  The read gives a range only when the two loads give
+//   one live generation with no mark.  So it gives the words of one fill, and
+//   a mix of the words of two fills gives no value (Boehm, "Can seqlocks get
+//   along with programming language memory models?", 2012).  An empty is one
+//   compare-and-swap from the live generation of its caller to the next
+//   generation of the slot.  It writes no word, and a stale generation
+//   changes nothing.
+//
+//   A read never waits and writes nothing, so readers on many threads share
+//   the lines of the slot.  No word reaches a caller apart from a range that a
+//   read checked, so each range still comes from storage_of.  Each part is an
+//   atomic cell, so two threads can fill, empty and read one slot at the same
+//   time.  So each door is const, and the cells are mutable, as the take of an
+//   IdDomain of foundation/IdBatch.h is: a table of slots lends a slot through
+//   a reference to const.  A slot takes 2^31 - 1 ranges.  The end of the last
+//   one retires the slot, and a retired slot takes no range again.
 
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Pinned.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Generation.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -143,6 +188,15 @@ concept CtxFitsThpCall =
 enum class PageWord : std::uintptr_t {
 };
 
+// The label that a slot of a page range holds beside its range (slot of a
+// page range): an enumeration of one byte.
+template <class Label>
+concept PageRangeLabel = std::is_enum_v<Label> && sizeof(Label) == 1;
+
+template <class Label>
+    requires PageRangeLabel<Label>
+class PageRangeSlot;
+
 class PageRange;
 
 namespace detail {
@@ -238,6 +292,24 @@ private:
                                     ::foundation::core::ByteCount page_bytes) noexcept
         -> ::foundation::core::Result<bool, ::foundation::os::Errno>;
 
+    // A slot of a range keeps the two words of a range in atomic cells, and it
+    // builds the range again only from the words of one fill that a read
+    // checked (slot of a page range).  So each range still comes from
+    // storage_of.
+    template <class Label>
+        requires PageRangeLabel<Label>
+    friend class PageRangeSlot;
+
+    // The range of the words of a range that a slot of a range held.  It is a
+    // function and no constructor, so no list of an address word and a count
+    // names a constructor of a range.
+    [[nodiscard]] static constexpr PageRange of_slot_words_(PageWord first, std::size_t bytes) noexcept {
+        PageRange range{};
+        range.first_ = first;
+        range.bytes_ = bytes;
+        return range;
+    }
+
     // The range of the bytes of the storage of an object or a run, which only
     // storage_of gives.
     explicit PageRange(::foundation::core::View<std::byte const> bytes) noexcept
@@ -274,6 +346,115 @@ template <class T, std::size_t Extent>
 [[nodiscard]] PageRange storage_of(::foundation::core::View<T, Extent> run) noexcept {
     return PageRange{::foundation::core::detail::storage_of_run_(run)};
 }
+
+// The range and the label of one fill of a slot of a page range.  pad holds
+// the seven bytes after the label, so a reading has no padding byte.
+template <class Label>
+    requires PageRangeLabel<Label>
+struct PageRangeReading {
+    PageRange range{};
+    Label label{};
+    ::foundation::core::FixedArray<std::uint8_t, 7> pad{};
+};
+
+// The slot of a page range (slot of a page range).
+template <class Label>
+    requires PageRangeLabel<Label>
+class PageRangeSlot : ::foundation::Pinned<PageRangeSlot<Label>> {
+public:
+    using generation_type = ::foundation::core::LiveGeneration<std::uint32_t>;
+
+    constexpr PageRangeSlot() noexcept = default;
+
+    // Fills a free slot with range and label, and gives the live generation
+    // of the fill.  A slot that holds a range, a slot that another writer
+    // fills and a retired slot give no value, and so does a fill that loses
+    // the race for the slot.  Complexity: two loads, one compare-and-swap and
+    // four stores.
+    [[nodiscard]] ::foundation::core::Option<generation_type> try_fill(PageRange range, Label label) const noexcept {
+        std::uint64_t const word = state_.load_acquire();
+        if ((word & kWriterMark) != 0) return ::foundation::core::none;
+        ::foundation::core::Option<::foundation::core::FreeGeneration<std::uint32_t>> const free =
+            ::foundation::core::SlotGeneration<std::uint32_t>::of_own_word(generation_of_(word)).try_free();
+        for (::foundation::core::FreeGeneration<std::uint32_t> const generation : free) {
+            if (state_.cas_acq_rel(word, word | kWriterMark).is_err()) return ::foundation::core::none;
+            first_.store_release(range.first_);
+            bytes_.store_release(range.bytes_);
+            label_.store_release(label);
+            generation_type const live = generation.started();
+            state_.store_release(std::uint64_t{live.raw()});
+            return ::foundation::core::Option<generation_type>::some(live);
+        }
+        return ::foundation::core::none;
+    }
+
+    // Drops the range of the live generation, and gives true.  A slot that
+    // holds no range of the generation changes nothing and gives false: its
+    // range ended before, or the generation is of an earlier range.
+    // Complexity: one compare-and-swap.
+    [[nodiscard]] bool try_empty(generation_type generation) const noexcept {
+        return state_.cas_acq_rel(std::uint64_t{generation.raw()}, std::uint64_t{generation.ended().raw()}).is_ok();
+    }
+
+    // Drops the range of the slot when it holds a range with the first byte
+    // and the length of range, and gives true.  It serves an owner that keeps
+    // no generation.  The compare-and-swap starts from the state of the read
+    // of the words, so it drops only the fill whose words matched.  Each other
+    // slot changes nothing and gives false.  Complexity: three loads and one
+    // compare-and-swap.
+    [[nodiscard]] bool try_empty_range(PageRange range) const noexcept {
+        std::uint64_t const before = state_.load_acquire();
+        bool const is_live = (before & 1U) != 0;
+        if (!is_live || (before & kWriterMark) != 0) return false;
+        bool const is_same_range = first_.load_acquire() == range.first_ && bytes_.load_acquire() == range.bytes_;
+        if (!is_same_range) return false;
+        generation_type const live =
+            ::foundation::core::SlotGeneration<std::uint32_t>::of_own_word(generation_of_(before)).live_of_own_slot();
+        return state_.cas_acq_rel(before, std::uint64_t{live.ended().raw()}).is_ok();
+    }
+
+    // The range and the label of the slot, or no value when the slot holds no
+    // range, when a writer fills it, or when a fill or an empty ran during the
+    // read.  Complexity: five loads.
+    [[nodiscard]] ::foundation::core::Option<PageRangeReading<Label>> read() const noexcept {
+        std::uint64_t const before = state_.load_acquire();
+        bool const is_live = (before & 1U) != 0;
+        if (!is_live || (before & kWriterMark) != 0) return ::foundation::core::none;
+        PageWord const first = first_.load_acquire();
+        std::size_t const bytes = bytes_.load_acquire();
+        Label const label = label_.load_acquire();
+        if (state_.load_acquire() != before) return ::foundation::core::none;
+        return ::foundation::core::Option<PageRangeReading<Label>>::some(
+            PageRangeReading<Label>{.range = PageRange::of_slot_words_(first, bytes), .label = label});
+    }
+
+    // The live generation of the slot at the call, or no value when the slot
+    // holds no range or a writer fills it.  The answer can change at once.
+    [[nodiscard]] ::foundation::core::Option<generation_type> live_generation() const noexcept {
+        std::uint64_t const word = state_.load_acquire();
+        if ((word & kWriterMark) != 0) return ::foundation::core::none;
+        return ::foundation::core::SlotGeneration<std::uint32_t>::of_own_word(generation_of_(word)).try_live();
+    }
+
+private:
+    static constexpr std::uint64_t kWriterMark = std::uint64_t{1} << 32;
+
+    // The generation of a state word with no mark: its low 32 bits.  Each
+    // word of the state is a raw() of a generation, with the mark or without
+    // it.
+    [[nodiscard]] static constexpr std::uint32_t generation_of_(std::uint64_t word) noexcept {
+        return static_cast<std::uint32_t>(word & (kWriterMark - 1));
+    }
+
+    mutable ::foundation::core::Atomic<std::uint64_t> state_{0};
+    mutable ::foundation::core::Atomic<PageWord> first_{PageWord{}};
+    mutable ::foundation::core::Atomic<std::size_t> bytes_{0};
+    mutable ::foundation::core::Atomic<Label> label_{Label{}};
+    // The seven bytes after the label, so a slot has no padding byte and a
+    // table of slots needs no store for each hole.  No door writes them, so
+    // they are const.
+    ::foundation::core::FixedArray<std::uint8_t, 7> const pad_{};
+};
 
 // Locks the pages of range in memory, and faults in each page that is not in
 // memory.  The limit RLIMIT_MEMLOCK of an unprivileged process gives enomem

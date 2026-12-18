@@ -49,4 +49,24 @@ static_assert(sizeof(PageRange) == sizeof(PageWord) + sizeof(std::size_t));
 // A range copies, and its seal refuses a copy of bytes (foundation/ByteSeal.h).
 static_assert(std::is_nothrow_copy_constructible_v<PageRange> && !std::is_trivially_copyable_v<PageRange>);
 
+// The slot of a page range.
+enum class ProbeLabel : std::uint8_t {
+    first,
+    second,
+};
+using ProbeSlot = PageRangeSlot<ProbeLabel>;
+
+// A slot ends with no code, so a static table of slots has no end at exit.
+static_assert(std::is_trivially_destructible_v<ProbeSlot>);
+static_assert(!std::is_copy_constructible_v<ProbeSlot> && !std::is_move_constructible_v<ProbeSlot>);
+static_assert(sizeof(ProbeSlot) == 32, "the state, the two words of the range, the label and its pad");
+
+// A reading has no padding byte.
+static_assert(sizeof(PageRangeReading<ProbeLabel>) == sizeof(PageRange) + 8);
+
+// A label is an enumeration of one byte.
+static_assert(PageRangeLabel<ProbeLabel>);
+static_assert(!PageRangeLabel<std::uint8_t>);
+static_assert(!PageRangeLabel<std::uint16_t>);
+
 }  // namespace fixy::pages::detail::pages_surface_invariants
