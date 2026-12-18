@@ -26,6 +26,11 @@
 //                      upgrade of the pool, and its deposit when the withdraw
 //                      gives it: the write side.  A withdraw that finds the
 //                      root out counts as an op
+//   identity mint      mint_identity of foundation/core/Identity.h: the next
+//                      id of the process
+//   fp scope           with_fp_scope of foundation/os/FpControl.h in the mode
+//                      that the register holds, with an empty body: the epoch
+//                      of the scope and no write of the register
 //   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
@@ -198,7 +203,10 @@
 #include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Sharded.h>
+#include <foundation/core/FpMode.h>
+#include <foundation/core/Identity.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/FpControl.h>
 #include <foundation/permissions/Permission.h>
 
 #include <array>
@@ -221,9 +229,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 28 ops.
+// The rows of one op, at most, and the latency reports of the 30 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 28 * kMaxRows;
+constexpr std::size_t kMaxReports = 30 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -345,6 +353,8 @@ enum class OpKind : std::uint8_t {
     ShardedHdrRecord,
     PoolLend,
     PoolUpgrade,
+    IdentityMint,
+    FpScope,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -405,7 +415,7 @@ template <OpKind Kind>
 inline constexpr bool kHasConsumer =
     Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax
     && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord && Kind != OpKind::PoolLend
-    && Kind != OpKind::PoolUpgrade;
+    && Kind != OpKind::PoolUpgrade && Kind != OpKind::IdentityMint && Kind != OpKind::FpScope;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -681,6 +691,13 @@ template <OpKind Kind, class Line>
         state.hdr.record(hdr_value_of(seat));
     } else if constexpr (Kind == OpKind::ShardedHdrRecord) {
         sharded_histogram().record(hdr_value_of(seat));
+    } else if constexpr (Kind == OpKind::IdentityMint) {
+        static_cast<void>(::foundation::core::mint_identity());
+    } else if constexpr (Kind == OpKind::FpScope) {
+        ::foundation::os::with_fp_scope<::foundation::core::kFpModeIeee>(
+            [](::foundation::os::FpScope<::foundation::core::kFpModeIeee> const& scope) noexcept {
+                bench::do_not_optimize(scope.epoch());
+            });
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
@@ -983,6 +1000,8 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::ShardedHdrRecord) return ::fixy::TextView{"sharded hdr record"};
     if constexpr (Kind == OpKind::PoolLend) return ::fixy::TextView{"pool lend"};
     if constexpr (Kind == OpKind::PoolUpgrade) return ::fixy::TextView{"pool upgrade"};
+    if constexpr (Kind == OpKind::IdentityMint) return ::fixy::TextView{"identity mint"};
+    if constexpr (Kind == OpKind::FpScope) return ::fixy::TextView{"fp scope"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1743,6 +1762,8 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
                                       reports);
         run_op_rows<OpKind::PoolUpgrade>(spread, counts, "pool upgrade: the exclusive of that pool and its deposit",
                                          reports);
+        run_op_rows<OpKind::IdentityMint>(spread, counts, "identity mint: the next id of the process", reports);
+        run_op_rows<OpKind::FpScope>(spread, counts, "fp scope: an FP scope in the mode of the register", reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
