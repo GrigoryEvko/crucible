@@ -66,6 +66,7 @@
 #include <foundation/core/MarkedAddress.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Stamp.h>
+#include <foundation/core/Budget.h>
 #include <foundation/core/FlagBits.h>
 #include <fixy/Elementwise.h>
 #include <fixy/Reductions.h>
@@ -1723,6 +1724,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::Stamp,
      "a point on a clock whose domain is its tag, such as a time in nanoseconds: a value, which makes no claim "
      "that a grade carries"},
+    {^^::foundation::core::Budget,
+     "a cap of a count of one domain and its spent part, such as the byte cap of a cache: a value of one owner, "
+     "which makes no claim that a grade carries"},
     {^^::foundation::core::MarkedAddress,
      "an address with a mark in its low bits, such as the head of a bin: an address word of its domain, and never a "
      "value in a kernel signature"},
