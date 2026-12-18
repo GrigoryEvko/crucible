@@ -11,9 +11,14 @@
 //     not the orphan of a thread of the parent.
 //   - A child that reads a wiped canary, as a fork with no hook leaves it,
 //     repairs at its next claim.
+//   - A free in a child of a block of a sealed heap drops the block and
+//     counts it.
 
 #include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 
 #include <fixy/Core.h>
@@ -105,6 +110,41 @@ void wiped_canary_repairs_at_the_next_claim(TestRunnerCtx const& test) {
     pass(test, "  wiped_canary_repairs_at_the_next_claim: PASSED\n");
 }
 
+// The class of the block of the test of a sealed heap.
+constexpr alloc::SizeClass kClass{4};
+
+// Takes one block on a thread of the thread door, which ends, so the block
+// stays taken in a heap on the orphan stack of its node.
+[[nodiscard]] alloc::AddressWord take_on_an_ended_thread() noexcept {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+            return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(),
+                                                         alloc::claim_thread_heap(grant_alloc()), kClass);
+        }).expect("the host starts the thread of the test");
+    return values.at(::fixy::index<0>());
+}
+
+// A free in a child of a block of a heap that the repair sealed: the post of
+// its envelope drops the block and counts it, and no drain of the sealed
+// heap would take it.
+void free_into_a_sealed_heap_is_dropped(TestRunnerCtx const& test) {
+    alloc::AddressWord const block = take_on_an_ended_thread();
+    CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.dropped_blocks() == 0);
+    expect_dies(
+        test,
+        [block] noexcept {
+            TestRunnerCtx const child{::foundation::effects::testing::test()};
+            ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(),
+                                                     alloc::claim_thread_heap(grant_alloc()), kClass, block);
+            static_cast<void>(alloc::flush_thread_outbox(grant_alloc()));
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.dropped_blocks() == 1);
+            ::foundation::core::fatal("the child dropped the free into the sealed heap");
+        },
+        "the child dropped the free into the sealed heap");
+    pass(test, "  free_into_a_sealed_heap_is_dropped: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -112,6 +152,7 @@ int main() {
     child_of_a_fork_during_the_init_ends(test);
     child_hook_repairs_at_the_fork(test);
     wiped_canary_repairs_at_the_next_claim(test);
+    free_into_a_sealed_heap_is_dropped(test);
     pass(test, "test_alloc_fork: PASSED\n");
     return 0;
 }

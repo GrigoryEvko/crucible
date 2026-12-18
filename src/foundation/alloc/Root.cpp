@@ -90,6 +90,10 @@ struct HeapStateDoor {
     // The inbox of a heap, the one part that another thread reaches.
     [[nodiscard]] static HeapInbox& inbox_of(HeapState& heap) noexcept { return heap.inbox_; }
 
+    // The inbox of the kept heap after a fork (the repair after a fork of
+    // foundation/alloc/Root.h), on its owner thread.
+    static void reset_inbox_after_fork(HeapState& heap) noexcept { heap.reset_inbox_after_fork_(); }
+
 private:
     [[noreturn]] CRUCIBLE_COLD static void die_detach_in_open_scope() noexcept {
         core::fatal("foundation: a thread ended its heap while a HeapScope of the heap was open.  End each scope "
@@ -234,12 +238,16 @@ struct RootDoor {
             }
             return;
         }
-        HeapState const& caller = current_heap();
+        HeapState& caller = current_heap();
         ChunkOwner const kept = is_sentinel(caller) ? ChunkOwner::none : caller.self();
         root.kept_heap_.store_release(kept);
         root.sealed_below_.store_release(root.claimed_heaps_.load_acquire());
         root.orphans_.clear_after_fork();
         root.live_heaps_.store_release(kept == ChunkOwner::none ? std::uint32_t{0} : std::uint32_t{1});
+        // The seal holds before the inbox gives its envelopes back, so a
+        // return to a sealed origin stays a spare of the kept heap.  The give
+        // back reaches no slow path that reads the canary.
+        if (kept != ChunkOwner::none) HeapStateDoor::reset_inbox_after_fork(caller);
         static_cast<void>(root.repairs_.fetch_add_acq_rel(std::uint32_t{1}));
         word.store_release(CanaryWord::live);
     }
@@ -473,6 +481,12 @@ void repair_after_fork_() noexcept {
     AllocRoot& root = alloc_root_;
     if (!root.is_ready()) return;
     RootDoor::repair(root);
+}
+
+bool is_sealed_heap_(ChunkOwner owner) noexcept { return RootDoor::is_sealed(alloc_root_, owner); }
+
+void count_dropped_blocks_(EnvelopeWords words) noexcept {
+    RootDoor::count_dropped(alloc_root_, std::uint64_t{words.raw()});
 }
 
 namespace {

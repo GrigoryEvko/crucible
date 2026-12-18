@@ -98,8 +98,17 @@ struct RemoteDoor {
                                             .expect("an envelope holds at most kEnvelopeBlocks words")};
         envelope->key = slot.key;
         envelope->origin = heap.self_;
-        push_to(owner_of_key(slot.key), static_cast<EnvelopeLease&&>(envelope));
+        ChunkOwner const owner = owner_of_key(slot.key);
         slot = OutboxSlot{};
+        if (is_sealed_heap_(owner)) [[unlikely]] {
+            // A repair after a fork sealed the owner, so no drain takes the
+            // envelope: its blocks are dropped and counted, and the envelope
+            // stays a spare of this heap.
+            count_dropped_blocks_(envelope->count);
+            keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
+            return;
+        }
+        push_to(owner, static_cast<EnvelopeLease&&>(envelope));
     }
 
     // The address of a spare envelope of the heap, else of a spare that a
@@ -130,9 +139,10 @@ struct RemoteDoor {
 
     // Keeps the drained envelope as a spare of the heap while the heap holds
     // fewer than kKeptEnvelopes spares, else sends it back to its origin
-    // with the key none and no word (the return).
+    // with the key none and no word (the return).  An origin that a repair
+    // after a fork sealed takes no return, so the heap keeps the envelope.
     static void keep_or_return(HeapState& heap, EnvelopeLease envelope) noexcept {
-        if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self_) {
+        if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self_ || is_sealed_heap_(envelope->origin)) {
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
@@ -150,6 +160,9 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
         detail::claim_calling_heap_().release_any(size_class, block);
         return;
     }
+    // A child of a fork with no hook repairs before its first post, so the
+    // post knows the sealed heaps.
+    detail::repair_after_fork_();
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
         die_outside_window(block, self_);
     }
@@ -168,6 +181,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
 
 void HeapState::flush_outbox() noexcept {
     if (is_sentinel(*this)) return;
+    detail::repair_after_fork_();
     for (OutboxSlot& slot : outbox_) {
         if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
     }
@@ -182,54 +196,79 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
     return OutboxFlushed{};
 }
 
+void HeapState::give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::size_t& filled) noexcept {
+    // An envelope that came back from the owner of its words holds none.
+    if (lease->key == EnvelopeKey::none) {
+        detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
+        return;
+    }
+    Envelope& envelope = *lease;
+    // Each envelope with words is a host envelope of a class of the heap with
+    // at most kEnvelopeBlocks words, so its class indexes the tables of the
+    // classes and its count stays in its words.
+    CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
+    SizeClass const size_class = class_of_key(envelope.key);
+    std::size_t const count = envelope.count.raw();
+    auto* const words =
+        __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
+    std::size_t put = 0;
+    if (size_class == wanted) {
+        // The bin of the class is empty, and its words fill from its end down
+        // to the half of the bin, as a refill does, so the next releases find
+        // room.
+        Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        std::size_t const room =
+            (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2 - filled;
+        put = count < room ? count : room;
+        for (std::size_t index = 0; index < put; ++index) {
+            std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);
+            *__builtin_bit_cast(AddressWord*, word) = words[count - 1 - index];
+        }
+        filled += put;
+    }
+    if (count != put) {
+        give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
+    }
+    detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
+}
+
 core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
     std::size_t filled = 0;
-    auto const give_back = [this, wanted, &filled](EnvelopeLease lease) noexcept {
-        // An envelope that came back from the owner of its words holds none.
-        if (lease->key == EnvelopeKey::none) {
-            detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
-            return;
-        }
-        Envelope& envelope = *lease;
-        // Each envelope with words is a host envelope of a class of the heap
-        // with at most kEnvelopeBlocks words, so its class indexes the
-        // tables of the classes and its count stays in its words.
-        CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
-        SizeClass const size_class = class_of_key(envelope.key);
-        std::size_t const count = envelope.count.raw();
-        auto* const words =
-            __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
-        std::size_t put = 0;
-        if (size_class == wanted) {
-            // The bin of the class is empty, and its words fill from its end
-            // down to the half of the bin, as a refill does, so the next
-            // releases find room.
-            Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
-            std::size_t const room =
-                (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2 - filled;
-            put = count < room ? count : room;
-            for (std::size_t index = 0; index < put; ++index) {
-                std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);
-                *__builtin_bit_cast(AddressWord*, word) = words[count - 1 - index];
-            }
-            filled += put;
-        }
-        if (count != put) {
-            give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
-        }
-        detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
-    };
     HeapInboxConsumer consumer{};
     bool is_taken = true;
     while (is_taken) {
         is_taken = inbox_.queue_.take(consumer).match(
-            [&give_back](EnvelopeLease lease) noexcept {
-                give_back(static_cast<EnvelopeLease&&>(lease));
+            [this, wanted, &filled](EnvelopeLease lease) noexcept {
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), wanted, filled);
                 return true;
             },
             [](core::MpscMiss /*miss*/) noexcept { return false; });
     }
     return core::ElementCount{filled};
+}
+
+void HeapState::reset_inbox_after_fork_() noexcept {
+    std::size_t filled = 0;
+    HeapInboxConsumer consumer{};
+    core::MpscMiss miss = core::MpscMiss::empty;
+    bool is_taken = true;
+    while (is_taken) {
+        is_taken = inbox_.queue_.take(consumer).match(
+            [this, &filled](EnvelopeLease lease) noexcept {
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), SizeClass{}, filled);
+                return true;
+            },
+            [&miss](core::MpscMiss seen) noexcept {
+                miss = seen;
+                return false;
+            });
+    }
+    if (miss != core::MpscMiss::link_missing) return;
+    // No producer of the child stores the missing link, so the inbox gives
+    // its two named ends back and starts empty.
+    inbox_.queue_.abandon_after_fork(consumer, [this, &filled](EnvelopeLease lease) noexcept {
+        give_back_envelope_(static_cast<EnvelopeLease&&>(lease), SizeClass{}, filled);
+    });
 }
 
 }  // namespace foundation::alloc

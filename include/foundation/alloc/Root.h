@@ -132,8 +132,18 @@
 //   orphan stacks, so no claim adopts a sealed heap, and a fresh claim takes
 //   a slot past the seal.  The held heaps are then the kept heap alone.  A
 //   free into a sealed heap drops its blocks and counts them in
-//   dropped_blocks().  The memory of a sealed heap stays mapped until the
-//   child ends or calls exec.
+//   dropped_blocks(), and a return to a sealed origin stays a spare.  The
+//   memory of a sealed heap stays mapped until the child ends or calls
+//   exec.
+//
+//   The repair then drains the inbox of the kept heap.  A producer that the
+//   fork stopped between its exchange and its link leaves a link that no
+//   thread of the child stores, so the drain ends there for good.  The
+//   repair then gives the front and the back envelope back and empties the
+//   inbox (abandon_after_fork of foundation/core/IntrusiveMpscQueue.h).  The
+//   envelopes between the missing link and the back have no name in the
+//   child, and their blocks stay taken: at most one envelope for each push
+//   that followed the stopped one before the fork.
 //
 // Envelope table
 //   The root owns one reservation for the envelopes of the remote free

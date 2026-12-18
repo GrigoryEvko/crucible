@@ -702,6 +702,21 @@ private:
     // a missing link of the inbox and returns.  Complexity: O(n) for n words.
     [[nodiscard]] ::foundation::core::ElementCount drain_inbox_(SizeClass wanted) noexcept;
 
+    // Gives one drained envelope back, as the drain does (Remote.cpp): its
+    // words of the class wanted fill the empty bin of the class from FILLED
+    // on, and FILLED counts them.  Complexity: O(n) for n words.
+    void give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::size_t& filled) noexcept;
+
+    // The inbox after a fork (the repair after a fork of
+    // foundation/alloc/Root.h): drains the inbox, and when the drain ends at
+    // a missing link, which no producer of the child stores, gives the front
+    // and the back envelope back and leaves the inbox empty.  The envelopes
+    // between the missing link and the back have no name in the child, and
+    // their blocks stay taken: at most one envelope for each push after the
+    // stopped one.  Only the repair calls it, on the owner thread of the
+    // heap.  Complexity: O(n) for n words of the inbox.
+    void reset_inbox_after_fork_() noexcept;
+
     // The drain of the inbox when it has a linked envelope, else zero with
     // two loads and no call (the remote free).  The refill and the flush
     // call it each time.
@@ -923,6 +938,14 @@ namespace detail {
 // canary and returns when the canary is live, before the init, and after the
 // repair of this process.  src/foundation/alloc/Root.cpp holds the body.
 [[gnu::cold, gnu::noinline]] void repair_after_fork_() noexcept;
+
+// True when a repair after a fork sealed the heap of the entry: its thread is
+// not in this process, so no drain takes an envelope from its inbox (the
+// repair after a fork of foundation/alloc/Root.h).  Complexity: two loads.
+[[nodiscard]] bool is_sealed_heap_(ChunkOwner owner) noexcept;
+
+// Counts the blocks of an envelope that a post into a sealed heap dropped.
+void count_dropped_blocks_(EnvelopeWords words) noexcept;
 
 }  // namespace detail
 
