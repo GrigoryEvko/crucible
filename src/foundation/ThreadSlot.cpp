@@ -6,6 +6,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Generation.h>
 #include <foundation/core/Report.h>
@@ -92,19 +93,30 @@ void sweep_slots_in_child() noexcept {
                 static_cast<int>(error));
 }
 
+// The pauses between two reads of the word of the registration by a claim
+// that waits for it: one pause first, twice as many after each read, and at
+// most 1024 (the wait of register_fork_sweep).
+struct RegistrationPauseTag final {};
+using RegistrationBackoff = core::Backoff<core::unit::Count<RegistrationPauseTag>, 1, 1024>;
+
 // Registers the child hook of a fork one time for the process, before the
 // first slot is held.  The first claim registers it, and each other claim
-// waits until it is armed, a few stores away.  Each claim arms the fork
-// epoch first, so a fork in the middle of the registration raises the epoch
-// of its child.  A claim in the child then reads the word of a registration
-// that a thread of the parent began, at an older epoch, and makes the
-// registration itself.  No slot is held then, because no claim completes
-// before the registration.
+// waits until it is armed, a few stores away.  The waiters read the word
+// with a pause that doubles after each read.  Many threads that read one
+// word with no pause can starve the store of the claim that registers: under
+// ThreadSanitizer each atomic access takes a lock of the word, and the reads
+// of 63 threads held off the one store that ends the wait.  Each claim arms
+// the fork epoch first, so a fork in the middle of the registration raises
+// the epoch of its child.  A claim in the child then reads the word of a
+// registration that a thread of the parent began, at an older epoch, and
+// makes the registration itself.  No slot is held then, because no claim
+// completes before the registration.
 void register_fork_sweep() noexcept {
     core::Atomic<std::uint64_t>& state = thread_slot_table.fork_sweep;
     if ((state.load_acquire() & kForkSweepPhaseBits) == kForkSweepArmed) return;
     os::arm_fork_epoch().match([](core::Unit) noexcept {},
                                [](os::Errno error) noexcept { refuse_fork_registration(error); });
+    RegistrationBackoff backoff = RegistrationBackoff::first();
     for (;;) {
         std::uint64_t const seen = state.load_acquire();
         std::uint64_t const phase = seen & kForkSweepPhaseBits;
@@ -114,7 +126,10 @@ void register_fork_sweep() noexcept {
             if (state.cas_acq_rel(seen, fork_sweep_word(kForkSweepArming)).is_ok()) break;
             continue;
         }
-        CRUCIBLE_SPIN_PAUSE;
+        for (std::int64_t pause = 0; pause < backoff.count().raw(); ++pause) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        backoff = backoff.doubled();
     }
     os::register_fork_hooks(os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = &sweep_slots_in_child})
         .match([](core::Unit) noexcept {}, [](os::Errno error) noexcept { refuse_fork_registration(error); });
