@@ -7,6 +7,9 @@
 //   - A push that stops between its exchange and its link store makes a take
 //     answer link_missing, with no node.  After the store, a take gives each
 //     node in order.
+//   - A push that stops for good, as after a fork, with a later push behind
+//     it: the abandon gives the front and the back node and empties the
+//     queue, and a push after it reaches the consumer.
 //   - Under stress, two producers push kItems nodes each, with a pause that
 //     widens the window between the exchange and the link store, while one
 //     consumer drains.  One push of the first producer stops in that window
@@ -224,6 +227,53 @@ void link_missing_is_seen(TestRunnerCtx const& test) {
     pass(test, "  link_missing_is_seen: PASSED\n");
 }
 
+// A producer that stops between its exchange and its link, as a thread that
+// a fork left out stops for good, and a later push behind it.  The take
+// meets the missing link, and the abandon gives the front and the back node:
+// the node of the stopped producer has no name and leaves the queue.  A push
+// after the abandon reaches the consumer.
+void abandon_after_fork_gives_the_ends(TestRunnerCtx const& test) {
+    Queue<GatePause> queue{};
+    Consumer consumer = Consumer::make();
+    core::Box<Item> first = make_item(0, 1);
+    core::Box<Item> stopped = make_item(0, 2);
+    core::Box<Item> back = make_item(0, 3);
+    core::Box<Item> later = make_item(0, 4);
+    queue.push(lease_of(*first));
+    core::Atomic<std::uint32_t> kind_seen{0};
+    core::Atomic<std::uint32_t> ends_sum{0};
+    core::Atomic<std::uint32_t> ends_count{0};
+    core::Atomic<std::uint32_t> later_seen{0};
+    gate.store_release(1);
+    auto pusher = [&queue, &stopped]() noexcept { queue.push(lease_of(*stopped)); };
+    auto taker = [&queue, &consumer, &back, &later, &kind_seen, &ends_sum, &ends_count, &later_seen]() noexcept {
+        while (gate.load_acquire() != 2) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        queue.push(lease_of(*back));
+        Kind const kind = take_with(queue, consumer, [](Item&) noexcept {});
+        kind_seen.store_release(static_cast<std::uint32_t>(kind));
+        queue.abandon_after_fork(consumer, [&ends_sum, &ends_count](Lease lease) noexcept {
+            static_cast<void>(ends_sum.fetch_add_acq_rel(lease->sequence));
+            static_cast<void>(ends_count.fetch_add_acq_rel(1U));
+            static_cast<Lease&&>(lease).end("the Box of the test keeps the node");
+        });
+        queue.push(lease_of(*later));
+        static_cast<void>(take_with(queue, consumer,
+                                    [&later_seen](Item& item) noexcept { later_seen.store_release(item.sequence); }));
+        gate.store_release(0);
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                                         "the queue and the gate under test are the state of the run",
+                                         ::fixy::thread::ThreadOptions{}, std::move(pusher), std::move(taker))
+        .expect("the thread door starts the pusher and the taker");
+    CRUCIBLE_TEST_ASSERT(test, kind_seen.load_acquire() == static_cast<std::uint32_t>(Kind::link_missing));
+    CRUCIBLE_TEST_ASSERT(test, ends_count.load_acquire() == 2 && ends_sum.load_acquire() == 1 + 3);
+    CRUCIBLE_TEST_ASSERT(test, later_seen.load_acquire() == 4);
+    pass(test, "  abandon_after_fork_gives_the_ends: PASSED\n");
+}
+
 // The drain of the consumer of the stress test.
 enum class Drain : std::uint8_t {
     // Takes again after a missing link: the drain of the queue.
@@ -315,6 +365,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     empty_and_order_on_one_thread(test);
     link_missing_is_seen(test);
+    abandon_after_fork_gives_the_ends(test);
     stress_keeps_each_node(test);
     planted_drain_loses_nodes(test);
     pass(test, "test_core_intrusive_mpsc_queue: PASSED\n");

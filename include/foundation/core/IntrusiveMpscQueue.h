@@ -30,6 +30,11 @@
 //   queue.has_linked_node(consumer)          the consumer learns with two
 //                                            loads whether a take can give a
 //                                            node
+//   queue.abandon_after_fork(consumer, body) in a child after a fork, the
+//                                            consumer resets a queue whose
+//                                            link is missing for good, and
+//                                            body takes the front and the
+//                                            back node
 //
 // Consumer
 //   The front and the stub are plain, so only one thread may read and write
@@ -272,6 +277,29 @@ public:
     // front and at most one acquire load of the link of the stub.
     [[nodiscard]] bool has_linked_node(Consumer& /*consumer*/) noexcept {
         return front_ != &stub_ || link_of_(stub_) != nullptr;
+    }
+
+    // Resets a queue whose link is missing for good, in a child after a fork
+    // (the abandon after a fork).  The take gave link_missing: the front has
+    // no link and is not the back.  The door gives body a lease of the front
+    // and of the back, each when it is a node of a producer and not the
+    // other, and leaves the queue empty.  A producer fills its node before
+    // its exchange, so each given node is whole.  The nodes after the
+    // missing link and before the back have no name that the child reaches,
+    // so they leave the queue with no lease, and their owner loses them.
+    // Only the thread of the repair of a child calls it, while no producer
+    // pushes.  Complexity: O(1).
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&, lease_type>
+    void abandon_after_fork(Consumer& /*consumer*/, Body&& body) noexcept {
+        Node* const front = front_;
+        Node* const back = back_.load_acquire();
+        CRUCIBLE_FATAL_INVARIANT(link_of_(*front) == nullptr && front != back);
+        (stub_.*Link).next_.store_release(nullptr);
+        back_.store_release(&stub_);
+        front_ = &stub_;
+        if (front != &stub_) ::foundation::linear::call_lent(body, lease_type{*front});
+        if (back != &stub_) ::foundation::linear::call_lent(body, lease_type{*back});
     }
 
 private:
