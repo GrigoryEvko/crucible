@@ -242,6 +242,9 @@ crucible_test(test_hardening_syscall_atoms) # warden/Hardening.h: the syscall at
 crucible_test(test_perf_syscall_atoms) # perf/*.h: the gate row of each of the seven hub mints covers the rows of the calls its load makes
 crucible_test(test_hardware_axis_pins)  # the hot headers pin their compile-time hardware constructs as fixy atoms
 crucible_test(test_hdr_histogram)
+# The histogram with one shard for each recording thread: the merge after
+# 8 and 64 threads, a merge while threads record, and the interval of two merges.
+crucible_test(test_sharded_hdr_histogram)
 crucible_test(test_synthetic_probe)
 
 crucible_test(test_simd)

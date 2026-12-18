@@ -4,7 +4,11 @@
 #include <fixy/Refined.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/Platform.h>
+#include <foundation/SlotRows.h>
 #include <foundation/ThreadLocalRef.h>
+#include <foundation/Transfer.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
 
 #include <concepts>
 #include <cstddef>
@@ -262,6 +266,18 @@ public:
 
     void add_from(const HdrHistogram& other) noexcept { merge_from(other); }
 
+    // Adds count to the bucket at index and to the total, with acq_rel for
+    // the same reason as record.  A merge from shards that keep no total
+    // (ShardedHdrHistogram) adds each bucket that it reads, so the total of
+    // this histogram is the sum of its buckets.
+    void add_count(::fixy::Index<bucket_slots> index, std::uint64_t count) noexcept {
+        // Each count is an Atomic, so a merge and a producer add to one bucket at the same time.
+        counts_.with_element(index, [count](::fixy::Atomic<std::uint64_t>& target) noexcept {
+            static_cast<void>(target.fetch_add_acq_rel(count));
+        });
+        static_cast<void>(total_count_.fetch_add_acq_rel(count));
+    }
+
     // acq_rel for the same reason as record. Two concurrent subtracts, or a
     // subtract racing a merge, form a read-modify-write chain on
     // total_count_ whose success ordering decides what the chain publishes.
@@ -432,6 +448,96 @@ private:
     alignas(64)::fixy::FixedArray<histogram_type, ShardCount> shards_{};
     alignas(64)::fixy::Atomic<std::uint64_t> next_thread_shard_{};
 };
+
+// One histogram shard for each recording thread, and no shared total.
+//
+// The shards are the rows of the thread slots (foundation/SlotRows.h): one
+// row of bucket_slots counts for each slot, in one reservation of address
+// space.  The shard of a thread is the row of its slot, and only that thread
+// writes it.
+//
+// record() writes only the bucket of the shard of the calling thread: one
+// load of the thread storage, the index of the bucket, one load and one
+// store, with no locked instruction and no total word.
+//
+// merge_into(out, nondet) adds the count of each bucket of each shard into
+// out, in the order of the slots, through add_count of HdrHistogram.  The
+// total of out grows by the counts that the merge read, so the total and the
+// buckets of out agree, and a percentile of out is at most the largest
+// recorded value.  While threads record, the counts that a merge reads
+// depend on the schedule, so the merge takes Nondet.  After a join of each
+// recording thread, the merge is the bucket-wise sum of the records, the
+// same for each count of threads and each order of the slots.
+//
+// The first record of a thread in each page of its shard takes a page fault.
+// warm() writes each page of the shard of the calling thread, so a recording
+// thread calls it where it starts.  A thread that takes the slot of an ended
+// thread records into the shard of that thread: the counts stay right, but
+// the pages stay on the NUMA node of the first thread.
+//
+// reserve_sharded_hdr_histogram maps the shards with no reserve of swap.  Under
+// vm.overcommit_memory=2 the kernel charges the whole reservation, so a
+// refused reserve is the error of the Result.
+template <std::uint8_t Significant = 3, std::uint64_t MaxValue = 3600000000000ull>
+class[[= ::foundation::transfer::synchronized{}]] ShardedHdrHistogram {
+public:
+    using histogram_type = HdrHistogram<Significant, MaxValue>;
+    using value_type = typename histogram_type::value_type;
+    using layout_type = typename histogram_type::layout_type;
+    static constexpr std::size_t bucket_slots = histogram_type::bucket_slots;
+    using rows_type = ::foundation::SlotRows<std::uint64_t, bucket_slots>;
+
+    ShardedHdrHistogram(ShardedHdrHistogram&&) noexcept = default;
+    ShardedHdrHistogram(const ShardedHdrHistogram&) = delete("the shards have one owner, which unmaps them at its end");
+    ShardedHdrHistogram&
+    operator=(const ShardedHdrHistogram&) = delete("the shards have one owner, which unmaps them at its end");
+    ShardedHdrHistogram&
+    operator=(ShardedHdrHistogram&&) = delete("a histogram owns one reservation of shards for its life");
+    ~ShardedHdrHistogram() = default;
+
+    // The histogram over rows that the reserve of
+    // reserve_sharded_hdr_histogram gave.
+    explicit ShardedHdrHistogram(rows_type&& rows) noexcept : rows_{std::move(rows)} {}
+
+    [[nodiscard]] static constexpr value_type checked_value(std::uint64_t value) noexcept {
+        return histogram_type::checked_value(value);
+    }
+
+    // Adds one to the bucket of value in the shard of the calling thread.  The
+    // slot of each value is below bucket_slots (record of HdrHistogram), so
+    // the clamp changes no slot and folds the check of the Index.
+    CRUCIBLE_HOT void record(value_type value) const noexcept {
+        auto const index =
+            ::fixy::Index<bucket_slots>::check(::fixy::min(layout_type::counts_index(value.value()), bucket_slots - 1))
+                .expect("a clamped slot is below bucket_slots");
+        rows_.store_own(index, rows_.load_own(index) + 1);
+    }
+
+    // Writes each page of the shard of the calling thread one time, off the
+    // hot path.
+    void warm() const noexcept { rows_.warm_own_row(); }
+
+    // Adds each count of each shard into out (the merge).  Complexity:
+    // bucket_slots times the slots that a thread ever held.
+    void merge_into(histogram_type& out, ::foundation::effects::cap::Nondet nondet) const noexcept {
+        rows_.for_each_word(nondet, [&out](::fixy::Index<bucket_slots> index, std::uint64_t count) noexcept {
+            if (count != 0) out.add_count(index, count);
+        });
+    }
+
+private:
+    rows_type rows_;
+};
+
+// Reserves the shards of a ShardedHdrHistogram.  The error is the error of
+// the reserve, such as enomem under vm.overcommit_memory=2.
+template <std::uint8_t Significant = 3, std::uint64_t MaxValue = 3600000000000ull>
+[[nodiscard]] ::fixy::Result<ShardedHdrHistogram<Significant, MaxValue>, ::foundation::os::Errno>
+reserve_sharded_hdr_histogram() noexcept {
+    using Histogram = ShardedHdrHistogram<Significant, MaxValue>;
+    CRUCIBLE_TRY(rows, (::foundation::mint_slot_rows<std::uint64_t, Histogram::bucket_slots>()));
+    return Histogram{std::move(rows)};
+}
 
 template <typename H>
 concept HdrHistogramCompatible = requires(H& h, const H& ch, typename H::value_type value) {
