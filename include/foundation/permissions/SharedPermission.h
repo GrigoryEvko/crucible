@@ -18,16 +18,65 @@
 // here: the token below is the proof, and the guard further down is the
 // lifetime.  Both carry the brand of the exclusive they came from, so a
 // share of one region is not a share of another region of the same tag.
+//
+// Reader indicator
+//   A pool keeps no one count of its shares.  It holds one cell of the slot
+//   blocks (foundation/SlotCell.h): a count of shares in the block of each
+//   thread slot.  A lend adds one to the count of the slot of its thread,
+//   and the end of a guard takes one from the count of the slot of the
+//   thread that ends it.  So a reader writes only a line of its own slot,
+//   and no two readers write one line.  A guard can end on another thread
+//   than its lend, so one count can go below zero.  The counts are words
+//   modulo 2^64.  Their sum, with the count of the state below, is the count
+//   of the shares out.
+//
+//   The state word of the pool holds the exclusive-out bit, the scan bit of
+//   an upgrade, and a count of its own: the shares that a lend took on the
+//   state while an upgrade scanned.  An upgrade sets the scan bit from a
+//   state of zero and sums the counts of each slot that a thread ever held.
+//   A lend adds its one to its slot and reads the state.  A lend that sees
+//   neither bit gives its share.  A lend that sees a bit gives its one back.
+//   Then the exclusive out gives no value, and a scan makes the lend take its
+//   share on the count of the state with a compare-and-swap, as a pool with
+//   one count word does.  So no lend waits, and a lend fails only while the
+//   exclusive is out.  The guard records which count it took, and its end
+//   gives the share back to that count.  An upgrade with a sum of zero ends
+//   with a compare-and-swap of the state from the scan bit alone to the
+//   exclusive-out bit, which fails when a lend took a share on the state
+//   during the scan.  A failed upgrade clears the scan bit and gives no value.
+//
+// Order
+//   The add of a lend to its own slot and the set of the scan bit of an
+//   upgrade are each followed by fence_seq_cst (foundation/core/AtomicWord.h),
+//   so of a lend and an upgrade that overlap, at least one sees the write of
+//   the other.  A lend that sees the scan bit takes its one back from its slot
+//   before it takes its share on the count of the state, so no share counts
+//   two times.  An upgrade that sums the one of a lend fails, and a share on
+//   the state makes the last compare-and-swap of the upgrade fail, so no share
+//   lives while the exclusive is out.  The test test_share_pool_reader_slots
+//   races 64 readers against one writer over plain words that the pool
+//   guards, in each preset and under ThreadSanitizer.
+//
+//   A lend is a store to its own line, one fence and one load of the state,
+//   which no reader writes while no upgrade scans.  An upgrade reads a line of
+//   each slot that a thread ever held, so its cost grows with the threads of
+//   the process.
+//   The pool fits a region that threads read much more often than a thread
+//   writes it.  Each pool holds one cell of each block until its end, and
+//   the blocks hold kSlotBlockBytes / 8 cells in all.  So a pool is for a
+//   structure, not for each element of a large table.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/SlotCell.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/DualLattice.h>
 #include <foundation/algebra/lattices/FractionalLattice.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Identity.h>
@@ -123,7 +172,7 @@ public:
     // Modelling this token as a graded value carrying its own share
     // would cost every instance its empty layout, and would put the
     // share in the wrong place: the authoritative share count is the
-    // pool's atomic state, not anything an individual token knows.  The
+    // sum of the counts of the pool, not anything an individual token knows.  The
     // alias exists only so the token introspects like the other graded
     // wrappers.  Its value type is the tag, because the proof's value is
     // its identity.  A larger share is the stronger claim.  The lattice is
@@ -158,33 +207,81 @@ public:
 
 namespace detail {
 
-// The count of the shares of a pool and its exclusive-out bit, on a line of
-// their own.  The pool derives from this class, and a guard holds a Ref of
-// it.  A Ref of the whole pool would complete the pool inside the guard, and
-// the doors of the pool name an Option of the guard, so each class would
-// complete the other.  The class states the brand of its pool, so the Ref of
-// a guard carries that brand.  The state gates nothing: only a pool makes a
-// guard, and only the pool and its guards reach the state of the pool.  So
-// its constructor is public, and its destructor is protected, so no object
-// of it lives outside a pool.
+// The count of the shares of a pool in the block of one thread slot (the
+// reader indicator).  Its value-initialized object is zero bytes, so a new
+// cell counts no share.
+struct SlotShareCount {
+    std::uint64_t count{};
+};
+
+// The count that a share of a guard is on (the reader indicator): the count of
+// the slot of a thread, or the count of the state of the pool, which a lend
+// takes while an upgrade scans.  A word wide, so the guard holds no padding
+// byte.
+enum class SharePath : std::uint64_t {
+    slot = 0,
+    state = 1,
+};
+
+// The counts of the shares of a pool in the slot blocks and its state word
+// (the reader indicator), on the first line of the pool.  The pool derives
+// from this class, and a guard holds a Ref of it.  A Ref of the whole pool
+// would complete the pool inside the guard, and the doors of the pool name an
+// Option of the guard, so each class would complete the other.  The class
+// states the brand of its pool, so the Ref of a guard carries that brand.  The
+// state gates nothing: only a pool makes a guard, and only the pool and its
+// guards reach the state of the pool.  So its constructor is public, and its
+// destructor is protected, so no object of it lives outside a pool.
 template <typename Tag, typename Brand>
 class SharedPoolState {
 public:
     using brand_type = Brand;
 
-    constexpr SharedPoolState() noexcept = default;
+    // Takes the cell of the counts in the slot blocks, which holds zero in
+    // each block.  Cold: one compare-and-swap of the map of the cells.
+    SharedPoolState() noexcept = default;
     SharedPoolState(SharedPoolState const&) = delete("the state of a pool lives in its pool, whose address names it");
     SharedPoolState& operator=(SharedPoolState const&) = delete("the state of a pool lives in its pool");
 
 protected:
-    // The destructor is user-provided, so the class is not trivially copyable
-    // and no byte route, such as std::bit_cast, builds a state.
-    ~SharedPoolState() {}
+    // Gives the cell of the counts back, which zeroes the count of each slot.
+    // The pool ends only when the sum of the counts is zero, so no guard
+    // writes a count after this end.  The destructor is user-provided, so the
+    // class is not trivially copyable and no byte route, such as
+    // std::bit_cast, builds a state.
+    ~SharedPoolState() { release_slot_offset(std::move(shares_)); }
 
-    // The count of the shares and the exclusive-out bit.  It is mutable, so a
-    // guard gives its share back through its Ref to const, which reaches no
-    // other part of the pool.
+    // Adds delta to the count of the slot of the calling thread, modulo 2^64.
+    // The thread is the one writer of its count, so the add is a relaxed load
+    // and a release store: an upgrade that loads the count with acquire order
+    // sees each read of the share before an end.  The first use of a thread
+    // claims its slot.
+    CRUCIBLE_INLINE void add_own_shares_(std::uint64_t delta) const noexcept {
+        std::uint64_t& own = own_slot_cell(shares_).count;
+        ::foundation::core::detail::store_word<::foundation::core::detail::WordOrder::release>(
+            own, ::foundation::core::detail::load_word<::foundation::core::detail::WordOrder::relaxed>(own) + delta);
+    }
+
+    // The sum of the counts of each slot that a thread ever held, modulo 2^64:
+    // the count of the shares out, and one for each lend that runs.  Each load
+    // has acquire order.  Complexity: linear in those slots.
+    [[nodiscard]] std::uint64_t sum_shares_() const noexcept {
+        std::uint64_t total = 0;
+        for_each_slot_cell(shares_, [&total](SlotShareCount const& slot) noexcept {
+            total += ::foundation::core::detail::load_word<::foundation::core::detail::WordOrder::acquire>(slot.count);
+        });
+        return total;
+    }
+
+    // The exclusive-out bit, the scan bit and the count of the shares on the
+    // state (the reader indicator).  It is mutable for the guard, whose Ref to
+    // const reaches no other part of the pool.
     alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> state_{std::uint64_t{0}};
+
+    // The cell of the counts of the shares in the slot blocks.  A guard adds
+    // to it through its Ref to const: the count is a word of the block of its
+    // thread, and no part of the pool.
+    SlotOffset<SlotShareCount> shares_{mint_slot_offset<SlotShareCount>()};
 
     friend class SharedPermissionGuard<Tag, Brand>;
 };
@@ -211,18 +308,23 @@ class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]][[= ::foundation:
     using StateRef = ::foundation::core::Ref<detail::SharedPoolState<Tag, Brand> const, Brand>;
 
     // The state of the pool, through a Ref to const: the guard writes only
-    // the count, a mutable atomic cell, and never the parked permission.  A
-    // move leaves no state in the source.
+    // the count of its share, a word of the slot blocks or the mutable count
+    // of the state, and never the parked permission.  A move leaves no state
+    // in the source.
     ::foundation::core::Option<StateRef> pool_state_{::foundation::core::none};
+
+    // The count that the share is on.
+    detail::SharePath path_ = detail::SharePath::slot;
 
     // The guard is a friend of its pool, so it reaches the private base of the
     // pool that holds the state.  The parameter is a reference that is not
     // const: a move of a guard then finds no conversion to a pool to test, so
     // the pool and the Option of a guard in its doors do not complete each
     // other.
-    constexpr explicit SharedPermissionGuard(SharedPermissionPool<Tag, Brand>& pool) noexcept
+    constexpr SharedPermissionGuard(SharedPermissionPool<Tag, Brand>& pool, detail::SharePath path) noexcept
         : pool_state_{::foundation::core::Option<StateRef>::some(
-              ::foundation::core::to(static_cast<detail::SharedPoolState<Tag, Brand> const&>(pool)))} {}
+              ::foundation::core::to(static_cast<detail::SharedPoolState<Tag, Brand> const&>(pool)))},
+          path_{path} {}
     friend class SharedPermissionPool<Tag, Brand>;
 
 public:
@@ -233,7 +335,8 @@ public:
         delete("RAII guard owns one outstanding share — copy would double-count");
     SharedPermissionGuard& operator=(const SharedPermissionGuard&) =
         delete("RAII guard owns one outstanding share — assignment would double-count");
-    constexpr SharedPermissionGuard(SharedPermissionGuard&& other) noexcept : pool_state_{other.pool_state_.take()} {}
+    constexpr SharedPermissionGuard(SharedPermissionGuard&& other) noexcept
+        : pool_state_{other.pool_state_.take()}, path_{other.path_} {}
     SharedPermissionGuard& operator=(SharedPermissionGuard&&) =
         delete("RAII guard's lifetime is fixed at construction; reassignment would double-decrement");
 
@@ -374,8 +477,8 @@ public:
 // body is in src/foundation/SharedPermission.cpp.
 [[noreturn]] CRUCIBLE_COLD void shared_permission_pool_foreign_lease_abort_() noexcept;
 
-// A lend found the share count at its maximum.  The body is in
-// src/foundation/SharedPermission.cpp: it prints the text of the catalog
+// A lend found the count of the shares on the state at its maximum.  The body
+// is in src/foundation/SharedPermission.cpp: it prints the text of the catalog
 // tag SharedPermissionPoolSaturated, and only that file reads the tag.
 [[noreturn]] CRUCIBLE_COLD void shared_permission_pool_saturated_abort_() noexcept;
 
@@ -401,10 +504,10 @@ template <class Lease>
 
 // The context a pool operation runs in: one that admits the tag's row and
 // holds Nondet.  A lend fails while the exclusive is out, and an upgrade
-// fails while a share is out.  Another thread ends a share or deposits the
-// exclusive at a time that the schedule decides, so two runs with the same
-// inputs can get two outcomes.  So each lend and each upgrade takes a
-// context, and no call with no context compiles.
+// fails while a share is out or a lend runs.  Another thread ends a share or
+// deposits the exclusive at a time that the schedule decides, so two runs
+// with the same inputs can get two outcomes.  So each lend and each upgrade
+// takes a context, and no call with no context compiles.
 template <typename Tag, typename CtxT>
 concept PoolCtx = CtxAdmitsPermission<Tag, CtxT>
                && ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Nondet>;
@@ -423,35 +526,40 @@ public:
     using tag_type = Tag;
     using brand_type = Brand;
 
-    static constexpr std::uint64_t EXCLUSIVE_OUT_BIT = std::uint64_t{1} << 63;
-    static constexpr std::uint64_t COUNT_MASK = EXCLUSIVE_OUT_BIT - std::uint64_t{1};
-
-    // Complexity: O(1), one atomic add for the Identity of the pool.  The
-    // state starts at zero: no share and no lease is out.
+    // Complexity: the take of a cell of the slot blocks, one compare-and-swap
+    // of the map of the cells, and one atomic add for the Identity of the
+    // pool.  The state and each count start at zero: no share and no lease is
+    // out.  A full map of the cells ends the process with the reason
+    // (mint_slot_offset of foundation/SlotCell.h).
     explicit SharedPermissionPool(Permission<Tag, Brand>&& exc) noexcept
         : identity_{::foundation::core::mint_identity()}, parked_{std::move(exc)} {}
 
+    // Complexity: linear in the slots that a thread ever held, for the sum of
+    // the counts and for the zero bytes of the cell (the reader indicator).
     ~SharedPermissionPool() {
-        if ((state_.load_acquire() & COUNT_MASK) != 0) [[unlikely]] {
+        if (outstanding() != 0) [[unlikely]] {
             shared_permission_pool_outlived_abort_();
         }
     }
 
-    // A share of the region, or no value while the exclusive is out.
+    // A share of the region, or no value while the exclusive is out.  The lend
+    // does not wait: while an upgrade scans the counts, it takes its share on
+    // the state (the reader indicator).  Complexity: O(1), and a
+    // compare-and-swap loop on the state during a scan.
     template <typename CtxT>
         requires PoolCtx<Tag, CtxT>
     [[nodiscard]] ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>> lend(CtxT const&) noexcept {
         return lend_raw_();
     }
 
-    // The mode transition has to be indivisible.  Reading a plain count
-    // of zero and then taking the parked permission loses to a lend that
-    // increments in between, leaving two holders of one region.  Folding
-    // the count and the upgraded-out flag into one word makes the test
-    // and the claim a single compare-exchange: a lend that was about to
-    // succeed retries and then fails on the flag, and a lend that
-    // already incremented makes this compare-exchange fail.  The exclusive
-    // comes out as the lease of this pool (the lease).
+    // The exclusive as the lease of this pool (the lease), or no value while a
+    // share is out, a lend runs, the exclusive is out, or another upgrade
+    // scans.  The mode transition is indivisible: a test of a count of zero
+    // and a later claim of the parked permission would lose to a lend in
+    // between, and two holders would hold one region.  So the upgrade sets the
+    // scan bit before its sum, and each lend that overlaps the sum sees the
+    // bit or the sum sees the lend (the reader indicator).  Complexity: linear
+    // in the slots that a thread ever held.
     template <typename CtxT>
         requires PoolCtx<Tag, CtxT>
     [[nodiscard]] ::foundation::core::Option<ExclusiveLease<Tag, Brand>> try_upgrade(CtxT const&) noexcept {
@@ -498,7 +606,7 @@ public:
 
     // The holder of the lease gives the exclusive back (the lease).  While
     // the exclusive is out, the state is the exclusive-out bit alone: a lend
-    // fails on the bit, and no guard lives, because the upgrade found a count
+    // fails on the bit, and no guard lives, because the upgrade found a sum
     // of zero.  So no other thread writes the state or the parked permission
     // here.
     //
@@ -536,48 +644,103 @@ public:
         state_.store_release(std::uint64_t{0});
     }
 
-    [[nodiscard]] std::uint64_t outstanding() const noexcept { return state_.load_acquire() & COUNT_MASK; }
+    // The count of the shares out, and one for each lend that runs: the sum of
+    // the counts of the slots and the count of the state (the reader
+    // indicator).  Complexity: linear in the slots that a thread ever held.
+    [[nodiscard]] std::uint64_t outstanding() const noexcept {
+        return this->sum_shares_() + (state_.load_acquire() & COUNT_MASK);
+    }
 
     [[nodiscard]] bool is_exclusive_out() const noexcept { return (state_.load_acquire() & EXCLUSIVE_OUT_BIT) != 0; }
 
 private:
+    // The parts of the state (the reader indicator): the exclusive is out, an
+    // upgrade sums the counts, and the count of the shares on the state.
+    static constexpr std::uint64_t EXCLUSIVE_OUT_BIT = std::uint64_t{1} << 63;
+    static constexpr std::uint64_t UPGRADE_SCAN_BIT = std::uint64_t{1} << 62;
+    static constexpr std::uint64_t COUNT_MASK = UPGRADE_SCAN_BIT - std::uint64_t{1};
+
+    // The lend of the reader indicator: the one of the calling thread, the
+    // fence, and the read of the state.  A state with neither bit gives the
+    // share on the slot.  Any other state takes the one back, and the cold
+    // path goes on.
     [[nodiscard]] ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>> lend_raw_() noexcept {
         using Lent = ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>>;
-        std::uint64_t observed = state_.load_acquire();
+        this->add_own_shares_(std::uint64_t{1});
+        // The store-load order of the count before the read of the state.
+        ::foundation::core::fence_seq_cst();
+        std::uint64_t const observed = state_.load_acquire();
+        if ((observed & (EXCLUSIVE_OUT_BIT | UPGRADE_SCAN_BIT)) == 0) [[likely]] {
+            return Lent::some(SharedPermissionGuard<Tag, Brand>{*this, detail::SharePath::slot});
+        }
+        this->add_own_shares_(~std::uint64_t{0});
+        return lend_past_a_bit_(observed);
+    }
+
+    // The lend after a state with a bit (the reader indicator).  The exclusive
+    // out gives no value.  A scan takes the share on the count of the state
+    // with a compare-and-swap, which the last compare-and-swap of the upgrade
+    // sees.  A state with no bit again, after the end of a scan, takes the
+    // share on the slot again.  Cold: a lend meets a bit only while an upgrade
+    // scans or the exclusive is out.
+    [[gnu::cold, gnu::noinline]] ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>>
+    lend_past_a_bit_(std::uint64_t observed) noexcept {
+        using Lent = ::foundation::core::Option<SharedPermissionGuard<Tag, Brand>>;
         for (;;) {
-            if (observed & EXCLUSIVE_OUT_BIT) [[unlikely]] {
+            if ((observed & EXCLUSIVE_OUT_BIT) != 0) {
                 return Lent{::foundation::core::none};
             }
-            if ((observed & COUNT_MASK) == COUNT_MASK) [[unlikely]] {
-                shared_permission_pool_saturated_abort_();
+            if ((observed & UPGRADE_SCAN_BIT) != 0) {
+                if ((observed & COUNT_MASK) == COUNT_MASK) [[unlikely]] {
+                    shared_permission_pool_saturated_abort_();
+                }
+                // Acquire-release, so the last compare-and-swap of the upgrade
+                // sees the share, and a failed exchange reads the state again.
+                if (state_.cas_weak_acq_rel(observed, observed + std::uint64_t{1}).is_ok()) {
+                    return Lent::some(SharedPermissionGuard<Tag, Brand>{*this, detail::SharePath::state});
+                }
+                observed = state_.load_acquire();
+                continue;
             }
-            const std::uint64_t desired = observed + std::uint64_t{1};
-            // Acquire-release, so this count update synchronizes with
-            // the compare-exchange in try_upgrade.  A failed exchange reads
-            // the state again.
-            if (state_.cas_weak_acq_rel(observed, desired).is_ok()) {
-                return Lent::some(SharedPermissionGuard<Tag, Brand>{*this});
-            }
+            this->add_own_shares_(std::uint64_t{1});
+            ::foundation::core::fence_seq_cst();
             observed = state_.load_acquire();
+            if ((observed & (EXCLUSIVE_OUT_BIT | UPGRADE_SCAN_BIT)) == 0) {
+                return Lent::some(SharedPermissionGuard<Tag, Brand>{*this, detail::SharePath::slot});
+            }
+            this->add_own_shares_(~std::uint64_t{0});
         }
     }
 
-    // The claim door of the pool: it makes the exclusive token of the pool
-    // with one compare-exchange.  The write of the parked permission after
-    // the compare-exchange happens only on the thread that won it, and no
-    // other thread writes the parked permission until that thread deposits
-    // the lease.  A body that moves storage: the pool owns its parked token.
+    // The claim door of the pool: it makes the exclusive token of the pool.
+    // The compare-and-swap of the scan bit from a state of zero lets one
+    // upgrade at a time sum the counts, and only when no share is on the
+    // state.  After the fence, a sum of zero means that no share is out on a
+    // slot and that each later lend sees the bit.  The compare-and-swap from
+    // the scan bit alone to the exclusive-out bit then fails when a lend took
+    // a share on the state during the scan.  The write of the parked
+    // permission after that happens only on the thread that won the two
+    // compare-and-swaps, and no other thread writes the parked permission
+    // until that thread deposits the lease.  A body that moves storage: the
+    // pool owns its parked token.
     [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]] ::foundation::core::Option<ExclusiveLease<Tag, Brand>>
         try_upgrade_raw_() noexcept {
         using Upgraded = ::foundation::core::Option<ExclusiveLease<Tag, Brand>>;
-        if (state_.cas_acq_rel(std::uint64_t{0}, EXCLUSIVE_OUT_BIT).is_err()) {
+        if (state_.cas_acq_rel(std::uint64_t{0}, UPGRADE_SCAN_BIT).is_err()) {
+            return Upgraded{::foundation::core::none};
+        }
+        // The store-load order of the scan bit before the read of the counts.
+        ::foundation::core::fence_seq_cst();
+        if (this->sum_shares_() != 0 || state_.cas_acq_rel(UPGRADE_SCAN_BIT, EXCLUSIVE_OUT_BIT).is_err()) {
+            // The shares on the state stay, and only the scan bit goes.
+            static_cast<void>(state_.fetch_and_acq_rel(~UPGRADE_SCAN_BIT));
             return Upgraded{::foundation::core::none};
         }
         // The token is parked whenever the exclusive-out bit is clear, and
-        // the exchange above just moved that bit from clear to set, so the
-        // token moves out to the lease here.  A token is an empty class, so
-        // the move writes no byte.  The token goes through a local, because
-        // the lease reads the pool too.
+        // the exchange above just set that bit, so the token moves out to the
+        // lease here.  A token is an empty class, so the move writes no byte.
+        // The token goes through a local, because the lease reads the pool
+        // too.
         Permission<Tag, Brand> exclusive = std::move(parked_);
         return Upgraded::some(ExclusiveLease<Tag, Brand>{std::move(exclusive), *this});
     }
@@ -585,8 +748,8 @@ private:
     friend class SharedPermissionGuard<Tag, Brand>;
     friend class ExclusiveLease<Tag, Brand>;
 
-    // The count of the shares and the exclusive-out bit, on the first line of
-    // the pool (detail::SharedPoolState).
+    // The state of the pool, on its first line beside the cell of the counts
+    // (detail::SharedPoolState).
     using detail::SharedPoolState<Tag, Brand>::state_;
 
     // The Identity of this pool, which its lease holds while it is out.  It
@@ -606,12 +769,23 @@ private:
 template <typename Tag, typename Brand>
 SharedPermissionPool(Permission<Tag, Brand>&&) -> SharedPermissionPool<Tag, Brand>;
 
-// Acquire-release, so the compare-exchange in try_upgrade observes this
-// decrement.  A guard that a move emptied gives nothing back.
+// The end gives the share back to its count (the reader indicator).  A share
+// of a slot takes one from the count of the slot of the calling thread with a
+// release store, so an upgrade that sums the counts with acquire loads sees
+// each read of the share before the end.  A share of the state takes one from
+// the count of the state with acquire-release order, so the last
+// compare-and-swap of an upgrade sees it.  A guard that a move emptied gives
+// nothing back.
 template <typename Tag, typename Brand>
 inline SharedPermissionGuard<Tag, Brand>::~SharedPermissionGuard() {
     pool_state_.match(
-        [](StateRef state) noexcept { static_cast<void>((*state).state_.fetch_sub_acq_rel(std::uint64_t{1})); },
+        [path = path_](StateRef state) noexcept {
+            if (path == detail::SharePath::slot) {
+                (*state).add_own_shares_(~std::uint64_t{0});
+            } else {
+                static_cast<void>((*state).state_.fetch_sub_acq_rel(std::uint64_t{1}));
+            }
+        },
         [] noexcept {});
 }
 

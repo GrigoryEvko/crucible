@@ -220,7 +220,7 @@
 //       - a claim door.  Its result is a proof of the class, an Option or a
 //         Result of one, or an Option or a Result of a handle class whose own
 //         member is a proof of the class.  A claim door makes its token with
-//         one atomic step, such as a compare-exchange of a pool, and its
+//         one atomic step, such as the lend or the upgrade of a pool, and its
 //         comment states the invariant that protects its plain writes: the
 //         writes after the step happen only on the thread that won it, until
 //         that thread gives the token back.  The claim doors of the base are

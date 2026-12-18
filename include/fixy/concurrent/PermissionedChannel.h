@@ -1863,9 +1863,9 @@ public:
     // side.  A lent handle opens the channel.
     //
     // A claim door (the doors of a synchronized class of foundation/
-    // Transfer.h): one compare-exchange of the pool makes the share, and the
-    // handle holds it.  After the compare-exchange the door writes only the
-    // count of the producers, an atomic cell, and the handle.  Another thread
+    // Transfer.h): one lend of the pool makes the share, and the handle holds
+    // it.  After the lend the door writes only the count of the producers, an
+    // atomic cell, and the handle.  Another thread
     // deposits the producer root at a time that the schedule decides, so the
     // door takes the tag of Nondet.  The producer tag has an empty row, so the
     // tag stands for a context, and a row on the tag stops the lend here.
@@ -1886,7 +1886,7 @@ public:
     // the caller, so a refusal gives it back.
     //
     // A claim door (the doors of a synchronized class of foundation/
-    // Transfer.h): one compare-exchange of the pool makes the share.  The
+    // Transfer.h): one lend of the pool makes the share.  The
     // lend reads the schedule, as the lend of a merge does, so the door takes
     // the tag of Nondet.
     [[nodiscard]] static ::foundation::core::Option<producer_share>
@@ -1925,7 +1925,7 @@ public:
     // pool, and it refuses while the consumer root is out of that pool, which
     // only a drain or a recombined access takes it out for.  Several consumer
     // handles coexist, which is the point of the fractional side.  A claim
-    // door: one compare-exchange of the pool makes the share, and the handle
+    // door: one lend of the pool makes the share, and the handle
     // holds it.  The lend reads the schedule, so the door takes the tag of
     // Nondet.
     [[nodiscard]] ::foundation::core::Option<ConsumerEnd> consumer(ChannelFrameKey const& /*key*/,
@@ -2196,11 +2196,11 @@ public:
 
         // The claim of a drain of the channel of the lease (DrainClaim).  The
         // lease proves that no producer handle lives: the pool gave it with a
-        // count of zero, and it lends no share while the root is out.  The
-        // compare-exchange of the upgrade read the end of each producer handle
-        // with acquire order, so the drain finds each item that a producer
-        // published.  The claim holds the claim of the producer side, so no
-        // deposit gives the root back while the claim lives.
+        // sum of zero, and it lends no share while the root is out.  The sum
+        // of the upgrade read the end of each producer handle with acquire
+        // order, so the drain finds each item that a producer published.  The
+        // claim holds the claim of the producer side, so no deposit gives the
+        // root back while the claim lives.
         [[nodiscard]] DrainClaim claim_drain() & noexcept { return channel_of_().claim_drain_(); }
 
         // Scoped exclusive access to the ring of the channel of the lease, as
@@ -2253,9 +2253,9 @@ public:
     // channel inside the lease, which holds a binding of it.
     //
     // A claim door: its result is the lease, a proof of the channel, which one
-    // compare-exchange of the pool makes.  The write of the parked root after
-    // that compare-exchange happens only on the thread that won it, until that
-    // thread deposits the lease.  A producer handle ends at a time that the
+    // upgrade of the pool makes.  The write of the parked root after that
+    // upgrade happens only on the thread that won it, until that thread
+    // deposits the lease.  A producer handle ends at a time that the
     // schedule decides, so the door takes the tag of Nondet.
     [[nodiscard]] auto try_withdraw_producer_root(::foundation::effects::cap::Nondet nondet) noexcept
         requires(is_pooled)
@@ -2274,8 +2274,8 @@ public:
     // code never has: the owner holds the fact that each producer handle
     // ended before its end, so the outcome is certain.  A caller with a tag of
     // Nondet takes the lease with try_withdraw_producer_root.  A claim door:
-    // its result is the lease, a proof of the channel, which one
-    // compare-exchange of the pool makes.
+    // its result is the lease, a proof of the channel, which one upgrade of
+    // the pool makes.
     [[nodiscard]] ProducerLease claim_producer_root_at_rest() noexcept
         requires(is_pooled)
     {

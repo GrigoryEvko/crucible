@@ -191,13 +191,13 @@ Crucible's CSL encoding enforces the same property via type-system mechanics:
   Permission<R>      is linear (compile-time, deleted copy)
   SharedPermission<R> is copyable but lifetime-bound to a Pool Guard
 
-  Pool::lend()          requires no exclusive holder ⟹ refuses while EXCLUSIVE_OUT_BIT
-  Pool::try_upgrade()   requires count == 0          ⟹ refuses while shares outstanding
+  Pool::lend()          requires no exclusive holder ⟹ refuses while the exclusive-out bit is set
+  Pool::try_upgrade()   requires a sum of zero       ⟹ refuses while shares are outstanding
 ```
 
-The atomic state machine in `SharedPermissionPool` uses one CAS per mode transition, atomically encoding the XOR property.  No two threads can simultaneously hold incompatible permissions for the same region.  This is the borrow checker, expressed in atomic CAS — but only at *mode transitions*, not on every operation.
+`SharedPermissionPool` is a reader indicator on the thread slots.  Each thread slot holds a count of the shares of the pool.  A lend adds one to the count of its own slot, runs a sequentially consistent fence, and reads the state word.  An upgrade sets a scan bit in the state word, runs the same fence, and sums the counts.  Of a lend and an upgrade that overlap, at least one sees the other, so no two threads hold incompatible permissions for one region.  The check runs only at *mode transitions*, not on each access.
 
-In steady state (all readers reading, no writer), `lend()` is a single atomic increment.  In hot reading loops, the SharedPermission token (sizeof 1, copyable) is a free abstraction — no atomic per access.
+In steady state (all readers reading, no writer), `lend()` is a store to a line of the slot of the thread, one fence and one load of a line that no reader writes.  No two readers write one line.  An upgrade reads a line of each slot that a thread ever held.  In hot reading loops, the SharedPermission token (sizeof 1, copyable) is a free abstraction — no atomic per access.
 
 ---
 
@@ -296,17 +296,21 @@ Each factory `static_assert`s on a `splits_into<Parent, Children...>` trait spec
 ```cpp
 template <typename Tag>
 class SharedPermissionPool : Pinned<...> {
-    // Atomic state machine:
-    //   bit 63        = EXCLUSIVE_OUT_BIT
-    //   bits 62 .. 0  = outstanding share count
+    // Reader indicator:
+    //   a count of shares in the slot block of each thread slot
+    //   state bit 63  = the exclusive is out
+    //   state bit 62  = an upgrade sums the counts
+    //   state bits 61 .. 0 = the shares that a lend took on the state during a scan
     //
-    // lend()           — CAS-loop conditional increment if EXCLUSIVE_OUT_BIT clear
-    // try_upgrade()    — single CAS expecting 0, set EXCLUSIVE_OUT_BIT
-    // deposit_exclusive(p)  — re-park, clear bit
+    // lend()           — one to the own count, fence, read the state;
+    //                    during a scan, a CAS increment of the state
+    // try_upgrade()    — CAS of the scan bit from 0, fence, sum the counts,
+    //                    CAS from the scan bit alone to the exclusive bit
+    // deposit_exclusive(p)  — re-park, clear the state
 };
 ```
 
-This is the C++ encoding of fractional permissions (Bornat-Calcagno-O'Hearn 2005).  Multiple `SharedPermission<Tag>` tokens may exist concurrently; their lifetimes are tracked by RAII Guards backed by the Pool's atomic refcount.  `try_upgrade` resolves the readers-vs-writer race in one CAS — no spinlock, no condition variable, no kernel sync.
+This is the C++ encoding of fractional permissions (Bornat-Calcagno-O'Hearn 2005).  Multiple `SharedPermission<Tag>` tokens may exist concurrently.  RAII Guards track their lifetimes, and each guard end gives its share back to the count that it took: the count of the slot of its thread, or the count of the state.  `try_upgrade` resolves the readers-versus-writer race with one fence on each side and a last CAS — no lock, no condition variable, no kernel sync.  No lend waits: a lend that meets a scan takes its share on the state, and the last CAS of the upgrade sees it.
 
 The structured-concurrency primitive `mint_permission_fork`:
 
@@ -1104,9 +1108,9 @@ This section enumerates the structural properties Crucible's threading model del
 |---|---|
 | `Permission` mint | constexpr no-op |
 | `mint_permission_split_n` | constexpr no-op |
-| `Pool::lend()` (uncontended) | one CAS on the pool refcount |
-| `Pool::try_upgrade()` (uncontended) | one CAS on the pool refcount |
-| `Pool::lend()` (under contention) | CAS retries until refcount lands on a free state |
+| `Pool::lend()` | a store to the own slot, one fence, one load of the state |
+| `Pool::try_upgrade()` | one CAS on the state, one fence, one load of each thread slot |
+| `Pool::lend()` (during an upgrade) | a CAS on the count of the state, as a pool with one count word |
 | Permission move into jthread lambda | EBO + move; no runtime atomic |
 
 #### Tier 2 — OwnedRegion
@@ -1412,7 +1416,7 @@ Every concurrent-programming model has failure modes.  This section enumerates t
 | Failure mode | Prevention mechanism |
 |---|---|
 | Two threads simultaneously hold `&mut T` to same data | `Permission<Tag>` linearity + Pool's mode-transition CAS |
-| `&T` and `&mut T` simultaneously alive | Pool's `lend` refuses while EXCLUSIVE_OUT_BIT set; `try_upgrade` refuses while count > 0 |
+| `&T` and `&mut T` simultaneously alive | Pool's `lend` refuses while the exclusive-out bit is set; `try_upgrade` refuses while the sum of the counts is not zero |
 | Producer thread calls consumer's `try_pop` | `PermissionedConsumerHandle` is the only type with `try_pop`; `PermissionedProducerHandle` is the only type with `try_push` |
 | Two producers share a SPSC ring's producer endpoint | `Permission<Producer<UserTag>>` is linear; only one can be split-out |
 | Permission used after move | `-Werror=use-after-move` + deleted copy on Permission |
@@ -1420,7 +1424,7 @@ Every concurrent-programming model has failure modes.  This section enumerates t
 | Worker writes to a slice it doesn't own | `OwnedRegion<T, Slice<...,I>>` carries Permission; only the owning worker holds it |
 | Parent permission rebuilt before all children finish | `mint_permission_fork`'s `array<jthread>` destructor joins ALL workers BEFORE the rebuild line executes |
 | `Queue<T, Kind>` accidentally moved during use | `Pinned<>` base deletes copy and move with reason strings |
-| Atomic refcount overflow | `lend` checks `(observed & COUNT_MASK) == COUNT_MASK` and aborts |
+| Atomic refcount overflow | The counts are words modulo 2^64, and their sum is the count of live guards, far below 2^64 |
 | OOM during arena alloc | Arena returns nullptr, caller checks; Crucible's policy is `crucible_abort()` on OOM |
 
 ### 13.2 Failure modes prevented at runtime (sanitizer or contract)
@@ -2846,7 +2850,7 @@ with_exclusive_view(pool, [&](Permission<MetricsRegion>&) noexcept {
 });
 ```
 
-The Crucible Pool is structurally cheaper than std::shared_mutex for read-heavy workloads — `lend` / release is a single CAS each, while shared_mutex acquires a mutex around its internal counter on every shared-lock. The actual margin depends on the platform.
+The Crucible Pool is structurally cheaper than std::shared_mutex for read-heavy workloads — a `lend` writes only the slot of its thread and a release is a plain store there, while shared_mutex writes one shared counter on every shared-lock. An upgrade pays for that: it reads each thread slot. The actual margin depends on the platform.
 
 The Crucible API is also more explicit about the read/write distinction at the type level: a function taking `SharedPermission<MetricsRegion>` cannot escalate to write.
 
@@ -2874,10 +2878,10 @@ This appendix enumerates what each primitive DOES per call (atomics, memcpys, sy
 
 | Operation | Per-call shape |
 |---|---|
-| `Pool::lend()` | CAS-loop conditional increment on the pool refcount |
-| `Pool::try_upgrade()` | single CAS expecting refcount = 0 |
-| `Pool::deposit_exclusive(p)` | release store on refcount |
-| `Guard` destructor | fetch_sub on refcount |
+| `Pool::lend()` | a store to the own slot, one fence, one load of the state; a CAS-loop increment of the state during a scan |
+| `Pool::try_upgrade()` | a CAS of the scan bit from 0, one fence, one load of each thread slot, a CAS to the exclusive bit |
+| `Pool::deposit_exclusive(p)` | release store on the state |
+| `Guard` destructor | a release store to the own slot, or a fetch_sub on the state for a share on the state |
 
 The Pool's read path is structurally cheaper than `std::shared_mutex::lock_shared()` (which acquires a mutex around its internal counter); the absolute speedup depends on the platform.
 

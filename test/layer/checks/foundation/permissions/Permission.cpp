@@ -440,8 +440,9 @@ static_assert(!std::is_copy_constructible_v<SharedPermissionGuard<detail::seplog
               "SharedPermissionGuard<Tag> must NOT be copy-constructible");
 static_assert(std::is_move_constructible_v<SharedPermissionGuard<detail::seplog_test_tag>>,
               "SharedPermissionGuard<Tag> must be move-constructible");
-static_assert(sizeof(SharedPermissionGuard<detail::seplog_test_tag>) == sizeof(void*),
-              "SharedPermissionGuard<Tag> must be exactly one word (the Option of the Ref of the state of its pool)");
+static_assert(sizeof(SharedPermissionGuard<detail::seplog_test_tag>) == 2 * sizeof(void*),
+              "SharedPermissionGuard<Tag> must be exactly two words: the Option of the Ref of the state of its "
+              "pool, and the count that its share is on");
 static_assert(!detail::seplog_roster::heap_new_reaches_v<
                   SharedPermissionGuard<detail::seplog_test_tag, detail::seplog_roster::brand_a>>,
               "a new-expression must not put a SharedPermissionGuard on the heap");
@@ -465,9 +466,10 @@ static_assert(!std::is_copy_constructible_v<SharedPermissionPool<detail::seplog_
 static_assert(!std::is_move_constructible_v<SharedPermissionPool<detail::seplog_test_tag>>,
               "SharedPermissionPool<Tag> must be Pinned (non-movable)");
 
-// The state keeps the first cache line, and the Identity and the parked token
-// share the second line.  The parked token is an empty member, so it takes no
-// byte, and the bit of the state says where the token is.
+// The state and the offset of the cell of the counts keep the first cache
+// line, and the Identity and the parked token share the second line.  The
+// parked token is an empty member, so it takes no byte, and the bit of the
+// state says where the token is.
 namespace detail::pool_layout {
 struct PoolBrand {};
 using Pool = SharedPermissionPool<seplog_test_tag, PoolBrand>;

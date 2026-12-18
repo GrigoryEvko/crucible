@@ -13,12 +13,13 @@ namespace foundation::diag {
 
 struct SharedPermissionPoolSaturated : tag_base {
     static constexpr tag_text_literal name = "SharedPermissionPoolSaturated";
-    static constexpr tag_text_literal description = "SharedPermissionPool<Tag>::lend_raw_() observed an outstanding-"
-                                                    "lend count at COUNT_MASK (2^63 - 1) — the atomic state word "
-                                                    "cannot admit another lend without aliasing the count field "
-                                                    "with the EXCLUSIVE_OUT_BIT.  Incrementing past the mask would "
-                                                    "silently mark the pool as upgrade-in-progress AND wrap the "
-                                                    "count to zero, producing two contradictory states at once.  "
+    static constexpr tag_text_literal description = "SharedPermissionPool<Tag>::lend_past_a_bit_() observed the "
+                                                    "count of the shares on the state at COUNT_MASK (2^62 - 1) — "
+                                                    "the atomic state word cannot admit another lend without "
+                                                    "aliasing the count field with the scan bit of an upgrade.  "
+                                                    "Incrementing past the mask would silently clear the scan AND "
+                                                    "wrap the count to zero, producing two contradictory states at "
+                                                    "once.  "
                                                     "Reaching this site indicates either (a) a runaway borrow leak "
                                                     "(legitimate guards never destructed), (b) a pool reused across "
                                                     "an unbounded lifetime that should have been re-rooted via "
@@ -27,21 +28,23 @@ struct SharedPermissionPoolSaturated : tag_base {
     static constexpr tag_text_literal remediation = "Audit lifetime of every SharedPermissionGuard<Tag> sourced "
                                                     "from the pool — a leaked guard prevents the count from ever "
                                                     "decrementing.  If borrow lifetimes are correct but throughput "
-                                                    "genuinely exceeds 2^63 lend operations across the pool's "
+                                                    "genuinely exceeds 2^62 lend operations across the pool's "
                                                     "lifetime, refactor to use a fresh pool rooted by "
                                                     "mint_permission_root<Tag>() at a higher boundary so older "
                                                     "pools can be sunk.  COUNT_MASK is structural; it is not "
-                                                    "tunable because the layout shares its top bit with "
-                                                    "EXCLUSIVE_OUT_BIT for lock-free upgrade signaling.";
+                                                    "tunable because the layout shares its top bits with "
+                                                    "EXCLUSIVE_OUT_BIT and the scan bit for lock-free upgrade "
+                                                    "signaling.";
 
     static constexpr Severity severity = Severity::Fatal;
     static constexpr tag_text_literal why_this_matters =
         "SharedPermissionPool<Tag> encodes Boyland 2003 fractional "
-        "permissions in a single atomic state word: low 63 bits count "
-        "outstanding borrows, top bit signals exclusive-upgrade in "
-        "progress.  Saturation at COUNT_MASK (2^63 - 1) means the next "
-        "lend would either alias the upgrade bit (silently marking the "
-        "pool busy while admitting a phantom borrower) or wrap to zero "
+        "permissions in a count for each thread slot and an atomic state "
+        "word: low 62 bits count the borrows that a lend took on the "
+        "state while an upgrade scanned, bit 62 signals the scan, and the "
+        "top bit signals the exclusive out.  Saturation at COUNT_MASK "
+        "(2^62 - 1) means the next lend would either alias the scan bit "
+        "(silently ending the scan while admitting a phantom borrower) or wrap to zero "
         "(losing every outstanding guard's ledger entry).  Either "
         "outcome breaks CSL frame discipline — the type system loses "
         "its proof that read borrows are disjoint from writes.  Pre-fix "
@@ -50,7 +53,7 @@ struct SharedPermissionPoolSaturated : tag_base {
     static constexpr tag_text_literal symptom_pattern =
         "Surfaces in long-lived pools after a leaked SharedPermission"
         "Guard (orphaned worker, exception during construct, missing "
-        "RAII).  Reaching 2^63 lifetime lends on a single pool requires "
+        "RAII).  Reaching 2^62 lends on the state of a single pool requires "
         "either a guard leak or genuinely unbounded reuse — the fix "
         "depends on which.";
     static constexpr tag_text_literal correct_example =

@@ -154,8 +154,7 @@ public:
 
     // A read of the region: a share of the pool of this region and the View
     // of the run of this region, in one value, or no value while the
-    // exclusive is out.  Complexity: the lend of the pool, one
-    // compare-exchange when no other thread races it.
+    // exclusive is out.  Complexity: the lend of the pool, O(1).
     template <typename Ctx>
         requires CtxFitsSharedRead<T, Tag, Ctx>
     [[nodiscard]] ::foundation::core::Option<SharedRead<T, Tag, Brand>> read(Ctx const& ctx) & noexcept {

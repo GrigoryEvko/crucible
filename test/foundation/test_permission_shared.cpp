@@ -33,7 +33,7 @@ void test_compile_time_properties() {
 
     static_assert(!std::is_copy_constructible_v<SharedPermissionGuard<ConfigRegion>>);
     static_assert(std::is_move_constructible_v<SharedPermissionGuard<ConfigRegion>>);
-    static_assert(sizeof(SharedPermissionGuard<ConfigRegion>) == sizeof(void*));
+    static_assert(sizeof(SharedPermissionGuard<ConfigRegion>) == 2 * sizeof(void*));
 
     static_assert(!std::is_copy_constructible_v<SharedPermissionPool<ConfigRegion>>);
     static_assert(!std::is_move_constructible_v<SharedPermissionPool<ConfigRegion>>);

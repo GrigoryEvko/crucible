@@ -409,9 +409,9 @@ public:
     // the Option holds no handle on the path where the pool lent no share.
     //
     // A claim door (the doors of a synchronized class of foundation/
-    // Transfer.h): one compare-exchange of the pool makes the share, and the
-    // handle holds it.  After the compare-exchange the door writes only the
-    // handle, and a reader handle reads the snapshot with atomic steps.  The
+    // Transfer.h): one lend of the pool makes the share, and the handle holds
+    // it.  After the lend the door writes only the handle, and a reader handle
+    // reads the snapshot with atomic steps.  The
     // lend fails while the reader root is out, and another thread deposits
     // the root at a time that the schedule decides, so the door takes a
     // context that holds Nondet (PoolCtx).
@@ -437,9 +437,9 @@ public:
     // session.
     //
     // A claim door: its result is the exclusive token of the pool, which one
-    // compare-exchange of the pool makes.  The write of the parked root after
-    // that compare-exchange happens only on the thread that won it, until that
-    // thread deposits the lease.  A reader handle ends at a time that the
+    // upgrade of the pool makes.  The write of the parked root after that
+    // upgrade happens only on the thread that won it, until that thread
+    // deposits the lease.  A reader handle ends at a time that the
     // schedule decides, so the door takes a context that holds Nondet.
     template <class Ctx>
         requires ::foundation::permissions::PoolCtx<reader_tag, Ctx>

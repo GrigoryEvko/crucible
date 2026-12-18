@@ -12,10 +12,12 @@
 //   shared.with_write(ctx, body)   the lease of the exclusive for the time of
 //                                  body, which gets T&.  No value while a
 //                                  share or the lease is out
-// The pool folds the count of the shares and the bit of the exclusive into
-// one word, so a write cannot start while a read body runs, and no read can
-// start while a write body runs.  A door never waits: it gives no value, and
-// the caller tries again or takes another way.  The context owns Nondet,
+// The pool keeps a count of the shares in the slot of each thread and the bit
+// of the exclusive in its state (the reader indicator of
+// foundation/permissions/SharedPermission.h), so a write cannot start while a
+// read body runs, and no read can start while a write body runs.  A door
+// never waits: it gives no value, and the caller tries again or takes another
+// way.  The context owns Nondet,
 // because the outcome of each door depends on the other threads
 // (PoolCtx).
 //
@@ -108,8 +110,8 @@ public:
 
     // A share of the pool for the time of body, which gets T const&: the
     // value of body, or Unit for a body that gives void.  No value while the
-    // exclusive is out.  Complexity: one compare-exchange, O(1), and the
-    // cost of body.
+    // exclusive is out.  Complexity: the lend of the pool, O(1), and the cost
+    // of body.
     template <typename Ctx, class Body>
         requires ::foundation::permissions::PoolCtx<Tag, Ctx> && spin::LockedBody<Body, T const>
     [[nodiscard]] ::foundation::core::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, T const&>>>
@@ -134,7 +136,8 @@ public:
     // The lease of the exclusive for the time of body, which gets T&: the
     // value of body, or Unit for a body that gives void.  No value while a
     // share or the lease is out.  The pool parks the exclusive again after
-    // body.  Complexity: one compare-exchange, O(1), and the cost of body.
+    // body.  Complexity: the upgrade of the pool, linear in the thread slots
+    // that a thread ever held, and the cost of body.
     template <typename Ctx, class Body>
         requires ::foundation::permissions::PoolCtx<Tag, Ctx> && spin::LockedBody<Body, T>
     [[nodiscard]] ::foundation::core::Option<::foundation::core::body_value_t<std::invoke_result_t<Body&&, T&>>>
@@ -169,8 +172,9 @@ public:
     // (leave_pool), and the T gives up what it holds under the key of the end.
     // The pool keeps its exclusive-out state, so no door of the lock runs a
     // body after this call, and a second end gives no value.  No value while a
-    // share or the lease is out, and then the lock goes on.  Complexity: one
-    // compare-exchange, O(1), and the cost of leave_lock.
+    // share or the lease is out, and then the lock goes on.  Complexity: the
+    // upgrade of the pool, linear in the thread slots that a thread ever held,
+    // and the cost of leave_lock.
     //
     // The return type is the Option of Ended, and the body deduces it.  The
     // class instantiates each declared return type of a member, and left_lock_t

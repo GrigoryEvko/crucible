@@ -18,8 +18,8 @@ constexpr core::Fmt<core::TextView, core::TextView, core::TextView> saturated_te
 
 }  // namespace
 
-// The cold path of a lend that found the share count at its maximum.  It
-// is in a source file, so a translation unit that includes
+// The cold path of a lend that found the count of the shares on the state at
+// its maximum.  It is in a source file, so a translation unit that includes
 // SharedPermission.h does not read the diagnostic tag.  The text goes through
 // the sink write of the Report family, and the process ends in the abort
 // door.

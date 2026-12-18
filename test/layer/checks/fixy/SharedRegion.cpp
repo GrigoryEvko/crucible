@@ -31,15 +31,15 @@ static_assert(!CtxFitsSharedRead<int, probe_tag, BgNoNondet>, "a lend reads the 
 static_assert(!CtxFitsSharedRead<int, probe_tag, int>, "a context is a context, not any type");
 static_assert(!CtxFitsSharedRead<void, probe_tag, Bg>, "a region of void has no elements to read");
 
-// The read holds the share of its pool and the View of the run: a pointer to
-// the pool and the 16 bytes of the span.  It lends its elements only to a
-// body.  A move takes the share, and it leaves the source with no share and
-// an empty run.
+// The read holds the share of its pool and the View of the run: the 16 bytes
+// of the guard, a pointer to the pool and the count of its share, and the 16
+// bytes of the span.  It lends its elements only to a body.  A move takes the
+// share, and it leaves the source with no share and an empty run.
 using Read = SharedRead<int, probe_tag>;
 static_assert(sizeof(Read)
                   == sizeof(::foundation::permissions::SharedPermissionGuard<probe_tag, probe_brand>)
                          + sizeof(::foundation::core::View<int const>)
-              && sizeof(Read) == 24);
+              && sizeof(Read) == 32);
 static_assert(alignof(Read) == alignof(::foundation::core::View<int const>) && alignof(Read) == alignof(int*));
 static_assert(!std::is_default_constructible_v<Read>, "a read that no region made proves nothing");
 static_assert(!std::is_copy_constructible_v<Read> && !std::is_copy_assignable_v<Read>,

@@ -2361,6 +2361,13 @@ target_link_libraries(test_share_pool_spent_lease_aborts PRIVATE fixy)
 foundation_test(test_share_pool_claim_at_rest)
 target_link_libraries(test_share_pool_claim_at_rest PRIVATE fixy)
 
+# The reader indicator of a pool: a guard that ends on another thread than
+# its lend, a refused lend that gives its count back, the shares of 8 threads
+# that block the upgrade, and readers and a writer that race over plain words
+# that the pool guards.  The tsan preset reads the race with no suppression.
+foundation_test(test_share_pool_reader_slots)
+target_link_libraries(test_share_pool_reader_slots PRIVATE fixy)
+
 # ── The row-mismatch message builder ──────────────────────────────────
 #
 # The static_assert message a mint hands the compiler when a row is not
