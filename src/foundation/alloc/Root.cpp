@@ -20,6 +20,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/ThreadExit.h>
@@ -165,7 +166,7 @@ struct RootDoor {
                                    kEnvelopeTableBytes, core::enum_name_text(error));
                    });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
-        root.state_.store_release(RootState::ready);
+        root.state_.store_release(RootWord::ready());
     }
 
     // The address of a fresh envelope of the table, built in its zero bytes
@@ -194,9 +195,14 @@ struct RootDoor {
             .push(static_cast<EnvelopeLease&&>(envelope));
     }
 
-    [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
-        return root.state_.cas_acq_rel(RootState::empty, RootState::starting).is_ok();
+    // Moves the word from empty to a start of the epoch of the process (the
+    // init after a fork of foundation/alloc/Root.h).
+    [[nodiscard]] static bool claim_start(AllocRoot& root, os::ForkEpoch epoch) noexcept {
+        return root.state_.cas_acq_rel(RootWord{}, RootWord::starting_in(epoch)).is_ok();
     }
+
+    // The state word of the root, with acquire.
+    [[nodiscard]] static RootWord word(AllocRoot const& root) noexcept { return root.state_.load_acquire(); }
 
     // A fresh slot of the heap table, built and started for a heap of the
     // node, or none when a claim took each slot (the order of a claim).  The
@@ -358,13 +364,44 @@ core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexc
     return RootDoor::spans(alloc_root_).take(request);
 }
 
+void arm_fork_epoch_of_root_() noexcept {
+    os::arm_fork_epoch().match([](core::Unit) noexcept {},
+                               [](os::Errno error) noexcept {
+                                   core::fatal("foundation: the C library refused the fork handlers of the root of the "
+                                               "allocator, with {}, so a fork during the init of the root could leave "
+                                               "a child that waits for the init for ever",
+                                               core::enum_name_text(error));
+                               });
+}
+
+namespace {
+
+// A start of another fork epoch: its thread is not in this process, so the
+// init never ends here (the init after a fork of foundation/alloc/Root.h).
+[[noreturn]] CRUCIBLE_COLD void die_start_left_by_fork(os::ForkEpoch start_epoch, os::ForkEpoch epoch) noexcept {
+    core::fatal("foundation: this process is a child of a fork that ran while another thread started the root of "
+                "the allocator, at the fork epoch {} of the start and {} of this process.  That thread is not in "
+                "this process, so the init never ends here.  Start the root before the fork, such as with one "
+                "allocation on the thread that forks",
+                start_epoch.raw(), epoch.raw());
+}
+
+}  // namespace
+
 void start_root_() noexcept {
     AllocRoot& root = alloc_root_;
-    if (RootDoor::claim_start(root)) {
+    arm_fork_epoch_of_root_();
+    if (RootDoor::claim_start(root, os::current_fork_epoch())) {
         RootDoor::start(root);
         return;
     }
-    while (!root.is_ready()) {
+    for (;;) {
+        RootWord const seen = RootDoor::word(root);
+        if (seen == RootWord::ready()) return;
+        os::ForkEpoch const epoch = os::current_fork_epoch();
+        if (seen.state() == RootState::starting && seen.epoch() != epoch) [[unlikely]] {
+            die_start_left_by_fork(seen.epoch(), epoch);
+        }
         CRUCIBLE_SPIN_PAUSE;
     }
 }

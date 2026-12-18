@@ -102,6 +102,18 @@
 //   the slot of a heap from its owner entry: a claim built the slot before
 //   it wrote the entry, so the entry is the fact of the build.
 //
+// Init after a fork
+//   A child of a fork holds only the thread that called fork.  A fork while
+//   a thread of another process started the root leaves a child whose word
+//   reads starting, with no thread that publishes ready.  So each thread arms
+//   the fork epoch of foundation/os/Fork.h before it reads the word, and the
+//   start stores the epoch of its process in the word.  A thread that reads
+//   a start of another epoch ends the process with a report, and never
+//   spins.  The vessel and the child door start the root under Init, before
+//   a second thread exists, so only a test that takes the lazy init and
+//   forks reaches the report.  A refused arm ends the process with the
+//   error, because a fork could then leave a child that spins.
+//
 // Envelope table
 //   The root owns one reservation for the envelopes of the remote free
 //   (foundation/alloc/Envelope.h), apart from each block of a heap, so a
@@ -129,6 +141,7 @@
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -159,11 +172,56 @@ inline constexpr std::size_t kEnvelopeTableBytes = std::size_t{kEnvelopeCount} *
 // foundation/alloc/HeapState.h (the heap table).
 using HeapSlots = RecordTable<HeapState, HeapSlotTag>;
 
-// The state word of the root (the root).
-enum class RootState : std::uint32_t {
+// The phase of the init of the root (the root).
+enum class RootState : std::uint64_t {
     empty = 0,
     starting = 1,
     ready = 2,
+};
+
+// The state word of the root (the init after a fork): the phase in the low
+// two bits, and, for a start, the fork epoch of the process of the thread
+// that took it in the other bits.  A thread that reads a start of another
+// epoch reads a start whose thread a fork left out of its process.  The
+// word of ready holds the epoch 0, so the test of ready compares one word.
+class RootWord final {
+public:
+    // The word of the empty root.
+    constexpr RootWord() noexcept = default;
+
+    // The word of a start by a thread of the process of the epoch.
+    [[nodiscard]] static constexpr RootWord starting_in(::foundation::os::ForkEpoch epoch) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(epoch.raw() < kEpochLimit);
+        return RootWord{(epoch.raw() << 2) | std::uint64_t{1}};
+    }
+
+    // The word of the ready root.
+    [[nodiscard]] static constexpr RootWord ready() noexcept { return RootWord{std::uint64_t{2}}; }
+
+    [[nodiscard]] constexpr RootState state() const noexcept {
+        std::uint64_t const phase = word_ & std::uint64_t{3};
+        CRUCIBLE_FATAL_INVARIANT(phase != std::uint64_t{3});
+        if (phase == std::uint64_t{0}) return RootState::empty;
+        if (phase == std::uint64_t{1}) return RootState::starting;
+        return RootState::ready;
+    }
+
+    // The fork epoch of the process of the start, or 0 for another phase.
+    [[nodiscard]] constexpr ::foundation::os::ForkEpoch epoch() const noexcept {
+        return ::foundation::os::ForkEpoch{word_ >> 2};
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(RootWord left, RootWord right) noexcept {
+        return left.word_ == right.word_;
+    }
+
+private:
+    // The epochs that the word holds: each count of forks of a process.
+    static constexpr std::uint64_t kEpochLimit = std::uint64_t{1} << 62;
+
+    constexpr explicit RootWord(std::uint64_t word) noexcept : word_{word} {}
+
+    std::uint64_t word_ = 0;
 };
 
 namespace detail {
@@ -171,8 +229,17 @@ namespace detail {
 // The one writer of the root.  src/foundation/alloc/Root.cpp defines it.
 struct RootDoor;
 
+// The testing door of the init of the root (the init after a fork):
+// foundation/heap/RootTesting.h defines it, for the Test context.
+class RootTestingDoor;
+
 // The init of the root at its first use, on the cold path of ensure_root.
 [[gnu::cold, gnu::noinline]] void start_root_() noexcept;
+
+// Arms the fork epoch of foundation/os/Fork.h before a read of the state
+// word, so a fork after the read raises the epoch of the child (the init
+// after a fork).  A refused arm ends the process with the error.
+[[gnu::cold, gnu::noinline]] void arm_fork_epoch_of_root_() noexcept;
 
 }  // namespace detail
 
@@ -183,8 +250,9 @@ public:
     AllocRoot(AllocRoot const&) = delete("the root is one object for the process");
     AllocRoot& operator=(AllocRoot const&) = delete("the root is one object for the process");
 
-    // True after the init.  One acquire load, which is a plain load on x86-64.
-    [[nodiscard]] bool is_ready() const noexcept { return state_.load_acquire() == RootState::ready; }
+    // True after the init.  One acquire load, which is a plain load on x86-64,
+    // and one compare.
+    [[nodiscard]] bool is_ready() const noexcept { return state_.load_acquire() == RootWord::ready(); }
 
     // The record of the window of a slot, by value.  A slot that a window
     // fills is read after the init or after the publish of that window.
@@ -210,8 +278,9 @@ public:
 
 private:
     friend struct detail::RootDoor;
+    friend class detail::RootTestingDoor;
 
-    ::foundation::core::Atomic<RootState> state_{RootState::empty};
+    ::foundation::core::Atomic<RootWord> state_{RootWord{}};
     WindowTable windows_{};
     // The host window with the words of its commits, which each heap changes
     // when it takes a chunk (the chunk source of foundation/alloc/Window.h).

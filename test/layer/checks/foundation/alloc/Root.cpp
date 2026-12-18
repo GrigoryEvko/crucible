@@ -44,6 +44,18 @@ static_assert(RecordView<HeapState, HeapSlotTag>::kStride >= sizeof(HeapState) +
 static_assert(kHeapNodeCount == os::kMaxNumaNodes);
 static_assert(std::is_same_v<HeapNode, os::NumaNodeId::index_type>);
 
+// The state word of the root is one word that the cell holds as its own bits.
+// The empty word is zero bytes, and ready holds the epoch 0, so the test of
+// ready compares one word.  A start holds the epoch of its process (the init
+// after a fork).
+static_assert(sizeof(RootWord) == 8 && core::AtomicValue<RootWord>);
+static_assert(RootWord{}.state() == RootState::empty && RootWord::ready().state() == RootState::ready);
+static_assert(RootWord::ready().epoch() == os::ForkEpoch{0});
+static_assert(RootWord::starting_in(os::ForkEpoch{7}).state() == RootState::starting);
+static_assert(RootWord::starting_in(os::ForkEpoch{7}).epoch() == os::ForkEpoch{7});
+static_assert(RootWord::starting_in(os::ForkEpoch{7}) != RootWord::starting_in(os::ForkEpoch{8}));
+static_assert(RootWord::starting_in(os::ForkEpoch{0}) != RootWord{});
+
 // The duty of a thread does not copy, move or start in bytes.
 static_assert(!std::is_copy_constructible_v<ThreadHeapDuty> && !std::is_move_constructible_v<ThreadHeapDuty>);
 static_assert(!std::is_default_constructible_v<ThreadHeapDuty>);

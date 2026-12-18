@@ -4091,6 +4091,10 @@ target_link_libraries(test_alloc_orphans PRIVATE fixy)
 # and a detach in an open scope that dies in a child process.
 foundation_test(test_alloc_heap_life)
 target_link_libraries(test_alloc_heap_life PRIVATE fixy)
+# The fork of a process that holds the allocator: a child of a fork during the
+# init of the root ends with the report and does not spin.
+foundation_test(test_alloc_fork)
+target_link_libraries(test_alloc_fork PRIVATE fixy)
 # The remote free of foundation/alloc/HeapState.h: 63 threads free into one
 # heap while its owner drains, the first free of a new thread claims its
 # heap, an envelope fills a bin with no bitmap work, envelopes split between
