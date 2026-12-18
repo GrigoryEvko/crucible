@@ -32,9 +32,12 @@ static_assert(!HeapState{}.has_open_scope());
 static_assert(!std::is_copy_constructible_v<HeapState> && !std::is_copy_assignable_v<HeapState>);
 
 // The inbox is the one part of a heap that other threads reach, and it lives
-// in its heap (the remote free).  Its queue names each of its bytes.
+// in its heap (the remote free).  Its queue names each of its bytes.  The
+// token of its consumer does not copy, and no public constructor builds one.
 static_assert(!std::is_copy_constructible_v<HeapInbox> && !std::is_move_constructible_v<HeapInbox>);
 static_assert(::foundation::reflect::NamedBytes<HeapInbox>);
+static_assert(!std::is_copy_constructible_v<HeapInboxConsumer> && !std::is_default_constructible_v<HeapInboxConsumer>);
+static_assert(!std::is_trivially_copyable_v<HeapInboxConsumer> && !std::is_implicit_lifetime_v<HeapInboxConsumer>);
 
 // The proof of a claim stays in the frame of its test (the claimed heap).
 // Its owner entry names each of its bytes.

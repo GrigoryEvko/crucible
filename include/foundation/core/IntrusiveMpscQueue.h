@@ -6,17 +6,36 @@
 //   MpscLink<Node>                           the link member of a node: the
 //                                            next node, which the producer of
 //                                            that node writes
-//   IntrusiveMpscQueue<Node, Link, Pause>    the queue of the nodes whose
-//                                            member Link is an MpscLink<Node>
+//   IntrusiveMpscQueue<Node, Link, Consumer, Pause>
+//                                            the queue of the nodes whose
+//                                            member Link is an MpscLink<Node>,
+//                                            with the proof class Consumer of
+//                                            its one consumer
 //   queue.push(node)                         a producer links the node at the
 //                                            back: one exchange and one store
-//   queue.take(body)                         the consumer takes the front
+//   queue.take(consumer, body)               the consumer takes the front
 //                                            node and gives it to body, or
 //                                            tells that the queue is empty or
 //                                            that a link is missing
-//   queue.has_linked_node()                  the consumer learns with two
+//   queue.has_linked_node(consumer)          the consumer learns with two
 //                                            loads whether a take can give a
 //                                            node
+//
+// Consumer
+//   The front and the stub are plain, so only one thread may read and write
+//   them.  Each door of the consumer takes the token of the class Consumer:
+//   it carries authority{}, it does not copy, and no public constructor
+//   builds it.  The owner of the queue keeps the one token, so a second
+//   consumer, which holds no token, does not compile
+//   (neg_mpsc_queue_take_with_no_consumer).
+//
+//   The queue states no synchronized{} of foundation/Transfer.h, because the
+//   walk of that header does not accept an intrusive link.  The back is a
+//   cell of a pointer to a node, and the walk reads a pointer as no value
+//   that moves between threads.  A cell of a Ref of a node fails the walk
+//   too, because a node holds plain words.  The refusal fails closed: a door
+//   that needs a Synchronized class refuses the queue and each class that
+//   holds it, such as the inbox of a heap.
 //
 // Push
 //   A producer writes no link to its node, exchanges the back of the queue
@@ -50,8 +69,8 @@
 //   removes its call.
 //
 // Threads
-//   push runs on any thread.  take runs on the one consumer thread, which the
-//   owner of the queue names.  The back and the front lie on cache lines of
+//   push runs on any thread.  take runs on the one consumer thread, which
+//   holds the token of the consumer.  The back and the front lie on cache lines of
 //   their own, so the producers and the consumer share no line apart from the
 //   links of the nodes.
 
@@ -74,7 +93,8 @@ public:
     MpscLink& operator=(MpscLink const&) = delete("a link names the next node of one queue");
 
 private:
-    template <class QueueNode, auto Link, class Pause>
+    template <class QueueNode, auto Link, class Consumer, class Pause>
+        requires std::is_class_v<Consumer> && (!std::is_copy_constructible_v<Consumer>)
     friend class IntrusiveMpscQueue;
 
     Atomic<Node*> next_{nullptr};
@@ -93,10 +113,15 @@ enum class MpscTakeKind : std::uint8_t {
 };
 
 // The queue (the header).  Link is a pointer to the MpscLink<Node> member of
-// Node.  The queue lives at its place.
-template <class Node, auto Link, class Pause = NoMpscPause>
+// Node, and Consumer is the token of the one consumer (the consumer).  The
+// queue lives at its place.
+template <class Node, auto Link, class Consumer, class Pause = NoMpscPause>
+    requires std::is_class_v<Consumer> && (!std::is_copy_constructible_v<Consumer>)
 class IntrusiveMpscQueue final {
 public:
+    // The token of the consumer (the consumer).
+    using consumer_type = Consumer;
+
     constexpr IntrusiveMpscQueue() noexcept = default;
     IntrusiveMpscQueue(IntrusiveMpscQueue const&) = delete("the links of the nodes of a queue can name its stub");
     IntrusiveMpscQueue&
@@ -115,11 +140,11 @@ public:
     // Takes the front node, gives it to body, and gives taken (the take).
     // body takes a Node&, and the consumer owns the node from then on.  An
     // empty queue and a missing link give their kind and call no body.  Only
-    // the consumer thread calls it.  Complexity: O(1), and one exchange when
-    // the last node leaves through the stub.
+    // the holder of the token of the consumer calls it.  Complexity: O(1),
+    // and one exchange when the last node leaves through the stub.
     template <class Body>
         requires std::is_nothrow_invocable_v<Body&, Node&>
-    [[nodiscard]] MpscTakeKind take(Body&& body) noexcept {
+    [[nodiscard]] MpscTakeKind take(Consumer& /*consumer*/, Body&& body) noexcept {
         Node* front = front_;
         Node* next = link_of_(*front);
         if (front == &stub_) {
@@ -144,10 +169,12 @@ public:
 
     // True when a take can give a node: the front is a node of a producer,
     // or the stub has a link.  False means that a take now gives empty or
-    // link_missing, so the consumer can skip the take.  Only the consumer
-    // thread calls it.  Complexity: O(1), one load of the front and at most
-    // one acquire load of the link of the stub.
-    [[nodiscard]] bool has_linked_node() noexcept { return front_ != &stub_ || link_of_(stub_) != nullptr; }
+    // link_missing, so the consumer can skip the take.  Only the holder of
+    // the token of the consumer calls it.  Complexity: O(1), one load of the
+    // front and at most one acquire load of the link of the stub.
+    [[nodiscard]] bool has_linked_node(Consumer& /*consumer*/) noexcept {
+        return front_ != &stub_ || link_of_(stub_) != nullptr;
+    }
 
 private:
     [[nodiscard]] static Node* link_of_(Node& node) noexcept { return (node.*Link).next_.load_acquire(); }

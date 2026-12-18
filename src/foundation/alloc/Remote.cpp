@@ -210,7 +210,8 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
         }
         detail::RemoteDoor::keep_or_return(*this, envelope);
     };
-    while (inbox_.queue_.take(give_back) == core::MpscTakeKind::taken) {}
+    HeapInboxConsumer consumer{};
+    while (inbox_.queue_.take(consumer, give_back) == core::MpscTakeKind::taken) {}
     return core::ElementCount{filled};
 }
 

@@ -15,8 +15,9 @@
 //   - Control: the same stress with a planted drain that ends at the first
 //     missing link loses nodes, and the check of the count sees the loss.
 //
-// Each node lives in a Box, and the list of each producer keeps its Boxes
-// until the threads join.  A link names a node of another owner, so no node
+// The consumer of each queue holds the token of the consumer, which each door
+// of the take asks for.  Each node lives in a Box, and the list of each
+// producer keeps its Boxes until the threads join.  A link names a node of another owner, so no node
 // lives in an arena.  The test runs in the tsan preset with no suppression.
 
 #include <foundation/core/IntrusiveMpscQueue.h>
@@ -61,8 +62,22 @@ constexpr std::uint32_t kItems = 20000;
 // The Boxes of the nodes of one producer, which live until the threads join.
 using Held = core::FixedList<core::Box<Item>, kItems>;
 
+// The token of the consumer of a queue of the test.  Each test makes one
+// token for its one consumer.
+class[[= ::foundation::linear::authority{}]] Consumer final {
+public:
+    Consumer(Consumer const&) = delete("a queue has one consumer, which holds one token");
+    Consumer& operator=(Consumer const&) = delete("a queue has one consumer, which holds one token");
+    ~Consumer() = default;
+
+    [[nodiscard]] static Consumer make() noexcept { return Consumer{}; }
+
+private:
+    Consumer() noexcept = default;
+};
+
 template <class Pause>
-using Queue = core::IntrusiveMpscQueue<Item, &Item::link, Pause>;
+using Queue = core::IntrusiveMpscQueue<Item, &Item::link, Consumer, Pause>;
 
 // The gate of the gated pause: 1 arms it, the paused push stores 2 when it
 // stops, and 0 lets it go on.
@@ -113,32 +128,34 @@ struct Taken {
 
 void empty_and_order_on_one_thread(TestRunnerCtx const& test) {
     Queue<core::NoMpscPause> queue{};
+    Consumer consumer = Consumer::make();
     Taken taken{};
     auto const record = [&taken](Item& item) noexcept {
         ++taken.count;
         taken.last = item.sequence;
     };
-    CRUCIBLE_TEST_ASSERT(test, queue.take(record) == core::MpscTakeKind::empty);
-    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node());
+    CRUCIBLE_TEST_ASSERT(test, queue.take(consumer, record) == core::MpscTakeKind::empty);
+    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
     bool is_in_order = true;
     core::Box<Item> first = make_item(0, 1);
     core::Box<Item> second = make_item(0, 2);
     core::Box<Item> third = make_item(0, 3);
     queue.push(*first);
-    CRUCIBLE_TEST_ASSERT(test, queue.has_linked_node());
+    CRUCIBLE_TEST_ASSERT(test, queue.has_linked_node(consumer));
     queue.push(*second);
     queue.push(*third);
     for (std::uint32_t sequence = 1; sequence <= 3; ++sequence) {
-        is_in_order = is_in_order && queue.has_linked_node() && queue.take(record) == core::MpscTakeKind::taken
-                   && taken.last == sequence;
+        is_in_order = is_in_order && queue.has_linked_node(consumer)
+                   && queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == sequence;
     }
     CRUCIBLE_TEST_ASSERT(test, is_in_order && taken.count == 3);
-    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node());
-    CRUCIBLE_TEST_ASSERT(test, queue.take(record) == core::MpscTakeKind::empty);
+    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
+    CRUCIBLE_TEST_ASSERT(test, queue.take(consumer, record) == core::MpscTakeKind::empty);
     // A node after the stub went back: the stub holds its link.
     queue.push(*first);
-    CRUCIBLE_TEST_ASSERT(test, queue.has_linked_node() && queue.take(record) == core::MpscTakeKind::taken);
-    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node());
+    CRUCIBLE_TEST_ASSERT(test,
+                         queue.has_linked_node(consumer) && queue.take(consumer, record) == core::MpscTakeKind::taken);
+    CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
     pass(test, "  empty_and_order_on_one_thread: PASSED\n");
 }
 
@@ -146,17 +163,18 @@ void empty_and_order_on_one_thread(TestRunnerCtx const& test) {
 // second push stops at the gate.
 void link_missing_is_seen(TestRunnerCtx const& test) {
     Queue<GatePause> queue{};
+    Consumer consumer = Consumer::make();
     core::Box<Item> first = make_item(0, 1);
     core::Box<Item> second = make_item(0, 2);
     queue.push(*first);
     core::Atomic<std::uint32_t> kind_seen{0};
     gate.store_release(1);
     auto pusher = [&queue, &second]() noexcept { queue.push(*second); };
-    auto taker = [&queue, &kind_seen]() noexcept {
+    auto taker = [&queue, &consumer, &kind_seen]() noexcept {
         while (gate.load_acquire() != 2) {
             CRUCIBLE_SPIN_PAUSE;
         }
-        core::MpscTakeKind const kind = queue.take([](Item&) noexcept {});
+        core::MpscTakeKind const kind = queue.take(consumer, [](Item&) noexcept {});
         kind_seen.store_release(static_cast<std::uint32_t>(kind));
         gate.store_release(0);
     };
@@ -172,9 +190,10 @@ void link_missing_is_seen(TestRunnerCtx const& test) {
         ++taken.count;
         taken.last = item.sequence;
     };
-    bool const takes_first = queue.take(record) == core::MpscTakeKind::taken && taken.last == 1;
-    bool const takes_second = queue.take(record) == core::MpscTakeKind::taken && taken.last == 2;
-    CRUCIBLE_TEST_ASSERT(test, takes_first && takes_second && queue.take(record) == core::MpscTakeKind::empty);
+    bool const takes_first = queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == 1;
+    bool const takes_second = queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == 2;
+    CRUCIBLE_TEST_ASSERT(test,
+                         takes_first && takes_second && queue.take(consumer, record) == core::MpscTakeKind::empty);
     pass(test, "  link_missing_is_seen: PASSED\n");
 }
 
@@ -217,6 +236,7 @@ template <Drain Kind>
     auto first = [&produce, &first_held]() noexcept { produce(*first_held, 0); };
     auto second = [&produce, &second_held]() noexcept { produce(*second_held, 1); };
     auto consumer = [&queue, &finished, &tally]() noexcept {
+        Consumer token = Consumer::make();
         auto const record = [&tally](Item& item) noexcept {
             core::Index<2> const producer = core::Index<2>::check(item.producer).expect("two producers");
             if (item.sequence != tally.next.at(producer)) ++tally.out_of_order;
@@ -225,7 +245,7 @@ template <Drain Kind>
         };
         while (true) {
             bool const is_done = finished.load_acquire() == 2;
-            core::MpscTakeKind const kind = queue.take(record);
+            core::MpscTakeKind const kind = queue.take(token, record);
             if (kind == core::MpscTakeKind::link_missing) {
                 ++tally.missing_links;
                 missing_seen.store_release(1);

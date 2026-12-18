@@ -272,14 +272,32 @@ private:
     ChunkOwner owner_ = ChunkOwner::none;
 };
 
+// The token of the one consumer of the inbox of a heap (the remote free).
+// Only a HeapState makes one, in the frame of its drain, and only the holder
+// of the heap runs the members of its state, so no other thread takes from
+// the inbox.  No public constructor builds a token, so a second consumer
+// does not compile (neg_heap_inbox_consumer_made_outside_the_heap).
+class[[= ::foundation::linear::authority{}]] HeapInboxConsumer final {
+public:
+    HeapInboxConsumer(HeapInboxConsumer const&) = delete("an inbox has one consumer: the holder of its heap");
+    HeapInboxConsumer& operator=(HeapInboxConsumer const&) = delete("an inbox has one consumer");
+    // A user-provided destructor and constructor, so no bit_cast and no
+    // start_lifetime_as builds a token.
+    constexpr ~HeapInboxConsumer() {}
+
+private:
+    friend class HeapState;
+    constexpr HeapInboxConsumer() noexcept {}
+};
+
 // The inbox of a heap (the remote free): the one part of a HeapState that
 // another thread reaches.  Any thread pushes an envelope, and only the owner
-// of the heap takes.  The root pushes to the inbox of a heap from its owner
-// entry (push_to_inbox_), so the remote free forms no reference to the
-// HeapState of another thread.  A push writes only the atomic back of the
-// queue and the links of nodes, so two threads can push at one time.  The
-// class states no synchronized: the queue also holds the plain front and stub
-// of its consumer, and its take takes no proof of the consumer yet.
+// of the heap takes, with the token of the consumer of its state.  The root
+// pushes to the inbox of a heap from its owner entry (push_to_inbox_), so the
+// remote free forms no reference to the HeapState of another thread.  A push
+// writes only the atomic back of the queue and the links of nodes, so two
+// threads can push at one time.  The class states no synchronized: the queue
+// states none (the consumer of foundation/core/IntrusiveMpscQueue.h).
 class HeapInbox final {
 public:
     constexpr HeapInbox() noexcept = default;
@@ -292,7 +310,7 @@ public:
 private:
     friend class HeapState;
 
-    ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link> queue_{};
+    ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link, HeapInboxConsumer> queue_{};
 };
 
 namespace detail {
@@ -659,7 +677,8 @@ private:
     // two loads and no call (the remote free).  The refill and the flush
     // call it each time.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount drain_linked_inbox_(SizeClass wanted) noexcept {
-        if (!inbox_.queue_.has_linked_node()) [[likely]] {
+        HeapInboxConsumer consumer{};
+        if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
             return ::foundation::core::ElementCount{std::size_t{0}};
         }
         return drain_inbox_(wanted);

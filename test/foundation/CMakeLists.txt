@@ -3986,6 +3986,14 @@ foundation_neg_compile_test(neg_claimed_heap_made_for_the_sentinel
 foundation_neg_compile_test(neg_claimed_heap_from_bytes
   "__builtin_bit_cast.*foundation::alloc::ClaimedHeap.*is not trivially copyable"
   "neg_claimed_heap_from_bytes\\.cpp:[0-9]+:[0-9]+: error:")
+# The inbox of a heap has one consumer: only a HeapState makes the token,
+# and a take of an intrusive queue needs the token of its consumer.
+foundation_neg_compile_test(neg_heap_inbox_consumer_made_outside_the_heap
+  "foundation::alloc::HeapInboxConsumer::HeapInboxConsumer\\(\\).* is private within this context"
+  "neg_heap_inbox_consumer_made_outside_the_heap\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_mpsc_queue_take_with_no_consumer
+  "no matching function for call to .foundation::core::IntrusiveMpscQueue<.*>::take\\("
+  "neg_mpsc_queue_take_with_no_consumer\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
