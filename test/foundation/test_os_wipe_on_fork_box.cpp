@@ -39,7 +39,7 @@ void cells_read_empty_in_a_child(::fixy::TestRunnerCtx const& test) {
         },
         core::TextView{"the child reads 0 and 0"});
     CRUCIBLE_TEST_ASSERT(test, cells.demand.load_acquire() == 7 && cells.parked->load_acquire() == 5);
-    ::fixy::check::pass(test, "the parent keeps the cells of its box, and a child reads each one at T{}\n");
+    ::fixy::check::pass(test, "the parent keeps the cells of its box, and a child reads each one at its empty value\n");
 }
 
 }  // namespace
