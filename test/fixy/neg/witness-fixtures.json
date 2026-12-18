@@ -52,6 +52,11 @@
       "constructor": "(?<!~)\\bBuilt\\("
     },
     {
+      "name": "neg_witness_alloc_checkedbuilt_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCheckedBuilt\\("
+    },
+    {
       "name": "neg_witness_alloc_claimedchunk_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bClaimedChunk\\("
@@ -2739,6 +2744,10 @@
     },
     {
       "type": "foundation::alloc::RecordLink<int, int>",
+      "header": "foundation/alloc/Records.h"
+    },
+    {
+      "type": "foundation::alloc::CheckedBuilt<int, int>",
       "header": "foundation/alloc/Records.h"
     },
     {

@@ -24,7 +24,36 @@ using SampleBuilt = Built<Sample, SampleTag>;
 using SampleLink = RecordLink<Sample, SampleTag>;
 using SampleHead = TaggedLink<Sample, SampleTag>;
 using SampleView = RecordView<Sample, SampleTag>;
+struct Lived final {
+    LiveGeneration generation{0U};
+    [[nodiscard]] LiveGeneration live_generation() const noexcept { return generation; }
+};
+struct LivedThrowing final {
+    [[nodiscard]] LiveGeneration live_generation() const { return LiveGeneration{0U}; }
+};
+using LivedChecked = CheckedBuilt<Lived, SampleTag>;
+template <class T>
+concept checks_lives =
+    requires(RecordView<T, SampleTag> const& view, Built<T, SampleTag> built) { view.checked(built); };
 }  // namespace records_check
+
+// A record counts its lives when live_generation() gives its generation with
+// no throw.  The generation wraps at 2^32.
+static_assert(CountsLives<records_check::Lived> && !CountsLives<records_check::Sample>);
+static_assert(!CountsLives<records_check::LivedThrowing> && !CountsLives<int>);
+static_assert(next_generation(LiveGeneration{0xFFFFFFFFU}) == LiveGeneration{0U});
+static_assert(next_generation(LiveGeneration{7U}) == LiveGeneration{8U});
+static_assert(records_check::checks_lives<records_check::Lived> && !records_check::checks_lives<records_check::Sample>);
+
+// A proof is a Built and a generation in 64 bits, with a trivial copy
+// constructor.  It holds a Built, so std::bit_cast builds none from bytes, and
+// no number builds one.
+static_assert(sizeof(records_check::LivedChecked) == 8);
+static_assert(std::is_trivially_copy_constructible_v<records_check::LivedChecked>);
+static_assert(!std::is_trivially_copyable_v<records_check::LivedChecked>);
+static_assert(!std::is_constructible_v<records_check::LivedChecked,
+                                       Built<records_check::Lived, records_check::SampleTag>, LiveGeneration>);
+static_assert(!std::is_default_constructible_v<records_check::LivedChecked>);
 
 // A Built and a link are one word with trivial copy constructors, so each
 // passes in a register.  The seal makes each assignment user-provided, so

@@ -8,6 +8,8 @@
 //     step, and a record near the end commits up to the last page of the
 //     section.
 //   - A RecordLink holds a Built or none, and gives back the same Built.
+//   - The proof of a record that counts its lives gives its Built back until
+//     the life ends, and the generation wraps at 2^32.
 //   - A tag with a stride above its record: a build commits the whole stride,
 //     and the tail of a record starts after the record and one stride after
 //     the tail of the record before it.
@@ -111,6 +113,41 @@ void link_gives_back_its_built(TestRunnerCtx const& test) {
     pass(test, "  link_gives_back_its_built: PASSED\n");
 }
 
+// A record that counts its lives.  The test ends a life by hand, on one
+// thread, so the generation is a plain field.
+struct Lived final {
+    alloc::LiveGeneration generation{0U};
+    core::FixedArray<std::uint8_t, 124> spare{};
+
+    [[nodiscard]] alloc::LiveGeneration live_generation() const noexcept { return generation; }
+};
+
+struct LivedTag final {};
+using LivedTable = alloc::RecordTable<Lived, LivedTag>;
+
+// The proof of a live record gives its Built back, and the end of a life of
+// the record ends the proof.  The proof of the next life is live, and the
+// generation wraps at 2^32.
+void proof_ends_with_its_life(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    LivedTable table{reservation, place_of_test()};
+    alloc::Built<Lived, LivedTag> const built = table.build(index_at(3)).expect("the build of the record 3");
+    alloc::CheckedBuilt<Lived, LivedTag> const first = table.view().checked(built);
+    CRUCIBLE_TEST_ASSERT(test, first.index() == built.index() && first.generation() == alloc::LiveGeneration{0U});
+    CRUCIBLE_TEST_ASSERT(test, table.view().check(first).is_some_and(
+                                   [built](alloc::Built<Lived, LivedTag> back) noexcept { return back == built; }));
+    table.view().at(built)->generation = alloc::next_generation(table.view().at(built)->generation);
+    CRUCIBLE_TEST_ASSERT(test, table.view().check(first).is_none());
+    alloc::CheckedBuilt<Lived, LivedTag> const second = table.view().checked(built);
+    CRUCIBLE_TEST_ASSERT(test, table.view().check(second).is_some() && !(first == second));
+    table.view().at(built)->generation = alloc::LiveGeneration{0xFFFFFFFFU};
+    alloc::CheckedBuilt<Lived, LivedTag> const last = table.view().checked(built);
+    table.view().at(built)->generation = alloc::next_generation(table.view().at(built)->generation);
+    CRUCIBLE_TEST_ASSERT(test, table.view().check(last).is_none());
+    CRUCIBLE_TEST_ASSERT(test, table.view().check(first).is_some() && "a proof of 2^32 lives ago reads as live");
+    pass(test, "  proof_ends_with_its_life: PASSED\n");
+}
+
 // A tag with a stride of two pages over a record of 128 bytes: the tail of a
 // record is the rest of its stride.
 struct WideTag final {
@@ -188,6 +225,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     build_reads_its_record(test);
     link_gives_back_its_built(test);
+    proof_ends_with_its_life(test);
     build_commits_the_tail(test);
     threads_build_one_table(test);
     pass(test, "test_alloc_record_table: PASSED\n");

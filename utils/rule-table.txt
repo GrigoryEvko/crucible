@@ -866,6 +866,9 @@ witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayou
 # makes one, and a RecordLink gives back the Built that it holds.
 witness <foundation/alloc/Records.h> private | foundation::alloc::Built<int, int> | foundation::alloc::Built<int, int>{forge::rvalue<std::uint32_t>()}
 witness <foundation/alloc/Records.h> private | foundation::alloc::RecordLink<int, int> | foundation::alloc::RecordLink<int, int>{forge::rvalue<std::uint32_t>()}
+# A CheckedBuilt keeps the generation of its record at the proof.  Only
+# view.checked of a record that counts its lives makes one.
+witness <foundation/alloc/Records.h> private | foundation::alloc::CheckedBuilt<int, int> | foundation::alloc::CheckedBuilt<int, int>{forge::rvalue<foundation::alloc::Built<int, int>>(), forge::rvalue<foundation::alloc::LiveGeneration>()}
 # A record view reads the records of one table.  Only the table makes one,
 # from the first byte of its section.
 witness <foundation/alloc/Records.h> private | foundation::alloc::RecordView<int, int> | foundation::alloc::RecordView<int, int>{forge::rvalue<std::uint64_t>()}

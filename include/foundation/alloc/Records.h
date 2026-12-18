@@ -22,6 +22,12 @@
 //                                 the size of the record (the tail)
 //   record_voucher<Tag>           the voucher of a tag, a class that gives the
 //                                 Built of a record from a fact of its owner
+//   LiveGeneration                the count of the ended lives of a record
+//   CheckedBuilt<T, Tag>          a Built and the generation of its record at
+//                                 the proof (the generations)
+//   view.checked(built)           the CheckedBuilt of a live Built
+//   view.check(checked)           the Built of a proof whose life goes on, or
+//                                 none
 //
 // Built
 //   A Built names a record that its table built, and at() takes only a Built
@@ -65,6 +71,19 @@
 //   commits them.  The tail holds no object of the table: a heap slot keeps
 //   the words of its bin stacks there, which its HeapState names as numbers.
 //
+// Generations
+//   A table can give a record a new life after an earlier life ended, such
+//   as the record of a span that went back to the stack of free records.  A
+//   Built then names the record of each life.  A record that counts its lives
+//   (CountsLives) holds a LiveGeneration and steps it at the end of each
+//   life.  A CheckedBuilt keeps the generation of the record at its proof,
+//   and the cold door view.check compares it with the generation of the
+//   record: a proof of an ended life gives none.  The generation is 32 bits
+//   and wraps, so a proof older than 2^32 lives of its record reads as live.
+//   The record reads its generation with acquire order, so a check on one
+//   thread sees the end of a life on another thread.  A CheckedBuilt is 64
+//   bits, and Built stays 32 bits.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt, so the
 // state of a heap and the records of a window hold its tokens.
 
@@ -80,6 +99,7 @@
 #include <foundation/core/Ref.h>
 
 #include <cstddef>
+#include <concepts>
 #include <cstdint>
 
 namespace foundation::alloc {
@@ -131,6 +151,24 @@ class TaggedLink;
 // The index of a record in its table.
 struct RecordIndexTag final {};
 using RecordIndex = ::foundation::core::Id<RecordIndexTag, std::uint32_t>;
+
+// The count of the ended lives of a record (the generations).  It wraps at
+// 2^32.
+struct LiveGenerationTag final {};
+using LiveGeneration = ::foundation::core::Id<LiveGenerationTag, std::uint32_t>;
+
+// The generation after the end of one more life: the next count, which wraps
+// at 2^32.
+[[nodiscard]] constexpr LiveGeneration next_generation(LiveGeneration generation) noexcept {
+    return LiveGeneration{generation.raw() + 1U};
+}
+
+// A record that counts its lives (the generations): live_generation() reads
+// its generation, with acquire order.
+template <class T>
+concept CountsLives = requires(T const& record) {
+    { record.live_generation() } noexcept -> std::same_as<LiveGeneration>;
+};
 
 // The stride of the records of a tag (the view): the member constant stride
 // of the tag, or the size of the record.  A heap slot holds its HeapState and
@@ -309,6 +347,32 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// A Built and the generation of its record at the proof (the generations).
+// Only view.checked of a record that counts its lives makes one, and only
+// view.check gives its Built back.  It holds a Built, whose assignments are
+// user-provided, so std::bit_cast builds none from bytes, and its copy stays
+// trivial.  A proof that one thread holds does not cross to another thread.
+template <class T, class Tag>
+class[[= ::foundation::transfer::not_sendable{}]] CheckedBuilt final {
+public:
+    [[nodiscard]] constexpr RecordIndex index() const noexcept { return built_.index(); }
+
+    [[nodiscard]] constexpr LiveGeneration generation() const noexcept { return generation_; }
+
+    [[nodiscard]] friend constexpr bool operator==(CheckedBuilt left, CheckedBuilt right) noexcept {
+        return left.built_ == right.built_ && left.generation_ == right.generation_;
+    }
+
+private:
+    friend class RecordView<T, Tag>;
+
+    constexpr CheckedBuilt(Built<T, Tag> built, LiveGeneration generation) noexcept
+        : built_{built}, generation_{generation} {}
+
+    Built<T, Tag> built_;
+    LiveGeneration generation_{};
+};
+
 // The first record of a table, with the stride of its tag (the view).  Only
 // the table makes a view, and the empty view reads no record.
 template <class T, class Tag>
@@ -333,6 +397,26 @@ public:
     at(Built<T, Tag> built) const noexcept {
         return ::foundation::core::RecordTableRefDoor::lend_<::foundation::brand::undeducible_brand_t<Fresh>>(
             record_of_(built));
+    }
+
+    // The proof of a live Built: the Built and the generation of its record
+    // at the call (the generations).  Complexity: O(1), one acquire load.
+    [[nodiscard]] CheckedBuilt<T, Tag> checked(Built<T, Tag> built) const noexcept
+        requires CountsLives<T>
+    {
+        return CheckedBuilt<T, Tag>{built, record_of_(built).live_generation()};
+    }
+
+    // The Built of the proof when its record still holds the generation of the
+    // proof, or none when the life of the proof ended (the generations).  The
+    // door is cold: a holder that keeps a proof past a free of its record
+    // checks it once before a read.  Complexity: O(1), one acquire load.
+    [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Option<Built<T, Tag>>
+    check(CheckedBuilt<T, Tag> checked) const noexcept
+        requires CountsLives<T>
+    {
+        if (record_of_(checked.built_).live_generation() != checked.generation_) return ::foundation::core::none;
+        return ::foundation::core::Option<Built<T, Tag>>::some(checked.built_);
     }
 
     // The first byte of the tail of a built record, as a number: the bytes
