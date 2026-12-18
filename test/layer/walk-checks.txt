@@ -104,6 +104,7 @@ fixy/channels/SubstrateSessionBridge.cpp | 0.3 | ::fixy::session::combinators, :
 fixy/channels/SwmrSession.cpp | 0.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
 fixy/collision/Report.cpp | 3.9 | ::fixy::atom::detail, ::fixy::atom::dispatch, ::fixy::atom::spawn
 fixy/concurrent/AtomicSnapshot.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/HugePageBroker.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/LaneRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/PayloadRow.cpp | unmeasured | ::foundation::effects::cap
 fixy/concurrent/PermissionedChannel.cpp | 0.8 | ::foundation::transfer::door_probe_contexts, unknown
@@ -152,6 +153,7 @@ foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_pro
 foundation/core/Choice.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/ClassFamily.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Columns.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/HandoffSlot.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Immortal.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/KeyWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
@@ -180,5 +182,6 @@ foundation/effects/ThreadClaim.cpp | unmeasured | ::foundation::transfer::door_p
 foundation/heap/HeapScope.cpp | unmeasured | ::foundation::permissions::permission_rows
 foundation/os/File.cpp | unmeasured | ::foundation::os
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/os/WipeOnForkBox.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/permissions/Permission.cpp | 1.6 | ::foundation::permissions::permission_rows, ::foundation::permissions::tag, ::foundation::transfer::door_probe_contexts, unknown
 foundation/permissions/ReadView.cpp | 0.2 | ::foundation::permissions::permission_rows
