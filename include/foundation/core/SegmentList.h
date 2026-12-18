@@ -398,7 +398,7 @@ public:
             }
             live = slots / 2;
             unpoison_slots_(first, slots);
-            heap_release_(static_cast<void*>(first), slots_layout_<T>(slots));
+            heap_release_of_<T>(first, slots_layout_<T>(slots));
         }
     }
 

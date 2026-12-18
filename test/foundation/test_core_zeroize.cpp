@@ -7,7 +7,8 @@
 // and each byte outside it keeps its pattern, so the clear writes no byte past
 // either end of the window.  An empty window writes nothing.  A View of
 // std::byte over the block, and the run of a build of a FixedArray, take the
-// same clear.
+// same clear.  The end of a Box of a record that holds a secret clears its
+// block before the block goes back.
 
 #include <foundation/core/Region.h>
 
@@ -15,6 +16,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -99,9 +101,30 @@ constexpr std::size_t kBlockBytes = 4096;
     return 0;
 }
 
+// A record that holds a secret: the end of its Box clears its block before
+// the block goes back (heap_release_of_ of foundation/core/Heap.h).  A read
+// of a free block is no read that a test can make, so the test runs the clear
+// on each end under the sanitizers, and the kept clear itself is the clear of
+// zeroize_range above.
+struct[[= core::secret_payload{}]] SecretWords final {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+
+[[nodiscard]] int check_secret_boxes() noexcept {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    std::uint64_t sum = 0;
+    for (std::uint64_t round = 1; round <= 64; ++round) {
+        core::Box<SecretWords> box = core::mint_box<SecretWords>(alloc, SecretWords{round, ~round});
+        sum += box->first;
+    }
+    return core::HoldsSecret<SecretWords> && sum == 64 * 65 / 2 ? 0 : 50;
+}
+
 }  // namespace
 
 int main() {
     if (int const rc = check_each_window(); rc != 0) return rc;
+    if (int const rc = check_secret_boxes(); rc != 0) return rc;
     return check_build_run();
 }

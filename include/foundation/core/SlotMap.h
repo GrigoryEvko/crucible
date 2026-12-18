@@ -522,7 +522,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] SlotMapState {
             }
         }
         unpoison_slots_(state.values, state.capacity);
-        heap_release_(static_cast<void*>(state.values), slot_map_storage_layout_<T, Generation>(state.capacity));
+        heap_release_of_<T>(state.values, slot_map_storage_layout_<T, Generation>(state.capacity));
     }
 };
 

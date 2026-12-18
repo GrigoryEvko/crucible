@@ -168,10 +168,18 @@ namespace foundation::alloc {
 
 namespace detail {
 
-// Releases the span of an owner to the cache of the process, unless a move
-// took it.
+// Releases the span of an owner of T to the cache of the process, unless a
+// move took it.  When T holds a secret (HoldsSecret of
+// foundation/core/Zeroize.h), each byte of the span first takes the kept
+// clear of zeroize_range, so the cache holds no byte of a secret.  The test
+// is an if constexpr, so each other T pays nothing.
+template <class T>
 inline void release_held_span(ResidentSpan&& span, bool is_held) noexcept {
-    if (is_held) release_span(static_cast<ResidentSpan&&>(span));
+    if (!is_held) return;
+    if constexpr (core::HoldsSecret<T>) {
+        core::zeroize_range(span.bytes());
+    }
+    release_span(static_cast<ResidentSpan&&>(span));
 }
 
 }  // namespace detail
@@ -213,7 +221,7 @@ public:
     operator=(PageArray const&) = delete("a PageArray owns its pages alone: a copy would release them two times");
     PageArray& operator=(PageArray&&) =
         delete("an assignment would release the pages of the elements that a reader of the target holds");
-    ~PageArray() { detail::release_held_span(static_cast<ResidentSpan&&>(span_), first_ != nullptr); }
+    ~PageArray() { detail::release_held_span<T>(static_cast<ResidentSpan&&>(span_), first_ != nullptr); }
 
     [[nodiscard]] static constexpr std::size_t size() noexcept { return N; }
 
@@ -265,7 +273,7 @@ public:
     PageBox& operator=(PageBox const&) = delete("a PageBox owns its pages alone: a copy would release them two times");
     PageBox& operator=(PageBox&&) =
         delete("an assignment would release the pages of the object that a reader of the target holds");
-    ~PageBox() { detail::release_held_span(static_cast<ResidentSpan&&>(span_), object_ != nullptr); }
+    ~PageBox() { detail::release_held_span<T>(static_cast<ResidentSpan&&>(span_), object_ != nullptr); }
 
     [[nodiscard]] CRUCIBLE_INLINE T& operator*() & noexcept { return *object_; }
     [[nodiscard]] CRUCIBLE_INLINE T const& operator*() const& noexcept { return *object_; }

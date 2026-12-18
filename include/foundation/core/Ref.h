@@ -1178,7 +1178,7 @@ struct BoxState {
                           "is complete: name the Box first after the definition of the payload");
             if (state.object != nullptr) {
                 state.object->~T();
-                heap_release_(static_cast<void*>(state.object), ::foundation::alloc::Layout::of<T>());
+                heap_release_of_<T>(state.object, ::foundation::alloc::Layout::of<T>());
             }
         } else {
             static_assert(false, "a Box ends its object only where the type of the object is complete: define the "

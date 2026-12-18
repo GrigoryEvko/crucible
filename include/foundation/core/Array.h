@@ -1899,7 +1899,7 @@ constexpr void release_heap_elements_(T* first, std::size_t count) noexcept {
             first[position - 1].~T();
         }
     }
-    heap_release_(static_cast<void*>(first), heap_array_layout_<T, Align>(count));
+    heap_release_of_<T>(first, heap_array_layout_<T, Align>(count));
 }
 
 namespace owner {

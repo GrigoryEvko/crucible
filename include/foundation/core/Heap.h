@@ -28,6 +28,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/Zeroize.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,23 @@ namespace detail {
 // foundation/ByteSeal.h: the quarantine plugin reads the pointer to void of
 // a call as the pointer of an operator delete, and no view of bytes.
 [[= ::foundation::core::free_door{}]] void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept;
+
+// Gives back the storage of objects of T, as heap_release_ does.  When T
+// holds a secret (HoldsSecret of foundation/core/Zeroize.h), each byte of the
+// block first takes the kept clear of zeroize_storage_, so no byte of a
+// secret stays in a free block.  The test is an if constexpr, so each other T
+// pays nothing.  Each typed release door of the base calls it with the
+// first object of the block.  The pointer turns into a pointer to void only
+// at the release, as each untyped door does, and at the clear of a T that
+// holds a secret.  Complexity: the release, and one memset of the block for
+// a T that holds a secret.
+template <class T>
+CRUCIBLE_INLINE void heap_release_of_(T* first, ::foundation::alloc::Layout layout) noexcept {
+    if constexpr (::foundation::core::HoldsSecret<T>) {
+        ::foundation::core::detail::zeroize_storage_(static_cast<void*>(first), layout.bytes().raw());
+    }
+    ::foundation::core::detail::heap_release_(static_cast<void*>(first), layout);
+}
 
 // Words of a layout.  The two bodies below take the two words of a
 // Layout as two numbers, because the attributes alloc_size and alloc_align

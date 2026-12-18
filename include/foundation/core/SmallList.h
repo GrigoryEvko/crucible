@@ -195,7 +195,7 @@ struct SmallListState {
         refuse_lent_list_change_(state.lends);
         if (state.heap != nullptr) {
             unpoison_slots_(state.heap, state.capacity);
-            heap_release_(static_cast<void*>(state.heap), slots_layout_<T>(state.capacity));
+            heap_release_of_<T>(state.heap, slots_layout_<T>(state.capacity));
         }
     }
 };
@@ -248,7 +248,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList
         }
         if (state.heap != nullptr) {
             detail::unpoison_slots_(state.heap, state.capacity);
-            detail::heap_release_(static_cast<void*>(state.heap), detail::slots_layout_<T>(state.capacity));
+            detail::heap_release_of_<T>(state.heap, detail::slots_layout_<T>(state.capacity));
         }
         state.heap = static_cast<T*>(target);
         state.capacity = next;
