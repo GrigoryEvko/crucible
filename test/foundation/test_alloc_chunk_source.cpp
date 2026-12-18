@@ -157,7 +157,8 @@ void eight_threads_claim_each_chunk_once(TestRunnerCtx const& test) {
         alloc::OwnedChunk const mine = std::move(checked).expect("the test above found the chunk");
         auto const meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(mine));
         is_each_record_owned = is_each_record_owned && mine.chunk() == chunk && meta->owner() == entry
-                            && meta->state() == alloc::ChunkState::owned;
+                            && meta->state().is_in<alloc::ChunkOwned>()
+                            && meta->live_generation() == alloc::LiveGeneration{0U};
         CRUCIBLE_TEST_ASSERT(test, source.is_extent_committed(chunk));
     }
     CRUCIBLE_TEST_ASSERT(test, owned == kOwnableChunks);
@@ -214,8 +215,9 @@ void old_name_of_a_window_names_no_chunk(TestRunnerCtx const& test) {
 
 // The owner heap gives its chunk to another heap: the record and the entry
 // name the new heap, so the owner check of the new heap gives the chunk, and
-// the owner check of the old heap gives none.  The entry of the next chunk
-// stays empty.
+// the owner check of the old heap gives none.  The life of the old heap
+// ends, so the record stays owned at the next generation, and a proof of the
+// old life reads as ended.  The entry of the next chunk stays empty.
 void owner_gives_its_chunk_to_another_heap(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
     alloc::HeapId const old_heap{3};
@@ -224,7 +226,14 @@ void owner_gives_its_chunk_to_another_heap(TestRunnerCtx const& test) {
     alloc::ChunkIndex const chunk = claim.chunk();
     alloc::OwnedChunk const started = source.start_chunk(std::move(claim), alloc::owner_entry_of(old_heap))
                                           .expect("the kernel commits the records of the test");
+    alloc::ChunkBuilt const chunk_built = alloc::ChunkVoucher::chunk_of(started);
+    alloc::CheckedBuilt<alloc::ChunkMeta, alloc::ChunkRecordTag> const old_life =
+        source.chunk_view().checked(chunk_built);
     source.set_owner(started, alloc::owner_entry_of(new_heap));
+    auto const meta = source.chunk_view().at(chunk_built);
+    CRUCIBLE_TEST_ASSERT(test, meta->state().is_in<alloc::ChunkOwned>()
+                                   && meta->live_generation() == alloc::LiveGeneration{1U});
+    CRUCIBLE_TEST_ASSERT(test, source.chunk_view().check(old_life).is_none());
     alloc::WindowRecord const record = source.record();
     alloc::AddressWord const inside{static_cast<std::uint64_t>(record.address_of(chunk)) + 4096};
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(inside) == alloc::owner_entry_of(new_heap));

@@ -264,7 +264,7 @@ void records_inside_the_region(TestRunnerCtx const& test) {
     auto const last_slab =
         source.slab_view().at(source.start_slab(last_owned, last_unit).expect("a commit of the step of the record"));
     CRUCIBLE_TEST_ASSERT(test, first_meta->owner() == owner && first_meta->placement() == alloc::PlacementId{0});
-    CRUCIBLE_TEST_ASSERT(test, last_meta->state() == alloc::ChunkState::owned);
+    CRUCIBLE_TEST_ASSERT(test, last_meta->state().is_in<alloc::ChunkOwned>());
     CRUCIBLE_TEST_ASSERT(test, last_meta->source_word() == alloc::SourceWord{});
     CRUCIBLE_TEST_ASSERT(test, last_meta->mark_stamp() == alloc::MarkStamp{});
     CRUCIBLE_TEST_ASSERT(test, last_slab->free_count().raw() == 0);

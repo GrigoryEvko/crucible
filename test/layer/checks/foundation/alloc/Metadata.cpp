@@ -3,6 +3,8 @@
 #include <foundation/alloc/Metadata.h>
 
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/RecordLease.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/reflect/NamedBytes.h>
@@ -14,8 +16,9 @@
 namespace foundation::alloc {
 
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
-// placement, partition, page kind, state, role, the unit map, the built
-// units, the decay stamp, the source word, the mark stamp and 24 spare bytes.
+// placement, partition, page kind, role, one spare byte, the unit map, the
+// built units, the decay stamp, the source word, the mark stamp, the lease
+// cell of 8 bytes and 16 spare bytes.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
 
@@ -33,7 +36,7 @@ static_assert(::foundation::reflect::ZeroImage<ChunkMeta> && ::foundation::refle
 
 // A new record reads as the state of a chunk or a unit that no heap took, and
 // a new slab is in no slab heap.
-static_assert(ChunkMeta{}.owner() == ChunkOwner::none && ChunkMeta{}.state() == ChunkState::clean);
+static_assert(ChunkMeta{}.owner() == ChunkOwner::none);
 static_assert(ChunkMeta{}.role() == ChunkRole::slabs && ChunkMeta{}.free_units() == UnitMap{});
 static_assert(ChunkMeta{}.built_units() == BuiltUnits{});
 
@@ -108,7 +111,17 @@ static_assert(!std::is_copy_constructible_v<SlabMeta> && !std::is_copy_assignabl
 // took.
 static_assert(Partition{} == Partition::data);
 static_assert(ChunkPageKind{} == ChunkPageKind::base);
-static_assert(ChunkState{} == ChunkState::clean);
+
+// A chunk record is a leased record of the chunk states, and it counts its
+// lives, so a CheckedBuilt of a chunk names one life (the chunk states).  A
+// life starts free and goes to owned, and only the OwnedChunk of the owner
+// ends an owned life.  The free state is the word zero.
+static_assert(LeasedRecord<ChunkMeta, ChunkRecordTag> && CountsLives<ChunkMeta>);
+static_assert(std::is_same_v<lease_start_t<ChunkRecordTag>, ChunkFree>);
+static_assert(MintsRecordLease<ChunkOwned, ChunkMeta, ChunkRecordTag>);
+static_assert(is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkFree, OwnedChunk>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkFree>);
+static_assert(detail::state_word_v<ChunkRecordTag, ChunkFree> == 0);
 
 namespace metadata_check {
 

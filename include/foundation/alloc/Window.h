@@ -30,14 +30,17 @@
 //                                    time (the commits)
 //   source.start_chunk(claim, owner) takes the claim, builds the record of
 //                                    its chunk, writes the owner into the
-//                                    record and the map, and gives the
-//                                    OwnedChunk
+//                                    record and the map, starts the first
+//                                    life of the chunk in the state owned,
+//                                    and gives the OwnedChunk
 //   source.start_slab(owned, unit)   builds the record of a unit of an owned
 //                                    chunk, marks it built, and gives its
 //                                    SlabBuilt
 //   source.set_owner(owned, owner)   gives an owned chunk to another heap:
-//                                    writes the owner into its record and
-//                                    the map (the writers of an entry)
+//                                    ends the life of the giver, writes the
+//                                    owner into its record and the map, and
+//                                    starts a life of the taker (the writers
+//                                    of an entry)
 //   publish_host_window(record, table)
 //                                    writes the record of the host window into
 //                                    the host slot of the table
@@ -323,9 +326,12 @@ public:
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).
     // The owner names a heap.  Only the owner heap of the chunk holds its
-    // OwnedChunk, so only that heap calls it, on its own thread.
-    // Complexity: O(1), one plain store into the record and one release
-    // store into the map.
+    // OwnedChunk, so only that heap calls it, on its own thread.  One life of
+    // a chunk is one owner, so the OwnedChunk ends the life of the giver, the
+    // generation of the record steps, and a life of the taker starts (the
+    // chunk states of foundation/alloc/Metadata.h).  Complexity: O(1), two
+    // compare-and-swaps of the state word, one plain store into the record
+    // and one release store into the map.
     void set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept;
 
 private:

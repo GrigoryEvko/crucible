@@ -8,6 +8,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Atomic.h>
@@ -247,16 +248,25 @@ core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ClaimedChunk claime
     ::foundation::linear::drop(std::move(claimed));
     CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
     CRUCIBLE_TRY(chunk_built, chunk_records_.build(RecordIndex{chunk.raw()}));
-    auto const meta = chunk_records_.view().at(chunk_built);
-    meta->set_owner(owner);
-    meta->set_state(ChunkState::owned);
+    ChunkView const view = chunk_records_.view();
+    view.at(chunk_built)->set_owner(owner);
+    // The first life of the chunk starts, and the owner heap keeps the chunk
+    // by its address, so the owned lease parks in the record (the chunk
+    // states of foundation/alloc/Metadata.h).
+    mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk_built).park(detail::RecordLeaseKey{});
     window_.write_owner_(chunk, owner);
     return mint_owned_(chunk);
 }
 
 void ChunkSource::set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept {
     CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
-    chunk_records_.view().at(ChunkVoucher::chunk_of(chunk))->set_owner(owner);
+    ChunkView const view = chunk_records_.view();
+    ChunkBuilt const built = ChunkVoucher::chunk_of(chunk);
+    // One life of a chunk is one owner: the OwnedChunk of the giver ends its
+    // life, the generation steps, and a life of the taker starts.
+    resume_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, built).end(chunk);
+    view.at(built)->set_owner(owner);
+    mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, built).park(detail::RecordLeaseKey{});
     window_.write_owner_(chunk.chunk(), owner);
 }
 

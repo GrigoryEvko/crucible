@@ -5,10 +5,13 @@
 // region).
 //
 //   ChunkMeta                  the owner, the placement, the partition, the
-//                              page kind, the state, the role, the unit map,
-//                              the built units, the decay stamp, the source
-//                              word and the mark stamp of one chunk: one
-//                              cache line
+//                              page kind, the role, the unit map, the built
+//                              units, the decay stamp, the source word, the
+//                              mark stamp and the lease cell of one chunk:
+//                              one cache line
+//   ChunkFree, ChunkOwned      the states of a chunk record, which the leases
+//                              of foundation/alloc/RecordLease.h hold (the
+//                              chunk states)
 //   ChunkRecordTag, SlabRecordTag
 //                              the tags of the record tables of the chunk
 //                              records and of the slab records of a window
@@ -53,10 +56,11 @@
 // Records
 //   A record starts as zero bytes, which is the state of a chunk or a unit
 //   that no heap took: no owner, the placement 0, the partition data, base
-//   pages, never written, and no class.  Each padding byte is a named member
-//   that stays zero.  A record lives at its place in the region, so it does
-//   not copy or move, and each reader reads a field in place.  So no copy
-//   of a record moves fields of mixed widths through memory.
+//   pages, the free state at the generation zero, and no class.  Each
+//   padding byte is a named member that stays zero.  A record lives at its
+//   place in the region, so it does not copy or move, and each reader reads
+//   a field in place.  So no copy of a record moves fields of mixed widths
+//   through memory.
 //
 //   The chunk source of foundation/alloc/Window.h holds the chunk records and
 //   the slab records in two record tables of foundation/alloc/RecordTable.h.
@@ -104,6 +108,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/BitSet.h>
@@ -132,16 +137,6 @@ enum class Partition : std::uint8_t {
 enum class ChunkPageKind : std::uint8_t {
     base = 0,
     huge = 1,
-};
-
-// The state of a chunk.  A chunk that no heap took is clean, dirty or
-// purged: never written, committed with pages on the list of its node, or
-// given back to the kernel with its range still reserved.
-enum class ChunkState : std::uint8_t {
-    clean = 0,
-    owned = 1,
-    dirty = 2,
-    purged = 3,
 };
 
 // The use of a chunk by its heap.  The zero value is slabs, the state of a
@@ -223,10 +218,24 @@ protected:
 
 }  // namespace detail
 
+// The states of a chunk record (the chunk states).  A record starts free:
+// no heap owns its chunk.  One life of a chunk is one owner.  The start of
+// a chunk takes the record from free to owned, and the owner heap keeps the
+// chunk by its address, so the owned lease waits parked in the record.  A
+// hand-over to another heap ends the life of the giver with its OwnedChunk,
+// which steps the generation of the record, and starts a life for the
+// taker.  So a proof of the giver names an ended life.  The owned state
+// stays on the thread of its owner.
+struct ChunkFree final {};
+struct[[= ::foundation::transfer::not_sendable{}]] ChunkOwned final {};
+
 // The tags of the two record tables of a window (the records).  ChunkVoucher
-// is the voucher of each (the voucher).
+// is the voucher of each (the voucher).  The tag of the chunk records names
+// the chunk states and their edges.
 struct ChunkRecordTag final {
     using voucher = ChunkVoucher;
+    using states = StateList<ChunkFree, ChunkOwned>;
+    using edges = EdgeList<Edge<ChunkFree, ChunkOwned>, Edge<ChunkOwned, ChunkFree, OwnedChunk>>;
 };
 struct SlabRecordTag final {
     using voucher = ChunkVoucher;
@@ -244,7 +253,8 @@ using SlabView = RecordView<SlabMeta, SlabRecordTag>;
 
 // The record of one chunk (the records): one cache line.  Each read gives a
 // field by value, and each write sets one field, so no caller holds the
-// address of a field.
+// address of a field.  The lease cell is the one field that a caller reaches
+// in place: only the edges of the leases write it (the chunk states).
 class alignas(64) ChunkMeta final {
 public:
     constexpr ChunkMeta() noexcept = default;
@@ -255,7 +265,6 @@ public:
     [[nodiscard]] constexpr PlacementId placement() const noexcept { return placement_; }
     [[nodiscard]] constexpr Partition partition() const noexcept { return partition_; }
     [[nodiscard]] constexpr ChunkPageKind page_kind() const noexcept { return page_kind_; }
-    [[nodiscard]] constexpr ChunkState state() const noexcept { return state_; }
     [[nodiscard]] constexpr ChunkRole role() const noexcept { return role_; }
     [[nodiscard]] constexpr UnitMap free_units() const noexcept { return free_units_; }
     [[nodiscard]] constexpr BuiltUnits built_units() const noexcept { return built_units_; }
@@ -263,11 +272,19 @@ public:
     [[nodiscard]] constexpr SourceWord source_word() const noexcept { return source_word_; }
     [[nodiscard]] constexpr MarkStamp mark_stamp() const noexcept { return mark_stamp_; }
 
+    // The state word of the record (the chunk states), for LeasedRecord of
+    // foundation/alloc/RecordLease.h.  A reader asks it is_in<State>().
+    [[nodiscard]] LeaseCell<ChunkRecordTag>& state() noexcept { return lease_; }
+    [[nodiscard]] LeaseCell<ChunkRecordTag> const& state() const noexcept { return lease_; }
+
+    // The generation of the life of the chunk, for CountsLives of
+    // foundation/alloc/Records.h.  One acquire load.
+    [[nodiscard]] LiveGeneration live_generation() const noexcept { return lease_.live_generation(); }
+
     constexpr void set_owner(ChunkOwner owner) noexcept { owner_ = owner; }
     constexpr void set_placement(PlacementId placement) noexcept { placement_ = placement; }
     constexpr void set_partition(Partition partition) noexcept { partition_ = partition; }
     constexpr void set_page_kind(ChunkPageKind page_kind) noexcept { page_kind_ = page_kind; }
-    constexpr void set_state(ChunkState state) noexcept { state_ = state; }
     constexpr void set_role(ChunkRole role) noexcept { role_ = role; }
     constexpr void set_free_units(UnitMap free_units) noexcept { free_units_ = free_units; }
     constexpr void set_decay_stamp(DecayStamp decay_stamp) noexcept { decay_stamp_ = decay_stamp; }
@@ -281,14 +298,15 @@ private:
     PlacementId placement_{0};
     Partition partition_{Partition::data};
     ChunkPageKind page_kind_{ChunkPageKind::base};
-    ChunkState state_{ChunkState::clean};
     ChunkRole role_{ChunkRole::slabs};
+    std::uint8_t head_spare_{};
     UnitMap free_units_{};
     BuiltUnits built_units_{};
     DecayStamp decay_stamp_{};
     SourceWord source_word_{};
     MarkStamp mark_stamp_{};
-    std::uint8_t spare_[24]{};
+    LeaseCell<ChunkRecordTag> lease_{};
+    std::uint8_t spare_[16]{};
 };
 
 constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept {
