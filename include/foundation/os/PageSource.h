@@ -80,10 +80,10 @@
 //   host gives them, and its census tells which units got one.  A booking
 //   takes the proofs of Linux 6.10 and 6.7 (BookingFloor), and booking_arm_of
 //   asks for huge pages only with pages of 4 KiB, where one unit is one huge
-//   page.  A fault of a
-//   range with MADV_HUGEPAGE can run compaction and reclaim on the faulting
-//   thread, so only a thread that may wait calls book_span, and the span then
-//   holds MADV_NOHUGEPAGE: no later fault of it waits for compaction.
+//   page.  A fault of a range with MADV_HUGEPAGE can run compaction and
+//   reclaim on the faulting thread, so only a thread that may wait calls
+//   book_span, and the span then holds MADV_NOHUGEPAGE: no later fault of it
+//   waits for compaction.
 //
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
@@ -237,7 +237,7 @@ enum class DecommitStep : std::uint8_t {
     take_locked_advice,
 };
 
-// The step after the refusal refused of MADV_DONTNEED on a kernel that has
+// The step after a refusal of MADV_DONTNEED on a kernel that has
 // MADV_DONTNEED_LOCKED: the admitted arm of the row advise_dont_need_locked.
 // Only einval is the answer for a range that a lock holds.  A kernel with no
 // such word takes no second advice, and the decommit gives the refusal with
