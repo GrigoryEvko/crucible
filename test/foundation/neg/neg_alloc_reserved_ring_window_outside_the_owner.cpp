@@ -7,6 +7,7 @@
 // Expected diagnostic: the window of the ring is private within this context.
 
 #include <foundation/alloc/ReservedRing.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 
@@ -17,10 +18,10 @@ struct Owner {};
 }  // namespace
 
 int main() {
-    auto ring =
-        ::foundation::alloc::mint_reserved_ring<std::uint64_t, Owner>(
-            ::foundation::alloc::RingRecords{std::uint64_t{1024}}, ::foundation::alloc::RingRecords{std::uint64_t{256}})
-            .expect("the host reserves a small ring");
+    auto ring = ::foundation::alloc::mint_reserved_ring<std::uint64_t, Owner>(
+                    ::foundation::effects::testing::test().alloc, ::foundation::alloc::RingRecords{std::uint64_t{1024}},
+                    ::foundation::alloc::RingRecords{std::uint64_t{256}})
+                    .expect("the host reserves a small ring");
     auto const records = ring.window(0, 1);
     static_cast<void>(records);
     return 0;

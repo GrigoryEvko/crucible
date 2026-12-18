@@ -214,7 +214,8 @@ int main() {
     // read gives, and the foreground moves that count.
     const auto test = ::foundation::effects::testing::test();
     const ::fixy::Box<crucible::TraceRing> ring = ::fixy::mint_box<crucible::TraceRing>(
-        test.alloc, crucible::TraceRing::make_park_seed(::fixy::BgLoadCtx{::foundation::effects::testing::bg()}));
+        test.alloc, test.alloc,
+        crucible::TraceRing::make_park_seed(::fixy::BgLoadCtx{::foundation::effects::testing::bg()}));
     failures += ::foundation::core::with_view(ring, [](crucible::TraceRing const& ring_view) noexcept {
         return failures_of(
             fixy::TextView{"TraceRing::total_produced"},

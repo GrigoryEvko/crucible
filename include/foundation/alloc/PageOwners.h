@@ -11,16 +11,18 @@
 //                       holds one object on the heap
 //
 // Mints
-//   mint_zero_page_array<T, N>(alignment)
+//   mint_zero_page_array<T, N>(alloc, alignment)
 //                       the N elements of T{}.  T{} has a zero in each byte
 //                       (ValueInitIsZeroBytes of foundation/Lifetime.h), so
 //                       the lifetime of each element starts over zero bytes
 //                       with no write of an element
-//   mint_page_box<T>(alignment, build)
+//   mint_page_box<T>(alloc, alignment, build)
 //                       the object that build() gives, built in place.  An
 //                       object that does not copy or move passes, and so does
 //                       an object too large for a stack.  value_init_build<T>
 //                       builds T()
+//   Each mint takes the allocation capability (foundation/core/AllocTag.h),
+//   because it takes pages of memory, so each mint shows Alloc at its call.
 //   Each mint gives the error of the kernel when the reserve or the commit
 //   fails.
 //
@@ -75,6 +77,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/SpanCache.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -362,7 +365,8 @@ struct PageOwnerBuild {
 // memset of the span, or two calls of the kernel and one fault for each page.
 template <class T, std::size_t N>
     requires CanMintZeroPageArray<T, N>
-[[nodiscard]] core::Result<PageArray<T, N>, os::Errno> mint_zero_page_array(os::ReserveAlignment alignment) noexcept {
+[[nodiscard]] core::Result<PageArray<T, N>, os::Errno> mint_zero_page_array(core::Alloc /*allocation*/,
+                                                                            os::ReserveAlignment alignment) noexcept {
     CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_zeroed(detail::PageOwnerBuild::key_of(N * sizeof(T), alignment)));
     T* const first = ::foundation::lifetime::start_as_array<T>(detail::first_byte_(span), N);
     return detail::PageOwnerBuild::array<T, N>(static_cast<ResidentSpan&&>(span), first);
@@ -377,7 +381,8 @@ template <class T, std::size_t N>
 // memset of the span, or two calls of the kernel and one fault for each page.
 template <class T, class Build>
     requires CanMintPageBox<T, Build>
-[[nodiscard]] core::Result<PageBox<T>, os::Errno> mint_page_box(os::ReserveAlignment alignment, Build build) noexcept {
+[[nodiscard]] core::Result<PageBox<T>, os::Errno> mint_page_box(core::Alloc /*allocation*/,
+                                                                os::ReserveAlignment alignment, Build build) noexcept {
     SpanShape const key = detail::PageOwnerBuild::key_of(sizeof(T), alignment);
     if constexpr (std::same_as<Build, ValueInitBuild<T>> && ::foundation::lifetime::ValueInitWritesEachByte<T>) {
         core::Option<DirtySpan> cached = take_released_span(key);

@@ -3,7 +3,7 @@
 // A ring of records over one reservation of address space, whose pages a
 // background thread makes resident ahead of the writer.
 //
-//   mint_reserved_ring<T, Owner>(capacity, segment)
+//   mint_reserved_ring<T, Owner>(alloc, capacity, segment)
 //                          the ring of capacity records in segments of segment
 //                          records, or the error of the kernel.  The two
 //                          counts are powers of two, and segment is at most
@@ -56,6 +56,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
@@ -353,11 +354,13 @@ struct ReservedRingBuild {
 }  // namespace detail
 
 // Reserves and commits the address space of the ring.  Each count is a power
-// of two by its type, and segment is at most capacity.  The reserve and the
-// commit give the error of the kernel.  Complexity: two calls of the kernel.
+// of two by its type, and segment is at most capacity.  The mint takes the
+// allocation capability (foundation/core/AllocTag.h), because the ring takes
+// pages of memory.  The reserve and the commit give the error of the kernel.
+// Complexity: two calls of the kernel.
 template <ReservedRingElement T, class Owner>
-[[nodiscard]] core::Result<ReservedRing<T, Owner>, os::Errno> mint_reserved_ring(RingRecords capacity,
-                                                                                 RingRecords segment) noexcept {
+[[nodiscard]] core::Result<ReservedRing<T, Owner>, os::Errno>
+mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords segment) noexcept {
     CRUCIBLE_PRE(segment <= capacity);
     CRUCIBLE_PRE(capacity.value() <= (std::uint64_t{1} << 40) / sizeof(T));
     CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{capacity.value() * sizeof(T)}, os::ReserveAlignment::page));

@@ -29,6 +29,8 @@
 namespace {
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+// The allocation capability of the mint of a ring.
+constexpr ::foundation::core::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
 namespace alloc = ::foundation::alloc;
 namespace os = ::foundation::os;
@@ -85,7 +87,8 @@ constexpr std::uint64_t kCapacity = 1024;
 constexpr std::uint64_t kSegment = 256;
 
 [[nodiscard]] Ring ring_or_end() noexcept {
-    return alloc::mint_reserved_ring<Record, RingOwner>(alloc::RingRecords{kCapacity}, alloc::RingRecords{kSegment})
+    return alloc::mint_reserved_ring<Record, RingOwner>(kAlloc, alloc::RingRecords{kCapacity},
+                                                        alloc::RingRecords{kSegment})
         .expect("the host reserves and commits a small ring");
 }
 
@@ -312,8 +315,8 @@ struct CountedOwner {
 };
 
 void test_copy_construct_of_a_record_that_is_not_trivially_copyable() {
-    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner>(alloc::RingRecords{kCapacity},
-                                                                                     alloc::RingRecords{kSegment})
+    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner>(
+                                  kAlloc, alloc::RingRecords{kCapacity}, alloc::RingRecords{kSegment})
                                   .expect("the host reserves and commits a small ring");
     ::fixy::FixedArray<CountedRecord, 4> run{};
     for (std::uint64_t index = 0; index < 4; ++index)

@@ -113,7 +113,8 @@ class RigRing final {
 public:
     RigRing() noexcept
         : ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, RigRingSides>(
-              ::foundation::effects::testing::test().alloc, make_test_ring_seed())} {}
+              ::foundation::effects::testing::test().alloc, ::foundation::effects::testing::test().alloc,
+              make_test_ring_seed())} {}
 
     RigRing(RigRing const&) = delete("a BackgroundThread holds the side of a ring, so the ring does not copy");
     RigRing(RigRing&&) = delete("a BackgroundThread holds the side of a ring, so the ring does not move");
@@ -420,7 +421,7 @@ private:
         });
     }
 
-    Local<TraceRing> local_{make_test_ring_seed()};
+    Local<TraceRing> local_{::foundation::effects::testing::test().alloc, make_test_ring_seed()};
 };
 
 // A local log with a door of the test for each door of a side and each read

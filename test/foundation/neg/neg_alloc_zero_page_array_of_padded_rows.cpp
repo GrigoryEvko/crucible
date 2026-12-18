@@ -7,6 +7,7 @@
 // satisfied.
 
 #include <foundation/alloc/PageOwners.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 
@@ -20,7 +21,8 @@ struct TagThenCount {
 }  // namespace
 
 int main() {
-    auto rows = ::foundation::alloc::mint_zero_page_array<TagThenCount, 64>(::foundation::os::ReserveAlignment::page);
+    auto rows = ::foundation::alloc::mint_zero_page_array<TagThenCount, 64>(
+        ::foundation::effects::testing::test().alloc, ::foundation::os::ReserveAlignment::page);
     static_cast<void>(rows);
     return 0;
 }

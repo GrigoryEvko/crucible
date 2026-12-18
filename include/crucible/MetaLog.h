@@ -526,11 +526,11 @@ public:
     // the address space of the budget ends the process, as an allocation of
     // the records would.  The allocation capability proves that the context
     // can take the two reservations, the records and the tails.
-    MetaLog(::foundation::effects::Alloc /*allocation*/, ::fixy::WideStart start,
-            ::fixy::ByteCount budget = DEFAULT_BUDGET)
+    MetaLog(::foundation::effects::Alloc allocation, ::fixy::WideStart start, ::fixy::ByteCount budget = DEFAULT_BUDGET)
         : head_{::fixy::mint_atomic_monotonic<uint64_t, head_writer>(start.value())},
           start_{start},
           records_{::foundation::alloc::mint_reserved_ring<TensorMeta, MetaLog>(
+                       allocation,
                        ::fixy::mint_power_of_two<::foundation::alloc::RingRecordsTag>(capacity_of(budget))
                            .expect("the capacity of the metadata log is a power of two"),
                        ::foundation::alloc::RingRecords{SEGMENT_RECORDS})
@@ -538,7 +538,8 @@ public:
           capacity_{records_.capacity()},
           tail_{start},
           tails_{::foundation::alloc::mint_reserved_ring<ScalarTail, MetaLog>(
-                     ::foundation::alloc::RingRecords{TAIL_CAPACITY}, ::foundation::alloc::RingRecords{TAIL_SEGMENT})
+                     allocation, ::foundation::alloc::RingRecords{TAIL_CAPACITY},
+                     ::foundation::alloc::RingRecords{TAIL_SEGMENT})
                      .expect("the host reserves the address space of the tail ring of the metadata log")} {
         // The segment of the start becomes resident here, before any
         // producer, so the first appends take no fault (residency and the hot

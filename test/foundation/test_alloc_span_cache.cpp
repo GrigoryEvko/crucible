@@ -44,6 +44,8 @@
 namespace {
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+// The allocation capability of the mints of the page owners.
+constexpr ::foundation::core::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
 namespace alloc = ::foundation::alloc;
 namespace eff = ::foundation::effects;
@@ -299,14 +301,14 @@ struct HeldSpan {
 // asserts the zero of the mint over that span.
 void test_a_mint_after_an_end_takes_the_span() {
     {
-        alloc::PageArray<Row, kRows> rows =
-            alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
+        alloc::PageArray<Row, kRows> rows = alloc::mint_zero_page_array<Row, kRows>(kAlloc, os::ReserveAlignment::page)
+                                                .expect("the host maps the rows");
         rows.fill(Row{.count = 7, .weight = ~std::uint64_t{0}});
     }
     alloc::SpanCacheCounts const before = alloc::released_span_counts(kSpin);
     os::NumaNodeId const node_before = node_of_thread();
     alloc::PageArray<Row, kRows> again =
-        alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
+        alloc::mint_zero_page_array<Row, kRows>(kAlloc, os::ReserveAlignment::page).expect("the host maps the rows");
     os::NumaNodeId const node_after = node_of_thread();
     alloc::SpanCacheCounts const after = alloc::released_span_counts(kSpin);
     CRUCIBLE_TEST_ASSERT(kTest, is_each_byte_zero(again.storage()) && "a zero mint reads zero in each byte");
@@ -328,7 +330,7 @@ void test_a_mint_after_an_end_takes_the_span() {
 // mint, and else builds T() over that span from the cache itself.
 void test_a_value_init_box_over_a_dirty_span() {
     {
-        alloc::PageBox<Filler> filler = alloc::mint_page_box<Filler>(os::ReserveAlignment::page, []() noexcept {
+        alloc::PageBox<Filler> filler = alloc::mint_page_box<Filler>(kAlloc, os::ReserveAlignment::page, []() noexcept {
                                             return Filler{.first = ~std::uint64_t{0}, .second = ~std::uint64_t{0}};
                                         }).expect("the host maps a box");
         CRUCIBLE_TEST_ASSERT(kTest, filler->first == ~std::uint64_t{0});
@@ -336,7 +338,7 @@ void test_a_value_init_box_over_a_dirty_span() {
     alloc::SpanCacheCounts const before = alloc::released_span_counts(kSpin);
     os::NumaNodeId const node_before = node_of_thread();
     alloc::PageBox<Tagged> tagged =
-        alloc::mint_page_box<Tagged>(os::ReserveAlignment::page, alloc::value_init_build<Tagged>)
+        alloc::mint_page_box<Tagged>(kAlloc, os::ReserveAlignment::page, alloc::value_init_build<Tagged>)
             .expect("the host maps a box");
     os::NumaNodeId const node_after = node_of_thread();
     CRUCIBLE_TEST_ASSERT(kTest, tagged->tag == 3 && tagged->count == 9);

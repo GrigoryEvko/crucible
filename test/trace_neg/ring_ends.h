@@ -37,15 +37,15 @@ inline TraceRing::SealedEntry const fixture_sealed_entry{::fixy::build_sealed, [
 
 template <class Body>
 void with_ring_producer(Body&& body) noexcept {
-    auto minted =
-        ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc, make_ring_seed());
+    auto minted = ::fixy::concurrent::mint_spsc_split<TraceRing>(
+        ::foundation::effects::testing::test().alloc, ::foundation::effects::testing::test().alloc, make_ring_seed());
     ::fixy::concurrent::with_producer(minted.split, minted.producer_token, static_cast<Body&&>(body));
 }
 
 template <class Body>
 void with_ring_consumer(Body&& body) noexcept {
-    auto minted =
-        ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc, make_ring_seed());
+    auto minted = ::fixy::concurrent::mint_spsc_split<TraceRing>(
+        ::foundation::effects::testing::test().alloc, ::foundation::effects::testing::test().alloc, make_ring_seed());
     ::fixy::concurrent::with_consumer(minted.split, minted.consumer_token, static_cast<Body&&>(body));
 }
 

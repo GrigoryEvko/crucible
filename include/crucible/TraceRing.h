@@ -528,11 +528,9 @@ private:
     // thread that maps or populates, such as the provisioner of the Vigil
     // made before, and a create back to back slept more and ran slower.  The
     // slots fill more than two whole huge pages at any alignment of a page, so
-    // a policy of the warden can still advise most of the range.
-    alignas(64)::foundation::alloc::PageBox<Slots> slots_ =
-        ::foundation::alloc::mint_page_box<Slots>(::foundation::os::ReserveAlignment::page,
-                                                  ::foundation::alloc::value_init_build<Slots>)
-            .expect("the host maps the pages of the slots of a trace ring");
+    // a policy of the warden can still advise most of the range.  The
+    // constructor mints the box with the allocation capability of its caller.
+    alignas(64)::foundation::alloc::PageBox<Slots> slots_;
 
     // The word on which the consumer parks with no deadline when the ring is
     // empty (fixy/concurrent/ParkWord.h).  The producer reads it with one load
@@ -563,14 +561,18 @@ public:
         return ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx));
     }
 
-    // The seed gives the word of the parked consumer its fence and its futex
-    // key (make_park_seed, and fixy/concurrent/ParkWord.h for the seed).
-    // The ring registers the pages of its slots as its hot region, as the
-    // metadata log registers its records, and keeps the key that withdraws
-    // it.  A full registry refuses the region, and the ring then goes on with
-    // no region, so no policy locks or faults in its slots.
-    explicit TraceRing(::fixy::concurrent::ParkSeed seed) noexcept
-        : park_{seed},
+    // The allocation capability proves that the context can take the pages of
+    // the slots.  The seed gives the word of the parked consumer its fence and
+    // its futex key (make_park_seed, and fixy/concurrent/ParkWord.h for the
+    // seed).  The ring registers the pages of its slots as its hot region, as
+    // the metadata log registers its records, and keeps the key that
+    // withdraws it.  A full registry refuses the region, and the ring then
+    // goes on with no region, so no policy locks or faults in its slots.
+    explicit TraceRing(::foundation::effects::Alloc allocation, ::fixy::concurrent::ParkSeed seed) noexcept
+        : slots_{::foundation::alloc::mint_page_box<Slots>(allocation, ::foundation::os::ReserveAlignment::page,
+                                                           ::foundation::alloc::value_init_build<Slots>)
+                     .expect("the host maps the pages of the slots of a trace ring")},
+          park_{seed},
           hot_region_{crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
                                                             crucible::warden::RegionShape::stable)
                           .ok()} {}

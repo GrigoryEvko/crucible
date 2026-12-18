@@ -8,6 +8,7 @@
 // satisfied.
 
 #include <foundation/alloc/ReservedRing.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 
@@ -19,7 +20,8 @@ struct Owner {};
 
 int main() {
     auto ring = ::foundation::alloc::mint_reserved_ring<std::uint64_t const, Owner>(
-        ::foundation::alloc::RingRecords{std::uint64_t{1024}}, ::foundation::alloc::RingRecords{std::uint64_t{256}});
+        ::foundation::effects::testing::test().alloc, ::foundation::alloc::RingRecords{std::uint64_t{1024}},
+        ::foundation::alloc::RingRecords{std::uint64_t{256}});
     static_cast<void>(ring);
     return 0;
 }
