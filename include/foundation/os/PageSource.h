@@ -237,15 +237,33 @@ enum class DecommitStep : std::uint8_t {
     take_locked_advice,
 };
 
-// The step after the refusal refused of MADV_DONTNEED, where locked_advice is
-// the verdict of the row advise_dont_need_locked for the running kernel.
-// Only einval is the answer for a range that a lock holds, and only a kernel
-// that has the word takes the second advice.  A test reads each arm with no
-// such kernel.
-[[nodiscard]] constexpr DecommitStep step_after_refused_dont_need(Errno refused, FlagVerdict locked_advice) noexcept {
-    bool const is_locked_range = refused == Errno::einval;
-    bool const has_locked_advice = locked_advice == FlagVerdict::admitted;
-    return is_locked_range && has_locked_advice ? DecommitStep::take_locked_advice : DecommitStep::give_refusal;
+// The step after the refusal refused of MADV_DONTNEED on a kernel that has
+// MADV_DONTNEED_LOCKED: the admitted arm of the row advise_dont_need_locked.
+// Only einval is the answer for a range that a lock holds.  A kernel with no
+// such word takes no second advice, and the decommit gives the refusal with
+// no call of this step.  A test mints the proof for a release that has the
+// word, so it reads each arm on each host.
+[[nodiscard]] constexpr DecommitStep
+step_with_locked_advice(Errno refused, FlagAdmitted<KernelFlag::advise_dont_need_locked> const& /*locked*/) noexcept {
+    return refused == Errno::einval ? DecommitStep::take_locked_advice : DecommitStep::give_refusal;
+}
+
+// The meaning of an einval of MADV_POPULATE_WRITE (the fallbacks).
+enum class PopulateEinval : std::uint8_t {
+    // The kernel knows the advice, and refuses the range, such as a range that
+    // the process cannot write.
+    refuses_the_range,
+    // The kernel does not know the advice, so the populate takes the fallback
+    // of the row.
+    names_an_old_kernel,
+};
+
+// The meaning of an einval of MADV_POPULATE_WRITE on a kernel that has the
+// advice: the admitted arm of the row advise_populate_write.  The einval
+// refuses the range.
+[[nodiscard]] constexpr PopulateEinval
+einval_with_populate(FlagAdmitted<KernelFlag::advise_populate_write> const& /*populate*/) noexcept {
+    return PopulateEinval::refuses_the_range;
 }
 
 // The result of advise_huge (the fallbacks).

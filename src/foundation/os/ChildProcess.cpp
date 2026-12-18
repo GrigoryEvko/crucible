@@ -285,10 +285,12 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
     char const* const program = core::detail::c_text_first_(path);
     ExecPointers const argument_pointers = exec_pointers_of(program, arguments);
     ExecPointers const environment_pointers = exec_pointers_of(nullptr, environment);
-    DescriptorClose const chosen =
-        judge_flag(KernelFlag::close_descriptor_range, running_kernel()) == FlagVerdict::admitted
-            ? close
-            : DescriptorClose::each_descriptor;
+    DescriptorClose const chosen = mint_flag_admitted<KernelFlag::close_descriptor_range>(running_kernel())
+                                       .match(
+                                           [close](FlagAdmitted<KernelFlag::close_descriptor_range> range) noexcept {
+                                               return close_with_range(close, range);
+                                           },
+                                           []() noexcept { return DescriptorClose::each_descriptor; });
     core::Result<ProgramPipes, Errno> opened = open_program_pipes(keys);
     if (opened.is_err()) {
         return core::err(ProgramStartError{.step = ProgramStartStep::pipe, .error = opened.err().value_or(Errno::eio)});

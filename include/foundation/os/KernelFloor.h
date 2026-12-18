@@ -90,6 +90,10 @@ struct KernelVersion {
 // The release of the running kernel that the start-up check read with uname,
 // in this program or this shared library.  It is the zero release before the
 // check runs, and the check ends the process on a release that it refuses.
+// The check reads the release one time in the process, and each call reads
+// that value with no system call.  So mint_flag_admitted on the running kernel
+// (foundation/os/FlagAdmitted.h) costs one load and the compare of one row in
+// each door that picks its arm with it.
 [[nodiscard]] KernelVersion running_kernel() noexcept;
 
 // Writes to standard error the text of format_kernel_fallbacks of

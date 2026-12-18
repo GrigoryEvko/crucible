@@ -148,6 +148,11 @@ inline constexpr std::uint64_t kResolveBeneath = 0x08;
 // refuses it with EINVAL in each open.
 inline constexpr std::uint64_t kOpenat2Regular = std::uint64_t{1} << 32U;
 
+// The door of the word with kOpenat2Regular: foundation/os/File.h defines it,
+// and only regular_only_word there, which takes the proof of the row
+// open_regular_only, reaches the word.
+class RegularOnlyDoor;
+
 // The flags word of openat2: the flags of an open of the int of open(2) in
 // the low 32 bits, and the bits that only openat2 takes above them.  The
 // flags of an int are not negative, so the word keeps each bit of them.
@@ -155,11 +160,6 @@ class OpenHowFlags final {
 public:
     // The word of the flags of an int.
     explicit constexpr OpenHowFlags(int flags) noexcept : open_bits_{__builtin_bit_cast(std::uint32_t, flags)} {}
-
-    // The word with kOpenat2Regular.
-    [[nodiscard]] constexpr OpenHowFlags with_regular_only() const noexcept {
-        return OpenHowFlags{open_bits_, openat2_bits_ | kRegularBit};
-    }
 
     // The flags of the int, without the bits of openat2.
     [[nodiscard]] constexpr int open_flags() const noexcept { return __builtin_bit_cast(int, open_bits_); }
@@ -173,11 +173,19 @@ public:
     }
 
 private:
+    friend class RegularOnlyDoor;
+
     // The bit of kOpenat2Regular in the high half of the word.
     static constexpr std::uint32_t kRegularBit = 1U;
 
     constexpr OpenHowFlags(std::uint32_t open_bits, std::uint32_t openat2_bits) noexcept
         : open_bits_{open_bits}, openat2_bits_{openat2_bits} {}
+
+    // The word with kOpenat2Regular.  A kernel before 7.2 refuses the bit, so
+    // only the door with the proof of the row reaches it.
+    [[nodiscard]] constexpr OpenHowFlags with_regular_only_() const noexcept {
+        return OpenHowFlags{open_bits_, openat2_bits_ | kRegularBit};
+    }
 
     // The low half: the bits of the int of open(2).
     std::uint32_t open_bits_ = 0;

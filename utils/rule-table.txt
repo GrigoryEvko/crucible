@@ -523,6 +523,7 @@ home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the d
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
 home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the door of the span source to the reservation of a booked span: BookedSpan befriends it, and its one definition gives the reservation only to the feed of the span source, which moves an admitted span into a record
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
+home owner foundation::os::RegularOnlyDoor include/foundation/os/File.h | the door to the open word of a regular file only: OpenHowFlags befriends it, and its one definition gives the word with OPENAT2_REGULAR only to regular_only_word, which takes the proof of the row open_regular_only
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
 home owner foundation::core::RegionRefDoor include/foundation/core/Region.h | the door of the Region family to the door of a Ref: RefDoor befriends it, and its one definition lends an element of a run only to View, ViewMut, the stage and the cursor of enumerate(), and the door of SegmentList.h, gives the body of get only to the first four and to the door of Array.h, and builds the root stage of enumerate() only for View and the door of Array.h
@@ -712,6 +713,9 @@ witness <foundation/os/PageSource.h> private | foundation::os::WipeOnForkRegion 
 witness <foundation/os/WipeOnForkBox.h> private | foundation::os::WipeOnForkBox<foundation::core::Tally> | foundation::os::WipeOnForkBox<foundation::core::Tally>{forge::rvalue<foundation::os::WipeOnForkRegion>(), forge::rvalue<foundation::core::Tally*>()}
 # The reservation of a booked span reaches only the feed of the span source.
 witness <foundation/alloc/Spans.h> deleted | foundation::os::BookedSpanDoor | foundation::os::BookedSpanDoor{}
+# The open word of a regular file only reaches only the holder of the proof
+# of the row open_regular_only.
+witness <foundation/os/File.h> deleted | foundation::os::RegularOnlyDoor | foundation::os::RegularOnlyDoor{}
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}

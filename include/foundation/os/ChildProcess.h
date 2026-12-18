@@ -27,6 +27,8 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -185,6 +187,15 @@ enum class DescriptorClose : std::uint8_t {
     by_kernel,
     each_descriptor,
 };
+
+// The close of the child on a kernel that has close_range: the admitted arm of
+// the row close_descriptor_range.  The close that the caller asked for holds.
+// A kernel with no close_range closes each descriptor, with no call of this
+// arm.
+[[nodiscard]] constexpr DescriptorClose
+close_with_range(DescriptorClose asked, FlagAdmitted<KernelFlag::close_descriptor_range> const& /*range*/) noexcept {
+    return asked;
+}
 
 // The step of the start of a program that failed (the start of a program).
 enum class ProgramStartStep : std::uint8_t {

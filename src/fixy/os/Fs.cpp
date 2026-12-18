@@ -20,6 +20,8 @@
 #include <foundation/core/Region.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/File.h>
+#include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
@@ -259,21 +261,29 @@ CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, ch
                                          std::uint32_t mode) noexcept {
     os::OpenHowFlags const word{flags};
     BeneathOpenKey const open_key = keys.key<sc::SyscallId::openat2>();
-    bool const is_regular_open =
-        os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted;
-    if (is_regular_open) {
-        return CheckedRegularOpen{
-            admit_regular_by_open_(open_beneath_(open_key, directory, path, word.with_regular_only(), mode))};
-    }
-    return CheckedRegularOpen{
-        admit_regular_file_(keys.key<sc::SyscallId::statx>(), open_beneath_(open_key, directory, path, word, mode))};
+    return os::mint_flag_admitted<os::KernelFlag::open_regular_only>(os::running_kernel())
+        .match(
+            [open_key, directory, path, word,
+             mode](os::FlagAdmitted<os::KernelFlag::open_regular_only> regular) noexcept {
+                return CheckedRegularOpen{admit_regular_by_open_(
+                    open_beneath_(open_key, directory, path, os::regular_only_word(word, regular), mode))};
+            },
+            [&keys, open_key, directory, path, word, mode]() noexcept {
+                return CheckedRegularOpen{admit_regular_file_(keys.key<sc::SyscallId::statx>(),
+                                                              open_beneath_(open_key, directory, path, word, mode))};
+            });
 }
 
 core::Result<int, os::Errno> open_verity_beneath_(BeneathOpenKey key, int directory, char const* path) noexcept {
     os::OpenHowFlags const word{os::kOpenReadOnly | os::kOpenNoFollow | os::kOpenCloseOnExec};
-    bool const is_regular_open =
-        os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted;
-    return open_beneath_(key, directory, path, is_regular_open ? word.with_regular_only() : word, 0);
+    os::OpenHowFlags const asked =
+        os::mint_flag_admitted<os::KernelFlag::open_regular_only>(os::running_kernel())
+            .match(
+                [word](os::FlagAdmitted<os::KernelFlag::open_regular_only> regular) noexcept {
+                    return os::regular_only_word(word, regular);
+                },
+                [word]() noexcept { return word; });
+    return open_beneath_(key, directory, path, asked, 0);
 }
 
 UnitResult unlink_beneath_(UnlinkKeys keys, int directory, core::CText path) noexcept {

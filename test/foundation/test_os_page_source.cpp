@@ -224,20 +224,40 @@ void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a decommit of a locked range drops its frames or gives einval, and the process runs\n");
 }
 
-// The step after a refused MADV_DONTNEED: only einval on a kernel with
-// MADV_DONTNEED_LOCKED takes the second advice.  Each other error, and each
-// kernel with no such word, gives the refusal.  The arms of an older kernel
-// run here with no such kernel.
+// The step after a refused MADV_DONTNEED on a kernel with
+// MADV_DONTNEED_LOCKED: only einval takes the second advice.  The proof is
+// minted for Linux 5.18, so the arms run on each host.  An older release
+// makes no proof, so the decommit there gives the refusal with no step.
 void test_step_after_a_refused_decommit(::fixy::TestRunnerCtx const& test) {
-    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::einval, os::FlagVerdict::admitted)
+    using os::KernelFlag;
+    using os::KernelVersion;
+    os::FlagAdmitted<KernelFlag::advise_dont_need_locked> const locked =
+        os::mint_flag_admitted<KernelFlag::advise_dont_need_locked>(KernelVersion{5, 18, 0})
+            .expect("Linux 5.18 has MADV_DONTNEED_LOCKED");
+    CRUCIBLE_TEST_ASSERT(test, os::step_with_locked_advice(os::Errno::einval, locked)
                                    == os::DecommitStep::take_locked_advice);
-    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::einval, os::FlagVerdict::fallback)
-                                   == os::DecommitStep::give_refusal);
-    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::enomem, os::FlagVerdict::admitted)
-                                   == os::DecommitStep::give_refusal);
-    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::eagain, os::FlagVerdict::fallback)
-                                   == os::DecommitStep::give_refusal);
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::step_with_locked_advice(os::Errno::enomem, locked) == os::DecommitStep::give_refusal);
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::step_with_locked_advice(os::Errno::eagain, locked) == os::DecommitStep::give_refusal);
+    CRUCIBLE_TEST_ASSERT(
+        test, os::mint_flag_admitted<KernelFlag::advise_dont_need_locked>(KernelVersion{5, 17, 15}).is_none());
     ::fixy::check::pass(test, "only einval on a kernel with MADV_DONTNEED_LOCKED takes the second advice\n");
+}
+
+// An einval of MADV_POPULATE_WRITE on a kernel with the advice refuses the
+// range.  An older release makes no proof, so the einval there names the old
+// kernel, and the populate takes its fallback.
+void test_meaning_of_a_populate_einval(::fixy::TestRunnerCtx const& test) {
+    using os::KernelFlag;
+    using os::KernelVersion;
+    os::FlagAdmitted<KernelFlag::advise_populate_write> const populate =
+        os::mint_flag_admitted<KernelFlag::advise_populate_write>(KernelVersion{5, 14, 0})
+            .expect("Linux 5.14 has MADV_POPULATE_WRITE");
+    CRUCIBLE_TEST_ASSERT(test, os::einval_with_populate(populate) == os::PopulateEinval::refuses_the_range);
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::mint_flag_admitted<KernelFlag::advise_populate_write>(KernelVersion{5, 13, 19}).is_none());
+    ::fixy::check::pass(test, "an einval of a populate on a kernel with the advice refuses the range\n");
 }
 
 void test_populate_changes_no_byte(::fixy::TestRunnerCtx const& test) {
@@ -996,6 +1016,7 @@ int main() {
     test_commit_and_decommit(test);
     test_decommit_of_a_locked_range(test);
     test_step_after_a_refused_decommit(test);
+    test_meaning_of_a_populate_einval(test);
     test_populate_changes_no_byte(test);
     test_populate_by_kernel_changes_no_byte(test);
     test_refused_populate_gives_its_errno(test);

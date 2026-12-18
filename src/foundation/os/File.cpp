@@ -70,14 +70,22 @@ constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
 
 core::Result<std::size_t, Errno> detail::read_file_floor_(AbsoluteCText path, core::View<char> buffer) noexcept {
     char const* const first = core::detail::c_text_first_(path.c_text());
-    // The path is absolute, so the open takes no resolve flag.
-    OpenHow const how{.flags = OpenHowFlags{kReadOnly}.with_regular_only().raw()};
-    bool const is_regular_open = judge_flag(KernelFlag::open_regular_only, running_kernel()) == FlagVerdict::admitted;
-    return result_of_restarted([first, &how, is_regular_open] {
-               return is_regular_open ? raw_syscall(detail::FileDoorKey::make_<Syscall::openat2>(), kAtCurrentDirectory,
-                                                    first, static_cast<void const*>(&how), sizeof how)
-                                      : raw_syscall(detail::FileDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory,
-                                                    first, kReadOnly);
+    // The path is absolute, so the open takes no resolve flag.  A kernel with
+    // OPENAT2_REGULAR opens a regular file only, and each other kernel opens
+    // the path with openat.
+    core::Option<FlagAdmitted<KernelFlag::open_regular_only>> const regular =
+        mint_flag_admitted<KernelFlag::open_regular_only>(running_kernel());
+    return result_of_restarted([first, &regular] {
+               return regular.match(
+                   [first](FlagAdmitted<KernelFlag::open_regular_only> const& proof) noexcept {
+                       OpenHow const how{.flags = regular_only_word(OpenHowFlags{kReadOnly}, proof).raw()};
+                       return raw_syscall(detail::FileDoorKey::make_<Syscall::openat2>(), kAtCurrentDirectory, first,
+                                          static_cast<void const*>(&how), sizeof how);
+                   },
+                   [first]() noexcept {
+                       return raw_syscall(detail::FileDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory, first,
+                                          kReadOnly);
+                   });
            })
         .and_then([&buffer](std::uint64_t descriptor) noexcept {
             return read_and_close(static_cast<int>(descriptor), buffer);

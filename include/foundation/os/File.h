@@ -28,16 +28,51 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
 // is src/foundation/os/File.cpp, which issues raw_syscall.
 
+#include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/KernelFloor.h>
+#include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
 
 namespace foundation::os {
+
+// The open word that asks the kernel for a regular file only
+// (OPENAT2_REGULAR): the admitted arm of the row open_regular_only.  Only a
+// kernel that has the word takes it, so the word takes the proof of the row.
+// A door of an open picks its arm with mint_flag_admitted on the running
+// kernel, whose release the start-up check read once in the process.
+[[nodiscard]] constexpr auto regular_only_word(OpenHowFlags word,
+                                               FlagAdmitted<KernelFlag::open_regular_only> const& regular) noexcept
+    -> OpenHowFlags;
+
+}  // namespace foundation::os
+
+// The door to the word with kOpenat2Regular (foundation/os/OpenFlags.h): only
+// regular_only_word, with the proof of the row, reaches it.
+class foundation::os::RegularOnlyDoor final : ::foundation::NoObject<RegularOnlyDoor> {
+    friend constexpr auto regular_only_word(OpenHowFlags word,
+                                            FlagAdmitted<KernelFlag::open_regular_only> const& regular) noexcept
+        -> OpenHowFlags;
+
+    [[nodiscard]] static constexpr OpenHowFlags with_regular_only_(OpenHowFlags word) noexcept {
+        return word.with_regular_only_();
+    }
+};
+
+namespace foundation::os {
+
+constexpr auto regular_only_word(OpenHowFlags word,
+                                 FlagAdmitted<KernelFlag::open_regular_only> const& /*regular*/) noexcept
+    -> OpenHowFlags {
+    return RegularOnlyDoor::with_regular_only_(word);
+}
 
 namespace detail {
 

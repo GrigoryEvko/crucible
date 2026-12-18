@@ -2916,6 +2916,21 @@ foundation_neg_compile_test(neg_os_census_without_proof
 foundation_neg_compile_test(neg_os_booking_arm_of_a_release
   "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::per_vma_anonymous_fault>&. from expression of type .foundation::os::KernelVersion."
   "neg_os_booking_arm_of_a_release\\.cpp:13:")
+foundation_neg_compile_test(neg_os_step_with_locked_advice_from_a_verdict
+  "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::advise_dont_need_locked>&. from expression of type .foundation::os::FlagVerdict."
+  "neg_os_step_with_locked_advice_from_a_verdict\\.cpp:13:")
+foundation_neg_compile_test(neg_os_populate_einval_with_another_proof
+  "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::advise_populate_write>&. from expression of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>."
+  "neg_os_populate_einval_with_another_proof\\.cpp:16:")
+foundation_neg_compile_test(neg_os_regular_only_word_from_a_verdict
+  "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::open_regular_only>&. from expression of type .foundation::os::FlagVerdict."
+  "neg_os_regular_only_word_from_a_verdict\\.cpp:13:")
+foundation_neg_compile_test(neg_os_open_word_regular_only_without_door
+  ".constexpr foundation::os::OpenHowFlags foundation::os::OpenHowFlags::with_regular_only_\\(\\) const. is private within this context"
+  "neg_os_open_word_regular_only_without_door\\.cpp:13:")
+foundation_neg_compile_test(neg_os_close_with_range_from_a_verdict
+  "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::close_descriptor_range>&. from expression of type .foundation::os::FlagVerdict."
+  "neg_os_close_with_range_from_a_verdict\\.cpp:13:")
 foundation_neg_compile_test(neg_os_wipe_on_fork_region_copied
   "use of deleted function .foundation::os::WipeOnForkRegion::WipeOnForkRegion\\(const foundation::os::WipeOnForkRegion&\\)"
   "a region has one owner, because its reservation unmaps it")

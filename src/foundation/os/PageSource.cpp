@@ -294,8 +294,12 @@ core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange co
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeed));
     if (released.is_ok()) return PurgeKind::dont_need;
     Errno const refused = released.err().value_or(Errno::einval);
-    DecommitStep const next =
-        step_after_refused_dont_need(refused, judge_flag(KernelFlag::advise_dont_need_locked, running_kernel()));
+    DecommitStep const next = mint_flag_admitted<KernelFlag::advise_dont_need_locked>(running_kernel())
+                                  .match(
+                                      [refused](FlagAdmitted<KernelFlag::advise_dont_need_locked> locked) noexcept {
+                                          return step_with_locked_advice(refused, locked);
+                                      },
+                                      []() noexcept { return DecommitStep::give_refusal; });
     if (next == DecommitStep::give_refusal) {
         return Decommitted{core::err(DecommitRefusal{refused})};
     }
@@ -423,10 +427,17 @@ PageKind Reservation::collapse(CommittedRange const& range) noexcept {
 
 namespace {
 
-// True when the kernel knows MADV_POPULATE_WRITE, so an einval of the advice
-// refuses the range and does not name an old kernel.
-[[nodiscard]] bool knows_populate_write() noexcept {
-    return judge_flag(KernelFlag::advise_populate_write, running_kernel()) == FlagVerdict::admitted;
+// The meaning of an einval of MADV_POPULATE_WRITE on the running kernel: a
+// refusal of the range where the kernel has the advice, and the name of an
+// old kernel otherwise.  The release of running_kernel() is read once in the
+// process, so the mint issues no system call.
+[[nodiscard]] PopulateEinval meaning_of_populate_einval() noexcept {
+    return mint_flag_admitted<KernelFlag::advise_populate_write>(running_kernel())
+        .match(
+            [](FlagAdmitted<KernelFlag::advise_populate_write> populate) noexcept {
+                return einval_with_populate(populate);
+            },
+            []() noexcept { return PopulateEinval::names_an_old_kernel; });
 }
 
 }  // namespace
@@ -441,7 +452,9 @@ core::Result<PopulateKind, Errno> Reservation::populate(CommittedRange const& ra
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
     Errno const refusal = populated.err().value_or(Errno::einval);
-    if (refusal != Errno::einval || knows_populate_write()) return core::err(refusal);
+    if (refusal != Errno::einval || meaning_of_populate_einval() == PopulateEinval::refuses_the_range) {
+        return core::err(refusal);
+    }
     // An atomic or of zero faults in the page for a write, and a write of
     // another thread to the same byte at the same time is not lost.
     // Complexity: one write for each page of the range.
@@ -473,7 +486,9 @@ core::Result<PopulateKind, Errno> Reservation::populate_by_kernel(CommittedRange
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
     Errno const refusal = populated.err().value_or(Errno::einval);
-    if (refusal == Errno::einval && !knows_populate_write()) return PopulateKind::deferred;
+    if (refusal == Errno::einval && meaning_of_populate_einval() == PopulateEinval::names_an_old_kernel) {
+        return PopulateKind::deferred;
+    }
     return core::err(refusal);
 }
 

@@ -70,6 +70,16 @@ static_assert(count_tagged_path_doors() >= 1, "A function of foundation::os take
                                               "two tags of foundation/core/IoTag.h, so that only a context "
                                               "reads the file.");
 
+// The word of a regular file only puts kOpenat2Regular above the flags of the
+// int, and keeps the flags of the int.  src/foundation/os/Syscall.cpp holds
+// kOpenat2Regular to OPENAT2_REGULAR and kOpenCloseOnExec to O_CLOEXEC.
+constexpr OpenHowFlags kRegularWord = regular_only_word(
+    OpenHowFlags{kOpenCloseOnExec},
+    mint_flag_admitted<KernelFlag::open_regular_only>(KernelVersion{7, 2, 0}).expect("Linux 7.2 has OPENAT2_REGULAR"));
+static_assert(kRegularWord.raw() == (kOpenat2Regular | std::uint64_t{kOpenCloseOnExec}));
+static_assert(kRegularWord.is_regular_only() && kRegularWord.open_flags() == kOpenCloseOnExec);
+static_assert(!OpenHowFlags{kOpenCloseOnExec}.is_regular_only());
+
 }  // namespace
 
 }  // namespace foundation::os
