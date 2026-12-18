@@ -18,6 +18,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/heap/HeapScope.h>
+#include <foundation/heap/RawHeap.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -43,6 +44,17 @@ using ::foundation::algebra::lattices::AffinityMask;
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// The raw doors of the engine for the test (foundation/heap/RawHeap.h).
+[[nodiscard]] alloc::AddressWord allocate_raw(alloc::HeapState& heap, alloc::SizeClass size_class) noexcept {
+    return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, size_class);
+}
+void release_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, size_class, block);
+}
+void release_any_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), heap, size_class, block);
+}
 
 // The class of each block of the tests.
 constexpr alloc::SizeClass kClass{4};
@@ -79,7 +91,7 @@ namespace {
 // reads who ends its heap into foreign_run.
 void* claim_on_foreign_thread(void* /*argument*/) {
     alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
-    heap.release(kClass, heap.allocate(kClass));
+    release_raw(heap, kClass, allocate_raw(heap, kClass));
     foreign_run.has_heap = !alloc::is_sentinel(alloc::current_heap());
     foreign_run.is_hooked = alloc::tls_heap_end_ == alloc::ThreadHeapEnd::exit_hook;
     foreign_run.live_heaps = alloc::alloc_root_.live_heaps();
@@ -156,8 +168,8 @@ template <std::uint32_t Starter, std::uint32_t Index>
     return [&kept] noexcept {
         alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
         KeptSlot const slot{core::StaticIndex<Starter * kBatchThreads + Index>{}};
-        heap.release_any(kClass, kept.blocks.at(slot));
-        kept.blocks.set(slot, heap.allocate(kClass));
+        release_any_raw(heap, kClass, kept.blocks.at(slot));
+        kept.blocks.set(slot, allocate_raw(heap, kClass));
     };
 }
 
@@ -202,13 +214,13 @@ void threads_reuse_the_heaps_of_ended_threads(TestRunnerCtx const& test) {
     alloc::HeapState& own = alloc::thread_heap(grant_alloc());
     Kept kept{};
     for (KeptSlot const slot : core::IndexRange<kKeptBlocks>{}) {
-        kept.blocks.set(slot, own.allocate(kClass));
+        kept.blocks.set(slot, allocate_raw(own, kClass));
     }
     std::uint32_t const claimed_before = alloc::alloc_root_.claimed_heaps();
     std::uint32_t const live_before = alloc::alloc_root_.live_heaps();
     run_starters(kept, thread_list_t<kStarters>{});
     for (KeptSlot const slot : core::IndexRange<kKeptBlocks>{}) {
-        own.release_any(kClass, kept.blocks.at(slot));
+        release_any_raw(own, kClass, kept.blocks.at(slot));
     }
     own.flush_outbox();
     // At most this thread, the starters and the threads of the batches hold
@@ -238,14 +250,14 @@ void remote_free_into_an_orphan_reaches_its_adopter(TestRunnerCtx const& test) {
     ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
     EndedBlock const ended = on_door_thread(pinned, [] noexcept {
         alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
-        alloc::AddressWord const block = heap.allocate(kClass);
+        alloc::AddressWord const block = allocate_raw(heap, kClass);
         heap.flush_bins();
         bool const takes_only_the_block = heap.census().taken_slots().raw() == 1;
         return takes_only_the_block ? EndedBlock{.block = block, .owner = heap.self()} : EndedBlock{};
     });
     CRUCIBLE_TEST_ASSERT(test, ended.owner != alloc::ChunkOwner::none);
     alloc::HeapState& own = alloc::thread_heap(grant_alloc());
-    own.release_any(kClass, ended.block);
+    release_any_raw(own, kClass, ended.block);
     own.flush_outbox();
     bool const is_home = on_door_thread(pinned, [ended] noexcept {
         alloc::HeapState& heap = alloc::thread_heap(grant_alloc());

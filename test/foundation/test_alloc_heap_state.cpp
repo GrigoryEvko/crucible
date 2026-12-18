@@ -35,6 +35,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/heap/RawHeap.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -59,6 +60,19 @@ using ::fixy::check::pass;
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// The raw doors of the engine for the test (foundation/heap/RawHeap.h).
+[[nodiscard]] alloc::AddressWord allocate_raw(alloc::HeapState& heap, alloc::SizeClass size_class) noexcept {
+    return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, size_class);
+}
+void release_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, size_class, block);
+}
+#if defined(__aarch64__)
+void release_any_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), heap, size_class, block);
+}
+#endif
 
 // The blocks that a test holds at one time, the steps of the Philox
 // sequence, and its key.
@@ -130,13 +144,13 @@ enum class ReleaseOrder : std::uint8_t {
         alloc::SizeClass const size_class = class_of(value);
         std::size_t const blocks = 3 * std::size_t{alloc::bin_capacity(size_class)} + 1;
         for (std::size_t step = 0; step < blocks; ++step) {
-            alloc::AddressWord const block = heap.allocate(size_class);
+            alloc::AddressWord const block = allocate_raw(heap, size_class);
             held.blocks.set(held_at(step), block);
             is_sound = is_sound && is_census_sound(heap, core::ElementCount{step + 1});
         }
         for (std::size_t step = 0; step < blocks; ++step) {
             std::size_t const position = order == ReleaseOrder::stack ? blocks - 1 - step : step;
-            heap.release(size_class, held.blocks.at(held_at(position)));
+            release_raw(heap, size_class, held.blocks.at(held_at(position)));
             is_sound = is_sound && is_census_sound(heap, core::ElementCount{blocks - 1 - step});
         }
     }
@@ -188,7 +202,7 @@ struct Ordinals {
             // The classes to 128 bytes come more often, as in a real load.
             std::uint32_t const value = (word & 4) != 0 ? 1 + ((word >> 8) % 8) : 1 + ((word >> 8) % 52);
             alloc::SizeClass const size_class = class_of(value);
-            alloc::AddressWord const block = heap.allocate(size_class);
+            alloc::AddressWord const block = allocate_raw(heap, size_class);
             held.blocks.set(held_at(held.count), block);
             held.classes.set(held_at(held.count), size_class);
             ++held.count;
@@ -202,7 +216,7 @@ struct Ordinals {
         } else {
             std::size_t const position = (word >> 8) % held.count;
             HeldIndex const last = held_at(held.count - 1);
-            heap.release(held.classes.at(held_at(position)), held.blocks.at(held_at(position)));
+            release_raw(heap, held.classes.at(held_at(position)), held.blocks.at(held_at(position)));
             alloc::AddressWord const last_block = held.blocks.at(last);
             alloc::SizeClass const last_class = held.classes.at(last);
             held.blocks.set(held_at(position), last_block);
@@ -213,7 +227,7 @@ struct Ordinals {
     }
     while (held.count != 0) {
         HeldIndex const last = held_at(held.count - 1);
-        heap.release(held.classes.at(last), held.blocks.at(last));
+        release_raw(heap, held.classes.at(last), held.blocks.at(last));
         --held.count;
     }
     trace.is_sound =
@@ -268,10 +282,10 @@ void sequence_is_the_same_on_two_heaps(TestRunnerCtx const& test) {
 void first_allocation_claims_through_the_sentinel(TestRunnerCtx const& test) {
     bool const is_claimed = on_other_thread([] noexcept {
         bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
-        alloc::AddressWord const block = alloc::current_heap().allocate(class_of(3));
+        alloc::AddressWord const block = allocate_raw(alloc::current_heap(), class_of(3));
         alloc::HeapState& heap = alloc::current_heap();
         bool const has_heap = !alloc::is_sentinel(heap) && heap.chunk_map().owner_of(block) == heap.self();
-        heap.release(class_of(3), block);
+        release_raw(heap, class_of(3), block);
         return was_sentinel && has_heap && is_census_sound(heap, core::ElementCount{std::size_t{0}});
     });
     CRUCIBLE_TEST_ASSERT(test, is_claimed);
@@ -287,7 +301,7 @@ constexpr std::size_t kSlotsOfClassEight = 512;
 // blocks of the bins back to their slabs, so each bin is empty.
 void take_two_slabs(alloc::HeapState& heap, Held& held) noexcept {
     for (std::size_t position = 0; position < kTwoSlabBlocks; ++position) {
-        alloc::AddressWord const block = heap.allocate(class_of(8));
+        alloc::AddressWord const block = allocate_raw(heap, class_of(8));
         held.blocks.set(held_at(position), block);
     }
     heap.flush_bins();
@@ -312,8 +326,8 @@ void flush_takes_each_slab_and_each_word(TestRunnerCtx const& test) {
             bool sound = are_in_two_units(blocks.blocks.at(held_at(0)), blocks.blocks.at(held_at(kSlotsOfClassEight)));
             std::size_t live = kTwoSlabBlocks;
             for (std::size_t step = 0; step < kSlotsOfClassEight; ++step) {
-                heap.release(class_of(8), blocks.blocks.at(held_at(step)));
-                heap.release(class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight + step)));
+                release_raw(heap, class_of(8), blocks.blocks.at(held_at(step)));
+                release_raw(heap, class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight + step)));
                 live -= 2;
                 sound = sound && is_census_sound(heap, core::ElementCount{live});
             }
@@ -321,14 +335,14 @@ void flush_takes_each_slab_and_each_word(TestRunnerCtx const& test) {
             // The class 1 has 64 slots in each word of its bitmap, so the
             // blocks 0 and 64 of a fresh slab lie in two words.
             for (std::size_t position = 0; position < 128; ++position) {
-                alloc::AddressWord const block = heap.allocate(class_of(1));
+                alloc::AddressWord const block = allocate_raw(heap, class_of(1));
                 blocks.blocks.set(held_at(position), block);
             }
             heap.flush_bins();
             live = 128;
             for (std::size_t step = 0; step < 64; ++step) {
-                heap.release(class_of(1), blocks.blocks.at(held_at(step)));
-                heap.release(class_of(1), blocks.blocks.at(held_at(64 + step)));
+                release_raw(heap, class_of(1), blocks.blocks.at(held_at(step)));
+                release_raw(heap, class_of(1), blocks.blocks.at(held_at(64 + step)));
                 live -= 2;
                 sound = sound && is_census_sound(heap, core::ElementCount{live});
             }
@@ -347,7 +361,7 @@ void flush_takes_each_slab_and_each_word(TestRunnerCtx const& test) {
 void fill_and_flush(alloc::HeapState& heap, alloc::SizeClass size_class, Held const& held, HeldIndex first) noexcept {
     std::size_t const capacity = alloc::bin_capacity(size_class);
     for (std::size_t position = first.raw(); position <= capacity; ++position) {
-        heap.release(size_class, held.blocks.at(held_at(position)));
+        release_raw(heap, size_class, held.blocks.at(held_at(position)));
     }
 }
 
@@ -356,7 +370,7 @@ void fill_and_flush(alloc::HeapState& heap, alloc::SizeClass size_class, Held co
 void take_blocks(alloc::HeapState& heap, alloc::SizeClass size_class, Held& held) noexcept {
     std::size_t const capacity = alloc::bin_capacity(size_class);
     for (std::size_t position = 0; position <= capacity; ++position) {
-        alloc::AddressWord const block = heap.allocate(size_class);
+        alloc::AddressWord const block = allocate_raw(heap, size_class);
         held.blocks.set(held_at(position), block);
     }
     heap.flush_bins();
@@ -384,14 +398,14 @@ void census_beside_a_claim_of_chunks(TestRunnerCtx const& test) {
     bool is_sound = false;
     auto counting = [&step, &counts, &is_sound]() noexcept {
         alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
-        alloc::AddressWord const block = heap.allocate(class_of(2));
+        alloc::AddressWord const block = allocate_raw(heap, class_of(2));
         step.store_release(CensusStep::counting);
         bool is_each_sound = true;
         while (step.load_acquire() != CensusStep::claimed) {
             is_each_sound = is_each_sound && heap.census().chunks().raw() != 0;
             ++counts;
         }
-        heap.release(class_of(2), block);
+        release_raw(heap, class_of(2), block);
         is_sound = is_each_sound;
     };
     auto claiming = [&step]() noexcept {
@@ -401,10 +415,10 @@ void census_beside_a_claim_of_chunks(TestRunnerCtx const& test) {
         alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         core::FixedArray<alloc::AddressWord, kClaimBlocks> blocks{};
         for (core::Index<kClaimBlocks> const index : core::IndexRange<kClaimBlocks>{}) {
-            blocks.set(index, heap.allocate(class_of(alloc::kSizeClassCount)));
+            blocks.set(index, allocate_raw(heap, class_of(alloc::kSizeClassCount)));
         }
         for (core::Index<kClaimBlocks> const index : core::IndexRange<kClaimBlocks>{}) {
-            heap.release(class_of(alloc::kSizeClassCount), blocks.at(index));
+            release_raw(heap, class_of(alloc::kSizeClassCount), blocks.at(index));
         }
         step.store_release(CensusStep::claimed);
     };
@@ -426,10 +440,10 @@ void tagged_block_goes_back_to_its_heap(TestRunnerCtx const& test) {
     bool const is_home = on_other_thread([] noexcept {
         alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
         constexpr std::uint64_t kTag = std::uint64_t{0x2A} << 56;
-        alloc::AddressWord const first = heap.allocate(class_of(2));
-        alloc::AddressWord const second = heap.allocate(class_of(2));
-        heap.release(class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(first) | kTag});
-        heap.release_any(class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(second) | kTag});
+        alloc::AddressWord const first = allocate_raw(heap, class_of(2));
+        alloc::AddressWord const second = allocate_raw(heap, class_of(2));
+        release_raw(heap, class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(first) | kTag});
+        release_any_raw(heap, class_of(2), alloc::AddressWord{static_cast<std::uint64_t>(second) | kTag});
         return is_empty_after_flush(heap);
     });
     CRUCIBLE_TEST_ASSERT(test, is_home);
@@ -448,7 +462,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 alloc::SizeClass const size_class = class_of(1);
                 take_blocks(heap, size_class, blocks);
-                heap.release(size_class, blocks.blocks.at(held_at(0)));
+                release_raw(heap, size_class, blocks.blocks.at(held_at(0)));
                 fill_and_flush(heap, size_class, blocks, held_at(0));
             });
         },
@@ -463,7 +477,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 alloc::SizeClass const size_class = class_of(2);
                 take_blocks(heap, size_class, blocks);
                 auto const inside = static_cast<std::uint64_t>(blocks.blocks.at(held_at(0))) + 16;
-                heap.release(size_class, alloc::AddressWord{inside});
+                release_raw(heap, size_class, alloc::AddressWord{inside});
                 fill_and_flush(heap, size_class, blocks, held_at(1));
             });
         },
@@ -477,8 +491,8 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 alloc::SizeClass const size_class = class_of(2);
                 take_blocks(heap, size_class, blocks);
-                alloc::AddressWord const other = heap.allocate(class_of(1));
-                heap.release(size_class, other);
+                alloc::AddressWord const other = allocate_raw(heap, class_of(1));
+                release_raw(heap, size_class, other);
                 fill_and_flush(heap, size_class, blocks, held_at(1));
             });
         },
@@ -494,12 +508,12 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
             held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
                 alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 take_two_slabs(heap, blocks);
-                heap.release(class_of(8), blocks.blocks.at(held_at(0)));
-                heap.release(class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight)));
-                heap.release(class_of(8), blocks.blocks.at(held_at(0)));
+                release_raw(heap, class_of(8), blocks.blocks.at(held_at(0)));
+                release_raw(heap, class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight)));
+                release_raw(heap, class_of(8), blocks.blocks.at(held_at(0)));
                 std::size_t const capacity = alloc::bin_capacity(class_of(8));
                 for (std::size_t position = 1; position <= capacity - 2; ++position) {
-                    heap.release(class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight + position)));
+                    release_raw(heap, class_of(8), blocks.blocks.at(held_at(kSlotsOfClassEight + position)));
                 }
             });
         },
@@ -515,8 +529,8 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 alloc::SizeClass const size_class = class_of(2);
                 take_blocks(heap, size_class, blocks);
                 alloc::AddressWord const foreign = on_other_thread(
-                    [] noexcept { return alloc::claim_thread_heap(grant_alloc()).allocate(class_of(2)); });
-                heap.release(size_class, foreign);
+                    [] noexcept { return allocate_raw(alloc::claim_thread_heap(grant_alloc()), class_of(2)); });
+                release_raw(heap, size_class, foreign);
                 fill_and_flush(heap, size_class, blocks, held_at(1));
             });
         },
@@ -530,7 +544,7 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
                 alloc::SizeClass const size_class = class_of(2);
                 take_blocks(heap, size_class, blocks);
-                heap.release(size_class, alloc::AddressWord{std::uint64_t{4096}});
+                release_raw(heap, size_class, alloc::AddressWord{std::uint64_t{4096}});
                 fill_and_flush(heap, size_class, blocks, held_at(1));
             });
         },

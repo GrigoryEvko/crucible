@@ -110,6 +110,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/HeapScope.h>
 #include <foundation/os/File.h>
@@ -221,18 +222,22 @@ struct Blocks {
 struct HearthCalls {
     alloc::HeapState& heap;
 
-    [[nodiscard, gnu::always_inline]] alloc::AddressWord allocate() const noexcept { return heap.allocate(kClass); }
-    [[gnu::always_inline]] void release(alloc::AddressWord block) const noexcept { heap.release(kClass, block); }
+    [[nodiscard, gnu::always_inline]] alloc::AddressWord allocate() const noexcept {
+        return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, kClass);
+    }
+    [[gnu::always_inline]] void release(alloc::AddressWord block) const noexcept {
+        ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, kClass, block);
+    }
 };
 
 // The two fast paths in functions that the compiler cannot see through, for
 // the row pair, call.
 [[nodiscard, gnu::noipa]] alloc::AddressWord allocate_through_call(alloc::HeapState& heap) noexcept {
-    return heap.allocate(kClass);
+    return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, kClass);
 }
 
 [[gnu::noipa]] void release_through_call(alloc::HeapState& heap, alloc::AddressWord block) noexcept {
-    heap.release(kClass, block);
+    ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, kClass, block);
 }
 
 struct HearthCallCalls {
@@ -570,7 +575,8 @@ void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& referen
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto first_allocation = [] noexcept {
         std::uint64_t const start = bench::rdtsc_start();
-        alloc::AddressWord const block = alloc::current_heap().allocate(kClass);
+        alloc::AddressWord const block = ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(),
+                                                                               alloc::current_heap(), kClass);
         std::uint64_t const end = bench::rdtsc_end();
         bench::do_not_optimize(block);
         return end - start;

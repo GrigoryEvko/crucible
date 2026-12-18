@@ -15,6 +15,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/heap/HeapScope.h>
+#include <foundation/heap/RawHeap.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -34,6 +35,14 @@ namespace heap = ::foundation::heap;
 
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
+
+// The raw doors of the engine for the test (foundation/heap/RawHeap.h).
+[[nodiscard]] alloc::AddressWord allocate_raw(alloc::HeapState& state, alloc::SizeClass size_class) noexcept {
+    return heap::RawHeap::allocate(::foundation::effects::testing::test(), state, size_class);
+}
+void release_raw(alloc::HeapState& state, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    heap::RawHeap::release(::foundation::effects::testing::test(), state, size_class, block);
+}
 
 // The value of body, which runs on a second thread that the call joins.
 template <class Body>
@@ -186,17 +195,17 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
     pass(test, "  old_name_of_a_block_ends_the_process: PASSED\n");
 }
 
-// The release of a HeapState takes each raw word, also the address 0, and only
-// a flush checks it.  So a scope can give a block at the address 0.  The
-// optimizer has no fact about a word of a bin, so the release of that block
-// ends the process in each build.
+// The raw release of the testing door takes each raw word, also the address
+// 0, and only a flush checks it.  So in a test a scope can give a block at the
+// address 0.  The optimizer has no fact about a word of a bin, so the release
+// of that block ends the process in each build.
 void block_at_address_zero_ends_the_process(TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-                    alloc::current_heap().release(alloc::SizeClass{4}, alloc::AddressWord{});
+                    release_raw(alloc::current_heap(), alloc::SizeClass{4}, alloc::AddressWord{});
                     auto block = scope.template allocate<alloc::SizeClass{4}>();
                     scope.release(std::move(block));
                     return 0;
@@ -242,7 +251,7 @@ void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
             auto block = scope.template allocate<kClass>();
             scope.release(std::move(block));
             bool const local_sets_none = scope.census().erased_bins().raw() == 0;
-            state.release(kClass, state.allocate(kClass));
+            release_raw(state, kClass, allocate_raw(state, kClass));
             bool const erased_sets_one = scope.census().erased_bins().raw() == 1;
             // The class 4 is the one class of the heap of this thread, so the
             // bin holds each block of the census.  One more allocation than
@@ -250,11 +259,11 @@ void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
             std::size_t const binned = scope.census().binned_blocks().raw();
             ::fixy::FixedList<alloc::AddressWord, kMostWords> words{};
             for (std::size_t step = 0; step <= binned; ++step) {
-                static_cast<void>(words.append(state.allocate(kClass)).expect("the list holds each word"));
+                static_cast<void>(words.append(allocate_raw(state, kClass)).expect("the list holds each word"));
             }
             bool const refill_clears = scope.census().erased_bins().raw() == 0;
             for (alloc::AddressWord const word : words.view()) {
-                state.release(kClass, word);
+                release_raw(state, kClass, word);
             }
             bool const erased_sets_again = scope.census().erased_bins().raw() == 1;
             scope.flush_bins();
@@ -289,7 +298,7 @@ template <class Scope>
 void release_chain(Scope& scope, std::size_t depth, ChainReleases& releases) noexcept {
     auto block = scope.template allocate<kChainClass>();
     if (depth > 1) release_chain(scope, depth - 1, releases);
-    if (releases.released == kChainCapacity / 2) alloc::current_heap().release(kChainClass, releases.bad_word);
+    if (releases.released == kChainCapacity / 2) release_raw(alloc::current_heap(), kChainClass, releases.bad_word);
     scope.release(std::move(block));
     ++releases.released;
 }
@@ -304,7 +313,7 @@ void erased_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
         [] noexcept {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-                    alloc::AddressWord const held = alloc::current_heap().allocate(kChainClass);
+                    alloc::AddressWord const held = allocate_raw(alloc::current_heap(), kChainClass);
                     scope.flush_bins();
                     ChainReleases releases{.released = 0,
                                            .bad_word = alloc::AddressWord{static_cast<std::uint64_t>(held) + 16}};

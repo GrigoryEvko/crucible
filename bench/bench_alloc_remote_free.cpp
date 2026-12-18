@@ -37,6 +37,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
 
@@ -96,10 +97,10 @@ struct Samples {
 // freeing thread, and the post of its last envelope.
 struct HearthCalls {
     [[nodiscard, gnu::always_inline]] static alloc::AddressWord allocate(alloc::HeapState& heap) noexcept {
-        return heap.allocate(kClass);
+        return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, kClass);
     }
     [[gnu::always_inline]] static void release(alloc::HeapState& heap, alloc::AddressWord block) noexcept {
-        heap.release_any(kClass, block);
+        ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), heap, kClass, block);
     }
     static void flush(alloc::HeapState& heap) noexcept { heap.flush_outbox(); }
 };

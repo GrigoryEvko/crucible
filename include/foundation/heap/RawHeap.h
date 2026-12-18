@@ -1,0 +1,99 @@
+#pragma once
+
+// The testing door of the raw doors of a heap of the allocator of the base
+// (the raw doors of foundation/alloc/HeapState.h).
+//
+//   RawHeap::allocate(test, heap, c)       one block of the class c from the
+//                                          bin of the class, as a raw word
+//   RawHeap::release(test, heap, c, block) a raw word back into the bin of its
+//                                          class, with the erased mark
+//   RawHeap::release_any(test, heap, c, block)
+//                                          a raw word back to the heap of its
+//                                          chunk (the ambient free)
+//
+// Raw doors
+//   The tests of the engine drive the bins with raw words, also bad ones that
+//   a flush must refuse.  Each door takes the Test context of
+//   foundation/effects/Effect.h.  Only its testing door makes one, and the
+//   rule owners refuses that door in a unit that ships.  So code that ships
+//   reaches the raw doors only through a HeapScope of
+//   foundation/heap/HeapScope.h (neg_raw_heap_with_a_background_context,
+//   neg_heap_state_allocate_outside_its_doors).
+//
+// This header is in the layer F1_rest of utils/rule-table.txt, above
+// foundation/effects.
+
+#include <foundation/NoObject.h>
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/effects/Effect.h>
+
+namespace foundation::heap {
+
+class RawHeap;
+
+}  // namespace foundation::heap
+
+namespace foundation::alloc::detail {
+
+// The testing door of the raw doors of a HeapState.  Its members are private,
+// and RawHeap is its one friend.  The invariant: each door of RawHeap takes
+// the Test context, so no unit that ships reaches a raw door through it.  A
+// home owner row of utils/rule-table.txt keeps this definition in this
+// header.
+class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
+    friend class ::foundation::heap::RawHeap;
+
+    [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapState& heap, SizeClass size_class) noexcept {
+        return heap.allocate(size_class);
+    }
+
+    [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
+        heap.release(size_class, block);
+    }
+
+    [[gnu::always_inline]] static void release_any_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
+        heap.release_any(size_class, block);
+    }
+};
+
+}  // namespace foundation::alloc::detail
+
+namespace foundation::heap {
+
+// The raw doors of a heap for the tests of the engine (the raw doors).  The
+// test context is the authority, and the doors read nothing of it.
+class RawHeap final : ::foundation::NoObject<RawHeap> {
+public:
+    // One block of the class from the bin of the class (the fast paths of
+    // foundation/alloc/HeapState.h).  Complexity: O(1).
+    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord
+    allocate(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
+             ::foundation::alloc::SizeClass size_class) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::allocate_(heap, size_class);
+    }
+
+    // A raw word back into the bin of its class, with the erased mark (the
+    // erased release).  Complexity: O(1).
+    [[gnu::always_inline]] static void release(::foundation::effects::Test const& test,
+                                               ::foundation::alloc::HeapState& heap,
+                                               ::foundation::alloc::SizeClass size_class,
+                                               ::foundation::alloc::AddressWord block) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RawHeapDoor::release_(heap, size_class, block);
+    }
+
+    // A raw word back to the heap of its chunk (the ambient free).
+    // Complexity: O(1).
+    [[gnu::always_inline]] static void release_any(::foundation::effects::Test const& test,
+                                                   ::foundation::alloc::HeapState& heap,
+                                                   ::foundation::alloc::SizeClass size_class,
+                                                   ::foundation::alloc::AddressWord block) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RawHeapDoor::release_any_(heap, size_class, block);
+    }
+};
+
+}  // namespace foundation::heap

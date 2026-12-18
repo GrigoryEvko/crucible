@@ -33,6 +33,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/heap/RawHeap.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -61,6 +62,17 @@ using ::fixy::check::pass;
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// The raw doors of the engine for the test (foundation/heap/RawHeap.h).
+[[nodiscard]] alloc::AddressWord allocate_raw(alloc::HeapState& heap, alloc::SizeClass size_class) noexcept {
+    return ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, size_class);
+}
+void release_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, size_class, block);
+}
+void release_any_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), heap, size_class, block);
+}
 
 // The freeing threads, the blocks of each one, and the classes of the blocks.
 constexpr std::uint32_t kFreeingThreads = 63;
@@ -102,7 +114,7 @@ template <class Body>
 // each bin is empty and only the blocks of the test are taken.
 void take_blocks(alloc::HeapState& heap, alloc::SizeClass size_class, std::size_t count, Blocks& blocks) noexcept {
     for (std::size_t position = 0; position < count; ++position) {
-        blocks.words.set(block_at(position), heap.allocate(size_class));
+        blocks.words.set(block_at(position), allocate_raw(heap, size_class));
     }
     heap.flush_bins();
 }
@@ -130,7 +142,7 @@ template <std::uint32_t Index>
 [[nodiscard]] auto freeing_body(Blocks& blocks) noexcept {
     return [&blocks] noexcept {
         for (std::size_t position = Index; position < kBlocks; position += kFreeingThreads) {
-            alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+            release_any_raw(alloc::current_heap(), class_at(position), blocks.words.at(block_at(position)));
         }
         alloc::claim_thread_heap(grant_alloc()).flush_outbox();
     };
@@ -158,7 +170,7 @@ void sixty_three_threads_free_into_one_heap(TestRunnerCtx const& test) {
         [[maybe_unused]] auto [is_sound, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kBlocks; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             bool const were_taken = heap.census().taken_slots().raw() >= kBlocks;
             free_on_each_thread(blocks, heap, thread_list_t<kFreeingThreads>{});
@@ -173,12 +185,12 @@ void sixty_three_threads_free_into_one_heap(TestRunnerCtx const& test) {
 void first_free_of_a_foreign_block_claims_a_heap(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
-        alloc::AddressWord const block = heap.allocate(class_of(4));
+        alloc::AddressWord const block = allocate_raw(heap, class_of(4));
         heap.flush_bins();
         bool const was_taken = heap.census().taken_slots().raw() == 1;
         bool const is_claimed = on_other_thread([block] noexcept {
             bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
-            alloc::current_heap().release_any(class_of(4), block);
+            release_any_raw(alloc::current_heap(), class_of(4), block);
             alloc::HeapState& freeing = alloc::current_heap();
             bool const has_heap = !alloc::is_sentinel(freeing) && freeing.census().taken_slots().raw() == 0;
             freeing.flush_outbox();
@@ -204,13 +216,13 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
             take_blocks(heap, size_class, alloc::kEnvelopeBlocks.raw(), blocks);
             bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
                 for (std::size_t position = 0; position < alloc::kEnvelopeBlocks.raw(); ++position) {
-                    alloc::current_heap().release_any(size_class, blocks.words.at(block_at(position)));
+                    release_any_raw(alloc::current_heap(), size_class, blocks.words.at(block_at(position)));
                 }
                 alloc::current_heap().flush_outbox();
                 return !alloc::is_sentinel(alloc::current_heap());
             });
             std::size_t const refills_before = heap.census().envelope_refills().raw();
-            alloc::AddressWord const first = heap.allocate(size_class);
+            alloc::AddressWord const first = allocate_raw(heap, size_class);
             alloc::HeapCensus const census = heap.census();
             bool is_one_of_them = false;
             for (std::size_t position = 0; position < alloc::kEnvelopeBlocks.raw(); ++position) {
@@ -221,7 +233,7 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
             bool const is_from_envelope = census.envelope_refills().raw() == refills_before + 1
                                        && census.taken_slots().raw() == alloc::kEnvelopeBlocks.raw()
                                        && census.binned_blocks().raw() == alloc::kEnvelopeBlocks.raw() - 1U;
-            heap.release(size_class, first);
+            release_raw(heap, size_class, first);
             return is_freed && is_one_of_them && is_from_envelope && holds_each_block(heap);
         });
         return is_filled;
@@ -242,19 +254,19 @@ void drain_splits_envelopes_between_the_bin_and_the_slabs(TestRunnerCtx const& t
             take_blocks(heap, size_class, kSplitBlocks, blocks);
             bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
                 for (std::size_t position = 0; position < kSplitBlocks; ++position) {
-                    alloc::current_heap().release_any(size_class, blocks.words.at(block_at(position)));
+                    release_any_raw(alloc::current_heap(), size_class, blocks.words.at(block_at(position)));
                 }
                 alloc::current_heap().flush_outbox();
                 return !alloc::is_sentinel(alloc::current_heap());
             });
-            alloc::AddressWord const first = heap.allocate(size_class);
+            alloc::AddressWord const first = allocate_raw(heap, size_class);
             alloc::HeapCensus const census = heap.census();
             // Half of the bin from the envelopes, and each other word back to
             // its slab: the taken slots are the words of the bin and the one
             // block out of it.
             std::size_t const half = alloc::bin_capacity(size_class) / 2;
             bool const is_split_right = census.taken_slots().raw() == half && census.binned_blocks().raw() == half - 1;
-            heap.release(size_class, first);
+            release_raw(heap, size_class, first);
             return is_freed && is_split_right && holds_each_block(heap);
         });
         return is_split;
@@ -278,14 +290,14 @@ void flush_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             constexpr std::size_t kFreed = 10;
             for (std::size_t position = 0; position < kFreed; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
             core::Atomic<OutboxStep> step{OutboxStep::start};
             bool is_kept = false;
             auto freeing = [&blocks, &step]() noexcept {
                 for (std::size_t position = 0; position < kFreed; ++position) {
-                    alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+                    release_any_raw(alloc::current_heap(), class_at(position), blocks.words.at(block_at(position)));
                 }
                 step.store_release(OutboxStep::freed);
                 while (step.load_acquire() != OutboxStep::counted) {
@@ -345,7 +357,7 @@ void one_way_frees_reuse_their_envelopes(TestRunnerCtx const& test) {
                     }
                     if (round == kFirstCountedRound) claimed_first = alloc::alloc_root_.claimed_envelopes();
                     for (std::size_t position = 0; position < kRoundBlocks; ++position) {
-                        blocks.words.set(block_at(position), heap.allocate(class_of(1)));
+                        blocks.words.set(block_at(position), allocate_raw(heap, class_of(1)));
                     }
                     turn.store_release(ReturnTurn::freeing);
                 }
@@ -361,7 +373,7 @@ void one_way_frees_reuse_their_envelopes(TestRunnerCtx const& test) {
                         CRUCIBLE_SPIN_PAUSE;
                     }
                     for (std::size_t position = 0; position < kRoundBlocks; ++position) {
-                        alloc::current_heap().release_any(class_of(1), blocks.words.at(block_at(position)));
+                        release_any_raw(alloc::current_heap(), class_of(1), blocks.words.at(block_at(position)));
                     }
                     alloc::current_heap().flush_outbox();
                     turn.store_release(ReturnTurn::owner);
@@ -385,12 +397,12 @@ void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
-            alloc::AddressWord const block = heap.allocate(class_of(2));
-            static_cast<void>(heap.allocate(class_of(2)));
+            alloc::AddressWord const block = allocate_raw(heap, class_of(2));
+            static_cast<void>(allocate_raw(heap, class_of(2)));
             heap.flush_bins();
             bool const is_freed = on_other_thread([block] noexcept {
-                alloc::current_heap().release_any(class_of(2), block);
-                alloc::current_heap().release_any(class_of(2), block);
+                release_any_raw(alloc::current_heap(), class_of(2), block);
+                release_any_raw(alloc::current_heap(), class_of(2), block);
                 alloc::current_heap().flush_outbox();
                 return !alloc::is_sentinel(alloc::current_heap());
             });
@@ -422,7 +434,7 @@ constexpr std::size_t kOpenBlocks = 24;
 // thread, which opens envelopes and posts none.
 void free_open(Blocks& blocks) noexcept {
     for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-        alloc::current_heap().release_any(class_at(position), blocks.words.at(block_at(position)));
+        release_any_raw(alloc::current_heap(), class_at(position), blocks.words.at(block_at(position)));
     }
 }
 
@@ -435,7 +447,7 @@ void flush_thread_outbox_posts_each_open_envelope(TestRunnerCtx const& test) {
         [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
             bool const is_counted = on_other_thread([&blocks] noexcept {
@@ -509,7 +521,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
         [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
             bool const is_flushed_by_wait = on_other_thread([&blocks] noexcept {
@@ -531,7 +543,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
             });
             bool const is_home_after_wait = holds_each_block(heap);
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
             bool const is_flushed_by_park = on_other_thread([&blocks] noexcept {
@@ -548,7 +560,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
             });
             bool const is_home_after_park = holds_each_block(heap);
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {
-                blocks.words.set(block_at(position), heap.allocate(class_at(position)));
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
             bool const is_flushed_by_roster = on_other_thread([&blocks] noexcept {
@@ -572,12 +584,12 @@ void foreign_address_dies_at_the_ambient_free(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
-            static_cast<void>(heap.allocate(class_of(2)));
+            static_cast<void>(allocate_raw(heap, class_of(2)));
             alloc::AddressWord const foreign{std::uint64_t{4096}};
-            heap.release_any(class_of(2), foreign);
+            release_any_raw(heap, class_of(2), foreign);
             // The old code put the word on top of the bin: this allocation
             // gave it out, and the child ended with no abort.
-            static_cast<void>(heap.allocate(class_of(2)));
+            static_cast<void>(allocate_raw(heap, class_of(2)));
         },
         "is outside the window of the heap");
     pass(test, "  foreign_address_dies_at_the_ambient_free: PASSED\n");

@@ -48,6 +48,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/heap/HeapScope.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/permissions/Permission.h>
 
 #include <cmath>
@@ -1153,11 +1154,13 @@ namespace {
 // clears the erased mark of head, the or that sets it on the release, and the
 // load or store of the block and of head.
 [[gnu::used]] foundation::alloc::AddressWord heap_allocate(foundation::alloc::HeapState& heap) noexcept {
-    return heap.allocate(foundation::alloc::SizeClass{1});
+    return foundation::heap::RawHeap::allocate(foundation::effects::testing::test(), heap,
+                                               foundation::alloc::SizeClass{1});
 }
 
 [[gnu::used]] void heap_release(foundation::alloc::HeapState& heap, foundation::alloc::AddressWord block) noexcept {
-    heap.release(foundation::alloc::SizeClass{1}, block);
+    foundation::heap::RawHeap::release(foundation::effects::testing::test(), heap, foundation::alloc::SizeClass{1},
+                                       block);
 }
 
 // A loop of pairs in the body of a scope of the heap of the thread: the read
@@ -2888,9 +2891,11 @@ struct RawHeapState final {
     }
     std::uint64_t sum = 0;
     for (std::uint32_t index = 0; index < pairs; ++index) {
-        foundation::alloc::AddressWord const block = heap->allocate(foundation::alloc::SizeClass{1});
+        foundation::alloc::AddressWord const block = foundation::heap::RawHeap::allocate(
+            foundation::effects::testing::test(), *heap, foundation::alloc::SizeClass{1});
         sum += static_cast<std::uint64_t>(block);
-        heap->release(foundation::alloc::SizeClass{1}, block);
+        foundation::heap::RawHeap::release(foundation::effects::testing::test(), *heap, foundation::alloc::SizeClass{1},
+                                           block);
     }
     return sum;
 }

@@ -8,8 +8,10 @@
 //                      window, the owner entry of its own chunks, a bin for
 //                      each class, and the slab heaps of its slabs, on cache
 //                      lines of its own
-//   heap.allocate(c)   one block of the class c from its bin (the fast paths)
-//   heap.release(c, b) the block b of the class c back into its bin
+//   heap.allocate(c)   one block of the class c from its bin (the fast paths),
+//                      a raw door (the raw doors)
+//   heap.release(c, b) the block b of the class c back into its bin, a raw
+//                      door
 //   heap.census()      the counts of the chunks, slabs and blocks of the heap
 //                      (the census, a testing door)
 //   heap.flush_bins()  gives each block of each bin back to its slab
@@ -69,6 +71,18 @@
 //   and the three addresses of each bin, and no word of a stack: the pages of
 //   the stacks stay the zero pages of the kernel until the first refill or
 //   release of their class.
+//
+// Raw doors
+//   allocate, release and release_any take and give raw words.  They are
+//   private: only the door of a HeapScope (LocalBlockDoor), the testing door
+//   of foundation/heap/RawHeap.h and the cold bodies of the engine reach
+//   them.  The scope gives each word as a LocalBlock and takes back only a
+//   LocalBlock of its brand.  So in code that ships, a bin holds only the
+//   words of a refill and of LocalBlocks, and no block has the address 0.
+//   The release of a LocalBlock keeps its test of a block that a move
+//   emptied, because the rule must-consume counts such a use and the
+//   compiler takes it.  The tests of the engine put bad raw words into a bin
+//   through the testing door, which takes the Test context.
 //
 // Fast paths
 //   Each fast path is inline, with one compare for each branch, because
@@ -319,10 +333,14 @@ namespace detail {
 // defines it.
 struct HeapStateDoor;
 
-// The one caller of the local release of a HeapState (the erased mark): the
-// typed door of foundation/heap/HeapScope.h defines it, for the release of a
-// LocalBlock.
-class LocalReleaseDoor;
+// The door of a HeapScope to the fast paths of a HeapState (the raw doors):
+// the allocation of a LocalBlock and its local release (the erased mark).
+// The typed door of foundation/heap/HeapScope.h defines it.
+class LocalBlockDoor;
+
+// The testing door of the raw doors of a HeapState (the raw doors):
+// foundation/heap/RawHeap.h defines it, for the Test context.
+class RawHeapDoor;
 
 // The kind of a release that reaches the flush of a full bin (the erased
 // mark): a local release sets no mark, and an erased release sets it.
@@ -537,6 +555,47 @@ public:
     // The owner entry of the chunks of this heap, or none for the sentinel.
     [[nodiscard]] constexpr ChunkOwner self() const noexcept { return self_; }
 
+    // Posts each open envelope of the outbox to the inbox of its owner, so
+    // no remote free stays in this heap (the remote free).  A pipeline stage
+    // or a pool worker calls it before it parks, and at a task boundary.
+    // Complexity: O(kOutboxSlots), one exchange for each open envelope.
+    [[gnu::cold, gnu::noinline]] void flush_outbox() noexcept;
+
+    // The counts of the heap (the census).  Only the owner thread calls it.
+    // Complexity: linear in the chunks of the window that claims took, and in
+    // the slabs of the heap.
+    [[nodiscard, gnu::cold, gnu::noinline]] HeapCensus census() const noexcept;
+
+    // Gives each block of each bin back to its slab, with the checks of a
+    // flush, and leaves each bin empty and with no mark.  Complexity: linear
+    // in the blocks of the bins.
+    [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
+
+    // Opens one lend of the count of the open HeapScopes of the heap, for the
+    // time of the body of one scope (the life of a heap).  A detach while a
+    // lend is open ends the process.
+    [[nodiscard]] ::foundation::core::LendCount<std::uint32_t>::Lend lend_to_scope() & noexcept {
+        return scope_lends_.lend();
+    }
+
+    // True while a HeapScope of the heap is open.  Only the owner thread asks.
+    [[nodiscard]] constexpr bool has_open_scope() const noexcept { return scope_lends_.is_lent(); }
+
+private:
+    friend struct detail::HeapOrphanLink;
+    friend struct detail::HeapStateDoor;
+    friend class detail::LocalBlockDoor;
+    friend class detail::RawHeapDoor;
+    friend struct detail::GiveBackDoor;
+    friend struct detail::RemoteDoor;
+
+    // The raw doors (the raw doors): the allocation of a raw word, its erased
+    // release, and the ambient free.  Only the door of a HeapScope
+    // (LocalBlockDoor) and the testing door of foundation/heap/RawHeap.h
+    // reach them, and the cold bodies of the engine.  So in code that ships,
+    // a bin holds only the words of a refill and of the LocalBlocks of a
+    // scope, and no block has the address 0.
+
     // One block of a class with a slab, from the bin of the class (the fast
     // paths).  Complexity: O(1), seven instructions with a constant class.  An
     // empty bin takes the cold refill.  The check of the class is a fatal
@@ -617,22 +676,7 @@ public:
         slot.cursor = cursor + sizeof(AddressWord);
     }
 
-    // Posts each open envelope of the outbox to the inbox of its owner, so
-    // no remote free stays in this heap (the remote free).  A pipeline stage
-    // or a pool worker calls it before it parks, and at a task boundary.
-    // Complexity: O(kOutboxSlots), one exchange for each open envelope.
-    [[gnu::cold, gnu::noinline]] void flush_outbox() noexcept;
-
-    // The counts of the heap (the census).  Only the owner thread calls it.
-    // Complexity: linear in the chunks of the window that claims took, and in
-    // the slabs of the heap.
-    [[nodiscard, gnu::cold, gnu::noinline]] HeapCensus census() const noexcept;
-
-    // Gives each block of each bin back to its slab, with the checks of a
-    // flush, and leaves each bin empty and with no mark.  Complexity: linear
-    // in the blocks of the bins.
-    [[gnu::cold, gnu::noinline]] void flush_bins() noexcept;
-
+public:
     // True when the own entry is at offset 8, after the map word, the bins
     // start at the second line and the outbox starts a line: the places of
     // the design probe.  NamedBytes of foundation/reflect/NamedBytes.h in the
@@ -642,23 +686,7 @@ public:
             && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
     }
 
-    // Opens one lend of the count of the open HeapScopes of the heap, for the
-    // time of the body of one scope (the life of a heap).  A detach while a
-    // lend is open ends the process.
-    [[nodiscard]] ::foundation::core::LendCount<std::uint32_t>::Lend lend_to_scope() & noexcept {
-        return scope_lends_.lend();
-    }
-
-    // True while a HeapScope of the heap is open.  Only the owner thread asks.
-    [[nodiscard]] constexpr bool has_open_scope() const noexcept { return scope_lends_.is_lent(); }
-
 private:
-    friend struct detail::HeapOrphanLink;
-    friend struct detail::HeapStateDoor;
-    friend class detail::LocalReleaseDoor;
-    friend struct detail::GiveBackDoor;
-    friend struct detail::RemoteDoor;
-
     // The cold post of the ambient free (Remote.cpp): claims a heap for the
     // sentinel, else posts the open envelope of the slot of (owner, class),
     // opens an envelope of the key and writes the block into it.
@@ -699,7 +727,7 @@ private:
     // A block of a LocalBlock back into the bin of its class (the fast paths,
     // the local release).  The type of the block proves each check of a
     // flush that the erased mark names, so the release keeps the mark as it
-    // is.  Only LocalReleaseDoor calls it.  Complexity: O(1), seven
+    // is.  Only LocalBlockDoor calls it.  Complexity: O(1), seven
     // instructions with a constant class.
     [[gnu::always_inline]] void release_local_(SizeClass size_class, AddressWord block) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));

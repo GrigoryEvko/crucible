@@ -134,18 +134,24 @@ class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
 
 namespace foundation::alloc::detail {
 
-// The door of a HeapScope to the local release of a HeapState (the erased
-// mark of foundation/alloc/HeapState.h).  Its one member is private, and
-// HeapScope is its one friend.  The invariant: a HeapScope gives back only
-// the address of a LocalBlock of its brand, which an allocation of the heap
-// of the scope gave with the class of the block, and the move of the block
-// into the frame of the release empties each other name of it.  So the word
-// is the first byte of a slot of its class, released one time, and the bin
-// needs no erased mark.  A home owner row of utils/rule-table.txt keeps this
-// definition in this header.
-class LocalReleaseDoor final : ::foundation::NoObject<LocalReleaseDoor> {
+// The door of a HeapScope to the fast paths of a HeapState (the raw doors
+// and the erased mark of foundation/alloc/HeapState.h).  Its members are
+// private, and HeapScope is its one friend.  The invariant: a HeapScope
+// gives each word of an allocation as a LocalBlock of its brand, and gives
+// back only the address of a LocalBlock of its brand, which an allocation of
+// the heap of the scope gave with the class of the block.  The move of the
+// block into the frame of the release empties each other name of it.  So the
+// word is the first byte of a slot of its class, released one time, and the
+// bin needs no erased mark.  A home owner row of utils/rule-table.txt keeps
+// this definition in this header.
+class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
     template <::foundation::brand::IsBrand Brand>
     friend class ::foundation::heap::HeapScope;
+
+    // One block of the class from the bin of the class.
+    [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapState& heap, SizeClass size_class) noexcept {
+        return heap.allocate(size_class);
+    }
 
     // The block back into the bin of its class, with no erased mark.
     [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
@@ -220,7 +226,7 @@ public:
     template <::foundation::alloc::SizeClass Class>
         requires HeapSizeClass<Class>
     [[nodiscard, gnu::always_inline]] LocalBlock<Class, Brand> allocate() noexcept {
-        return LocalBlock<Class, Brand>{heap_->allocate(Class)};
+        return LocalBlock<Class, Brand>{::foundation::alloc::detail::LocalBlockDoor::allocate_(*heap_, Class)};
     }
 
     // The block back into the bin of its class, with no read of its owner
@@ -230,17 +236,17 @@ public:
     // is a fatal invariant, because a precondition is only an assumption under
     // the ignore semantic.  It comes after the store into the bin, so a loop of
     // pairs keeps head in a register, and no code reads the bin before it.  The
-    // test also stays after an inlined allocation.  The release of a HeapState
-    // takes each raw word, and only a flush checks it, so a word of a bin is no
-    // proof that its block is not 0.  The release is the local release, which
-    // sets no erased mark (LocalReleaseDoor), so a flush of a bin of blocks of
+    // test also stays after an inlined allocation.  A bin holds no word 0 in
+    // code that ships (the raw doors of foundation/alloc/HeapState.h), so the
+    // test reads only the block that a move emptied.  The release is the local release, which
+    // sets no erased mark (LocalBlockDoor), so a flush of a bin of blocks of
     // scopes skips the checks of each block.  Complexity: O(1), the seven
     // instructions of the fast path of the release, and one test with one
     // branch.
     template <::foundation::alloc::SizeClass Class>
     [[gnu::always_inline]] void release(LocalBlock<Class, Brand>&& block) noexcept {
         LocalBlock<Class, Brand> held{std::move(block)};
-        ::foundation::alloc::detail::LocalReleaseDoor::release_(*heap_, Class, held.address_);
+        ::foundation::alloc::detail::LocalBlockDoor::release_(*heap_, Class, held.address_);
         CRUCIBLE_FATAL_INVARIANT(held.address_ != ::foundation::alloc::AddressWord{});
         ::foundation::linear::drop(std::move(held));
     }
