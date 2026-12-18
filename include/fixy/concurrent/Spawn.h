@@ -1465,8 +1465,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             ::foundation::core::detail::view_of_array_(tasks).window(0, threads).expect("the threads fit the tasks");
         for (std::size_t worker = 0; worker < threads; ++worker) {
             frames[worker] = worker_frame_<Loop>{&loop, worker, threads};
-            tasks[worker] = ::fixy::thread::detail::thread_task{::foundation::core::mint_erased_address(frames[worker]),
-                                                                &enter_worker_<Loop, Work>};
+            // A task does not copy, so the loop writes the two parts of its
+            // task.
+            tasks[worker].frame = ::foundation::core::mint_erased_address(frames[worker]);
+            tasks[worker].run = &enter_worker_<Loop, Work>;
         }
         return ::fixy::thread::detail::run_thread_tasks(started, options);
     }

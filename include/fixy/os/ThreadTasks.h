@@ -41,9 +41,10 @@
 //     A new thread takes the scheduling policy of the thread that starts it,
 //     apart from a real-time policy.  Under SCHED_FIFO or SCHED_RR of the
 //     starter, the new thread starts with SCHED_OTHER and the priority 0.  A
-//     new thread spins at its start gate, and it can share the one CPU of its
-//     starter.  With a real-time policy of equal priority, the spin would hold
-//     that CPU, and the starter could not run again to open the gate.  A body
+//     new thread spins at its start gate before it sleeps there, and it can
+//     share the one CPU of its starter.  With a real-time policy of equal
+//     priority, the spin would hold that CPU, and the starter could not run
+//     again to open the gate.  A body
 //     that needs a real-time policy sets it itself through fixy/os/Sched.h,
 //     after its gate.  SCHED_BATCH and SCHED_IDLE stay, because the kernel
 //     refuses an unprivileged move from SCHED_IDLE to SCHED_OTHER with eperm.
@@ -69,6 +70,16 @@
 //     each such thread ends with no task, and the door joins it.  So a started
 //     task never waits for a task that did not start.  A join that fails ends
 //     the process, because the door started and joins each thread one time.
+//
+// Wait at a start gate
+//     A new thread spins kStartGateSpins times at its gate, and then it sleeps
+//     on the word of the gate with a futex wait (fixy/os/Futex.h).  A start
+//     can take long while the door starts the other threads of the call, such
+//     as under ThreadSanitizer or on a loaded host, and a spin for that whole
+//     time would burn the CPU that the door needs.  The thread moves the word
+//     from wait to parked before it sleeps, and the door wakes the waiters of
+//     a gate that it finds parked when it opens or closes the gate.  A start
+//     is cold, so the wait is on no hot path.
 //
 // Wait of the caller
 //     The caller does not spin.  A start calls pthread_create, and a join calls
@@ -246,6 +257,7 @@
 //     errors: a first start that fails is the error of the call, and then the
 //     continuation does not run.
 
+#include <fixy/os/Futex.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/Brand.h>
 #include <foundation/Closure.h>
@@ -402,13 +414,21 @@ namespace detail {
 
 // The start gate of one task (the errors): the new thread runs its task only
 // after the door writes run, and it ends with no task when the door writes
-// cancel.  The door writes the gate with a release store, and the thread
-// reads it with an acquire load.
+// cancel.  A thread that sleeps on the gate writes parked (the wait at a start
+// gate).  The door writes the gate with an exchange, and the thread reads it
+// with an acquire load.
 enum class StartGate : std::uint32_t {
     wait,
     run,
     cancel,
+    parked,
 };
+
+// The spins of a new thread at its start gate before it sleeps on the word of
+// the gate (the wait at a start gate).  A start of a thread takes some
+// microseconds, about the time of these spins, so a gate that opens at once
+// costs no call of the kernel.
+inline constexpr std::uint32_t kStartGateSpins = 1024;
 
 // One task.  The caller writes the frame and the function, and it can write
 // the name of the thread of the task.  The door writes the name of the
@@ -416,13 +436,15 @@ enum class StartGate : std::uint32_t {
 // handle.  The frame and the name live in the frame of the caller, which
 // waits in the door until each thread has joined.  The frame is the erased address of the frame
 // object (foundation/core/CallRef.h), and the function reads it back as the
-// type of that object.
+// type of that object.  The gate is the state word of a StartGate
+// (StateWord of fixy/os/Futex.h), so only a StartGate reaches the word, and
+// a task does not copy or move: a caller builds each task in its place.
 struct thread_task {
     ::foundation::core::ErasedAddress frame{};
     void (*run)(::foundation::core::ErasedAddress frame) noexcept = nullptr;
     ThreadName const* name = nullptr;
     std::uint64_t handle = 0;
-    StartGate start_gate = StartGate::run;
+    ::fixy::futex::StateWord<StartGate> start_gate{StartGate::run};
     // The four bytes after the gate, so the task holds no padding byte.
     std::uint32_t pad = 0;
 };
@@ -1069,8 +1091,10 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
         if (slot.raw() >= count.raw()) break;
         BesideIndex const index{static_cast<std::uint32_t>(slot.raw())};
         frame_run.at(slot) = detail::beside_each_frame_<Body>{.body = &body, .index = index};
-        task_run.at(slot) = detail::thread_task{::foundation::core::mint_erased_address(frame_run.at(slot)),
-                                                &detail::run_beside_each_body_<Body>};
+        // A task does not copy, so the loop writes the two parts of its task.
+        detail::thread_task& task = task_run.at(slot);
+        task.frame = ::foundation::core::mint_erased_address(frame_run.at(slot));
+        task.run = &detail::run_beside_each_body_<Body>;
     }
     // The first count tasks.  The count is an index of the bound, so the
     // prefix of the run of Bound tasks holds them with no check.

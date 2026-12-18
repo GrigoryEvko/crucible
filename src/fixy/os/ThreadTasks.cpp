@@ -9,6 +9,7 @@
 #include <fixy/os/ThreadTasks.h>
 
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
@@ -84,30 +85,63 @@ using TaskPosition = ::foundation::core::Id<TaskPositionTag, std::uint64_t>;
     return one;
 }
 
-// The state of the start gate of a task, which the door writes with a
-// release store (the errors of fixy/os/ThreadTasks.h).
-[[nodiscard]] StartGate read_start_gate(thread_task const& task) noexcept {
-    return __atomic_load_n(&task.start_gate, __ATOMIC_ACQUIRE);
+// The calls that the door issues with no context: the read of the policy of
+// the starter at each start, and the wait and the wake of a start gate (the
+// wait at a start gate of fixy/os/ThreadTasks.h).  The keys come from this
+// grant set.
+using start_syscall_atoms =
+    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>>;
+
+// The key of the futex call of a start gate.
+[[nodiscard]] ::fixy::futex::FutexKey gate_futex_key() noexcept {
+    return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex, start_syscall_atoms>();
 }
 
+// The state of the start gate of a task (the errors of
+// fixy/os/ThreadTasks.h).
+[[nodiscard]] StartGate read_start_gate(thread_task const& task) noexcept { return task.start_gate.load_acquire(); }
+
+// Opens or closes the start gate of a task, and wakes its thread when the
+// thread sleeps on the word of the gate (the wait at a start gate).
 void write_start_gate(thread_task& task, StartGate gate) noexcept {
-    __atomic_store_n(&task.start_gate, gate, __ATOMIC_RELEASE);
+    if (task.start_gate.exchange_acq_rel(gate) != StartGate::parked) return;
+    static_cast<void>(
+        ::fixy::futex::detail::wake_waiters(gate_futex_key(), task.start_gate, ::fixy::futex::detail::kAllWaiters)
+            .expect("the kernel wakes the thread that sleeps at its start gate"));
 }
 
 // The state of the start gate of a task once the door has opened or closed
-// it.  The thread spins with a pause between reads.  The door opens or
-// closes each gate when the last start of the call returns, and a start of a
-// thread takes some microseconds, so the wait is short.  A new thread starts
-// with no real-time policy (the scheduling policy of fixy/os/ThreadTasks.h),
-// so the scheduler preempts a spin on the CPU of the door, and the door runs
-// again to open the gate.
-[[nodiscard]] StartGate wait_at_start_gate(thread_task const& task) noexcept {
-    StartGate gate = read_start_gate(task);
-    while (gate == StartGate::wait) {
+// it (the wait at a start gate of fixy/os/ThreadTasks.h).  The door opens or
+// closes each gate when the last start of the call returns.  A start takes
+// some microseconds, so the thread first spins kStartGateSpins times with a
+// pause between reads.  A start can take much longer, such as under
+// ThreadSanitizer or on a loaded host, while each early thread of a call of
+// many threads waits for the last start.  A spin for that whole time burns
+// the CPU that the door needs to start the rest, and on a loaded host it can
+// cost thousands of times the work of the start.  So the thread then moves
+// the gate from wait to parked and sleeps on its word until the door writes
+// run or cancel, and the door wakes it.
+[[nodiscard]] StartGate wait_at_start_gate(thread_task& task) noexcept {
+    for (std::uint32_t spin = 0; spin < kStartGateSpins; ++spin) {
+        StartGate const gate = read_start_gate(task);
+        if (gate != StartGate::wait) return gate;
         CRUCIBLE_SPIN_PAUSE;
-        gate = read_start_gate(task);
     }
-    return gate;
+    if (!task.start_gate.try_move_acq_rel(StartGate::wait, StartGate::parked)) return read_start_gate(task);
+    for (;;) {
+        StartGate const gate = read_start_gate(task);
+        if (gate != StartGate::parked) return gate;
+        // A wake, a changed word and a handler of a signal each lead to a
+        // read of the gate again.
+        ::fixy::futex::detail::wait_on(gate_futex_key(), task.start_gate, StartGate::parked, ::foundation::core::none)
+            .match([](::fixy::futex::WaitEnd) noexcept {},
+                   [](::foundation::os::Errno error) noexcept {
+                       ::foundation::core::fatal("a new thread cannot sleep at its start gate: the futex wait failed "
+                                                 "with the error {}",
+                                                 static_cast<int>(error));
+                   });
+    }
 }
 
 // Closes the start gate of each started task and joins its thread, after a
@@ -135,7 +169,7 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started) noexcep
 void* start_task(void* argument) noexcept {
     [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
         ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
-    thread_task const& task = *static_cast<thread_task const*>(argument);
+    thread_task& task = *static_cast<thread_task*>(argument);
     if (wait_at_start_gate(task) == StartGate::cancel) return nullptr;
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);
@@ -145,11 +179,6 @@ void* start_task(void* argument) noexcept {
     static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
     return nullptr;
 }
-
-// The calls that the door issues with no context: the read of the policy of
-// the starter at each start.  The keys come from this grant set.
-using start_syscall_atoms =
-    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>>;
 
 // The start policy of the threads of one call, from the policy of the calling
 // thread (the scheduling policy of fixy/os/ThreadTasks.h), or the error of
@@ -230,7 +259,7 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
         // A task with a name of its own keeps it, such as a stage of a
         // pipeline, and each other task takes the name of the options.
         if (task.name == nullptr) task.name = &options.name;
-        task.start_gate = StartGate::wait;
+        task.start_gate.store_release(StartGate::wait);
         ::pthread_t handle{};
         int code = attributes.place_task(options, TaskPosition{started});
         if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
@@ -271,7 +300,7 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     StartAttributes attributes{options, policy};
     if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
     // One thread has no peer that can fail to start, so its gate is open.
-    task.start_gate = StartGate::run;
+    task.start_gate.store_release(StartGate::run);
     ::pthread_t handle{};
     int code = attributes.place_task(options, TaskPosition{0});
     if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
