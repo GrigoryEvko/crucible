@@ -75,6 +75,14 @@
 //                               popcount has no name of its own
 //   is_empty()                  true when the set holds no key
 //   clear()                     takes each key out
+//   lowest()                    the lowest key of the set, or no value
+//   take_lowest()               the lowest key, which leaves the set, or no
+//                               value
+//   first_run(count)            the lowest key that starts a run of count
+//                               keys of the set, or no value, also for a
+//                               count of zero: in a set of the free keys of a
+//                               domain, the first run of count free keys
+//   longest_run()               the length of the longest run of keys
 //   with_keys(body)             lends body the walk of the keys of the set
 //                               (the walk), so `for (key : keys)` gives each
 //                               key of the set in the order of the positions.
@@ -569,6 +577,16 @@ class BitSet final {
         return static_cast<unsigned>(position % word_bits_);
     }
 
+    // The lowest key of words that hold no bit past N, or no value when they
+    // hold no bit.  The cursor of the walk makes the key from the bit, so no
+    // verb makes a key from a number.  Complexity: O(N / W).
+    [[nodiscard]] static constexpr Option<Key> lowest_of_(View<Word const> words) noexcept {
+        BitKeys<Key, Word> const keys{words};
+        BitCursor<Key, Word> const first = keys.begin();
+        if (first == keys.end()) return none;
+        return Option<Key>::some(*first);
+    }
+
 public:
     using index_type = Key;
 
@@ -623,6 +641,83 @@ public:
 
     // Complexity: O(N / W).
     constexpr void clear() & noexcept { words_ = FixedArray<Word, word_count_>{}; }
+
+    // The lowest key of the set, or no value for the empty set.  The key
+    // comes from a bit of the set through the cursor of the walk, so no verb
+    // checks it.  Complexity: O(N / W).
+    [[nodiscard]] constexpr Option<Key> lowest() const& noexcept { return lowest_of_(words_.view()); }
+
+    // The lowest key of the set, which leaves the set, or no value for the
+    // empty set.  Complexity: O(N / W).
+    [[nodiscard]] constexpr Option<Key> take_lowest() & noexcept {
+        Option<Key> taken = lowest_of_(words_.view());
+        for (Key const& key : taken)
+            reset(key);
+        return taken;
+    }
+
+    // The lowest key that starts a run of count keys of the set, in the order
+    // of the positions, or no value.  A run of zero keys has no first key, so
+    // a count of zero gives no value, as a count above N does.  The verb is
+    // total, so it holds no contract check, and a noexcept caller of a
+    // library unit gets no call of std::terminate from it.  In a set of the
+    // free keys of a domain, such as the free units of a chunk, it is the
+    // first run of count free keys.  A set of one word ands the word with
+    // itself shifted down, so each set bit that stays starts a run twice as
+    // long, and the steps reach the count.  The key comes from a word that
+    // holds the bit of the start alone.  Complexity: O(log count) for one
+    // word, O(N) else.
+    [[nodiscard]] constexpr Option<Key> first_run(ElementCount count) const noexcept {
+        if (count.raw() == 0 || count.raw() > N) return none;
+        FixedArray<Word, word_count_> start{};
+        if constexpr (word_count_ == 1) {
+            std::uint64_t starts = words_.at(index<0>());
+            std::size_t length = 1;
+            while (length < count.raw()) {
+                std::size_t const rest = count.raw() - length;
+                std::size_t const step = length < rest ? length : rest;
+                starts &= starts >> step;
+                length += step;
+            }
+            start.set(index<0>(), detail::word_from_<Word>(starts));
+        } else {
+            std::size_t run = 0;
+            for (std::size_t position = 0; position < N; ++position) {
+                run = detail::holds_bit_(std::uint64_t{words_.at(word_of_(position))}, shift_in_word_(position))
+                        ? run + 1
+                        : 0;
+                if (run == count.raw()) {
+                    std::size_t const first = position + 1 - run;
+                    start.set(word_of_(first), detail::word_from_<Word>(std::uint64_t{1} << shift_in_word_(first)));
+                    break;
+                }
+            }
+        }
+        FixedArray<Word, word_count_> const& marked = start;
+        return lowest_of_(marked.view());
+    }
+
+    // The length of the longest run of keys of the set, 0 to N.  Complexity:
+    // one step for each key of that length for one word, O(N) else.
+    [[nodiscard]] constexpr ElementCount longest_run() const noexcept {
+        std::size_t longest = 0;
+        if constexpr (word_count_ == 1) {
+            std::uint64_t bits = words_.at(index<0>());
+            while (bits != 0) {
+                bits &= bits >> 1;
+                ++longest;
+            }
+        } else {
+            std::size_t run = 0;
+            for (std::size_t position = 0; position < N; ++position) {
+                run = detail::holds_bit_(std::uint64_t{words_.at(word_of_(position))}, shift_in_word_(position))
+                        ? run + 1
+                        : 0;
+                longest = run > longest ? run : longest;
+            }
+        }
+        return ElementCount{longest};
+    }
 
     // The frame door of the keys (the walk): body gets the walk of the keys
     // of the set for the time of the call, as in

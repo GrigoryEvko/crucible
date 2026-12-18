@@ -6542,6 +6542,9 @@ target_link_libraries(test_core_atomic_bit_set PRIVATE fixy)
 # row, and four threads count in the objects of one row at the same time.
 foundation_test(test_core_shared_row)
 target_link_libraries(test_core_shared_row PRIVATE fixy)
+# lowest, take_lowest, first_run and longest_run agree with a plain walk of
+# the positions, for each set of 16 positions and for sets of three words.
+foundation_test(test_core_bit_set_runs)
 # The counter of a Cyclic is free-running, its slot is the masked low bits,
 # and the wrap at the ceiling of its type keeps the slot exact.
 foundation_test(test_core_cyclic)

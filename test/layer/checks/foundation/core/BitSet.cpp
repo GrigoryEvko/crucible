@@ -244,8 +244,9 @@ static_assert(!CanMintHeapBitSet<int, Alloc>);
 
 // The surface of each set is closed over the shared verbs and the names of
 // the family.
-inline constexpr TextView bit_set_names{"index_type set reset test bits is_empty clear unite intersect subtract flip "
-                                        "is_subset_of is_disjoint_from extent with_keys"};
+inline constexpr TextView bit_set_names{"index_type set reset test bits is_empty clear lowest take_lowest first_run "
+                                        "longest_run unite intersect subtract flip is_subset_of is_disjoint_from "
+                                        "extent with_keys"};
 CRUCIBLE_CLOSED_SURFACE(bit_set_names, BitSet<1>);
 CRUCIBLE_CLOSED_SURFACE(bit_set_names, BitSet<130>);
 CRUCIBLE_CLOSED_SURFACE(bit_set_names, BitSet<5, ScalarSlot>);
