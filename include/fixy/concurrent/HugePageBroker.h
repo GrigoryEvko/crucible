@@ -246,16 +246,16 @@ concept HugePageSource =
 template <HugePageSource Source>
 class HugePageBroker;
 
-class SourceKey final {
+// The constructors are user-provided, so no byte route builds a key.
+class [[nodiscard]] SourceKey final {
     template <HugePageSource Source>
     friend class HugePageBroker;
 
-    constexpr SourceKey() noexcept = default;
-    SourceKey(SourceKey const&) = default;
+    constexpr SourceKey() noexcept {}
+    constexpr SourceKey(SourceKey const&) noexcept {}
 
 public:
     SourceKey& operator=(SourceKey const&) = delete("a key of a source lives for the call of its broker");
-    ~SourceKey() = default;
 };
 
 // The source of the kernel (source): book_span with the key of the door and
@@ -527,9 +527,10 @@ private:
             [](::foundation::os::Errno) noexcept { return true; });
     }
 
-    // Books one span for the node and fills a slot of the node.  True when a
-    // slot holds the span.  A span that the census does not admit, and each
-    // refused booking, give false.
+    // Books one span for the node and puts it in a slot of the node.  False
+    // when the headroom, the source, the census or the admission refuses the
+    // booking.  A span that finds no empty slot ends: a take on another
+    // thread holds a slot for a moment, and the next booking fills it.
     [[nodiscard]] bool book_for_(BrokerCtx const& ctx, std::size_t node) noexcept {
         if (!has_headroom_(ctx)) return false;
         SourceKey const key{};
@@ -545,20 +546,19 @@ private:
         AdmittedSpan admitted = admit_huge_span(std::move(span), census);
         if (!admitted.template is<BackedHugeSpan>()) return false;
         ::foundation::SoleWriterProof<StashFiller, StashRole> const proof = StashFiller::prove_();
-        return fill_from_(proof, node, 0, std::move(admitted).template expect<BackedHugeSpan>("an admitted span"));
+        fill_from_(proof, node, 0, std::move(admitted).template expect<BackedHugeSpan>("an admitted span"));
+        return true;
     }
 
-    // Fills the first slot of the node at or after the slot that is not
-    // full.  False when each such slot is full, and the span then ends.  A
-    // span does not assign, so each slot that gives it back hands it to the
-    // next call.  Complexity: kSlotsPerNode fills at most.
-    [[nodiscard]] bool fill_from_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node,
-                                  std::size_t slot, BackedHugeSpan&& span) noexcept {
+    // Puts the span in the first empty slot of the node at or after the slot.
+    // The span ends when no such slot is empty.  A span does not assign, so
+    // each slot that gives it back hands it to the next call.  Complexity:
+    // kSlotsPerNode fills at most.
+    void fill_from_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node,
+                    std::size_t slot, BackedHugeSpan&& span) noexcept {
         ::foundation::core::Option<BackedHugeSpan> back = cells_->slots[node][slot]->fill(proof, std::move(span));
-        if (back.is_none()) return true;
-        if (slot + 1 == kSlotsPerNode) return false;
-        return fill_from_(proof, node, slot + 1,
-                          std::move(back).expect("a slot that is not empty gives the span back"));
+        if (back.is_none() || slot + 1 == kSlotsPerNode) return;
+        fill_from_(proof, node, slot + 1, std::move(back).expect("a slot that is not empty gives the span back"));
     }
 
     // The body of the thread (broker).  The THP mode never ends it at its
