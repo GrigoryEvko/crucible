@@ -31,11 +31,6 @@ enum class GateLevel : std::uint8_t {
     // (crucible/cntp/PathSwap.h).  Each body works on the guarded fields and
     // the atomic state alone.  A commit mints its session after the lock.
     path_swap = 255,
-
-    // The lock of the hot region registry (crucible/warden/Registry.h).  Its
-    // door takes no context, and each body works on the list of the regions
-    // alone.
-    region_registry = 255,
 };
 
 }  // namespace crucible

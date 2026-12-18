@@ -506,6 +506,10 @@ private:
     alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_release_writer> tails_released_ =
         ::fixy::mint_atomic_monotonic<uint64_t, tail_release_writer>(0);
     ::foundation::alloc::ReservedRing<ScalarTail, MetaLog> tails_;
+    // The key of the region of the records in the hot region registry
+    // (crucible/warden/Registry.h), or no key when the full registry refused
+    // the region.  The constructor writes it and the destructor reads it.
+    ::fixy::Option<crucible::warden::HotRegionKey> hot_region_{};
 
 public:
     // The caller gives the allocation capability of its context for the
@@ -548,12 +552,18 @@ public:
         // Registering the region records it in a process-wide table, and it
         // issues no system call.  The log asks for no huge pages: with
         // defrag=madvise an advised region enters direct compaction at fault
-        // time, and on a fragmented host that stalled for seconds.
-        crucible::warden::register_hot_region(::fixy::pages::storage_of(records_.storage()),
-                                              crucible::warden::RegionShape::stable);
+        // time, and on a fragmented host that stalled for seconds.  A full
+        // registry refuses the region, and the log then goes on with no
+        // region, so no policy locks or faults in its records.
+        hot_region_ = crucible::warden::register_hot_region(::fixy::pages::storage_of(records_.storage()),
+                                                            crucible::warden::RegionShape::stable)
+                          .ok();
     }
 
-    ~MetaLog() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(records_.storage())); }
+    ~MetaLog() {
+        for (crucible::warden::HotRegionKey const key : hot_region_)
+            crucible::warden::unregister_hot_region(key);
+    }
 
     // The count of the records that the log holds.
     [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }

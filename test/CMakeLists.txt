@@ -885,6 +885,9 @@ target_compile_definitions(test_warden_policy PRIVATE TWO_PACKAGE_SYSFS_ROOT="${
 # qemu user mode refuses the THP knob with einval, and the warden test accepts
 # that refusal only under the emulator.
 crucible_test_reads_emulator(test_warden_policy)
+# The hot region registry: past the old cap of 256 regions from many threads,
+# the refusal of a full table, the keys, and walks that race registrations.
+crucible_test(test_warden_registry)
 # Each affinity change outside fixy/os goes through the recording door, so
 # an older pin proof stops being in force.
 crucible_test(test_pin_event_door)
@@ -5487,7 +5490,7 @@ crucible_neg_compile_test(neg_metalog_producer_drain
     ".class crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >. has no member")
 crucible_neg_compile_test(neg_metalog_producer_try_append_pure_test_row
     "no matching function for call to .crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >::try_append_pure\\(const fixy::TestRunnerCtx&"
-    "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT> >. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, ")
+    "satisfaction of .IsPure<foundation::effects::row_type_of_t<CtxT?> >. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, ")
 crucible_neg_compile_test(neg_metalog_producer_try_append_pure_narrowed_test
     "no matching function for call to .crucible::MetaLogProducerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >::try_append_pure\\(foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<> >"
     "satisfaction of .CtxHasPureSource<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<> >\\]")

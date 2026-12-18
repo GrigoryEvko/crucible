@@ -236,10 +236,14 @@ struct CRUCIBLE_OWNER PoolAllocator {
         num_external_ = plan.num_external;
         if (plan.pool_bytes > 0) {
             // The region holds the bytes of the pool, and not the bytes that
-            // the round up to the alignment adds after them.
-            crucible::warden::register_hot_region(::fixy::pages::storage_of(pool_.view()),
-                                                  is_huge ? crucible::warden::RegionShape::stable
-                                                          : crucible::warden::RegionShape::resized);
+            // the round up to the alignment adds after them.  A full registry
+            // refuses the region, and the pool then goes on with no region.
+            // The pool keeps no key: its columns share a cache line of the
+            // context with the region of the context, and the line has no room
+            // for a key.  So the pool withdraws its region by its range.
+            static_cast<void>(crucible::warden::register_hot_region(::fixy::pages::storage_of(pool_.view()),
+                                                                    is_huge ? crucible::warden::RegionShape::stable
+                                                                            : crucible::warden::RegionShape::resized));
         }
         // The writes of the pool and of the columns above state the count, the
         // bytes and the state of the pool, so the check is an oracle of the
@@ -258,7 +262,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // stack guard for each destroy, also of a pool that never started.
     [[gnu::flatten]] void destroy() noexcept {
         refuse_lent_change_();
-        crucible::warden::unregister_hot_region(::fixy::pages::storage_of(pool_.view()));
+        withdraw_hot_region_();
         pool_.reset();
         columns_ = PoolSlotColumns{};
         num_external_ = 0;
@@ -494,7 +498,7 @@ public:
     [[nodiscard, gnu::cold]]
     ::foundation::AlignedBytes detach(InitializedView const&) noexcept {
         refuse_lent_change_();
-        crucible::warden::unregister_hot_region(::fixy::pages::storage_of(pool_.view()));
+        withdraw_hot_region_();
         // The bytes move out before the reset, so the reset does not give
         // back a block whose ownership has already moved to the return value.
         ::foundation::AlignedBytes detached = std::move(pool_);
@@ -503,6 +507,13 @@ public:
     }
 
 private:
+    // Withdraws the region of the bytes of the pool from the hot region
+    // registry.  A pool with no bytes withdraws nothing, so a destroy after a
+    // detach withdraws nothing a second time.
+    void withdraw_hot_region_() noexcept {
+        crucible::warden::unregister_hot_region_at(::fixy::pages::storage_of(pool_.view()));
+    }
+
     // The engine and the context mint the view on paths that the gate of
     // their Vigil already passed, so they reach it without a context.  The
     // compiled scope of the context is the door of its compiled mode

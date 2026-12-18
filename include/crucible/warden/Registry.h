@@ -2,27 +2,48 @@
 
 // The memory regions a production node should keep resident. A
 // component names its own backing memory when it is constructed and
-// withdraws it when it is destroyed, through the two free functions
-// below, so no component needs to know anything else about this layer.
-// A component gives its memory as a page range, and storage_of of
+// withdraws it when it is destroyed, through the free functions below,
+// so no component needs to know anything else about this layer.  A
+// component gives its memory as a page range, and storage_of of
 // fixy/os/Pages.h gives that range for an object or a run of elements.  A
 // page range holds no borrow (the page range of fixy/os/Pages.h), so a
-// region and a snapshot of the regions hold none either.
+// region and a copy of a region hold none either.
 //
 // The registry decides nothing. It records regions, and applying a
 // policy is what locks, advises or faults them in, if the policy says so.
 //
-// Registration is safe from any thread, and belongs to construction
-// and teardown rather than to a hot path.  A lock of the registry orders
-// each registration, withdrawal and snapshot, so a snapshot gives each
-// region with the length of its own registration.
+// Table
+//   The registry holds a table of kHotRegionCapacity slots of a page range
+//   (PageRangeSlot of fixy/os/Pages.h), each on a cache line of its own.  A
+//   registration fills the first free slot, and gives the key of the slot:
+//   its index and the live generation of the fill.  The owner keeps the key
+//   and withdraws the region by it in O(1).  An owner whose layout has no
+//   room for a key withdraws by its range, with a walk of the slots
+//   (unregister_region_at).  The end of a region starts the
+//   next generation of its slot, so the key of a withdrawn region matches no
+//   slot, and its withdrawal changes nothing.  Two registrations of one
+//   range fill two slots, and each withdrawal drops only its own.  A full
+//   table refuses a registration with RegionRefusal::registry_full and
+//   counts the refusal.  The owner then goes on with no region, so no policy
+//   locks or faults in its memory.
+//
+// No lock
+//   A registration and a withdrawal write only their own slot, with one
+//   compare-and-swap each, and a walk of the regions only loads.  So no
+//   registration, withdrawal or walk waits for another one, and a walk gives
+//   each region with the length of its own registration.  A walk holds no
+//   slot while its body runs, so a body can issue system calls, and it can
+//   register and withdraw regions.
+//
+// Registration belongs to construction and teardown rather than to a hot
+// path, and it is safe from any thread.
 
-#include <crucible/GateLevel.h>
 #include <fixy/Core.h>
 #include <fixy/os/Pages.h>
-#include <fixy/os/SpinLock.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/ThreadSlot.h>
+#include <foundation/core/Generation.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
@@ -52,9 +73,8 @@ enum class RegionShape : std::uint8_t {
 };
 
 // pad holds the seven bytes after the shape, so a region has no padding
-// byte.  A snapshot returns up to 256 regions, and with
-// -ftrivial-auto-var-init=zero GCC writes zero to each padding hole of each
-// region of the returned list, one store for each hole.
+// byte.  With -ftrivial-auto-var-init=zero GCC writes zero to each padding
+// hole of each copy of a region, one store for each hole.
 // test/test_warden_policy.cpp makes sure that the region has no padding byte.
 struct HotRegion {
     // The pages of the region: the memory of the component that registered
@@ -64,13 +84,41 @@ struct HotRegion {
     ::fixy::FixedArray<std::uint8_t, 7> pad{};
 };
 
+// The refusal of a registration.
+enum class RegionRefusal : std::uint8_t {
+    // The range holds no byte, so the registry records nothing.
+    empty_range,
+    // Each slot of the table holds a region.
+    registry_full,
+};
+
+// The count of the slots of the table: the regions that the registry holds at
+// one time.  The owner approved 4096 as the value of the configuration.
+inline constexpr size_t kHotRegionCapacity = 4096;
+
+class HotRegionRegistry;
+
+// The key of one registration: the index of its slot and the live generation
+// of its fill (table).  Only a registration gives a key.  A key copies, and
+// the withdrawal of a copy of a withdrawn key changes nothing.
+class HotRegionKey final {
+public:
+    [[nodiscard]] ::fixy::Index<kHotRegionCapacity> slot() const noexcept { return slot_; }
+
+private:
+    friend class HotRegionRegistry;
+
+    HotRegionKey(::fixy::Index<kHotRegionCapacity> slot,
+                 ::foundation::core::LiveGeneration<std::uint32_t> generation) noexcept
+        : slot_{slot}, generation_{generation} {}
+
+    ::fixy::Index<kHotRegionCapacity> slot_;
+    ::foundation::core::LiveGeneration<std::uint32_t> generation_;
+};
+
 class HotRegionRegistry {
 public:
-    static constexpr size_t max_regions = 256;
-
-    // The regions of a snapshot.  The list holds at most the regions of the
-    // registry, so it needs no heap.
-    using Snapshot = ::fixy::FixedList<HotRegion, max_regions>;
+    static constexpr size_t capacity = kHotRegionCapacity;
 
     // One registry for the process.  The two vessel libraries both reach it.
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static HotRegionRegistry& instance() noexcept {
@@ -78,46 +126,78 @@ public:
         return r;
     }
 
-    // A region is known by its first byte.  Registering a region whose first
-    // byte is the first byte of a registered region replaces that region
-    // rather than adding a second one, so a reader of the table sees exactly
-    // one region for each first byte.  An empty region is ignored.  A
-    // registration when the registry holds 256 regions ends the process.
-    //
-    // A registration and a withdrawal are the work of a constructor and of a
-    // destructor, so no caller inlines them.  The destructor of an owner
-    // then pays one call and keeps its code small.
-    CRUCIBLE_NOINLINE void register_region(::fixy::pages::PageRange range, RegionShape shape) noexcept {
+    // Records the region in the first free slot from the slot of the calling
+    // thread on (foundation/ThreadSlot.h), and gives its key.  So threads that
+    // register at the same time fill slots of their own, and read no line that
+    // another one writes.  The scan goes on from the first slot of the table
+    // past its end.  An empty range gives RegionRefusal::empty_range.  A full
+    // table gives RegionRefusal::registry_full, and the count of the refusals
+    // grows by one.  A registration and a withdrawal are the work of a
+    // constructor and of a destructor, so no caller inlines them.  Complexity:
+    // one load for each slot before the first free one, O(capacity) at most.
+    CRUCIBLE_NOINLINE ::fixy::Result<HotRegionKey, RegionRefusal> register_region(::fixy::pages::PageRange range,
+                                                                                  RegionShape shape) noexcept {
+        if (range.size() == 0) return ::fixy::err(RegionRefusal::empty_range);
+        std::size_t const start = ::foundation::current_thread_slot().raw();
+        for (std::size_t step = 0; step < capacity; ++step) {
+            ::fixy::Index<capacity> const index = ::fixy::Index<capacity>::check((start + step) % capacity)
+                                                      .expect("a remainder of the capacity is below the capacity");
+            for (::foundation::core::LiveGeneration<std::uint32_t> const generation :
+                 slots_.at(index).cell.try_fill(range, shape)) {
+                static_cast<void>(bound_.fetch_max_acq_rel(index.raw() + 1));
+                return HotRegionKey{index, generation};
+            }
+        }
+        static_cast<void>(refused_.fetch_add_acq_rel(1));
+        return ::fixy::err(RegionRefusal::registry_full);
+    }
+
+    // Withdraws the region of the key.  The key of a withdrawn region
+    // changes nothing, because nothing orders the destruction of a component
+    // against a policy being undone.  Complexity: O(1).
+    CRUCIBLE_NOINLINE void unregister_region(HotRegionKey key) noexcept {
+        static_cast<void>(slots_.at(key.slot_).cell.try_empty(key.generation_));
+    }
+
+    // Withdraws the first region of the table with the first byte and the
+    // length of range.  It serves an owner whose layout has no room for a
+    // key, such as the pool of a CrucibleContext, whose columns share a cache
+    // line with the region of the context.  A range that the table does not
+    // hold changes nothing.  Complexity: one read of a slot for each slot below
+    // the highest slot that a registration filled.
+    CRUCIBLE_NOINLINE void unregister_region_at(::fixy::pages::PageRange range) noexcept {
         if (range.size() == 0) return;
-        HotRegion const region{.range = range, .shape = shape};
-        bool const is_stored = regions_.with_at_owner_start_or_end(
-            [&region](Snapshot& regions) noexcept { return store_(regions, region); });
-        if (!is_stored) {
-            ::fixy::fatal("HotRegionRegistry: the registry holds 256 regions, so the registration has no room");
+        std::size_t const bound = bound_.load_acquire();
+        for (::fixy::Index<capacity> const index : ::fixy::IndexRange<capacity>{}) {
+            if (index.raw() >= bound) return;
+            if (slots_.at(index).cell.try_empty_range(range)) return;
         }
     }
 
-    // Withdraws the region whose first byte is the first byte of range.  A
-    // region that is not registered is ignored, because nothing orders a
-    // component's destruction against a policy being undone.
-    CRUCIBLE_NOINLINE void unregister_region(::fixy::pages::PageRange range) noexcept {
-        if (range.size() == 0) return;
-        regions_.with_at_owner_start_or_end([range](Snapshot& regions) noexcept { remove_(regions, range); });
+    // Calls body with a copy of each region that the table holds at the read
+    // of its slot.  A region registered during the walk is picked up the next
+    // time a policy is applied.  Complexity: one read of a slot for each slot
+    // below the highest slot that a registration filled.
+    template <class Body>
+    void for_each_region(Body&& body) const noexcept {
+        std::size_t const bound = bound_.load_acquire();
+        for (::fixy::Index<capacity> const index : ::fixy::IndexRange<capacity>{}) {
+            if (index.raw() >= bound) return;
+            for (::fixy::pages::PageRangeReading<RegionShape> const& reading : slots_.at(index).cell.read()) {
+                body(HotRegion{.range = reading.range, .shape = reading.label});
+            }
+        }
     }
 
-    // Returned by value so that a caller can work through the entries
-    // without holding the table while it issues system calls. A region
-    // registered during that work is picked up the next time a policy
-    // is applied.  The body gives a copy of the regions: a region holds no
-    // borrow, so the copy leaves the lock.  Complexity: a copy of at most
-    // 256 regions.
-    [[nodiscard]] Snapshot snapshot() const noexcept {
-        return regions_.with_at_owner_start_or_end([](Snapshot const& regions) noexcept { return regions; });
-    }
-
+    // The count of the regions that the table holds at the walk.
     [[nodiscard]] size_t size() const noexcept {
-        return regions_.with_at_owner_start_or_end([](Snapshot const& regions) noexcept { return regions.size(); });
+        size_t count = 0;
+        for_each_region([&count](HotRegion const&) noexcept { ++count; });
+        return count;
     }
+
+    // The count of the registrations that a full table refused.
+    [[nodiscard]] std::uint64_t refused_registrations() const noexcept { return refused_.load_acquire(); }
 
     HotRegionRegistry(const HotRegionRegistry&) = delete("singleton — use instance()");
     HotRegionRegistry& operator=(const HotRegionRegistry&) = delete("singleton — use instance()");
@@ -128,63 +208,36 @@ private:
     HotRegionRegistry() = default;
     ~HotRegionRegistry() = default;
 
-    // The index of the region that starts at the first byte of range.  The
-    // caller holds the lock: it gives the list of the lock.  Complexity:
-    // O(regions).
-    [[nodiscard]] static ::fixy::Option<::fixy::Index<max_regions>> index_of_(Snapshot const& regions,
-                                                                              ::fixy::pages::PageRange range) noexcept {
-        size_t position = 0;
-        for (HotRegion const& region : regions) {
-            if (region.range.has_same_start(range)) return ::fixy::Index<max_regions>::check(position);
-            ++position;
-        }
-        return ::fixy::none;
-    }
-
-    // Replaces the region with the first byte of region, or adds region.
-    // False when the list is full.  The caller holds the lock.
-    [[nodiscard]] static bool store_(Snapshot& regions, HotRegion const& region) noexcept {
-        for (::fixy::Index<max_regions> const index : index_of_(regions, region.range)) {
-            regions.set(index, region);
-            return true;
-        }
-        return regions.append(region).is_ok();
-    }
-
-    // Moves the last region into the place of the withdrawn region.  The
-    // caller holds the lock.
-    static void remove_(Snapshot& regions, ::fixy::pages::PageRange range) noexcept {
-        for (::fixy::Index<max_regions> const index : index_of_(regions, range)) {
-            HotRegion const last = regions.take_last().expect("the list holds the region that the search found");
-            if (index.raw() < regions.size()) regions.set(index, last);
-        }
-    }
-
-    // The tag of the list.  Its mark names this class as the one owner of the
-    // door of the lock with no context (with_at_owner_start_or_end of
-    // fixy/os/SpinLock.h): a registration runs in the constructor of a
-    // component and a withdrawal in its destructor, and neither holds a
-    // context.  The residual: a registration and a withdrawal block on the
-    // lock with no Block row in the type of their caller, and the lock holds
-    // its level with no check.  So no body of the lock calls a function that
-    // registers or withdraws a region: that would lock the registry a second
-    // time.
-    struct RegionsTag final {
-        using start_or_end_owner = ::fixy::spin::StartOrEndOwner<HotRegionRegistry>;
+    // One slot of the table, on a cache line of its own, so two registrations
+    // at the same time write two lines.  pad fills the rest of the line, so a
+    // slot has no padding byte.
+    struct alignas(64) RegionSlot {
+        ::fixy::pages::PageRangeSlot<RegionShape> cell{};
+        ::fixy::FixedArray<std::uint8_t, 64 - sizeof(::fixy::pages::PageRangeSlot<RegionShape>)> const pad{};
     };
 
-    // The list of the regions, which only a body inside the lock reaches.  A
-    // waiter sleeps in the kernel, because a holder can lose its core during
-    // a registration.  An uncontended lock and unlock make no system call.
-    ::fixy::spin::BlockingLocked<Snapshot, RegionsTag, ::crucible::GateLevel::region_registry> regions_{};
+    ::fixy::FixedArray<RegionSlot, capacity> slots_{};
+    // One past the highest slot that a registration filled, so a walk reads
+    // no slot that no registration reached.
+    alignas(64)::fixy::Atomic<std::size_t> bound_{0};
+    // The count of the registrations that a full table refused.
+    alignas(64)::fixy::Atomic<std::uint64_t> refused_{0};
 };
 
-inline void register_hot_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) noexcept {
-    HotRegionRegistry::instance().register_region(range, shape);
+// Records the region of an owner, and gives the key that withdraws it, or the
+// refusal (HotRegionRegistry::register_region).
+[[nodiscard]] inline ::fixy::Result<HotRegionKey, RegionRefusal>
+register_hot_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) noexcept {
+    return HotRegionRegistry::instance().register_region(range, shape);
 }
 
-inline void unregister_hot_region(::fixy::pages::PageRange range) noexcept {
-    HotRegionRegistry::instance().unregister_region(range);
+// Withdraws the region of the key (HotRegionRegistry::unregister_region).
+inline void unregister_hot_region(HotRegionKey key) noexcept { HotRegionRegistry::instance().unregister_region(key); }
+
+// Withdraws the first region with the start and the length of range, for an
+// owner that keeps no key (HotRegionRegistry::unregister_region_at).
+inline void unregister_hot_region_at(::fixy::pages::PageRange range) noexcept {
+    HotRegionRegistry::instance().unregister_region_at(range);
 }
 
 // The registry is a pinned singleton, so nothing can hand out a fresh
@@ -212,16 +265,16 @@ class HotRegionRegistryHandle final : public ::foundation::Pinned<HotRegionRegis
     friend constexpr HotRegionRegistryHandle mint_hot_region_registry_handle(FriendCtx const&) noexcept;
 
 public:
-    void register_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) const noexcept {
-        HotRegionRegistry::instance().register_region(range, shape);
+    [[nodiscard]] ::fixy::Result<HotRegionKey, RegionRefusal>
+    register_region(::fixy::pages::PageRange range, RegionShape shape = RegionShape::resized) const noexcept {
+        return HotRegionRegistry::instance().register_region(range, shape);
     }
 
-    void unregister_region(::fixy::pages::PageRange range) const noexcept {
-        HotRegionRegistry::instance().unregister_region(range);
-    }
+    void unregister_region(HotRegionKey key) const noexcept { HotRegionRegistry::instance().unregister_region(key); }
 
-    [[nodiscard]] HotRegionRegistry::Snapshot snapshot() const noexcept {
-        return HotRegionRegistry::instance().snapshot();
+    template <class Body>
+    void for_each_region(Body&& body) const noexcept {
+        HotRegionRegistry::instance().for_each_region(static_cast<Body&&>(body));
     }
 
     [[nodiscard]] size_t size() const noexcept { return HotRegionRegistry::instance().size(); }

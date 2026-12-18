@@ -253,8 +253,8 @@ private:
     // The THP setting of the process before apply refused THP.
     ::fixy::Option<::fixy::pages::ThpSetting> prior_thp_{};
     ::fixy::Option<::fixy::CpuIndex> pinned_cpu_{};
-    // Apply locks at most one region for each region of the registry.
-    ::fixy::FixedList<::fixy::pages::PageRange, HotRegionRegistry::max_regions> locked_{};
+    // Apply locks at most one region for each slot of the registry.
+    ::fixy::FixedList<::fixy::pages::PageRange, HotRegionRegistry::capacity> locked_{};
 };
 
 // A policy changes process-wide state through privileged system calls,
@@ -339,9 +339,10 @@ public:
         // hint has to be in place before the first fault.  The lock on fault
         // comes before the prefault, so it locks each page that the prefault
         // brings in.  A collapse only succeeds once the pages are present.
+        // The walk of the registry takes no lock, so its body issues the
+        // system calls.
         if (p.mlock_hot_regions || p.thp_hint_pools || p.prefault_hot_regions || p.thp_collapse_now) {
-            const auto regions = HotRegionRegistry::instance().snapshot();
-            for (const auto& r : regions) {
+            HotRegionRegistry::instance().for_each_region([&ctx, &g, &p](HotRegion const& r) noexcept {
                 bool const is_stable = r.shape == RegionShape::stable;
                 if (p.thp_hint_pools && is_stable) {
                     (void)hint_hugepage(ctx, r.range);
@@ -355,7 +356,7 @@ public:
                 if (p.thp_collapse_now && is_stable) {
                     (void)collapse_hugepage(ctx, r.range);
                 }
-            }
+            });
         }
 
         return g;

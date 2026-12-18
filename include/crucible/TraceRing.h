@@ -540,6 +540,11 @@ private:
     // or a wake writes.
     alignas(64)::fixy::concurrent::ParkWord park_;
 
+    // The key of the region of the slots in the hot region registry
+    // (crucible/warden/Registry.h), or no key when the full registry refused
+    // the region.  The constructor writes it and the destructor reads it.
+    alignas(64)::fixy::Option<crucible::warden::HotRegionKey> hot_region_{};
+
     // The slot of a counter of the ring: its low bits.  The mask keeps the
     // slot below CAPACITY, so the optimizer removes the check.
     using RingSlot = ::fixy::Index<CAPACITY>;
@@ -561,15 +566,18 @@ public:
     // The seed gives the word of the parked consumer its fence and its futex
     // key (make_park_seed, and fixy/concurrent/ParkWord.h for the seed).
     // The ring registers the pages of its slots as its hot region, as the
-    // metadata log registers its records.  The ring object is small and lies
-    // on the heap, where a page can hold a second ring.  The registry knows a
-    // region by its first byte, so a region of the object could replace the
-    // region of that second ring.
-    explicit TraceRing(::fixy::concurrent::ParkSeed seed) noexcept : park_{seed} {
-        crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
-                                              crucible::warden::RegionShape::stable);
+    // metadata log registers its records, and keeps the key that withdraws
+    // it.  A full registry refuses the region, and the ring then goes on with
+    // no region, so no policy locks or faults in its slots.
+    explicit TraceRing(::fixy::concurrent::ParkSeed seed) noexcept
+        : park_{seed},
+          hot_region_{crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
+                                                            crucible::warden::RegionShape::stable)
+                          .ok()} {}
+    ~TraceRing() {
+        for (crucible::warden::HotRegionKey const key : hot_region_)
+            crucible::warden::unregister_hot_region(key);
     }
-    ~TraceRing() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(slots_.storage())); }
     TraceRing(const TraceRing&) = delete("SPSC ring is pinned to a producer/consumer thread pair");
     TraceRing& operator=(const TraceRing&) = delete("SPSC ring is pinned to a producer/consumer thread pair");
     TraceRing(TraceRing&&) = delete("SPSC ring is pinned to a producer/consumer thread pair");

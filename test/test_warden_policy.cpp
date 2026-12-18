@@ -637,26 +637,28 @@ void test_each_class_resets_the_policy_of_a_child() {
           "the FIFO fallback resets the policy of a child");
 }
 
-// The region of a snapshot that starts at the first byte of range, or no
-// region.
+// The last region of a walk of the registry that starts at the first byte of
+// range, or no region.
 [[nodiscard]] ::fixy::Option<crucible::warden::HotRegion> region_at(::fixy::pages::PageRange range) noexcept {
-    for (crucible::warden::HotRegion const& region : crucible::warden::HotRegionRegistry::instance().snapshot()) {
-        if (region.range.has_same_start(range)) return ::fixy::some(region);
-    }
-    return ::fixy::none;
+    ::fixy::Option<crucible::warden::HotRegion> found{};
+    crucible::warden::HotRegionRegistry::instance().for_each_region(
+        [&range, &found](crucible::warden::HotRegion const& region) noexcept {
+            if (region.range.has_same_start(range)) found = ::fixy::some(region);
+        });
+    return found;
 }
 
-// The length of the region of a snapshot that starts at the first byte of
-// range, or zero for no region.
+// The length of the region of a walk that starts at the first byte of range,
+// or zero for no region.
 [[nodiscard]] size_t registered_length(::fixy::pages::PageRange range) noexcept {
     return region_at(range).match([](crucible::warden::HotRegion region) noexcept { return region.range.size(); },
                                   []() noexcept { return size_t{0}; });
 }
 
-// A region is known by its first byte.  A second registration at the same
-// first byte replaces the length and the hint, a withdrawal at a different
-// first byte changes nothing, and a withdrawal of a region keeps each other
-// region with its own length.
+// A registration gives the key of its region, and the region keeps its length
+// and its shape.  An empty region registers nothing, a withdrawal by a key
+// keeps each other region with its own length, and a second withdrawal by the
+// same key changes nothing.
 void test_registry_basic() {
     using namespace crucible::warden;
 
@@ -665,45 +667,35 @@ void test_registry_basic() {
 
     alignas(64)::fixy::FixedArray<std::byte, 4096> buf{};
     ::fixy::View<std::byte const> const bytes = buf.view();
-    ::fixy::pages::PageRange const range = ::fixy::pages::storage_of(bytes);
-    register_hot_region(range, RegionShape::resized);
+    ::fixy::pages::PageRange const range = ::fixy::pages::storage_of(bytes.window(0, 1024).expect("the window fits"));
+    HotRegionKey const first = register_hot_region(range, RegionShape::stable).expect("the registry has room");
     CHECK(reg.size() == baseline + 1, "one registration bumps size");
-
-    register_hot_region(range, RegionShape::stable);
-    CHECK(reg.size() == baseline + 1, "re-register same addr is an update, not a new slot");
-    CHECK(registered_length(range) == 4096, "len preserved on update");
+    CHECK(registered_length(range) == 1024, "the region keeps the length of its registration");
     CHECK(region_at(range).match([](HotRegion region) noexcept { return region.shape == RegionShape::stable; },
                                  []() noexcept { return false; }),
-          "the shape of the update is stable");
+          "the region keeps the shape of its registration");
 
-    register_hot_region(::fixy::pages::storage_of(bytes.window(0, 1024).expect("the window fits")),
-                        RegionShape::resized);
-    CHECK(reg.size() == baseline + 1, "a shorter region at the same first byte replaces the region");
-    CHECK(registered_length(range) == 1024, "the length of the second registration is the length");
-
-    register_hot_region(::fixy::pages::PageRange{}, RegionShape::resized);
+    CHECK(register_hot_region(::fixy::pages::PageRange{}, RegionShape::resized).is_err(),
+          "an empty region gives no key");
     CHECK(reg.size() == baseline + 1, "an empty region registers nothing");
-
-    unregister_hot_region(::fixy::pages::storage_of(bytes.window(1, 16).expect("the window fits")));
-    CHECK(reg.size() == baseline + 1, "a withdrawal at a different first byte changes nothing");
 
     ::fixy::pages::PageRange const second =
         ::fixy::pages::storage_of(bytes.window(1024, 1024).expect("the window fits"));
     ::fixy::pages::PageRange const third =
         ::fixy::pages::storage_of(bytes.window(2048, 2048).expect("the window fits"));
-    register_hot_region(second, RegionShape::resized);
-    register_hot_region(third, RegionShape::resized);
-    unregister_hot_region(range);
+    HotRegionKey const second_key = register_hot_region(second, RegionShape::resized).expect("the registry has room");
+    HotRegionKey const third_key = register_hot_region(third, RegionShape::resized).expect("the registry has room");
+    unregister_hot_region(first);
     CHECK(reg.size() == baseline + 2, "unregister withdraws one region");
-    CHECK(registered_length(range) == 0, "the withdrawn region is not in the snapshot");
+    CHECK(registered_length(range) == 0, "the withdrawn region is not in a walk");
     CHECK(registered_length(second) == 1024 && registered_length(third) == 2048,
           "each other region keeps its own length");
 
-    unregister_hot_region(second);
-    unregister_hot_region(third);
+    unregister_hot_region(second_key);
+    unregister_hot_region(third_key);
     CHECK(reg.size() == baseline, "unregister restores size");
 
-    unregister_hot_region(range);
+    unregister_hot_region(first);
     CHECK(reg.size() == baseline, "double-unregister is a no-op");
 }
 
@@ -717,7 +709,7 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
     ::fixy::pages::PageRange const range = ::fixy::pages::storage_of(buf.view());
     const size_t baseline = HotRegionRegistry::instance().size();
 
-    register_hot_region(range, RegionShape::resized);
+    HotRegionKey const key = register_hot_region(range, RegionShape::resized).expect("the registry has room");
     CHECK(HotRegionRegistry::instance().size() == baseline + 1, "buf registered");
 
     // This policy enables the region lock while staying on SCHED_OTHER,
@@ -729,7 +721,7 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
         (void)g.regions_locked();
     }
 
-    unregister_hot_region(range);
+    unregister_hot_region(key);
     CHECK(HotRegionRegistry::instance().size() == baseline, "registry clean after unregister");
 }
 
@@ -746,12 +738,12 @@ using RaceCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
 // two regions.
 constexpr std::uint32_t kRaceTurns = 20000;
 
-// A snapshot pairs each first byte with the length of its own registration.
-// The writer registers a short region and withdraws it, then a long region at
-// a different first byte, in each turn.  The reader takes snapshots at the
+// A walk pairs each first byte with the length of its own registration.  The
+// writer registers a short region and withdraws it, then a long region at a
+// different first byte, in each turn.  The reader walks the registry at the
 // same time.  A region with the first byte of one and the length of the other
-// is a torn read.  ThreadSanitizer also checks the order that the lock of the
-// registry gives to the two threads.
+// is a torn read.  ThreadSanitizer also checks the order that the slots of the
+// registry give to the two threads.
 void test_snapshot_pairs_each_start_with_its_own_length() {
     using namespace crucible::warden;
     alignas(64)::fixy::FixedArray<std::byte, 8192> buf{};
@@ -765,20 +757,22 @@ void test_snapshot_pairs_each_start_with_its_own_length() {
 
     auto const write_turns = [&]() noexcept {
         for (std::uint32_t turn = 0; turn < kRaceTurns; ++turn) {
-            register_hot_region(short_region, RegionShape::resized);
-            unregister_hot_region(short_region);
-            register_hot_region(long_region, RegionShape::resized);
-            unregister_hot_region(long_region);
+            for (HotRegionKey const key : register_hot_region(short_region, RegionShape::resized).ok()) {
+                unregister_hot_region(key);
+            }
+            for (HotRegionKey const key : register_hot_region(long_region, RegionShape::resized).ok()) {
+                unregister_hot_region(key);
+            }
         }
         is_written.store_release(true);
     };
     auto const read_snapshots = [&]() noexcept {
         while (!is_written.load_acquire()) {
-            for (HotRegion const& region : HotRegionRegistry::instance().snapshot()) {
+            HotRegionRegistry::instance().for_each_region([&](HotRegion const& region) noexcept {
                 bool const is_torn_short = region.range.has_same_start(short_region) && region.range.size() != 64;
                 bool const is_torn_long = region.range.has_same_start(long_region) && region.range.size() != 4096;
                 if (is_torn_short || is_torn_long) static_cast<void>(torn_reads.fetch_add_acq_rel(1));
-            }
+            });
         }
     };
 
@@ -797,9 +791,8 @@ void test_snapshot_pairs_each_start_with_its_own_length() {
     CHECK(torn_reads.load_acquire() == 0, "no snapshot pairs a first byte with the length of a different region");
 }
 
-// A snapshot returns up to 256 regions, and the registry holds a list of
-// 256 regions.  Each padding byte of a region costs one store for each
-// element of the list (padding_bytes.h).
+// A walk gives a copy of each region to its body.  Each padding byte of a
+// region costs one store for each copy (padding_bytes.h).
 void test_region_has_no_padding_byte() { crucible::test::expect_no_padding_byte<^^crucible::warden::HotRegion>(kTest); }
 
 // prefault faults in each page that holds a byte of its range.  The window
@@ -868,7 +861,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         ::fixy::View<std::byte> const bytes = mapping.view<std::byte>().expect("a mapping holds bytes");
         ::fixy::pages::PageRange const region =
             ::fixy::pages::storage_of(bytes.window((2 * page) - 1, 2).expect("the region fits in the mapping"));
-        register_hot_region(region, RegionShape::resized);
+        HotRegionKey const key = register_hot_region(region, RegionShape::resized).expect("the registry has room");
 
         Policy policy = Policy::dev_quiet();
         policy.mlock_hot_regions = false;
@@ -890,7 +883,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         CHECK(pages_with_no_frame(window_of(bytes, page, 2 * page)) == 0, "each page of the region has a frame");
         CHECK(pages_with_no_frame(window_of(bytes, 3 * page, page)) == 1, "the page after the region has no frame");
 
-        unregister_hot_region(region);
+        unregister_hot_region(key);
     }
     ::foundation::linear::drop(std::move(owner));
     static_cast<void>(::fixy::pages::exchange_thp_setting(
