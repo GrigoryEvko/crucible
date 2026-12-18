@@ -64,6 +64,20 @@ template <class Lock>
 concept tries = requires(Lock& lock) { lock.try_with(Gives{}); };
 static_assert(tries<Held> && !tries<Held const>);
 
+// The fork doors take the key, and the hold takes a context that may spin.
+// A hold or a give with no key does not compile.
+template <class Key>
+concept gives_with = requires(Held& lock, Key key) { lock.give_after_fork(key); };
+template <class CtxT, class Key>
+concept holds_with = requires(Held& lock, CtxT const& ctx, Key key) { lock.hold_for_fork(ctx, key); };
+template <class Lock>
+concept gives_with_no_key = requires(Lock& lock) { lock.give_after_fork(); };
+template <class Lock, class CtxT>
+concept holds_with_no_key = requires(Lock& lock, CtxT const& ctx) { lock.hold_for_fork(ctx); };
+static_assert(gives_with<detail::LockedForkKey> && !gives_with<int> && !gives_with_no_key<Held>);
+static_assert(holds_with<SpinnerCtx, detail::LockedForkKey> && !holds_with<ForegroundCtx, detail::LockedForkKey>);
+static_assert(!holds_with<SpinnerCtx, int> && !holds_with_no_key<Held, SpinnerCtx>);
+
 // The claim and the value take one cache line each, and the lock neither
 // copies nor moves.
 static_assert(sizeof(Held) == 128 && alignof(Held) == 64);

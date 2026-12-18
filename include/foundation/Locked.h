@@ -49,6 +49,27 @@
 //   reference can still store a borrow of T in an object outside the lock, as
 //   for each frame door.
 //
+// Fork
+//   A child after a fork holds only the thread that called fork.  A thread
+//   that held the lock at the fork can be in the middle of its section, so a
+//   child that freed its claim would read a half-written value.  So the owner
+//   of a lock of the process registers fork hooks (foundation/os/Fork.h):
+//
+//   locked.hold_for_fork(ctx, key)   the prepare hook takes the lock with no
+//                                    body and keeps it past its return, so
+//                                    no section is open at the fork
+//   locked.give_after_fork(key)      the parent hook and the child hook give
+//                                    the lock back with the holder door
+//
+//   The child runs as a copy of the forking thread, whose thread control
+//   block keeps its address, so the claim of the forking thread is the claim
+//   of the thread of the child (ThreadIdentity of foundation/core/Atomic.h),
+//   and only the holder frees a claim, also in the child.  The wait of the
+//   prepare hook spins with no bound, so its context owns Div.  Its length is
+//   the longest section of a holder of the lock.  Both doors take the key
+//   detail::LockedForkKey, and the rule owners admits the key only in the
+//   fork hooks of the owners of a lock.
+//
 // A Locked neither copies nor moves (Pinned): a waiter spins on the address
 // of its claim.  A const Locked lends nothing.
 
@@ -95,6 +116,20 @@ concept LeavesTheLock =
 template <class Body, class T>
 concept LockBody = std::is_nothrow_invocable_v<Body&&, T&> && LeavesTheLock<std::invoke_result_t<Body&&, T&>>
                 && core::FrameGates<Body>;
+
+namespace detail {
+
+// The key of the fork doors of a lock (the fork).  Its constructors are
+// user-provided, so no bit_cast builds one, and the rule owners admits a use
+// of it only in the fork hooks of the owners of a lock.
+class LockedForkKey final {
+public:
+    constexpr LockedForkKey() noexcept {}
+    constexpr LockedForkKey(LockedForkKey const& /*other*/) noexcept {}
+    LockedForkKey& operator=(LockedForkKey const&) = delete("a key lives for one call of a door");
+};
+
+}  // namespace detail
 
 template <class T>
     requires std::is_object_v<T> && (!std::is_const_v<T>) && std::is_nothrow_destructible_v<T>
@@ -217,6 +252,28 @@ public:
             return result;
         }
     }
+
+    // Takes the lock for a fork, with no body, and keeps it past the return
+    // (the fork).  The prepare hook of the owner of the lock calls it, so no
+    // section is open at the fork.  The spin has no bound, so the context owns
+    // Div, and the wait lasts at most the longest section of a holder.
+    // Complexity: the wait for each earlier holder.
+    template <SpinWaitCtx CtxT>
+    void hold_for_fork(CtxT const& ctx, detail::LockedForkKey /*key*/) noexcept {
+        static_cast<void>(ctx);
+        refuse_holder_();
+        while (!holder_.try_claim_by_caller()) {
+            while (holder_.load_acquire() != core::ThreadIdentity::no_thread) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        }
+    }
+
+    // Gives back the lock that hold_for_fork took (the fork): the parent hook
+    // after the fork, and the child hook, whose thread holds the claim of the
+    // forking thread.  A thread that does not hold the lock ends the process
+    // (the claim cell).  Complexity: one release store.
+    void give_after_fork(detail::LockedForkKey /*key*/) noexcept { holder_.release_by_caller(); }
 };
 
 }  // namespace foundation

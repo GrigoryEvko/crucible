@@ -5,7 +5,10 @@
 // thread gives no value after its turns, with no hang, and try_with gives no
 // value at once.  Eight threads that add through with, and eight that add
 // through with_turns, give a sum that counts each body that ran.  A thread
-// that takes a lock that it holds ends the process, in a child.
+// that takes a lock that it holds ends the process, in a child.  A fork while
+// a second thread writes in its section waits for the section through the
+// fork hooks of the lock, and the child sees a whole value and takes the
+// lock.
 
 #include <foundation/Locked.h>
 
@@ -16,6 +19,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Fork.h>
 
 #include <cstdint>
 #include <utility>
@@ -25,6 +29,7 @@ namespace {
 using ::fixy::TestRunnerCtx;
 namespace core = ::foundation::core;
 namespace eff = ::foundation::effects;
+namespace os = ::foundation::os;
 
 using Count = ::foundation::Locked<std::uint64_t>;
 
@@ -136,6 +141,75 @@ void test_a_take_by_the_holder_ends_the_child(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !report.is_exit_with(0));
 }
 
+// A value of two words that a section writes one at a time, so a reader
+// between the two writes sees half of it.
+struct Pair {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+
+// The lock of the fork test, its fork hooks, and the flags of its writer.
+constinit ::foundation::Locked<Pair> forked_lock{};
+constinit core::Atomic<std::uint32_t> is_in_section{0U};
+constinit core::Atomic<std::uint32_t> may_leave_section{0U};
+
+void hold_forked_lock() noexcept { forked_lock.hold_for_fork(spin_ctx(), ::foundation::detail::LockedForkKey{}); }
+
+void give_forked_lock() noexcept { forked_lock.give_after_fork(::foundation::detail::LockedForkKey{}); }
+
+// The hook of the test that lets the writer finish its section.  It registers
+// after the hooks of the lock, so its prepare runs first, and the prepare of
+// the lock then waits for the writer in its section.
+void let_writer_leave() noexcept { may_leave_section.store_release(1U); }
+
+// One thread writes the first word, and spins in the section until a fork
+// starts.  The thread of the fork forks while the writer is in the section.
+// The prepare hook of the lock waits for the section, so the child sees both
+// words.  The child hook gives back the claim of the forking thread, which
+// the thread of the child holds, so the child takes the lock.  A child with
+// no hooks would see the second word zero, and its take would fail on the
+// claim of a thread that the child lacks.
+void test_a_fork_waits_for_a_section(TestRunnerCtx const& test) {
+    os::register_fork_hooks(
+        os::ForkHooks{.prepare = &hold_forked_lock, .parent = &give_forked_lock, .child = &give_forked_lock})
+        .expect("the lock of the test takes a row");
+    os::register_fork_hooks(os::ForkHooks{.prepare = &let_writer_leave, .parent = nullptr, .child = nullptr})
+        .expect("the hook of the writer takes a row");
+    auto writer = [] noexcept {
+        forked_lock.with(spin_ctx(), [](Pair& pair) noexcept {
+            pair.first = 7;
+            is_in_section.store_release(1U);
+            while (may_leave_section.load_acquire() == 0U) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            for (std::uint32_t turn = 0; turn < 100000U; ++turn) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            pair.second = 7;
+        });
+    };
+    auto forker = [] noexcept {
+        while (is_in_section.load_acquire() == 0U) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        TestRunnerCtx const fork_test{eff::testing::test()};
+        ::fixy::check::expect_dies(
+            fork_test,
+            [] noexcept {
+                Pair const seen = forked_lock.try_with([](Pair& pair) noexcept { return pair; })
+                                      .expect("the child takes the lock after its child hook");
+                core::fatal("the child saw {} {}", seen.first, seen.second);
+            },
+            "the child saw 7 7");
+    };
+    ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, test,
+                                         "the lock under test and its flags are the state of the run",
+                                         ::fixy::thread::ThreadOptions{}, std::move(writer), std::move(forker))
+        .expect("the thread door starts the writer and the forker");
+    CRUCIBLE_TEST_ASSERT(test, forked_lock.try_with([](Pair& pair) noexcept { return pair.second; })
+                                   .is_some_and([](std::uint64_t second) noexcept { return second == 7; }));
+}
+
 }  // namespace
 
 int main() {
@@ -144,6 +218,7 @@ int main() {
     test_a_held_lock_runs_out_the_turns(test);
     test_sixteen_threads_add_under_the_lock(test);
     test_a_take_by_the_holder_ends_the_child(test);
+    test_a_fork_waits_for_a_section(test);
     ::fixy::check::pass(test, "test_locked: all PASSED\n");
     return 0;
 }
