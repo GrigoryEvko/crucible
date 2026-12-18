@@ -317,6 +317,11 @@
       "constructor": "(?<!~)\\bArrival\\("
     },
     {
+      "name": "neg_witness_concurrent_detail_hugespandoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bHugeSpanDoor\\("
+    },
+    {
       "name": "neg_witness_concurrent_erasedjob_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bErasedJob\\("
@@ -330,6 +335,11 @@
       "name": "neg_witness_concurrent_hostkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bHostKey\\("
+    },
+    {
+      "name": "neg_witness_concurrent_hugespan_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bHugeSpan\\("
     },
     {
       "name": "neg_witness_concurrent_jobframe_publishkey_direct_construction",
@@ -1887,6 +1897,11 @@
       "constructor": "(?<!~)\\bPageBackingKey\\("
     },
     {
+      "name": "neg_witness_pagebackingkeydoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bPageBackingKeyDoor\\("
+    },
+    {
       "name": "neg_witness_pages_pagerange_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPageRange\\("
@@ -2513,6 +2528,18 @@
     },
     {
       "type": "foundation::os::BookingDoor",
+      "header": "fixy/concurrent/HugePageBroker.h"
+    },
+    {
+      "type": "fixy::concurrent::HugeSpan",
+      "header": "fixy/concurrent/HugePageBroker.h"
+    },
+    {
+      "type": "fixy::PageBackingKeyDoor",
+      "header": "fixy/concurrent/HugePageBroker.h"
+    },
+    {
+      "type": "fixy::concurrent::detail::HugeSpanDoor",
       "header": "fixy/concurrent/HugePageBroker.h"
     },
     {

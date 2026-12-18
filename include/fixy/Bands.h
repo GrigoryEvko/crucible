@@ -324,9 +324,16 @@ public:
         delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
-// The key of a PageBacking band above Base.  No door of the tree reads the
-// census of a span into such a value, so only a test makes the key.
+// The door of the admission of a span of huge pages.  Its one definition is
+// in fixy/concurrent/HugePageBroker.h, beside the census of the span, and a
+// home row names that header.
+class PageBackingKeyDoor;
+
+// The key of a PageBacking band above Base: the door above, which admits a
+// span only when the census of its own range holds each unit huge, or a
+// test.
 class [[nodiscard]] PageBackingKey final {
+    friend class PageBackingKeyDoor;
     template <class Ctx>
         requires CtxMintsTestBandKey<Ctx>
     friend constexpr PageBackingKey mint_page_backing_key(Ctx const& ctx) noexcept;

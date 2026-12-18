@@ -517,6 +517,7 @@ home owner foundation::core::GrowTextDoor include/foundation/core/Grow.h | the d
 home owner foundation::core::PathTextDoor include/foundation/os/PathText.h | the door of a PathText to the raw constructor of a CText: CText befriends it, and its one definition gives the characters of a buffer that keeps its zero only to PathText
 home owner foundation::core::RowMismatchTextDoor include/foundation/diag/RowMismatch.h | the door of the text of a block of a row mismatch to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the buffer only to char_buffer
 home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verbs.h | the door of a SurfaceVerdict to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the verdict only to SurfaceVerdict
+home owner fixy::PageBackingKeyDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a band of huge pages: PageBackingKey befriends it, and its one definition makes the key only for admit_huge_span, which admits a span when the census of its own range holds each unit huge
 home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
@@ -710,6 +711,11 @@ witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foun
 # The key of a booking comes only from the door of fixy/concurrent/HugePageBroker.h.
 witness <foundation/os/PageSource.h> private | foundation::os::BookingKey | foundation::os::BookingKey{}
 witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::os::BookingDoor | foundation::os::BookingDoor{}
+# A span of huge pages comes only from its admission, after the census of its
+# own range held each unit huge.
+witness <fixy/concurrent/HugePageBroker.h> private | fixy::concurrent::HugeSpan | fixy::concurrent::HugeSpan{forge::rvalue<foundation::os::BookedSpan>(), forge::rvalue<foundation::os::SpanCensus>()}
+witness <fixy/concurrent/HugePageBroker.h> deleted | fixy::PageBackingKeyDoor | fixy::PageBackingKeyDoor{}
+witness <fixy/concurrent/HugePageBroker.h> deleted | fixy::concurrent::detail::HugeSpanDoor | fixy::concurrent::detail::HugeSpanDoor{}
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}

@@ -6536,6 +6536,9 @@ fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
 # context, which own no Block.
 fixy_test(test_concurrent_park_word)
 set_tests_properties(test_concurrent_park_word PROPERTIES PROCESSORS 4)
+# The broker of huge pages: a span whose census of its own range holds each
+# unit huge is admitted under the tier Huge, and each other span comes back.
+fixy_test(test_concurrent_huge_page_broker)
 fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
   "no matching function for call to .mint_park_seed"
   "CtxMayUseFutex")
