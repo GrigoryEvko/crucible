@@ -41,6 +41,14 @@
 //   the claim only when a read finds the claim free.  So the cache line stays
 //   shared while the holder runs, and the holder pays no miss for its
 //   release.  The spin never yields, because sched_yield is a system call.
+//   In the spin with no bound of with and hold_for_fork, the pauses between
+//   two reads of the claim double after each read that finds it held, from
+//   one pause up to kMostSpinPauses.  So a waiter on a holder that lost its
+//   core, or on a long queue of holders, reads the claim at a falling rate,
+//   and its spin costs few instructions and little traffic on the line.  A
+//   waiter of a short section reads the claim again after a few pauses, and
+//   a waiter finds a free claim at most kMostSpinPauses pauses after the
+//   release.  with_turns reads the claim after each pause of its turns.
 //
 // Body
 //   A body takes T& with no throw, its result leaves the lock (void, or a
@@ -77,6 +85,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
@@ -96,6 +105,16 @@ struct SpinTurnDomain final {};
 // A count of the turns of a spin.  One turn is one read of the claim and one
 // CRUCIBLE_SPIN_PAUSE.
 using SpinTurns = core::CountOf<SpinTurnDomain, std::uint32_t>;
+
+// The most pauses between two reads of the claim in a spin with no bound
+// (the spin).  A pause takes some tens of nanoseconds, so the step of a
+// waiter past a release is at most some microseconds.
+inline constexpr std::int64_t kMostSpinPauses = 128;
+
+// The pauses between two reads of the claim in a spin with no bound: one at
+// the first read, and twice as many after each read that finds the claim
+// held, up to kMostSpinPauses (the spin).
+using SpinBackoff = core::Backoff<core::unit::Count<SpinTurnDomain>, 1, kMostSpinPauses>;
 
 // A context that may wait in the spin of with: it owns Div, because the wait
 // has no exit until the release, and it owns neither IO nor Block.  A context
@@ -171,6 +190,20 @@ class Locked final : Pinned<Locked<T>> {
         return true;
     }
 
+    // Claims the lock after a spin with no bound, whose pauses between two
+    // reads of the claim back off (the spin).
+    void claim_with_no_bound_() noexcept {
+        SpinBackoff backoff = SpinBackoff::first();
+        while (!holder_.try_claim_by_caller()) {
+            while (holder_.load_acquire() != core::ThreadIdentity::no_thread) {
+                for (std::int64_t pause = 0; pause < backoff.count().raw(); ++pause) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+                backoff = backoff.doubled();
+            }
+        }
+    }
+
 public:
     // A lock that no thread holds, over a value-initialized T.
     constexpr Locked() noexcept
@@ -238,11 +271,7 @@ public:
     given_t<Body> with(CtxT const& ctx, Body&& body) noexcept {
         static_cast<void>(ctx);
         refuse_holder_();
-        while (!holder_.try_claim_by_caller()) {
-            while (holder_.load_acquire() != core::ThreadIdentity::no_thread) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
-        }
+        claim_with_no_bound_();
         if constexpr (std::is_void_v<given_t<Body>>) {
             ::foundation::linear::call_lent(static_cast<Body&&>(body), value_);
             holder_.release_by_caller();
@@ -262,11 +291,7 @@ public:
     void hold_for_fork(CtxT const& ctx, detail::LockedForkKey /*key*/) noexcept {
         static_cast<void>(ctx);
         refuse_holder_();
-        while (!holder_.try_claim_by_caller()) {
-            while (holder_.load_acquire() != core::ThreadIdentity::no_thread) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
-        }
+        claim_with_no_bound_();
     }
 
     // Gives back the lock that hold_for_fork took (the fork): the parent hook

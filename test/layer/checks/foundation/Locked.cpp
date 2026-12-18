@@ -78,6 +78,20 @@ static_assert(gives_with<detail::LockedForkKey> && !gives_with<int> && !gives_wi
 static_assert(holds_with<SpinnerCtx, detail::LockedForkKey> && !holds_with<ForegroundCtx, detail::LockedForkKey>);
 static_assert(!holds_with<SpinnerCtx, int> && !holds_with_no_key<Held, SpinnerCtx>);
 
+// The back-off of a spin with no bound: one pause at the first read, twice as
+// many after each held read, and at most kMostSpinPauses, which the doubles
+// reach and each later double keeps.
+constexpr bool doubles_up_to_the_most() noexcept {
+    SpinBackoff backoff = SpinBackoff::first();
+    if (backoff.count().raw() != 1) return false;
+    for (std::int64_t expected = 2; expected <= kMostSpinPauses; expected *= 2) {
+        backoff = backoff.doubled();
+        if (backoff.count().raw() != expected) return false;
+    }
+    return backoff.doubled().count().raw() == kMostSpinPauses;
+}
+static_assert(doubles_up_to_the_most());
+
 // The claim and the value take one cache line each, and the lock neither
 // copies nor moves.
 static_assert(sizeof(Held) == 128 && alignof(Held) == 64);
