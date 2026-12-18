@@ -54,13 +54,9 @@ template <class Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
 book_test_span(Ctx const& ctx, ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
 
-namespace detail {
-
 // The builder of a span of huge pages.  Its member is private, and its one
 // friend is admit_huge_span.
 class HugeSpanDoor;
-
-}  // namespace detail
 
 // A booked span whose census measured its own range and holds each unit huge
 // (span of huge pages).  Only admit_huge_span makes one.
@@ -89,7 +85,7 @@ public:
     [[nodiscard]] ::foundation::os::SpanCensus census() const noexcept { return census_; }
 
 private:
-    friend class detail::HugeSpanDoor;
+    friend class HugeSpanDoor;
 
     HugeSpan(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept
         : span_{static_cast<::foundation::os::BookedSpan&&>(span)}, census_{census} {}
@@ -107,8 +103,7 @@ using AdmittedSpan = ::foundation::core::OneOf<BackedHugeSpan, ::foundation::os:
 [[nodiscard]] AdmittedSpan admit_huge_span(::foundation::os::BookedSpan&& span,
                                            ::foundation::os::SpanCensus census) noexcept;
 
-namespace detail {
-
+// No object of the class exists.
 class HugeSpanDoor final : ::foundation::NoObject<HugeSpanDoor> {
     friend AdmittedSpan fixy::concurrent::admit_huge_span(::foundation::os::BookedSpan&& span,
                                                           ::foundation::os::SpanCensus census) noexcept;
@@ -118,8 +113,6 @@ class HugeSpanDoor final : ::foundation::NoObject<HugeSpanDoor> {
         return HugeSpan{static_cast<::foundation::os::BookedSpan&&>(span), census};
     }
 };
-
-}  // namespace detail
 
 }  // namespace fixy::concurrent
 
@@ -147,7 +140,7 @@ namespace fixy::concurrent {
     }
     return AdmittedSpan{::fixy::mint_band<BackedHugeSpan>(
         ::fixy::PageBackingKeyDoor::make_(),
-        detail::HugeSpanDoor::build_(static_cast<::foundation::os::BookedSpan&&>(span), census))};
+        HugeSpanDoor::build_(static_cast<::foundation::os::BookedSpan&&>(span), census))};
 }
 
 }  // namespace fixy::concurrent

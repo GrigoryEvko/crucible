@@ -2460,6 +2460,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::HugeSpan,
      "a span of huge pages that a census admitted: an owner of a mapping that moves to the thread that takes it, and "
      "the band of its backing carries its claim"},
+    {^^::fixy::concurrent::HugeSpanDoor,
+     "the door that builds a span of huge pages: it has a static member only, no object of it exists, and it is "
+     "never a value"},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
                          "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "
