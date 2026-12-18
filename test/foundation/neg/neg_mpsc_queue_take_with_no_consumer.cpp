@@ -24,6 +24,6 @@ private:
 
 int main() {
     ::foundation::core::IntrusiveMpscQueue<Node, &Node::link, Consumer> queue{};
-    static_cast<void>(queue.take([](Node&) noexcept {}));
+    static_cast<void>(queue.take());
     return 0;
 }

@@ -75,7 +75,9 @@ struct RemoteDoor {
     // Pushes the envelope to the inbox of the heap of the entry.  The door of
     // the root reaches only the HeapInbox of the heap, and no other field of
     // the owner.  Complexity: O(1), one exchange.
-    static void push_to(ChunkOwner owner, Envelope& envelope) noexcept { push_to_inbox_(owner, envelope); }
+    static void push_to(ChunkOwner owner, EnvelopeLease envelope) noexcept {
+        push_to_inbox_(owner, static_cast<EnvelopeLease&&>(envelope));
+    }
 
     // True when the outbox of the heap holds an open envelope: one load.
     [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept { return heap.open_envelopes_ != 0; }
@@ -87,13 +89,16 @@ struct RemoteDoor {
         CRUCIBLE_FATAL_INVARIANT(heap.open_envelopes_ != 0);
         --heap.open_envelopes_;
         std::uint64_t const address = slot.end - sizeof(Envelope);
-        Envelope& envelope = *__builtin_bit_cast(Envelope*, address);
+        // The envelope of an open slot is in no inbox, and the slot is its
+        // one name, so the post makes its lease.
+        EnvelopeLease envelope = core::mint_node_lease<Envelope, &Envelope::link>(
+            core::detail::NodeLeaseKey{}, *__builtin_bit_cast(Envelope*, address));
         std::uint64_t const first = address + kEnvelopeHeaderBytes;
-        envelope.count = EnvelopeWords{core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
-                                           .expect("an envelope holds at most kEnvelopeBlocks words")};
-        envelope.key = slot.key;
-        envelope.origin = heap.self_;
-        push_to(owner_of_key(slot.key), envelope);
+        envelope->count = EnvelopeWords{core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
+                                            .expect("an envelope holds at most kEnvelopeBlocks words")};
+        envelope->key = slot.key;
+        envelope->origin = heap.self_;
+        push_to(owner_of_key(slot.key), static_cast<EnvelopeLease&&>(envelope));
         slot = OutboxSlot{};
     }
 
@@ -111,27 +116,30 @@ struct RemoteDoor {
         return spare;
     }
 
-    // Keeps the empty envelope as a spare of the heap.
-    static void keep_spare(HeapState& heap, Envelope& envelope) noexcept {
-        envelope.key = EnvelopeKey::none;
-        envelope.count = EnvelopeWords{std::uint16_t{0}};
-        envelope.blocks.set(core::index<0>(), AddressWord{heap.spare_envelopes_});
-        heap.spare_envelopes_ = __builtin_bit_cast(std::uint64_t, &envelope);
+    // Keeps the empty envelope as a spare of the heap.  The list of the spares
+    // names the envelope by its address word from then on, so the lease ends.
+    static void keep_spare(HeapState& heap, EnvelopeLease envelope) noexcept {
+        envelope->key = EnvelopeKey::none;
+        envelope->count = EnvelopeWords{std::uint16_t{0}};
+        envelope->blocks.set(core::index<0>(), AddressWord{heap.spare_envelopes_});
+        heap.spare_envelopes_ = envelope.address(core::detail::NodeLeaseKey{});
         heap.spare_count_ = core::checked_add(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("the envelope table holds fewer envelopes than a count of 32 bits");
+        static_cast<EnvelopeLease&&>(envelope).end("the spare list of the heap names the envelope by its address");
     }
 
     // Keeps the drained envelope as a spare of the heap while the heap holds
     // fewer than kKeptEnvelopes spares, else sends it back to its origin
     // with the key none and no word (the return).
-    static void keep_or_return(HeapState& heap, Envelope& envelope) noexcept {
-        if (heap.spare_count_ < kKeptEnvelopes || envelope.origin == heap.self_) {
-            keep_spare(heap, envelope);
+    static void keep_or_return(HeapState& heap, EnvelopeLease envelope) noexcept {
+        if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self_) {
+            keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
-        envelope.key = EnvelopeKey::none;
-        envelope.count = EnvelopeWords{std::uint16_t{0}};
-        push_to(envelope.origin, envelope);
+        envelope->key = EnvelopeKey::none;
+        envelope->count = EnvelopeWords{std::uint16_t{0}};
+        ChunkOwner const origin = envelope->origin;
+        push_to(origin, static_cast<EnvelopeLease&&>(envelope));
     }
 };
 
@@ -176,12 +184,13 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
 
 core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
     std::size_t filled = 0;
-    auto const give_back = [this, wanted, &filled](Envelope& envelope) noexcept {
+    auto const give_back = [this, wanted, &filled](EnvelopeLease lease) noexcept {
         // An envelope that came back from the owner of its words holds none.
-        if (envelope.key == EnvelopeKey::none) {
-            detail::RemoteDoor::keep_spare(*this, envelope);
+        if (lease->key == EnvelopeKey::none) {
+            detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
             return;
         }
+        Envelope& envelope = *lease;
         // Each envelope with words is a host envelope of a class of the heap
         // with at most kEnvelopeBlocks words, so its class indexes the
         // tables of the classes and its count stays in its words.
@@ -208,10 +217,18 @@ core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
         if (count != put) {
             give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
         }
-        detail::RemoteDoor::keep_or_return(*this, envelope);
+        detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
     };
     HeapInboxConsumer consumer{};
-    while (inbox_.queue_.take(consumer, give_back) == core::MpscTakeKind::taken) {}
+    bool is_taken = true;
+    while (is_taken) {
+        is_taken = inbox_.queue_.take(consumer).match(
+            [&give_back](EnvelopeLease lease) noexcept {
+                give_back(static_cast<EnvelopeLease&&>(lease));
+                return true;
+            },
+            [](core::MpscMiss /*miss*/) noexcept { return false; });
+    }
     return core::ElementCount{filled};
 }
 

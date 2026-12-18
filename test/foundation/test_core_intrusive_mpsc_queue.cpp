@@ -17,7 +17,9 @@
 //
 // The consumer of each queue holds the token of the consumer, which each door
 // of the take asks for.  Each node lives in a Box, and the list of each
-// producer keeps its Boxes until the threads join.  A link names a node of another owner, so no node
+// producer keeps its Boxes until the threads join.  A push takes the lease of
+// a node in its Box, and each lease that a take gives ends with the reason
+// that the Box keeps the node.  A link names a node of another owner, so no node
 // lives in an arena.  The test runs in the tsan preset with no suppression.
 
 #include <foundation/core/IntrusiveMpscQueue.h>
@@ -78,6 +80,34 @@ private:
 
 template <class Pause>
 using Queue = core::IntrusiveMpscQueue<Item, &Item::link, Consumer, Pause>;
+using Lease = core::NodeLease<Item, &Item::link>;
+
+// The lease of a node in its Box, which the test pushes.  The Box keeps the
+// node, and the lease names it until the push.
+[[nodiscard]] Lease lease_of(Item& item) noexcept {
+    return core::mint_node_lease<Item, &Item::link>(core::detail::NodeLeaseKey{}, item);
+}
+
+// The answer of one take of the test: a taken node, or the miss of the
+// queue.
+enum class Kind : std::uint8_t {
+    taken,
+    empty,
+    link_missing,
+};
+
+// Takes the front node, gives it to body, and ends its lease: the Box of the
+// test keeps the node.  Gives the answer of the take.
+template <class Q, class Body>
+[[nodiscard]] Kind take_with(Q& queue, Consumer& consumer, Body const& body) noexcept {
+    return queue.take(consumer).match(
+        [&body](Lease lease) noexcept {
+            body(*lease);
+            static_cast<Lease&&>(lease).end("the Box of the test keeps the node");
+            return Kind::taken;
+        },
+        [](core::MpscMiss miss) noexcept { return miss == core::MpscMiss::empty ? Kind::empty : Kind::link_missing; });
+}
 
 // The gate of the gated pause: 1 arms it, the paused push stores 2 when it
 // stops, and 0 lets it go on.
@@ -134,27 +164,26 @@ void empty_and_order_on_one_thread(TestRunnerCtx const& test) {
         ++taken.count;
         taken.last = item.sequence;
     };
-    CRUCIBLE_TEST_ASSERT(test, queue.take(consumer, record) == core::MpscTakeKind::empty);
+    CRUCIBLE_TEST_ASSERT(test, take_with(queue, consumer, record) == Kind::empty);
     CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
     bool is_in_order = true;
     core::Box<Item> first = make_item(0, 1);
     core::Box<Item> second = make_item(0, 2);
     core::Box<Item> third = make_item(0, 3);
-    queue.push(*first);
+    queue.push(lease_of(*first));
     CRUCIBLE_TEST_ASSERT(test, queue.has_linked_node(consumer));
-    queue.push(*second);
-    queue.push(*third);
+    queue.push(lease_of(*second));
+    queue.push(lease_of(*third));
     for (std::uint32_t sequence = 1; sequence <= 3; ++sequence) {
         is_in_order = is_in_order && queue.has_linked_node(consumer)
-                   && queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == sequence;
+                   && take_with(queue, consumer, record) == Kind::taken && taken.last == sequence;
     }
     CRUCIBLE_TEST_ASSERT(test, is_in_order && taken.count == 3);
     CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
-    CRUCIBLE_TEST_ASSERT(test, queue.take(consumer, record) == core::MpscTakeKind::empty);
+    CRUCIBLE_TEST_ASSERT(test, take_with(queue, consumer, record) == Kind::empty);
     // A node after the stub went back: the stub holds its link.
-    queue.push(*first);
-    CRUCIBLE_TEST_ASSERT(test,
-                         queue.has_linked_node(consumer) && queue.take(consumer, record) == core::MpscTakeKind::taken);
+    queue.push(lease_of(*first));
+    CRUCIBLE_TEST_ASSERT(test, queue.has_linked_node(consumer) && take_with(queue, consumer, record) == Kind::taken);
     CRUCIBLE_TEST_ASSERT(test, !queue.has_linked_node(consumer));
     pass(test, "  empty_and_order_on_one_thread: PASSED\n");
 }
@@ -166,15 +195,15 @@ void link_missing_is_seen(TestRunnerCtx const& test) {
     Consumer consumer = Consumer::make();
     core::Box<Item> first = make_item(0, 1);
     core::Box<Item> second = make_item(0, 2);
-    queue.push(*first);
+    queue.push(lease_of(*first));
     core::Atomic<std::uint32_t> kind_seen{0};
     gate.store_release(1);
-    auto pusher = [&queue, &second]() noexcept { queue.push(*second); };
+    auto pusher = [&queue, &second]() noexcept { queue.push(lease_of(*second)); };
     auto taker = [&queue, &consumer, &kind_seen]() noexcept {
         while (gate.load_acquire() != 2) {
             CRUCIBLE_SPIN_PAUSE;
         }
-        core::MpscTakeKind const kind = queue.take(consumer, [](Item&) noexcept {});
+        Kind const kind = take_with(queue, consumer, [](Item&) noexcept {});
         kind_seen.store_release(static_cast<std::uint32_t>(kind));
         gate.store_release(0);
     };
@@ -183,17 +212,15 @@ void link_missing_is_seen(TestRunnerCtx const& test) {
                                          "the queue and the gate under test are the state of the run",
                                          ::fixy::thread::ThreadOptions{}, std::move(pusher), std::move(taker))
         .expect("the thread door starts the pusher and the taker");
-    CRUCIBLE_TEST_ASSERT(test,
-                         kind_seen.load_acquire() == static_cast<std::uint32_t>(core::MpscTakeKind::link_missing));
+    CRUCIBLE_TEST_ASSERT(test, kind_seen.load_acquire() == static_cast<std::uint32_t>(Kind::link_missing));
     Taken taken{};
     auto const record = [&taken](Item& item) noexcept {
         ++taken.count;
         taken.last = item.sequence;
     };
-    bool const takes_first = queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == 1;
-    bool const takes_second = queue.take(consumer, record) == core::MpscTakeKind::taken && taken.last == 2;
-    CRUCIBLE_TEST_ASSERT(test,
-                         takes_first && takes_second && queue.take(consumer, record) == core::MpscTakeKind::empty);
+    bool const takes_first = take_with(queue, consumer, record) == Kind::taken && taken.last == 1;
+    bool const takes_second = take_with(queue, consumer, record) == Kind::taken && taken.last == 2;
+    CRUCIBLE_TEST_ASSERT(test, takes_first && takes_second && take_with(queue, consumer, record) == Kind::empty);
     pass(test, "  link_missing_is_seen: PASSED\n");
 }
 
@@ -215,7 +242,7 @@ struct Tally {
 };
 
 // One stress run of two producers and one consumer.
-template <Drain Kind>
+template <Drain Mode>
 [[nodiscard]] Tally run_stress() noexcept {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::Box<Held> first_held = core::mint_box<Held>(alloc);
@@ -228,7 +255,7 @@ template <Drain Kind>
         StressPause::is_gated = producer == 0;
         for (std::uint32_t sequence = 0; sequence < kItems; ++sequence) {
             core::Box<Item> item = make_item(producer, sequence);
-            queue.push(*item);
+            queue.push(lease_of(*item));
             static_cast<void>(held.append(std::move(item)).expect("the list holds each node of a producer"));
         }
         static_cast<void>(finished.fetch_add_acq_rel(1));
@@ -245,14 +272,14 @@ template <Drain Kind>
         };
         while (true) {
             bool const is_done = finished.load_acquire() == 2;
-            core::MpscTakeKind const kind = queue.take(token, record);
-            if (kind == core::MpscTakeKind::link_missing) {
+            Kind const kind = take_with(queue, token, record);
+            if (kind == Kind::link_missing) {
                 ++tally.missing_links;
                 missing_seen.store_release(1);
-                if constexpr (Kind == Drain::ends_at_missing_link) return;
+                if constexpr (Mode == Drain::ends_at_missing_link) return;
             }
-            if (kind == core::MpscTakeKind::empty && is_done) return;
-            if (kind != core::MpscTakeKind::taken) CRUCIBLE_SPIN_PAUSE;
+            if (kind == Kind::empty && is_done) return;
+            if (kind != Kind::taken) CRUCIBLE_SPIN_PAUSE;
         }
     };
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};

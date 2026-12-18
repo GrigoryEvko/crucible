@@ -406,6 +406,7 @@ that the axis does not apply to the row.
 | `mint_marked_address` | `include/foundation/core/MarkedAddress.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_masked_array` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 20 |
 | `mint_member_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 5 |
+| `mint_node_lease` | `include/foundation/core/IntrusiveMpscQueue.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_partition_plan` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_power_of_two` | `include/foundation/core/PowerOfTwo.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_product_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -484,4 +485,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 235 | 89 | 142 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 236 | 89 | 143 | 4 | 0 | 0 |

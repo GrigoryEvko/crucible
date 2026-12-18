@@ -144,6 +144,12 @@ struct alignas(64) Envelope final {
 // The bytes from the start of an envelope to its first word.
 inline constexpr std::size_t kEnvelopeHeaderBytes = 16;
 
+// The lease of an envelope that is in no inbox (the nodes of
+// foundation/core/IntrusiveMpscQueue.h): a post makes one from the address of
+// the envelope of its slot, a push to an inbox takes it, and a drain gives
+// one for each envelope that it takes.
+using EnvelopeLease = ::foundation::core::NodeLease<Envelope, &Envelope::link>;
+
 // One slot of the outbox (the outbox slot).
 struct OutboxSlot final {
     std::uint64_t cursor = 0;

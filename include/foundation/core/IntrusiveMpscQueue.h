@@ -11,12 +11,22 @@
 //                                            member Link is an MpscLink<Node>,
 //                                            with the proof class Consumer of
 //                                            its one consumer
-//   queue.push(node)                         a producer links the node at the
-//                                            back: one exchange and one store
-//   queue.take(consumer, body)               the consumer takes the front
-//                                            node and gives it to body, or
-//                                            tells that the queue is empty or
-//                                            that a link is missing
+//   NodeLease<Node, Link>                    the one name of a node that is in
+//                                            no queue: one pointer, linear
+//   mint_node_lease<Node, Link>(key, node)   the lease of a node, with the key
+//                                            of the doors that name a node by
+//                                            itself
+//   *lease, lease->member                    the node, while the lease holds it
+//   lease.address(key)                       the address of the node as a word
+//   std::move(lease).end(reason)             ends the lease, with the reason of
+//                                            the caller: the one drop door
+//   queue.push(lease)                        a producer gives the lease and
+//                                            links its node at the back: one
+//                                            exchange and one store
+//   queue.take(consumer)                     the consumer takes the front node
+//                                            as a lease, or the miss: the
+//                                            queue is empty, or a link is
+//                                            missing
 //   queue.has_linked_node(consumer)          the consumer learns with two
 //                                            loads whether a take can give a
 //                                            node
@@ -47,7 +57,7 @@
 // Take
 //   Only the consumer reads the front.  A node whose link is missing ends the
 //   take: a producer exchanged the back past it and has not yet stored the
-//   link.  The take then gives MpscTakeKind::link_missing and gives no node,
+//   link.  The take then gives MpscMiss::link_missing and gives no node,
 //   so a later take finds the node again once the link is stored.  A
 //   producer that stops for ever between its exchange and its store, such as
 //   a thread that a fork left behind, keeps each later node in the queue, and
@@ -57,10 +67,16 @@
 //
 // Nodes
 //   A node is in at most one queue at a time, and it lives until the consumer
-//   takes it.  A producer gives up the node at its push, and the consumer owns
-//   it after its take.  The stub is a node of the queue itself, so Node has a
-//   default constructor, and the queue cannot copy or move: each link of its
-//   nodes can name the stub.
+//   takes it.  The lease is the one name of a node that is in no queue: a
+//   push takes the lease by move, and a take gives a new lease of the front
+//   node.  The lease is linear, so each lease that a take gives goes to a
+//   push or to its end, and no path drops a node in silence.  A lease does
+//   not copy, so no node is pushed two times.  Only the key NodeLeaseKey
+//   makes a lease of a node by its name, and the rule owners admits the key
+//   only in the owners of nodes: foundation/alloc, whose envelopes are words
+//   of a table, and the test of this header.  The stub is a node of the queue
+//   itself, so Node has a default constructor, and the queue cannot copy or
+//   move: each link of its nodes can name the stub.
 //
 // Pause
 //   Pause is a seam of the stress test: Pause::between_exchange_and_link()
@@ -74,9 +90,12 @@
 //   their own, so the producers and the consumer share no line apart from the
 //   links of the nodes.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Text.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -105,12 +124,93 @@ struct NoMpscPause final {
     CRUCIBLE_INLINE static void between_exchange_and_link() noexcept {}
 };
 
-// The answer of a take (the take).
-enum class MpscTakeKind : std::uint8_t {
-    taken,
+// The miss of a take (the take): the queue is empty, or a producer has not
+// yet stored the link of the front node.
+enum class MpscMiss : std::uint8_t {
     empty,
     link_missing,
 };
+
+// A node of a queue and its link: Link is a pointer to the MpscLink<Node>
+// member of the class Node.
+template <class Node, auto Link>
+concept QueueNode = std::is_class_v<Node> && std::is_same_v<decltype(Link), MpscLink<Node> Node::*>;
+
+template <class Node, auto Link>
+    requires QueueNode<Node, Link>
+class NodeLease;
+
+namespace detail {
+
+// The key of the doors of a lease that name a node by itself: the mint from
+// a node and the address word of a lease (the nodes).  Its constructors are
+// user-provided, so no bit_cast builds one, and the rule owners admits a use
+// of it only in foundation/alloc and in the test of this header.
+class NodeLeaseKey final {
+public:
+    constexpr NodeLeaseKey() noexcept {}
+    constexpr NodeLeaseKey(NodeLeaseKey const& /*other*/) noexcept {}
+    NodeLeaseKey& operator=(NodeLeaseKey const&) = delete("a key lives for one call of a door");
+};
+
+}  // namespace detail
+
+template <class Node, auto Link>
+    requires QueueNode<Node, Link>
+[[nodiscard]] NodeLease<Node, Link> mint_node_lease(detail::NodeLeaseKey key, Node& node) noexcept;
+
+// The one name of a node that is in no queue (the nodes).  It holds the
+// address of the node and nothing else.  It is linear: a push takes it, and
+// end() is the one drop door, so no lease of a taken node ends in silence.
+// A byte_seal keeps bit_cast from building one out of bytes.
+template <class Node, auto Link>
+    requires QueueNode<Node, Link>
+class [[nodiscard]][[= ::foundation::linear::linear{}]] NodeLease final {
+public:
+    NodeLease(NodeLease const&) = delete("a lease is the one name of its node: a copy would push the node two times");
+    NodeLease& operator=(NodeLease const&) = delete("a lease is the one name of its node");
+    constexpr NodeLease(NodeLease&&) noexcept = default;
+    NodeLease& operator=(NodeLease&&) = delete("a lease names one node for its life");
+    ~NodeLease() = default;
+
+    // The node, while the lease holds it.
+    [[nodiscard]] Node& operator*() & noexcept { return *node_; }
+    [[nodiscard]] Node const& operator*() const& noexcept { return *node_; }
+    [[nodiscard]] Node* operator->() & noexcept { return node_; }
+    [[nodiscard]] Node const* operator->() const& noexcept { return node_; }
+
+    // The address of the node as a word, for an owner that keeps the node
+    // by its address, such as the spare envelopes of a heap.
+    [[nodiscard]] std::uint64_t address(detail::NodeLeaseKey /*key*/) const noexcept {
+        return __builtin_bit_cast(std::uint64_t, node_);
+    }
+
+    // Ends the lease, with the reason of the caller: the node stays where it
+    // is, and the caller keeps it by a name of its own.  It is the one drop
+    // door of a lease.
+    [[= ::foundation::linear::drop_door{}]] void end(TextView reason) && noexcept { static_cast<void>(reason); }
+
+private:
+    template <class QueueNodeType, auto QueueLink, class Consumer, class Pause>
+        requires std::is_class_v<Consumer> && (!std::is_copy_constructible_v<Consumer>)
+    friend class IntrusiveMpscQueue;
+    template <class MintNode, auto MintLink>
+        requires QueueNode<MintNode, MintLink>
+    friend NodeLease<MintNode, MintLink> mint_node_lease(detail::NodeLeaseKey key, MintNode& node) noexcept;
+
+    constexpr explicit NodeLease(Node& node) noexcept : node_{__builtin_addressof(node)} {}
+
+    Node* node_ = nullptr;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The lease of a node that is in no queue, with the key of the doors that
+// name a node by itself (the nodes).  Complexity: O(1).
+template <class Node, auto Link>
+    requires QueueNode<Node, Link>
+[[nodiscard]] NodeLease<Node, Link> mint_node_lease(detail::NodeLeaseKey /*key*/, Node& node) noexcept {
+    return NodeLease<Node, Link>{node};
+}
 
 // The queue (the header).  Link is a pointer to the MpscLink<Node> member of
 // Node, and Consumer is the token of the one consumer (the consumer).  The
@@ -127,28 +227,27 @@ public:
     IntrusiveMpscQueue&
     operator=(IntrusiveMpscQueue const&) = delete("the links of the nodes of a queue can name its stub");
 
-    // Links the node at the back of the queue (the push).  Any thread can
-    // call it.  The node is in no queue.  Complexity: O(1), one exchange and
-    // one release store, wait-free.
-    void push(Node& node) noexcept {
-        (node.*Link).next_.store_release(nullptr);
-        Node* const before = back_.exchange_acq_rel(&node);
-        Pause::between_exchange_and_link();
-        (before->*Link).next_.store_release(&node);
+    // The lease of a node of this queue.
+    using lease_type = NodeLease<Node, Link>;
+
+    // Takes the lease and links its node at the back of the queue (the
+    // push).  Any thread can call it.  Complexity: O(1), one exchange and one
+    // release store, wait-free.
+    void push(lease_type lease) noexcept {
+        Node& node = *lease.node_;
+        ::foundation::linear::drop(static_cast<lease_type&&>(lease));
+        link_back_(node);
     }
 
-    // Takes the front node, gives it to body, and gives taken (the take).
-    // body takes a Node&, and the consumer owns the node from then on.  An
-    // empty queue and a missing link give their kind and call no body.  Only
-    // the holder of the token of the consumer calls it.  Complexity: O(1),
-    // and one exchange when the last node leaves through the stub.
-    template <class Body>
-        requires std::is_nothrow_invocable_v<Body&, Node&>
-    [[nodiscard]] MpscTakeKind take(Consumer& /*consumer*/, Body&& body) noexcept {
+    // Takes the front node as a lease (the take), and the consumer holds the
+    // node from then on.  An empty queue and a missing link give their miss.
+    // Only the holder of the token of the consumer calls it.  Complexity:
+    // O(1), and one exchange when the last node leaves through the stub.
+    [[nodiscard]] Result<lease_type, MpscMiss> take(Consumer& /*consumer*/) noexcept {
         Node* front = front_;
         Node* next = link_of_(*front);
         if (front == &stub_) {
-            if (next == nullptr) return is_back_(stub_) ? MpscTakeKind::empty : MpscTakeKind::link_missing;
+            if (next == nullptr) return err(is_back_(stub_) ? MpscMiss::empty : MpscMiss::link_missing);
             front_ = next;
             front = next;
             next = link_of_(*front);
@@ -157,14 +256,13 @@ public:
             // The front is the last linked node.  It is the back, or a
             // producer exchanged the back past it and has not stored its
             // link.
-            if (!is_back_(*front)) return MpscTakeKind::link_missing;
-            push(stub_);
+            if (!is_back_(*front)) return err(MpscMiss::link_missing);
+            link_back_(stub_);
             next = link_of_(*front);
-            if (next == nullptr) return MpscTakeKind::link_missing;
+            if (next == nullptr) return err(MpscMiss::link_missing);
         }
         front_ = next;
-        ::foundation::linear::call_lent(body, *front);
-        return MpscTakeKind::taken;
+        return lease_type{*front};
     }
 
     // True when a take can give a node: the front is a node of a producer,
@@ -177,6 +275,15 @@ public:
     }
 
 private:
+    // Links the node at the back: the push of a lease, and the push of the
+    // stub by a take.
+    void link_back_(Node& node) noexcept {
+        (node.*Link).next_.store_release(nullptr);
+        Node* const before = back_.exchange_acq_rel(&node);
+        Pause::between_exchange_and_link();
+        (before->*Link).next_.store_release(&node);
+    }
+
     [[nodiscard]] static Node* link_of_(Node& node) noexcept { return (node.*Link).next_.load_acquire(); }
     [[nodiscard]] bool is_back_(Node const& node) const noexcept { return back_.load_acquire() == &node; }
 

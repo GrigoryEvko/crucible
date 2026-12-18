@@ -189,8 +189,9 @@ struct RootDoor {
     // it reaches the inbox alone.  It pushes, and gives no Ref of the inbox,
     // because the borrow check reads the Ref of a record as a borrow of a
     // temporary here.
-    static void push_to_inbox(AllocRoot& root, ChunkOwner owner, Envelope& envelope) noexcept {
-        HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner))).push(envelope);
+    static void push_to_inbox(AllocRoot& root, ChunkOwner owner, EnvelopeLease envelope) noexcept {
+        HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))
+            .push(static_cast<EnvelopeLease&&>(envelope));
     }
 
     [[nodiscard]] static bool claim_start(AllocRoot& root) noexcept {
@@ -348,8 +349,8 @@ core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
 
 std::uint64_t claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
 
-void push_to_inbox_(ChunkOwner owner, Envelope& envelope) noexcept {
-    RootDoor::push_to_inbox(alloc_root_, owner, envelope);
+void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
+    RootDoor::push_to_inbox(alloc_root_, owner, static_cast<EnvelopeLease&&>(envelope));
 }
 
 core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {

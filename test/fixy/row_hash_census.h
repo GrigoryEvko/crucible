@@ -1531,6 +1531,9 @@ inline constexpr StatedZero kZeros[] = {
      "an intrusive queue of many producers and one consumer: it holds links and a stub, and makes no claim about "
      "a node"},
     {^^::foundation::core::NoMpscPause, "the pause of a push that runs nothing: it holds nothing"},
+    {^^::foundation::core::NodeLease,
+     "the lease of a node that is in no intrusive queue: one address of a node, and it makes no claim about the "
+     "node"},
     {^^::foundation::core::NonZeroCount,
      "the proof that a count of elements is not zero: a number, which makes no claim that a grade carries"},
     {^^::foundation::core::FixedArray,

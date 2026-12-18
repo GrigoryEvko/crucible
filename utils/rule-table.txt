@@ -801,6 +801,10 @@ witness <foundation/core/MarkedAddress.h> private | foundation::core::MarkedAddr
 # A random stream comes only from mint_random_stream, which folds a seed, a
 # region and an op into its key, so no caller states a key of its own.
 witness <foundation/core/RandomStream.h> private | foundation::core::RandomStream | foundation::core::RandomStream{forge::rvalue<unsigned long>()}
+# A lease is the one name of a node that is in no queue.  Only the mint with
+# the key and the take of a queue make one, so no caller names a node that a
+# queue can still hold.
+witness <foundation/alloc/Envelope.h> private | foundation::core::NodeLease<foundation::alloc::Envelope, &foundation::alloc::Envelope::link> | foundation::core::NodeLease<foundation::alloc::Envelope, &foundation::alloc::Envelope::link>{forge::lvalue<foundation::alloc::Envelope>()}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.

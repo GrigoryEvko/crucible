@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -43,15 +44,34 @@ static_assert(!std::is_move_constructible_v<Queue> && !std::is_move_assignable_v
 // The back and the front lie on cache lines of their own.
 static_assert(alignof(Queue) == 64 && sizeof(Queue) >= 128);
 
-// A take takes the token of the consumer and calls a body that takes a node
-// and throws nothing.
-template <class Body>
-concept Takes = requires(Queue& queue, Consumer& consumer, Body body) { queue.take(consumer, body); };
-static_assert(Takes<void (*)(Node&) noexcept>);
-static_assert(!Takes<void (*)(int) noexcept>);
-template <class Body>
-concept TakesWithNoToken = requires(Queue& queue, Body body) { queue.take(body); };
-static_assert(!TakesWithNoToken<void (*)(Node&) noexcept>);
+// A take takes the token of the consumer and gives the lease of the front
+// node, or the miss.
+template <class Token>
+concept Takes = requires(Queue& queue, Token& token) { queue.take(token); };
+static_assert(Takes<Consumer> && !Takes<int>);
+template <class Q>
+concept TakesWithNoToken = requires(Q& queue) { queue.take(); };
+static_assert(!TakesWithNoToken<Queue>);
+using Lease = NodeLease<Node, &Node::link>;
+static_assert(
+    std::is_same_v<decltype(std::declval<Queue&>().take(std::declval<Consumer&>())), Result<Lease, MpscMiss>>);
+static_assert(std::is_same_v<Queue::lease_type, Lease>);
+
+// A push takes a lease and no node by its name.
+template <class Given>
+concept Pushes = requires(Queue& queue, Given given) { queue.push(static_cast<Given&&>(given)); };
+static_assert(Pushes<Lease> && !Pushes<Node&> && !Pushes<Node*>);
+
+// A lease is one pointer, linear, and it does not copy.  Only the mint with
+// the key makes one, and the link of the lease is the link member of its
+// node.
+static_assert(sizeof(Lease) == sizeof(void*));
+static_assert(::foundation::linear::is_linear_type(^^Lease));
+static_assert(!std::is_copy_constructible_v<Lease> && !std::is_copy_assignable_v<Lease>);
+static_assert(std::is_nothrow_move_constructible_v<Lease> && !std::is_move_assignable_v<Lease>);
+static_assert(!std::is_trivially_copyable_v<Lease> && !std::is_default_constructible_v<Lease>);
+static_assert(!std::is_constructible_v<Lease, Node&>);
+static_assert(QueueNode<Node, &Node::link> && !QueueNode<Node, &Node::value> && !QueueNode<int, &Node::link>);
 
 }  // namespace detail::intrusive_mpsc_queue_checks
 

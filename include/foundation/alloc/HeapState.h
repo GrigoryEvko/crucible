@@ -318,8 +318,9 @@ public:
     HeapInbox(HeapInbox const&) = delete("an inbox lives in its heap, where other threads reach it");
     HeapInbox& operator=(HeapInbox const&) = delete("an inbox lives in its heap, where other threads reach it");
 
-    // Pushes the envelope.  Complexity: O(1), one exchange.
-    void push(Envelope& envelope) noexcept { queue_.push(envelope); }
+    // Takes the lease of the envelope and pushes the envelope.  Complexity:
+    // O(1), one exchange.
+    void push(EnvelopeLease envelope) noexcept { queue_.push(static_cast<EnvelopeLease&&>(envelope)); }
 
 private:
     friend class HeapState;
@@ -391,7 +392,7 @@ struct RemoteDoor;
 //                          the heap slot voucher of the root.  The caller
 //                          forms no reference to the HeapState
 [[nodiscard, gnu::cold]] std::uint64_t claim_envelope_() noexcept;
-[[gnu::cold]] void push_to_inbox_(ChunkOwner owner, Envelope& envelope) noexcept;
+[[gnu::cold]] void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
 
 // The doors of the window of a claimed heap for the cold bodies of the refill
 // and the census.  src/foundation/alloc/Root.cpp holds each body, which reads
