@@ -74,7 +74,8 @@ template <class Ctx>
 
 // A context that may park a consumer on a word: it may use the futex, and it
 // owns Alloc, because a park flushes the outbox of the heap of the thread
-// first (foundation/alloc/Outbox.h).
+// first (foundation/alloc/Outbox.h).  So a consumer that sleeps strands no
+// envelope of a remote free.
 template <class Ctx>
 concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;

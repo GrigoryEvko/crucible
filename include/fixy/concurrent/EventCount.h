@@ -325,7 +325,7 @@ concept WaitPolicy = detail::is_wait_policy<Policy>;
 // A context that may wait by POLICY: each context for Spin, and a context
 // that owns Nondet, Block and Alloc for a policy that parks.  A park flushes
 // the outbox of the heap of the thread first, and Alloc is the capability of
-// that flush.
+// that flush.  So a thread that sleeps strands no envelope of a remote free.
 template <class Ctx, class Policy>
 concept CtxFitsWaitPolicy = ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Policy>
                          && (!Policy::should_park
