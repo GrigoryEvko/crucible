@@ -127,6 +127,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/WakeWord.h>
 
@@ -563,8 +564,11 @@ namespace detail {
 
 // The span source of the process, which lives for the process: the source
 // that the broker of huge pages feeds (huge stacks and demand).  Only
-// SpanFeedDoor calls it.
-[[nodiscard]] SpanSource& process_span_source_() noexcept;
+// SpanFeedDoor calls it.  The value is a Ref and no reference: the source is
+// a part of a static object, so a function that gives its reference is a
+// candidate for returns_nonnull, and no function that gives a reference
+// takes that attribute.
+[[nodiscard]] ::foundation::core::Ref<SpanSource> process_span_source_() noexcept;
 
 }  // namespace detail
 

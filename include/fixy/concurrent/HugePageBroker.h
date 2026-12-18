@@ -282,18 +282,18 @@ class foundation::alloc::SpanFeedDoor final : ::foundation::NoObject<SpanFeedDoo
 
     // The demand of the huge class on the node, with acquire order.
     [[nodiscard]] static std::uint32_t demand_(NodeStackIndex node, HugeSpanClass huge_class) noexcept {
-        return detail::process_span_source_().huge_demand_(node, huge_class);
+        return detail::process_span_source_()->huge_demand_(node, huge_class);
     }
 
     // The word on which the broker parks, which a miss of the source wakes.
     [[nodiscard]] static ::foundation::os::WakeWord const& wake_word_() noexcept {
-        return detail::process_span_source_().demand_wake_;
+        return detail::process_span_source_()->demand_wake_;
     }
 
     // The feed of an admitted span onto its huge stack, or the span back.
     [[nodiscard]] static ::foundation::core::Option<::foundation::os::BookedSpan>
     feed_(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept {
-        return detail::process_span_source_().feed_(static_cast<::foundation::os::BookedSpan&&>(span), census);
+        return detail::process_span_source_()->feed_(static_cast<::foundation::os::BookedSpan&&>(span), census);
     }
 };
 
