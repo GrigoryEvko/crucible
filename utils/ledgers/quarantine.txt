@@ -309,8 +309,8 @@ include/foundation/reflect/ | replace-pending:<string> | 3 | - | -
 include/foundation/reflect/ | replace-pending:<string_view> | 5 | - | -
 include/foundation/reflect/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/reflect/ | replace-pending:<vector> | 2 | - | -
-src/fixy/os/ | base-std-entity | 45 | - | -
-src/fixy/os/ | base-std-object | 25 | - | -
+src/fixy/os/ | base-std-entity | 38 | - | -
+src/fixy/os/ | base-std-object | 22 | - | -
 src/fixy/os/ | replace-pending:<string_view> | 1 | - | -
 src/foundation/ | base-std-entity | 7 | - | -
 src/foundation/ | base-std-object | 4 | - | -

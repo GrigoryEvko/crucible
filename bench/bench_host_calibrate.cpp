@@ -1,0 +1,592 @@
+// The calibration of the profile of a host (fixy/os/HostProfile.h).  The run
+// measures the host one time and writes the profile into the directory of its
+// first argument, under the name of the identity of the host, and it prints the
+// text of the profile.
+//
+// Measures
+//   handoff     the median one-way latency of a cache line between a CPU of
+//               each pair of groups: a ping-pong of kRoundsPerBatch round
+//               trips in each of kBatches batches, after one batch of warm-up.
+//               A group to itself pairs its first CPU with a CPU of another
+//               core of the group, or with the SMT sibling of the first CPU
+//               when the group has one core.  The groups are the L3 groups of
+//               the topology.  When the topology gives one L3 group or none
+//               for more than 8 cores, as in a VM that hides its dies, the
+//               groups come from the latencies: the lowest core left seeds a
+//               group, and each core within 1.5 times the nearest core of the
+//               seed joins it.
+//   bandwidth   the stream bandwidth of one core, of the cores of the first
+//               die and of the cores of the first node: each thread reads,
+//               writes and copies a buffer of its own that it allocates and
+//               touches on its core, so the pages are local.  The die takes
+//               at most 16 threads and the node at most 32, one on each core.
+//               The bandwidth is the bytes of all threads over the time of the
+//               slowest thread.
+//   wait        the time of one PAUSE on x86_64 (one YIELD on aarch64), and
+//               for each word arm that the core offers, the median wake
+//               latency of a handoff in one group that waits with the arm.
+//   interference
+//               two cores write their own word 64 bytes apart and 128 bytes
+//               apart.  128 when the near pair takes more than 1.15 times the
+//               time of the far pair, else 64.
+//   futex wake  the median time from a wake of a futex to the return of a
+//               wait on another core of one group, for a waiter that sleeps
+//               in the kernel: the waker waits 50 microseconds before each
+//               wake.
+//   The clock under load stays unmeasured: it needs the APERF and MPERF
+//   registers, which a process with no root cannot read.
+//
+// Stability
+//   On a VM whose vCPUs float over the cores of the host, the matrix of one
+//   run can differ from the matrix of the next.  The profile of such a host
+//   holds the measures of its one run.
+//
+// Command
+//   On a quiet host with no claim, so the run can pin a thread to each CPU:
+//
+//       ./build-bench/bench/bench_host_calibrate /home/user/.cache/crucible
+//
+//   With no argument, the run prints the profile and writes no file.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/os/Args.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/HostProfile.h>
+#include <fixy/os/Path.h>
+#include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Topology.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/os/File.h>
+#include <foundation/os/PathText.h>
+#include <foundation/os/SpinHint.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+#include "bench_harness.h"
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace os = ::foundation::os;
+using namespace ::fixy::topology;
+using ::foundation::algebra::lattices::AffinityLattice;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+
+// The handoff.
+constexpr std::size_t kRoundsPerBatch = 256;
+constexpr std::size_t kBatches = 33;
+
+// The bandwidth: the bytes of all threads of one scope, and the passes of
+// each stream.
+constexpr std::size_t kScopeBytes = std::size_t{1} << 30;
+constexpr std::size_t kPasses = 4;
+
+// The most threads of a die and of a node.
+constexpr std::size_t kDieThreads = 16;
+constexpr std::size_t kNodeThreads = 32;
+
+// The interference: the writes of each thread.
+constexpr std::size_t kInterferenceWrites = std::size_t{1} << 22;
+
+// The line of a ping-pong.  Each round trip moves the word through two values.
+struct alignas(64) PingLine {
+    ::fixy::Atomic<std::uint32_t> word{0};
+};
+
+// A wait of the pong side for a value of the word.
+enum class WaitKind : std::uint8_t {
+    Pause,
+    Arm,
+};
+
+// The median of a list of samples.  Complexity: O(n^2) for n samples.
+template <std::size_t Capacity>
+[[nodiscard]] std::uint64_t median_of(::fixy::FixedList<std::uint64_t, Capacity> const& samples) noexcept {
+    ::fixy::View<std::uint64_t const> const view = samples.view();
+    std::size_t const rank = view.size() / 2;
+    for (std::uint64_t const value : view) {
+        std::size_t below = 0;
+        std::size_t at_or_below = 0;
+        for (std::uint64_t const other : view) {
+            below += other < value ? 1 : 0;
+            at_or_below += other <= value ? 1 : 0;
+        }
+        if (below <= rank && at_or_below > rank) return value;
+    }
+    return 0;
+}
+
+void pin_to(::fixy::CpuIndex cpu) noexcept {
+    bench::pin_calling_thread_to(cpu).expect("the pin of a thread of the calibration to a CPU of the host");
+}
+
+// The median one-way latency in nanoseconds of a ping-pong between the two
+// CPUs.  The pong side waits with the pause loop, or with the word arm.
+[[nodiscard]] std::uint32_t measure_handoff(::fixy::CpuIndex from, ::fixy::CpuIndex to, WaitKind kind,
+                                            os::OfferedSpinArm arm) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    PingLine line{};
+    std::uint32_t const total = static_cast<std::uint32_t>((kBatches + 1) * kRoundsPerBatch);
+    auto ping = [&line, from]() noexcept {
+        pin_to(from);
+        ::fixy::FixedList<std::uint64_t, kBatches> batches{};
+        std::uint32_t value = 0;
+        for (std::size_t batch = 0; batch <= kBatches; ++batch) {
+            std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+            for (std::size_t round = 0; round < kRoundsPerBatch; ++round) {
+                value += 1;
+                line.word.store_release(value);
+                value += 1;
+                while (line.word.load_acquire() != value) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+            std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+            if (batch == 0) continue;
+            static_cast<void>(batches.append((ended_ns - started_ns) / (2 * kRoundsPerBatch)).expect("a batch"));
+        }
+        return median_of(batches);
+    };
+    auto pong = [&line, to, kind, arm, total]() noexcept {
+        pin_to(to);
+        for (std::uint32_t round = 0; round < total; ++round) {
+            std::uint32_t const expected = 2 * round + 1;
+            if (kind == WaitKind::Arm) {
+                while (line.word.load_acquire() != expected) {
+                    static_cast<void>(
+                        os::wait_for_change(line.word, expected - 1, os::read_spin_counter() + 1000000, arm));
+                }
+            } else {
+                while (line.word.load_acquire() != expected) {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+            line.word.store_release(expected + 1);
+        }
+    };
+    auto const results =
+        ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the two sides of a ping-pong share its line",
+                                             ::fixy::thread::ThreadOptions{}, std::move(ping), std::move(pong))
+            .expect("the two threads of a ping-pong start and join");
+    std::uint64_t const latency = results.at(::foundation::core::index<0>());
+    return ::fixy::narrow<std::uint32_t>(latency).value_or(0xFFFFFFFF);
+}
+
+// A CPU of the group on another core than first, else the SMT sibling of
+// first, else no CPU.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> partner_in(Topology const& topology, AffinityMask const& group,
+                                                          ::fixy::CpuIndex first) noexcept {
+    AffinityMask const siblings = topology.siblings_of(first);
+    for (::fixy::CpuIndex const cpu : group) {
+        if (cpu != first && !siblings.holds(cpu)) return ::fixy::Option<::fixy::CpuIndex>::some(cpu);
+    }
+    return siblings.first();
+}
+
+// The CPUs of left that the group does not hold.  Complexity: linear in the
+// CPUs of left.
+[[nodiscard]] AffinityMask without(AffinityMask const& left, AffinityMask const& group) noexcept {
+    AffinityMask kept{};
+    for (::fixy::CpuIndex const cpu : left) {
+        if (group.holds(cpu)) continue;
+        kept = AffinityLattice::join(kept, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
+    }
+    return kept;
+}
+
+// The groups of the matrix (the measures), each cut to the CPUs that the
+// process may run on, as the affinity of its start gives them.  A group with
+// no such CPU drops out.  Complexity: the handoffs of the cores times the
+// groups for a flat topology.
+[[nodiscard]] ::fixy::HeapArray<AffinityMask> groups_of(Topology const& topology,
+                                                        AffinityMask const& allowed) noexcept {
+    ::fixy::View<AffinityMask const> const l3 = topology.l3_groups();
+    AffinityMask const cores = one_cpu_of_each_free_core(topology, allowed, AffinityMask{});
+    ::fixy::FixedList<AffinityMask, 256> found{};
+    if (l3.size() >= 2 || cores.popcount() <= 8) {
+        for (AffinityMask const& group : l3) {
+            AffinityMask const kept = AffinityLattice::meet(group, allowed);
+            if (!kept.is_empty() && found.append(kept).is_err()) break;
+        }
+        if (found.size() == 0) static_cast<void>(found.append(AffinityLattice::meet(topology.online_cpus(), allowed)));
+        ::fixy::HeapArray<AffinityMask> groups =
+            ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{found.size()}, AffinityMask{});
+        std::size_t position = 0;
+        for (AffinityMask const& group : found.view()) {
+            groups.set(position, group);
+            ++position;
+        }
+        return groups;
+    }
+    AffinityMask left = cores;
+    while (!left.is_empty()) {
+        ::fixy::CpuIndex const seed = left.first().expect("the loop runs on a mask with a CPU");
+        ::fixy::FixedList<std::uint64_t, 1024> row{};
+        std::uint32_t nearest = 0xFFFFFFFF;
+        for (::fixy::CpuIndex const cpu : left) {
+            std::uint32_t const latency =
+                cpu == seed ? 0 : measure_handoff(seed, cpu, WaitKind::Pause, os::spin_choice_of_process().word);
+            static_cast<void>(row.append(latency).expect("a row of at most 1024 cores"));
+            if (cpu != seed) nearest = ::fixy::min(nearest, latency);
+        }
+        AffinityMask group{};
+        std::size_t position = 0;
+        for (::fixy::CpuIndex const cpu : left) {
+            std::uint64_t const latency = *row.view().get(position).expect("a latency of each core");
+            if (cpu == seed || latency * 2 <= std::uint64_t{nearest} * 3) {
+                group = AffinityLattice::join(
+                    group, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
+                group = AffinityLattice::join(group, AffinityLattice::meet(topology.siblings_of(cpu), allowed));
+            }
+            ++position;
+        }
+        left = without(left, group);
+        if (found.append(group).is_err()) break;
+    }
+    ::fixy::HeapArray<AffinityMask> groups =
+        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{found.size()}, AffinityMask{});
+    std::size_t position = 0;
+    for (AffinityMask const& group : found.view()) {
+        groups.set(position, group);
+        ++position;
+    }
+    return groups;
+}
+
+// The times of the three streams of one thread, in nanoseconds.
+struct StreamTimes {
+    std::uint64_t read = 0;
+    std::uint64_t write = 0;
+    std::uint64_t copy = 0;
+};
+
+// Waits until each of count threads arrived at the barrier of a phase.
+void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexcept {
+    static_cast<void>(arrivals.fetch_add_acq_rel(1));
+    while (arrivals.load_acquire() < target) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+}
+
+// The three streams of one thread on the CPU, over a buffer of words of its
+// own, each phase after a barrier of count threads.
+[[nodiscard]] StreamTimes run_streams(::fixy::CpuIndex cpu, std::size_t words, ::fixy::Atomic<std::uint64_t>& arrivals,
+                                      std::uint64_t count) noexcept {
+    pin_to(cpu);
+    ::fixy::HeapArray<std::uint64_t> source =
+        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{words}, std::uint64_t{1});
+    ::fixy::HeapArray<std::uint64_t> target =
+        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{words}, std::uint64_t{0});
+    StreamTimes times{};
+    arrive(arrivals, count);
+    std::uint64_t started_ns = bench::detail::read_monotonic_ns();
+    std::uint64_t sum = 0;
+    for (std::size_t pass = 0; pass < kPasses; ++pass) {
+        for (std::uint64_t const word : source.view()) {
+            sum += word;
+        }
+    }
+    bench::do_not_optimize(sum);
+    times.read = bench::detail::read_monotonic_ns() - started_ns;
+    arrive(arrivals, 2 * count);
+    started_ns = bench::detail::read_monotonic_ns();
+    for (std::size_t pass = 0; pass < kPasses; ++pass) {
+        target = ::fixy::with_mut(std::move(target),
+                                  [pass](auto run) noexcept { ::foundation::core::fill(std::move(run), pass); });
+    }
+    times.write = bench::detail::read_monotonic_ns() - started_ns;
+    arrive(arrivals, 3 * count);
+    started_ns = bench::detail::read_monotonic_ns();
+    for (std::size_t pass = 0; pass < kPasses; ++pass) {
+        target = ::fixy::with_mut(std::move(target), [&source](auto run) noexcept {
+            ::foundation::core::copy(std::move(run), source.view()).expect("two buffers of one count");
+        });
+    }
+    times.copy = bench::detail::read_monotonic_ns() - started_ns;
+    bench::do_not_optimize(target);
+    return times;
+}
+
+// The megabytes per second of the bytes over the time.
+[[nodiscard]] MegabytesPerSecond rate_of(std::uint64_t bytes, std::uint64_t nanoseconds) noexcept {
+    if (nanoseconds == 0) return MegabytesPerSecond{0};
+    return MegabytesPerSecond{::fixy::narrow<std::uint32_t>(bytes * 1000 / nanoseconds).value_or(0xFFFFFFFF)};
+}
+
+// The bandwidth of Count threads, one on each of the first Count CPUs of the
+// list, each with its part of kScopeBytes.
+template <std::size_t Count, std::size_t... Is>
+[[nodiscard]] StreamBandwidth measure_threads(::fixy::FixedList<::fixy::CpuIndex, kNodeThreads> const& cpus,
+                                              std::index_sequence<Is...> /*threads*/) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    ::fixy::Atomic<std::uint64_t> arrivals{0};
+    std::size_t const words = kScopeBytes / sizeof(std::uint64_t) / Count;
+    auto const body_of = [&arrivals, &cpus, words](std::size_t position) noexcept {
+        ::fixy::CpuIndex const cpu = *cpus.view().get(position).expect("a thread of the list");
+        return [&arrivals, cpu, words]() noexcept { return run_streams(cpu, words, arrivals, Count); };
+    };
+    auto const results = ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the threads of a stream share its barrier",
+                                                              ::fixy::thread::ThreadOptions{}, body_of(Is)...)
+                             .expect("the threads of a stream start and join");
+    StreamTimes slowest{};
+    auto const keep = [&slowest](StreamTimes const& times) noexcept {
+        slowest.read = ::fixy::max(slowest.read, times.read);
+        slowest.write = ::fixy::max(slowest.write, times.write);
+        slowest.copy = ::fixy::max(slowest.copy, times.copy);
+    };
+    (keep(results.at(::foundation::core::index<Is>())), ...);
+    std::uint64_t const bytes = std::uint64_t{words} * sizeof(std::uint64_t) * Count * kPasses;
+    return StreamBandwidth{rate_of(bytes, slowest.read), rate_of(bytes, slowest.write),
+                           rate_of(2 * bytes, slowest.copy)};
+}
+
+// The bandwidth of the CPUs: one thread on each of the first CPUs, as many as
+// the largest power of two at most the count and the most of the scope.
+[[nodiscard]] StreamBandwidth measure_scope(AffinityMask const& cpus, std::size_t most) noexcept {
+    ::fixy::FixedList<::fixy::CpuIndex, kNodeThreads> list{};
+    for (::fixy::CpuIndex const cpu : cpus) {
+        if (list.size() == most || list.append(cpu).is_err()) break;
+    }
+    std::size_t const count = list.size();
+    if (count >= 32) return measure_threads<32>(list, std::make_index_sequence<32>{});
+    if (count >= 16) return measure_threads<16>(list, std::make_index_sequence<16>{});
+    if (count >= 8) return measure_threads<8>(list, std::make_index_sequence<8>{});
+    if (count >= 4) return measure_threads<4>(list, std::make_index_sequence<4>{});
+    if (count >= 2) return measure_threads<2>(list, std::make_index_sequence<2>{});
+    return measure_threads<1>(list, std::make_index_sequence<1>{});
+}
+
+// The rounds of the futex wake, and the time that the waker waits before each
+// wake, so that the waiter sleeps in the kernel.
+constexpr std::uint32_t kWakeRounds = 201;
+constexpr std::uint64_t kWakeDelayNs = 50000;
+
+// The words of a futex round: the round that the waiter waits for, the round
+// that it is ready for, and the time of the wake call.
+struct alignas(64) WakeLines {
+    ::fixy::futex::FutexWord word{0};
+    alignas(64)::fixy::Atomic<std::uint32_t> ready{0};
+    alignas(64)::fixy::Atomic<std::uint64_t> stamp_ns{0};
+};
+
+// The median latency in nanoseconds from the wake of a futex on one CPU to the
+// return of the wait on the other, for a waiter that sleeps in the kernel.
+[[nodiscard]] std::uint32_t measure_futex_wake(::fixy::CpuIndex waiter_cpu, ::fixy::CpuIndex waker_cpu) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    WakeLines lines{};
+    auto waiter = [&lines, waiter_cpu]() noexcept {
+        ::fixy::BgLoadCtx const own{eff::testing::bg()};
+        pin_to(waiter_cpu);
+        ::fixy::FixedList<std::uint64_t, kWakeRounds> latencies{};
+        for (std::uint32_t round = 1; round <= kWakeRounds; ++round) {
+            lines.ready.store_release(round);
+            while (lines.word.load_acquire() != round) {
+                static_cast<void>(::fixy::futex::wait(own, lines.word, round - 1));
+            }
+            std::uint64_t const woke_ns = bench::detail::read_monotonic_ns();
+            std::uint64_t const stamp_ns = lines.stamp_ns.load_acquire();
+            static_cast<void>(latencies.append(woke_ns > stamp_ns ? woke_ns - stamp_ns : 0).expect("a round"));
+        }
+        return median_of(latencies);
+    };
+    auto waker = [&lines, waker_cpu]() noexcept {
+        ::fixy::BgLoadCtx const own{eff::testing::bg()};
+        pin_to(waker_cpu);
+        for (std::uint32_t round = 1; round <= kWakeRounds; ++round) {
+            while (lines.ready.load_acquire() != round) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            std::uint64_t const until_ns = bench::detail::read_monotonic_ns() + kWakeDelayNs;
+            while (bench::detail::read_monotonic_ns() < until_ns) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            lines.stamp_ns.store_release(bench::detail::read_monotonic_ns());
+            lines.word.store_release(round);
+            static_cast<void>(::fixy::futex::wake_one(own, lines.word));
+        }
+    };
+    auto const results =
+        ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the waiter and the waker share the words of a round",
+                                             ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(waker))
+            .expect("the waiter and the waker start and join");
+    return ::fixy::narrow<std::uint32_t>(results.at(::foundation::core::index<0>())).value_or(0xFFFFFFFF);
+}
+
+// The time of one PAUSE (one YIELD on aarch64), in nanoseconds, rounded up.
+[[nodiscard]] std::uint32_t measure_pause() noexcept {
+    constexpr std::size_t kTurns = 1 << 20;
+    std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    for (std::size_t turn = 0; turn < kTurns; ++turn) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    std::uint64_t const elapsed = bench::detail::read_monotonic_ns() - started_ns;
+    return ::fixy::narrow<std::uint32_t>((elapsed + kTurns - 1) / kTurns).value_or(0xFFFFFFFF);
+}
+
+// The words of the interference: words 0, 8 and 16 sit 0, 64 and 128 bytes
+// from the start of one aligned block.
+struct alignas(256) InterferenceBlock {
+    ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, 32> words{};
+};
+
+// The time of the slower of two threads that each write their own word, the
+// second word at the index other.
+[[nodiscard]] std::uint64_t measure_pair(::fixy::CpuIndex first, ::fixy::CpuIndex second, std::size_t other) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    InterferenceBlock block{};
+    ::fixy::Atomic<std::uint64_t> arrivals{0};
+    auto const writer_of = [&block, &arrivals](::fixy::CpuIndex cpu, std::size_t index) noexcept {
+        return [&block, &arrivals, cpu, index]() noexcept {
+            pin_to(cpu);
+            std::uint64_t elapsed = 0;
+            block.words.with_element(::fixy::Index<32>::check(index).expect("a word of the block"),
+                                     [&arrivals, &elapsed](::fixy::Atomic<std::uint64_t>& word) noexcept {
+                                         arrive(arrivals, 2);
+                                         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                                         for (std::size_t write = 0; write < kInterferenceWrites; ++write) {
+                                             word.store_release(word.load_acquire() + 1);
+                                         }
+                                         elapsed = bench::detail::read_monotonic_ns() - started_ns;
+                                     });
+            return elapsed;
+        };
+    };
+    auto const results = ::fixy::thread::run_joined_raw_probe(
+                             ctx, kTest, "the two writers share the block of their words",
+                             ::fixy::thread::ThreadOptions{}, writer_of(first, 0), writer_of(second, other))
+                             .expect("the two writers start and join");
+    return ::fixy::max(results.at(::foundation::core::index<0>()), results.at(::foundation::core::index<1>()));
+}
+
+// The interference size of two cores of one group (the measures).
+[[nodiscard]] std::uint32_t measure_interference(::fixy::CpuIndex first, ::fixy::CpuIndex second) noexcept {
+    std::uint64_t const near = measure_pair(first, second, 8);
+    std::uint64_t const far = measure_pair(first, second, 16);
+    return near * 100 > far * 115 ? 128 : 64;
+}
+
+// The release of the running kernel, or "unknown".
+[[nodiscard]] ::fixy::FixedText<64> kernel_release() noexcept {
+    ::fixy::FixedText<64> text{};
+    if (os::read_file(kTest.cap().io, kTest.cap().block, "/proc/sys/kernel/osrelease", text).is_err()) {
+        text.append(::fixy::TextView{"unknown"}).expect("a word fits 64 characters");
+    }
+    return text;
+}
+
+// The arm of the profile of a spin arm of the core, or no slot.
+[[nodiscard]] ::fixy::Option<WaitArm> profile_arm_of(os::SpinArm arm) noexcept {
+    if (arm == os::SpinArm::mwaitx) return ::fixy::Option<WaitArm>::some(WaitArm::Mwaitx);
+    if (arm == os::SpinArm::umwait) return ::fixy::Option<WaitArm>::some(WaitArm::Umwait);
+    if (arm == os::SpinArm::wfe) return ::fixy::Option<WaitArm>::some(WaitArm::Wfe);
+    return ::fixy::none;
+}
+
+// Writes the text into the file of the identity under the directory of the
+// argument, or reports why it writes nothing.
+void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::fixy::TextView text) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    ::fixy::Result<::fixy::AbsolutePath, ::fixy::PathTraversalError> path =
+        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(directory));
+    if (path.is_err()) {
+        bench::print("  the directory is no absolute path, so the run writes no profile\n");
+        return;
+    }
+    ::fixy::AbsolutePath const root = std::move(path).expect("the test above found a path");
+    ::fixy::FixedText<32> const name = profile_file_name(identity);
+    os::PathText<64> leaf{};
+    leaf.append(name.view()).expect("a name fits 64 characters");
+    bool const is_written = ::fixy::fs::open_root_directory(ctx, root).match(
+        [&ctx, &leaf, text](::fixy::fs::DirectoryHandle handle) noexcept {
+            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, handle.ref(), leaf.c_text(), text)
+                .is_ok();
+        },
+        [](os::Errno) noexcept { return false; });
+    bench::print("  the profile {} {}\n", name.view(),
+                 is_written ? ::fixy::TextView{"is written"} : ::fixy::TextView{"is not written"});
+}
+
+}  // namespace
+
+int main() {
+    bench::elevate_priority();
+    ::fixy::InitLoadCtx const init{eff::testing::init()};
+    Topology const topology = Topology::load(init);
+    ::fixy::FixedText<64> const kernel = kernel_release();
+    HostIdentity const identity = host_identity_of(topology, kernel.view());
+    AffinityMask const allowed = ::fixy::sched::read_affinity(init, bench::detail::affinity_read_key)
+                                     .map([&topology](AffinityMask mask) noexcept {
+                                         return AffinityLattice::meet(mask, topology.online_cpus());
+                                     })
+                                     .value_or(topology.online_cpus());
+    ::fixy::HeapArray<AffinityMask> const groups = groups_of(topology, allowed);
+    HostProfile profile = HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
+    std::size_t const count = groups.size();
+    bench::print("host profile: {} groups, kernel {}\n", count, kernel.view());
+
+    os::OfferedSpinArm const plain_word = os::spin_choice_of_process().word;
+    for (std::uint16_t from = 0; from < count; ++from) {
+        AffinityMask const& from_group = *groups.view().get(from).expect("a group of the count");
+        ::fixy::CpuIndex const from_cpu = from_group.first().expect("a group holds a CPU");
+        for (std::uint16_t to = 0; to < count; ++to) {
+            AffinityMask const& to_group = *groups.view().get(to).expect("a group of the count");
+            ::fixy::Option<::fixy::CpuIndex> const to_cpu =
+                from == to ? partner_in(topology, to_group, from_cpu) : to_group.first();
+            std::uint32_t const latency = to_cpu.match(
+                [from_cpu, plain_word](::fixy::CpuIndex cpu) noexcept {
+                    return measure_handoff(from_cpu, cpu, WaitKind::Pause, plain_word);
+                },
+                []() noexcept { return std::uint32_t{0}; });
+            profile.set_handoff(ProfileGroup{from}, ProfileGroup{to}, Nanoseconds{latency});
+        }
+        bench::print("  handoff row {} done\n", from);
+    }
+
+    AffinityMask const cores = one_cpu_of_each_free_core(topology, allowed, AffinityMask{});
+    ::fixy::CpuIndex const first_core = cores.first().expect("the host has a CPU");
+    profile.set_bandwidth(
+        BandwidthScope::Core,
+        measure_scope(::foundation::algebra::lattices::mask_of_cpu(first_core).value_or(AffinityMask{}), 1));
+    AffinityMask const die =
+        topology.dies().size() == 0 ? cores : AffinityLattice::meet(cores, *topology.dies().get(0).expect("a die"));
+    profile.set_bandwidth(BandwidthScope::Die, measure_scope(die, kDieThreads));
+    AffinityMask const node = AffinityLattice::meet(
+        cores, topology.cores_on_node(topology.numa_node_of_cpu(first_core).value_or(NumaNodeId::constant<0>())));
+    profile.set_bandwidth(BandwidthScope::Node, measure_scope(node.is_empty() ? cores : node, kNodeThreads));
+
+    AffinityMask const& first_group = *groups.view().get(0).expect("the profile holds a group");
+    ::fixy::Option<::fixy::CpuIndex> const partner = partner_in(topology, first_group, first_core);
+    pin_to(first_core);
+    profile.set_wait_turn(WaitArm::Pause, Nanoseconds{::fixy::max(std::uint32_t{1}, measure_pause())});
+    constexpr ::fixy::FixedArray<os::SpinArm, 3> kWordArms{os::SpinArm::mwaitx, os::SpinArm::umwait, os::SpinArm::wfe};
+    for (::fixy::CpuIndex const other : partner) {
+        for (os::SpinArm const arm : kWordArms) {
+            for (WaitArm const slot : profile_arm_of(arm)) {
+                os::offered_spin_arm(arm).match(
+                    [&profile, first_core, other, slot](os::OfferedSpinArm offered) noexcept {
+                        std::uint32_t const latency = measure_handoff(first_core, other, WaitKind::Arm, offered);
+                        profile.set_wait_turn(slot, Nanoseconds{::fixy::max(std::uint32_t{1}, latency)});
+                    },
+                    []() noexcept {});
+            }
+        }
+        profile.set_interference_bytes(measure_interference(first_core, other));
+        profile.set_futex_wake(Nanoseconds{::fixy::max(std::uint32_t{1}, measure_futex_wake(first_core, other))});
+    }
+
+    ::foundation::core::HeapText const text =
+        format_host_profile(kTest.cap().alloc, profile).expect("the profile of the host fits its capacity");
+    bench::print("{}", text.view());
+    for (::fixy::CText const directory : ::fixy::os::args().get(1)) {
+        write_profile(directory.view(), identity, text.view());
+    }
+    return 0;
+}

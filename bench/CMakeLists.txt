@@ -424,6 +424,11 @@ crucible_bench(bench_socket_doors)
 # A waiter and a writer on two cores: the wake latency of each spin wait and
 # the cost of a spin for the writer of its line.
 crucible_bench(bench_spin_wake CORES 2)
+# The calibration of the profile of the host (fixy/os/HostProfile.h): the
+# handoff matrix of the groups, the stream bandwidth of a core, a die and a
+# node, the wait arms and the interference size.  It pins a thread to each
+# CPU that it measures, so it runs with no claim.
+crucible_bench(bench_host_calibrate)
 # The cell of 128 bits beside libatomic of the compiler, the reference of
 # each atomic operation of 16 bytes, which GCC does not put in line.
 crucible_bench(bench_wide_atomic CORES 2)
