@@ -206,7 +206,9 @@ AddressWord HeapState::take_run_(ClaimedHeap const& claimed, SizeClass size_clas
     UnitMap const before = chunk->free_units();
     // The slab heap of the chunk holds its longest free run, so the run is in
     // the map.  The map is metadata in memory, so the check runs here.
-    UnitIndex const start = first_free_run(before, units).expect("the slab heap of a chunk names a run that fits");
+    UnitIndex const start = free_units_of(before)
+                                .first_run(core::ElementCount{units})
+                                .expect("the slab heap of a chunk names a run that fits");
     UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
     chunk->set_free_units(after);
     file_large_chunk_(first_unit, before, after);
@@ -234,8 +236,8 @@ SlabBuilt HeapState::start_large_chunk_(ClaimedHeap const& claimed) noexcept {
 }
 
 void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after) noexcept {
-    std::uint32_t const longest_before = longest_free_run(before);
-    std::uint32_t const longest_after = longest_free_run(after);
+    std::size_t const longest_before = free_units_of(before).longest_run().raw();
+    std::size_t const longest_after = free_units_of(after).longest_run().raw();
     if (longest_before == longest_after) return;
     if (longest_before != 0) large_chunks_[longest_before - 1].remove(slab_records_, chunk);
     if (longest_after != 0) large_chunks_[longest_after - 1].insert(slab_records_, chunk);

@@ -22,8 +22,9 @@
 //                              slab records, and the Built of the record of
 //                              a unit whose bit of the built units is set
 //                              (the voucher)
-//   run_bits, first_free_run, longest_free_run
-//                              the runs of free units of a unit map (the
+//   run_bits, free_units_of    the bits of a run of units, and the free
+//                              units of a unit map as a set, whose
+//                              first_run and longest_run read its runs (the
 //                              large runs)
 //   SlabMeta                   the class, the free count, the summary word,
 //                              the three links of its slab heap and the
@@ -105,6 +106,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -172,35 +174,16 @@ inline constexpr UnitMap kAllUnitsFree{~std::uint32_t{0}};
     return run << start.raw();
 }
 
-// The first unit of the lowest run of units free units of the map, or none.
-// Each step ands the map with itself shifted down, so a set bit after the
-// steps starts a run of units free units.  Complexity: at most five steps
-// that double the length, and one count of the trailing zeros.
-[[nodiscard]] constexpr ::foundation::core::Option<UnitIndex> first_free_run(UnitMap map,
-                                                                             std::uint32_t units) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(units != 0 && units <= kUnitsPerChunk);
-    std::uint32_t starts = static_cast<std::uint32_t>(map);
-    std::uint32_t length = 1;
-    while (length < units) {
-        std::uint32_t const step = length < units - length ? length : units - length;
-        starts &= starts >> step;
-        length += step;
-    }
-    if (starts == 0) return ::foundation::core::none;
-    // The count of a word that is not zero lies in 0 to 31.
-    return UnitIndex::check(::foundation::core::wrapping_narrow<std::size_t>(::foundation::core::countr_zero(starts)));
-}
+// The free units of a chunk of large runs, as a set of the units of a chunk.
+using FreeUnits = ::foundation::core::BitSet<kUnitsPerChunk, UnitIndex>;
 
-// The length of the longest run of free units of the map, 0 to 32.
-// Complexity: one step for each unit of that length.
-[[nodiscard]] constexpr std::uint32_t longest_free_run(UnitMap map) noexcept {
-    std::uint32_t bits = static_cast<std::uint32_t>(map);
-    std::uint32_t length = 0;
-    while (bits != 0) {
-        bits &= bits >> 1;
-        ++length;
-    }
-    return length;
+// The free units of the map.  first_run of the set gives the lowest run of
+// free units that fits, and longest_run gives the length that files the
+// chunk in its slab heap.  Each word of 32 bits holds only units of a chunk,
+// so the set takes each map.  Complexity: O(1).
+[[nodiscard]] constexpr FreeUnits free_units_of(UnitMap map) noexcept {
+    return ::foundation::core::mint_bit_set_from_bits<kUnitsPerChunk, UnitIndex>(static_cast<std::uint32_t>(map))
+        .expect("a unit map holds the bits of the units of one chunk");
 }
 
 // The tick of the heap at the last time that the chunk became free.

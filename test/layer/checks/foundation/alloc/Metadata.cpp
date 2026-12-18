@@ -49,15 +49,23 @@ static_assert(run_bits(unit_map_check::kUnit3, 5) == (std::uint32_t{0x1F} << 3))
 static_assert(run_bits(unit_map_check::kUnit27, 5) == (std::uint32_t{0x1F} << 27));
 // The lowest run that fits: the free units 0 to 3 and 8 to 15 hold a run of
 // 4 at the unit 0, and a run of 5 or 8 only at the unit 8.
-static_assert(first_free_run(UnitMap{0x0000FF0FU}, 4).expect("a run of 4") == unit_map_check::kUnit0);
-static_assert(first_free_run(UnitMap{0x0000FF0FU}, 5).expect("a run of 5").raw() == 8);
-static_assert(first_free_run(UnitMap{0x0000FF0FU}, 8).expect("a run of 8").raw() == 8);
-static_assert(first_free_run(UnitMap{0x0000FF0FU}, 9).is_none());
-static_assert(first_free_run(kAllUnitsFree, kUnitsPerChunk).expect("a whole chunk") == unit_map_check::kUnit0);
-static_assert(first_free_run(UnitMap{0x7FFFFFFFU}, kUnitsPerChunk).is_none());
-static_assert(first_free_run(UnitMap{}, 1).is_none());
-static_assert(longest_free_run(UnitMap{}) == 0 && longest_free_run(kAllUnitsFree) == kUnitsPerChunk);
-static_assert(longest_free_run(UnitMap{0x0000FF0FU}) == 8 && longest_free_run(UnitMap{0x80000001U}) == 1);
+namespace unit_map_check {
+inline constexpr FreeUnits kMixed = free_units_of(UnitMap{0x0000FF0FU});
+[[nodiscard]] consteval std::size_t run_of(FreeUnits const& units, std::size_t count) {
+    return units.first_run(core::ElementCount{count}).expect("a run that fits").raw();
+}
+}  // namespace unit_map_check
+static_assert(unit_map_check::run_of(unit_map_check::kMixed, 4) == 0);
+static_assert(unit_map_check::run_of(unit_map_check::kMixed, 5) == 8);
+static_assert(unit_map_check::run_of(unit_map_check::kMixed, 8) == 8);
+static_assert(unit_map_check::kMixed.first_run(core::ElementCount{9}).is_none());
+static_assert(unit_map_check::run_of(free_units_of(kAllUnitsFree), kUnitsPerChunk) == 0);
+static_assert(free_units_of(UnitMap{0x7FFFFFFFU}).first_run(core::ElementCount{kUnitsPerChunk}).is_none());
+static_assert(free_units_of(UnitMap{}).first_run(core::ElementCount{1}).is_none());
+static_assert(free_units_of(UnitMap{}).longest_run().raw() == 0
+              && free_units_of(kAllUnitsFree).longest_run().raw() == kUnitsPerChunk);
+static_assert(unit_map_check::kMixed.longest_run().raw() == 8
+              && free_units_of(UnitMap{0x80000001U}).longest_run().raw() == 1);
 static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == SummaryBits{});
 static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none()
               && SlabMeta{}.heap_prev().is_none());
