@@ -3876,6 +3876,11 @@ crucible_test_reads_emulator(test_alloc_chunk_map)
 # each chunk has one claim.  The tsan preset runs it with no suppression.
 foundation_test(test_alloc_chunk_source)
 target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
+# The dirty chunks of foundation/alloc/Window.h: the census of a release, the
+# new life of a take, the stacks of the nodes, and eight threads that send
+# chunks through one stack.  The tsan preset runs it with no suppression.
+foundation_test(test_alloc_dirty_chunks)
+target_link_libraries(test_alloc_dirty_chunks PRIVATE fixy)
 # The ring of foundation/alloc/ReservedRing.h: a run and a wrap, a window, the
 # populate of each segment, and a populate thread beside a writer thread that
 # wraps the ring.  The tsan preset runs it with no suppression.

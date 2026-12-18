@@ -7,11 +7,14 @@
 //   ChunkMeta                  the owner, the placement, the partition, the
 //                              page kind, the role, the unit map, the built
 //                              units, the decay stamp, the source word, the
-//                              mark stamp and the lease cell of one chunk:
-//                              one cache line
-//   ChunkFree, ChunkOwned      the states of a chunk record, which the leases
+//                              mark stamp, the lease cell and the dirty link
+//                              of one chunk: one cache line
+//   ChunkFree, ChunkOwned, ChunkDirty
+//                              the states of a chunk record, which the leases
 //                              of foundation/alloc/RecordLease.h hold (the
 //                              chunk states)
+//   NoLiveSlots                the proof of the census of a chunk that no
+//                              slot holds a live block
 //   ChunkRecordTag, SlabRecordTag
 //                              the tags of the record tables of the chunk
 //                              records and of the slab records of a window
@@ -111,6 +114,7 @@
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -203,17 +207,31 @@ enum class BuiltUnits : std::uint32_t {
 class ChunkMeta;
 class SlabMeta;
 class ChunkVoucher;
+class NoLiveSlots;
 
 namespace detail {
 
 // The door of the chunk source to the built units of a chunk record (the
-// voucher).  Its one door is protected, and the chunk source of
+// voucher).  Its two doors are protected, and the chunk source of
 // foundation/alloc/Window.h derives from it, so only the start of a slab
-// sets a bit.  A class outside the base cannot name a class of detail, by
-// the rule owners.
+// sets a bit, and only the take of a dirty chunk clears them for the new
+// life of the chunk.  A class outside the base cannot name a class of
+// detail, by the rule owners.
 class BuiltUnitsMint {
 protected:
     static constexpr void mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept;
+    static constexpr void clear_built_(ChunkMeta& meta) noexcept;
+};
+
+// The door of the chunk source to the dirty chunks (the chunk states): the
+// proof of the census, and the dirty link of a chunk record for the stacks
+// of the source.  Its two doors are protected, and the chunk source of
+// foundation/alloc/Window.h derives from it, so only the release of a chunk
+// makes a NoLiveSlots, and only the dirty stacks of a source link a record.
+class DirtyChunkDoor {
+protected:
+    [[nodiscard]] static constexpr NoLiveSlots census_proof_(ChunkIndex chunk) noexcept;
+    [[nodiscard]] static consteval auto dirty_link_() noexcept;
 };
 
 }  // namespace detail
@@ -226,16 +244,43 @@ protected:
 // which steps the generation of the record, and starts a life for the
 // taker.  So a proof of the giver names an ended life.  The owned state
 // stays on the thread of its owner.
+//   A chunk with no live slot goes from owned to dirty, with the proof
+// NoLiveSlots of the census of the chunk source.  A dirty chunk keeps its
+// committed pages and waits parked on the dirty stack of a node, and a
+// purge thread can take it, so the dirty state crosses threads.  The take of
+// a dirty chunk ends its life, and a heap starts a new one.
 struct ChunkFree final {};
 struct[[= ::foundation::transfer::not_sendable{}]] ChunkOwned final {};
+struct[[= ::foundation::transfer::sendable{}]] ChunkDirty final {};
+
+// The proof that no slot of a chunk holds a live block (the chunk states):
+// each built slab of the chunk holds each of its slots free, or each unit of
+// a chunk of large runs is free.  Only the census of the chunk source makes
+// one, from the records of the chunk, and the release of the chunk takes it
+// in the same call, so no allocation runs between the census and the edge.
+// It names its chunk.  A byte_seal keeps std::bit_cast from building one out
+// of bytes.
+class[[= ::foundation::transfer::not_sendable{}]] NoLiveSlots final {
+public:
+    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
+
+private:
+    friend class detail::DirtyChunkDoor;
+
+    constexpr explicit NoLiveSlots(ChunkIndex chunk) noexcept : chunk_{chunk.raw()} {}
+
+    std::uint32_t chunk_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
 
 // The tags of the two record tables of a window (the records).  ChunkVoucher
 // is the voucher of each (the voucher).  The tag of the chunk records names
 // the chunk states and their edges.
 struct ChunkRecordTag final {
     using voucher = ChunkVoucher;
-    using states = StateList<ChunkFree, ChunkOwned>;
-    using edges = EdgeList<Edge<ChunkFree, ChunkOwned>, Edge<ChunkOwned, ChunkFree, OwnedChunk>>;
+    using states = StateList<ChunkFree, ChunkOwned, ChunkDirty>;
+    using edges = EdgeList<Edge<ChunkFree, ChunkOwned>, Edge<ChunkOwned, ChunkFree, OwnedChunk>,
+                           Edge<ChunkOwned, ChunkDirty, NoLiveSlots>, Edge<ChunkDirty, ChunkFree>>;
 };
 struct SlabRecordTag final {
     using voucher = ChunkVoucher;
@@ -293,6 +338,7 @@ public:
 
 private:
     friend class detail::BuiltUnitsMint;
+    friend class detail::DirtyChunkDoor;
 
     ChunkOwner owner_{ChunkOwner::none};
     PlacementId placement_{0};
@@ -306,12 +352,21 @@ private:
     SourceWord source_word_{};
     MarkStamp mark_stamp_{};
     LeaseCell<ChunkRecordTag> lease_{};
-    std::uint8_t spare_[16]{};
+    // The link of the record on a dirty stack of the chunk source, which
+    // only the stack writes.
+    ::foundation::core::Atomic<RecordLink<ChunkMeta, ChunkRecordTag>> dirty_link_{};
+    std::uint8_t spare_[12]{};
 };
 
 constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept {
     meta.built_units_ = BuiltUnits{static_cast<std::uint32_t>(meta.built_units_) | (std::uint32_t{1} << unit.raw())};
 }
+
+constexpr void detail::BuiltUnitsMint::clear_built_(ChunkMeta& meta) noexcept { meta.built_units_ = BuiltUnits{}; }
+
+constexpr NoLiveSlots detail::DirtyChunkDoor::census_proof_(ChunkIndex chunk) noexcept { return NoLiveSlots{chunk}; }
+
+consteval auto detail::DirtyChunkDoor::dirty_link_() noexcept { return &ChunkMeta::dirty_link_; }
 
 // The count of the words of the bitmap of a slab: 4096 slots of the smallest
 // class in one unit.

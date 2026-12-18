@@ -384,13 +384,21 @@ struct RootDoor {
     }
 
     // The take of a chunk of the host window for the claimed heap (the doors
-    // of the window of foundation/alloc/HeapState.h).  The proof of the claim
-    // reads the chunk source with no test of its fill.
+    // of the window of foundation/alloc/HeapState.h), in the order of a claim
+    // of foundation/alloc/Orphans.h: a dirty chunk of the node of the heap,
+    // else a chunk past the claim index, else a dirty chunk of another node.
+    // The proof of the claim reads the chunk source with no test of its fill.
     [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ClaimedHeap const& heap) noexcept {
         ChunkOwner const owner = heap.owner();
         ChunkSource& source = *root.host_source_.get(heap);
+        os::NumaNodeId const node{
+            HeapStateDoor::node_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))};
+        core::Option<OwnedChunk> dirty = source.take_dirty_chunk(node, owner);
+        if (dirty.is_some()) return std::move(dirty).expect("the test above found a dirty chunk");
         core::Option<ClaimedChunk> claimed = source.claim_chunk();
         if (claimed.is_none()) {
+            core::Option<OwnedChunk> remote = source.take_dirty_chunk_of_other_node(node, owner);
+            if (remote.is_some()) return std::move(remote).expect("the test above found a dirty chunk");
             core::fatal(
                 "foundation: the window of the allocator holds no free chunk for the heap {}: a claim took each "
                 "of its {} chunks.  The window is the address-space limit of the allocator.  Raise the "

@@ -41,6 +41,15 @@
 //                                    owner into its record and the map, and
 //                                    starts a life of the taker (the writers
 //                                    of an entry)
+//   source.release_chunk(owned, node)
+//                                    gives an owned chunk with no live slot
+//                                    to the dirty stack of the node, or
+//                                    live_slots (the dirty chunks)
+//   source.take_dirty_chunk(node, owner)
+//   source.take_dirty_chunk_of_other_node(node, owner)
+//                                    a dirty chunk of the node, or of the
+//                                    first other node that holds one, as an
+//                                    OwnedChunk of a new life, or none
 //   publish_host_window(record, table)
 //                                    writes the record of the host window into
 //                                    the host slot of the table
@@ -103,9 +112,9 @@
 //   time: the kernel gives it the same access two times, and the mappings
 //   stay merged.  Each bit and each front rises only after its commit, with
 //   release, and a reader reads it with acquire, so each byte below a front
-//   that a thread reads is committed.  The node lists of the NUMA extents and of the purge
-//   replace the claim index: they give a chunk back to its node, and a later
-//   claim takes it again.
+//   that a thread reads is committed.  The dirty stacks give a chunk back
+//   to a node, and a later claim takes it before the claim index (the dirty
+//   chunks).
 //
 //   An atomic word does not move, and a Window moves out of the door that
 //   reserves it.  So a ChunkSource takes the Window by move and stays in its
@@ -120,9 +129,29 @@
 //   foundation/alloc/ChunkMap.h), and the types hold that rule.  The write
 //   door of a Window is private, and its one caller is the chunk source.
 //   start_chunk takes the linear claim of the chunk, which one thread holds,
-//   and set_owner takes the OwnedChunk, which only the start and the owner
-//   check of the owner heap give.  So only the thread that starts a chunk or
-//   the owner heap of the chunk writes its entry.
+//   and set_owner and release_chunk take the OwnedChunk, which only the start
+//   and the owner check of the owner heap give.  The take of a dirty chunk
+//   pops the chunk off a stack, and one pop gives each pushed record.  So
+//   only the thread that starts or takes a chunk, or the owner heap of the
+//   chunk, writes its entry.
+//
+// Dirty chunks
+//   A heap gives a chunk with no live slot back with release_chunk.  The
+//   census reads the records of the chunk on the thread of the owner, which
+//   is the one writer of the slab records of its chunks, so no block of the
+//   chunk goes live between the census and the edge.  The entry of a dirty
+//   chunk names no heap, so a release of a block of the chunk finds no owner
+//   and reports the bad release.  The entry and the record change before the
+//   push, and the push stores with release, so a taker that pops with
+//   acquire reads them.  The dirty chunk keeps its committed pages, and its
+//   records stay built.  The take ends the dirty life and clears the built
+//   units, so the new owner builds the record of each unit again at the
+//   start of its slab.  A dirty chunk is poisoned for AddressSanitizer
+//   (foundation/os/Poison.h), as a span on a stack is, so a read of a block
+//   of it after the release dies with a report, and the take unpoisons it.
+//   A fork keeps the stacks: each push and each pop is one compare-and-swap,
+//   so a child sees each record on a stack or off it, and a pop of a thread
+//   that the fork left gives a chunk to no heap of the child.
 //
 // The thread that reserves a Window owns the reservations: the init of the
 // root, or a test.  The door issues each call through the page source of
@@ -132,6 +161,7 @@
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
@@ -142,6 +172,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -164,6 +195,14 @@ enum class WindowFull : std::uint8_t {
     // The page source refused each size of the ladder: the process has no
     // free range of address space for the smallest window and its region.
     no_address_space,
+};
+
+// The reason that the release of a chunk keeps the chunk owned (the dirty
+// chunks).
+enum class ChunkRelease : std::uint8_t {
+    // A slot of the chunk holds a live block, or a block that a bin or an
+    // envelope of a heap still holds.
+    live_slots,
 };
 
 // The largest count of the characters of the text of a WindowDiagnostic.
@@ -254,9 +293,14 @@ private:
 //                            the record of one unit
 //   set_owner                writes the owner of one built record and one
 //                            entry of the chunk map
+//   release_chunk, take_dirty_chunk
+//                            write the owner of one built record and one
+//                            entry of the chunk map, and link one record
+//                            on a dirty stack of the source, or off it
 // No member decommits, grows, moves or unmaps a page.
 class[[= ::foundation::core::owns_its_storage{}]] ChunkSource final : private detail::OwnedChunkMint,
-                                                                      private detail::BuiltUnitsMint {
+                                                                      private detail::BuiltUnitsMint,
+                                                                      private detail::DirtyChunkDoor {
 public:
     explicit ChunkSource(Window&& window) noexcept;
     explicit ChunkSource(Window const&) = delete("a source takes its window by move, so one window has one set of "
@@ -334,7 +378,46 @@ public:
     // and one release store into the map.
     void set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept;
 
+    // Gives an owned chunk with no live slot back to the dirty stack of the
+    // node (the dirty chunks).  The census reads the records of the chunk:
+    // each built slab holds each of its slots free, or each unit of a chunk
+    // of large runs is free.  Then the entry of the chunk in the map and the
+    // owner of its record name no heap, the life of the chunk goes from owned
+    // to dirty with the proof of the census, and the dirty lease parks on the
+    // stack.  A chunk with a live slot stays owned, and the door gives
+    // live_slots.  Only the owner heap holds the OwnedChunk, so only that heap
+    // calls it, on its own thread, after it took each slab of the chunk out
+    // of its slab heaps.  Complexity: O(kUnitsPerChunk) reads of the slab
+    // records, one compare-and-swap of the state word, two stores, and one
+    // compare-and-swap of the head of the stack with no contention.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ChunkRelease>
+    release_chunk(OwnedChunk chunk, ::foundation::os::NumaNodeId node) noexcept;
+
+    // The top dirty chunk of the stack of the node, as a chunk of a new life
+    // that the owner owns, or none when the stack is empty (the dirty
+    // chunks).  The take ends the dirty life, which steps the generation of
+    // the record, clears the built units, the role and the unit map of the
+    // record, starts the owned life of the owner, and writes the owner into
+    // the record and the map.  The pages of the chunk stay committed and hold
+    // what the last owner wrote.  The owner names a heap.  Complexity: O(1),
+    // one compare-and-swap of the head with no contention, two of the state
+    // word, and three stores.
+    [[nodiscard]] ::foundation::core::Option<OwnedChunk> take_dirty_chunk(::foundation::os::NumaNodeId node,
+                                                                          ChunkOwner owner) noexcept;
+
+    // The same from the stack of the first other node that holds a dirty
+    // chunk, in the order of the nodes.  Complexity: O(kMaxNumaNodes) pops.
+    [[nodiscard]] ::foundation::core::Option<OwnedChunk>
+    take_dirty_chunk_of_other_node(::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
+
 private:
+    // True when no slot of the chunk holds a live block (the census of
+    // release_chunk).  Complexity: O(kUnitsPerChunk) reads.
+    [[nodiscard]] bool holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) const noexcept;
+
+    // The new life of a dirty chunk that a stack gave, for the owner.
+    [[nodiscard]] OwnedChunk restart_dirty_chunk_(ChunkBuilt chunk, ChunkOwner owner) noexcept;
+
     Window window_;
     // One bit for each extent of a window of 1 TiB.
     ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> committed_extents_{};
@@ -343,6 +426,9 @@ private:
     RecordTable<SlabMeta, SlabRecordTag> const slab_records_;
     // The index of the first chunk that no claim took.
     ::foundation::core::Atomic<std::uint32_t> next_chunk_{0};
+    // The dirty chunks of each node, linked through the dirty link of their
+    // records (the dirty chunks).
+    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> dirty_chunks_{};
 };
 
 namespace detail {

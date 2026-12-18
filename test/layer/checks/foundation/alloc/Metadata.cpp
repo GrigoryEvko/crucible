@@ -123,6 +123,18 @@ static_assert(is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkFree, OwnedChunk>
               && !is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkFree>);
 static_assert(detail::state_word_v<ChunkRecordTag, ChunkFree> == 0);
 
+// An owned chunk goes dirty only with the proof of the census, and a dirty
+// chunk only ends its life: no edge leads from dirty back to owned in one
+// life, and no mint starts a life in the dirty state.  The census is the one
+// maker of its proof, which names its chunk.
+static_assert(is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkDirty, NoLiveSlots>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkOwned, ChunkDirty>);
+static_assert(is_lease_edge_v<ChunkRecordTag, ChunkDirty, ChunkFree>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkDirty, ChunkOwned>);
+static_assert(!MintsRecordLease<ChunkDirty, ChunkMeta, ChunkRecordTag>);
+static_assert(!std::is_constructible_v<NoLiveSlots, ChunkIndex> && !std::is_default_constructible_v<NoLiveSlots>);
+static_assert(!std::is_trivially_copyable_v<NoLiveSlots>);
+
 namespace metadata_check {
 
 inline constexpr std::size_t kMebibyte = std::size_t{1} << 20;

@@ -16,11 +16,14 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Format.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Side.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/Poison.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -214,6 +217,13 @@ namespace {
     return std::uint64_t{1} << (extent.raw() % 64);
 }
 
+// The first byte of a chunk of the window, for the poison doors of the
+// sanitizer (the dirty chunks).  The chunk lies in the window, which stays
+// mapped for the life of its source.
+[[nodiscard]] void const* first_byte_of_chunk(WindowRecord const& record, ChunkIndex chunk) noexcept {
+    return __builtin_bit_cast(void const*, static_cast<std::uint64_t>(record.address_of(chunk)));
+}
+
 }  // namespace
 
 bool ChunkSource::is_extent_committed(ChunkIndex chunk) const noexcept {
@@ -273,12 +283,79 @@ void ChunkSource::set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept {
 core::Result<SlabBuilt, os::Errno> ChunkSource::start_slab(OwnedChunk chunk, UnitIndex unit) noexcept {
     auto const meta = chunk_records_.view().at(ChunkVoucher::chunk_of(chunk));
     // A second start of one unit ends the process here, so the record of a
-    // unit is built one time (the voucher of foundation/alloc/Metadata.h).
+    // unit is built one time in each life of its chunk (the voucher of
+    // foundation/alloc/Metadata.h).
     CRUCIBLE_FATAL_INVARIANT(((static_cast<std::uint32_t>(meta->built_units()) >> unit.raw()) & 1U) == 0);
     std::uint32_t const index = chunk.chunk().raw() * kUnitsPerChunk + core::wrapping_narrow<std::uint32_t>(unit.raw());
     CRUCIBLE_TRY(built, slab_records_.build(RecordIndex{index}));
     mark_built_(*meta, unit);
     return built;
+}
+
+bool ChunkSource::holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) const noexcept {
+    if (meta.role() == ChunkRole::large_runs) return meta.free_units() == kAllUnitsFree;
+    ChunkView const chunks = chunk_records_.view();
+    SlabView const slabs = slab_records_.view();
+    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+        core::Option<SlabBuilt> slab = ChunkVoucher::slab_of(chunks, chunk, unit);
+        if (slab.is_none()) continue;
+        auto const record = slabs.at(std::move(slab).expect("the test above found a built unit"));
+        // A unit whose record names no class has no bitmap, and it holds no
+        // block.  The slots of a class come from the table of the slot facts,
+        // as the refill reads them.
+        if (!is_size_class(record->size_class())) continue;
+        std::uint32_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(record->size_class())].slab_slots;
+        if (std::uint32_t{record->free_count().raw()} != slots) return false;
+    }
+    return true;
+}
+
+core::Result<core::Unit, ChunkRelease> ChunkSource::release_chunk(OwnedChunk chunk, os::NumaNodeId node) noexcept {
+    ChunkView const view = chunk_records_.view();
+    ChunkBuilt const built = ChunkVoucher::chunk_of(chunk);
+    auto const meta = view.at(built);
+    if (!holds_no_live_slot_(*meta, built)) return core::err(ChunkRelease::live_slots);
+    NoLiveSlots const census = census_proof_(chunk.chunk());
+    meta->set_owner(ChunkOwner::none);
+    window_.write_owner_(chunk.chunk(), ChunkOwner::none);
+    resume_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, built)
+        .to<ChunkDirty>(census)
+        .park(detail::RecordLeaseKey{});
+    // No block of the chunk is live, so a read of one is a read after its
+    // end, and the sanitizer reports it until a take.
+    os::poison_bytes(first_byte_of_chunk(window_.record(), chunk.chunk()), kChunkBytes);
+    dirty_chunks_.push(view, node, built);
+    return core::Unit{};
+}
+
+OwnedChunk ChunkSource::restart_dirty_chunk_(ChunkBuilt chunk, ChunkOwner owner) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
+    ChunkView const view = chunk_records_.view();
+    resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk).end();
+    auto const meta = view.at(chunk);
+    clear_built_(*meta);
+    meta->set_role(ChunkRole::slabs);
+    meta->set_free_units(UnitMap{});
+    meta->set_owner(owner);
+    mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
+    ChunkIndex const index{chunk.index().raw()};
+    os::unpoison_bytes(first_byte_of_chunk(window_.record(), index), kChunkBytes);
+    window_.write_owner_(index, owner);
+    return mint_owned_(index);
+}
+
+core::Option<OwnedChunk> ChunkSource::take_dirty_chunk(os::NumaNodeId node, ChunkOwner owner) noexcept {
+    core::Option<ChunkBuilt> popped = dirty_chunks_.pop(chunk_records_.view(), node);
+    if (popped.is_none()) return core::none;
+    return core::Option<OwnedChunk>::some(
+        restart_dirty_chunk_(std::move(popped).expect("the test above found a dirty chunk"), owner));
+}
+
+core::Option<OwnedChunk> ChunkSource::take_dirty_chunk_of_other_node(os::NumaNodeId node, ChunkOwner owner) noexcept {
+    core::Option<ChunkBuilt> popped = dirty_chunks_.pop_other(chunk_records_.view(), node);
+    if (popped.is_none()) return core::none;
+    return core::Option<OwnedChunk>::some(
+        restart_dirty_chunk_(std::move(popped).expect("the test above found a dirty chunk"), owner));
 }
 
 void publish_host_window(WindowRecord record, WindowTable& table) noexcept {
