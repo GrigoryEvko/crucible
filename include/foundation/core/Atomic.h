@@ -1368,14 +1368,23 @@ class alignas(64) CacheLine {
     T cell_;
 
 public:
-    // A line of one or more arguments is explicit, so a value of the cell
-    // does not convert to a line.  The line of no argument is not explicit,
-    // so an array of lines and an aggregate that holds a line take {}.
-    template <class... Args>
-        requires std::constructible_from<T, Args&&...>
-    constexpr explicit(sizeof...(Args) != 0)
-        CacheLine(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args&&...>)
-        : cell_(static_cast<Args&&>(args)...) {}
+    // The line of the value-initialized cell.  The constructor is not
+    // explicit, because an array of lines and an aggregate that holds a line
+    // copy-list-initialize each line from {}, and an explicit constructor
+    // refuses that, such as the arrays of slots and of demand words of the
+    // stash of fixy/concurrent/HugePageBroker.h.  No argument converts to a
+    // line through it, so it blocks no conversion.
+    constexpr CacheLine() noexcept(std::is_nothrow_default_constructible_v<T>)
+        requires std::constructible_from<T>
+        : cell_() {}
+
+    // The line of the cell from one or more arguments.  The constructor is
+    // explicit, so a value of the cell does not convert to a line.
+    template <class First, class... Rest>
+        requires std::constructible_from<T, First&&, Rest&&...>
+    explicit constexpr CacheLine(First&& first,
+                                 Rest&&... rest) noexcept(std::is_nothrow_constructible_v<T, First&&, Rest&&...>)
+        : cell_(static_cast<First&&>(first), static_cast<Rest&&>(rest)...) {}
 
     [[nodiscard]] constexpr T& operator*() & noexcept { return cell_; }
     [[nodiscard]] constexpr T const& operator*() const& noexcept { return cell_; }
