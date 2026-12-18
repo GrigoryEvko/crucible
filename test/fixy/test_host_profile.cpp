@@ -1,0 +1,200 @@
+// The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
+// planted tree, the round trip of a measured profile through its text, the
+// refusal of a text of another identity or of a cut text, the load of a kept
+// file, and the identity of a host, which moves with each fact.
+
+#include <fixy/Core.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/HostProfile.h>
+#include <fixy/os/Topology.h>
+#include <foundation/os/PathText.h>
+
+#include "shape_tree.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+using namespace ::fixy::topology;
+using ::foundation::algebra::lattices::AffinityMask;
+using ::foundation::algebra::lattices::CpuIndex;
+using shape_tree::kTest;
+using shape_tree::mask;
+using shape_tree::PlantText;
+using shape_tree::probe;
+using shape_tree::ShapeTree;
+
+// Two packages of two L3 groups of two cores, each L3 group a die, and one
+// node for each package at the distance 32.  The L3 size of the first group is
+// the size given.
+void plant_two_nodes(ShapeTree const& tree, ::fixy::TextView first_l3) {
+    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+        PlantText const self = ShapeTree::number(cpu);
+        std::uint32_t const first = cpu - cpu % 2;
+        PlantText const group = ShapeTree::range(first, first + 1);
+        tree.cpu(cpu, cpu / 4, cpu % 4, self.view());
+        tree.cache(cpu, 0, 1, "Data", "32K", self.view());
+        tree.cache(cpu, 3, 3, "Unified", cpu < 2 ? first_l3 : ::fixy::TextView{"32768K"}, group.view());
+        tree.topology_file(cpu, "die_cpus_list", group.view());
+    }
+    tree.node(0, "0-3", "10 32");
+    tree.node(1, "4-7", "32 10");
+}
+
+[[nodiscard]] ProfileGroup group(std::uint16_t position) { return ProfileGroup{position}; }
+
+// The defaults follow the facts: 60 ns in one group, 200 ns across the dies of
+// one node, and 200 ns times the distance over 10 across nodes.
+void test_defaults_follow_the_facts() {
+    ShapeTree const tree{};
+    plant_two_nodes(tree, "32768K");
+    Topology const topo = probe(tree);
+    HostIdentity const identity = host_identity_of(topo, "6.17.0");
+    HostProfile const profile = HostProfile::defaults_of(kTest.cap().alloc, topo, identity);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.origin() == ProfileOrigin::Defaults && profile.groups().size() == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.handoff(group(1), group(1)) == Nanoseconds{60});
+    CRUCIBLE_TEST_ASSERT(kTest, profile.handoff(group(0), group(1)) == Nanoseconds{200});
+    CRUCIBLE_TEST_ASSERT(kTest, profile.handoff(group(0), group(3)) == Nanoseconds{640});
+    CRUCIBLE_TEST_ASSERT(
+        kTest, profile.group_of(CpuIndex{5}).is_some_and([](ProfileGroup held) { return held == ProfileGroup{2}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, profile.interference_bytes() == HostProfile::kDefaultInterference);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.futex_wake().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, profile.wait_turn(WaitArm::Pause).is_none() && profile.clock_under_load().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, profile.bandwidth(BandwidthScope::Node).read == MegabytesPerSecond{60000});
+    ::fixy::check::pass(kTest, "  the defaults of a profile follow the groups, the dies and the nodes of the facts\n");
+}
+
+// A measured profile of two groups, with each optional measure.
+[[nodiscard]] HostProfile measured_profile(HostIdentity const& identity) {
+    ::fixy::FixedArray<AffinityMask, 2> const groups{mask("0-7"), mask("8-15,20")};
+    HostProfile profile = HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
+    profile.set_handoff(group(0), group(0), Nanoseconds{41});
+    profile.set_handoff(group(0), group(1), Nanoseconds{182});
+    profile.set_handoff(group(1), group(0), Nanoseconds{185});
+    profile.set_handoff(group(1), group(1), Nanoseconds{40});
+    profile.set_bandwidth(BandwidthScope::Core, StreamBandwidth{MegabytesPerSecond{20000}, MegabytesPerSecond{15000},
+                                                                MegabytesPerSecond{12000}});
+    profile.set_bandwidth(BandwidthScope::Node, StreamBandwidth{MegabytesPerSecond{300000}, MegabytesPerSecond{1},
+                                                                MegabytesPerSecond{180000}});
+    profile.set_wait_turn(WaitArm::Pause, Nanoseconds{31});
+    profile.set_wait_turn(WaitArm::Mwaitx, Nanoseconds{900});
+    profile.set_futex_wake(Nanoseconds{4200});
+    profile.set_interference_bytes(64);
+    profile.set_clock_under_load(Megahertz{2250});
+    return profile;
+}
+
+// True when two profiles hold the same groups and the same measures.
+[[nodiscard]] bool is_same_profile(HostProfile const& left, HostProfile const& right) {
+    if (left.identity() != right.identity() || left.origin() != right.origin()) return false;
+    if (left.groups().size() != right.groups().size()) return false;
+    std::uint16_t const count = ::fixy::narrow<std::uint16_t>(left.groups().size()).value_or(0);
+    for (std::uint16_t from = 0; from < count; ++from) {
+        if (*left.groups().get(from).expect("a group") != *right.groups().get(from).expect("a group")) return false;
+        for (std::uint16_t to = 0; to < count; ++to) {
+            if (left.handoff(group(from), group(to)) != right.handoff(group(from), group(to))) return false;
+        }
+    }
+    constexpr ::fixy::FixedArray<BandwidthScope, 3> kScopes{BandwidthScope::Core, BandwidthScope::Die,
+                                                            BandwidthScope::Node};
+    constexpr ::fixy::FixedArray<WaitArm, 4> kArms{WaitArm::Pause, WaitArm::Mwaitx, WaitArm::Umwait, WaitArm::Wfe};
+    for (BandwidthScope const scope : kScopes) {
+        if (left.bandwidth(scope) != right.bandwidth(scope)) return false;
+    }
+    for (WaitArm const arm : kArms) {
+        if (left.wait_turn(arm) != right.wait_turn(arm)) return false;
+    }
+    return left.futex_wake() == right.futex_wake() && left.interference_bytes() == right.interference_bytes()
+        && left.clock_under_load() == right.clock_under_load();
+}
+
+// The identity of the round trip: a fixed fold, a kernel and a model.
+[[nodiscard]] HostIdentity fixed_identity(::fixy::TextView kernel) {
+    HostIdentity identity{.facts = 0x0123456789ABCDEFULL};
+    identity.kernel.append(kernel).expect("a kernel fits an identity");
+    identity.model.append(::fixy::TextView{"AMD EPYC 9754 128-Core Processor"}).expect("a model fits an identity");
+    return identity;
+}
+
+// A profile goes through its text with each measure, and a text of another
+// identity, of another version or with a cut end reads as no profile.
+void test_round_trip_and_refusals() {
+    HostIdentity const identity = fixed_identity("6.17.9-300.fc44.x86_64");
+    HostProfile const profile = measured_profile(identity);
+    ::foundation::core::HeapText const text =
+        format_host_profile(kTest.cap().alloc, profile).expect("a profile of two groups fits its capacity");
+    ::fixy::Option<HostProfile> const parsed = parse_host_profile(kTest.cap().alloc, text.view(), identity);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, parsed.is_some_and([&profile](HostProfile const& read) { return is_same_profile(read, profile); }));
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, text.view(), fixed_identity("6.18.0")).is_none());
+    std::size_t const without_end = text.view().size() - 4;
+    CRUCIBLE_TEST_ASSERT(
+        kTest, parse_host_profile(kTest.cap().alloc, text.view().prefix_up_to(without_end), identity).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, text.view().suffix_after(1), identity).is_none());
+    ::fixy::check::pass(kTest, "  a profile goes through its text, and a stale or cut text reads as none\n");
+}
+
+// The load of a kept file gives the measures for its own identity, and the
+// defaults of the facts for each other identity and for a missing file.
+void test_load_ignores_a_stale_file() {
+    ShapeTree const tree{};
+    plant_two_nodes(tree, "32768K");
+    Topology const topo = probe(tree);
+    HostIdentity const identity = host_identity_of(topo, "6.17.9");
+    HostProfile const profile = measured_profile(identity);
+    ::foundation::core::HeapText const text =
+        format_host_profile(kTest.cap().alloc, profile).expect("a profile of two groups fits its capacity");
+    ::fixy::FixedText<32> const name = profile_file_name(identity);
+    PlantText relative{};
+    relative.append(::fixy::TextView{"profiles/"}).expect("a planted path fits 128 characters");
+    relative.append(name.view()).expect("a planted path fits 128 characters");
+    tree.write(relative.view(), text.view().prefix_up_to(text.view().size() - 1));
+
+    ::foundation::os::PathText<::fixy::kPathBytes> path{};
+    path.append(tree.root()).expect("the root fits a path");
+    path.append(::fixy::TextView{"/"}).expect("the path fits");
+    path.append(relative.view()).expect("the path fits");
+    auto const absolute = ::foundation::os::mint_absolute_path_text(path).expect("the tree has an absolute root");
+    HostProfile const loaded =
+        load_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(), topo, identity);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.origin() == ProfileOrigin::Measured && is_same_profile(loaded, profile));
+    HostProfile const stale = load_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(),
+                                                topo, host_identity_of(topo, "6.18.1"));
+    CRUCIBLE_TEST_ASSERT(kTest, stale.origin() == ProfileOrigin::Defaults && stale.groups().size() == 4);
+    ::fixy::check::pass(kTest, "  a kept profile loads for its identity, and a stale identity loads the defaults\n");
+}
+
+// The identity moves with each fact and with the kernel, and the same facts
+// give the same identity.
+void test_identity_moves_with_the_facts() {
+    ShapeTree const first_tree{};
+    plant_two_nodes(first_tree, "32768K");
+    ShapeTree const same_tree{};
+    plant_two_nodes(same_tree, "32768K");
+    ShapeTree const stacked_tree{};
+    plant_two_nodes(stacked_tree, "98304K");
+    Topology const first = probe(first_tree);
+    Topology const same = probe(same_tree);
+    Topology const stacked = probe(stacked_tree);
+    CRUCIBLE_TEST_ASSERT(kTest, host_identity_of(first, "6.17.9") == host_identity_of(same, "6.17.9"));
+    CRUCIBLE_TEST_ASSERT(kTest, host_identity_of(first, "6.17.9").facts != host_identity_of(stacked, "6.17.9").facts);
+    CRUCIBLE_TEST_ASSERT(kTest, host_identity_of(first, "6.17.9") != host_identity_of(first, "6.18.0"));
+    ::fixy::FixedText<32> const old_name = profile_file_name(host_identity_of(first, "6.17.9"));
+    ::fixy::FixedText<32> const new_name = profile_file_name(host_identity_of(first, "6.18.0"));
+    CRUCIBLE_TEST_ASSERT(kTest, old_name != new_name);
+    ::fixy::check::pass(kTest, "  the identity of a host moves with each fact and with the kernel\n");
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::check::pass(kTest, "test_host_profile:\n");
+    test_defaults_follow_the_facts();
+    test_round_trip_and_refusals();
+    test_load_ignores_a_stale_file();
+    test_identity_moves_with_the_facts();
+    ::fixy::check::pass(kTest, "test_host_profile: ALL PASSED\n");
+    return 0;
+}

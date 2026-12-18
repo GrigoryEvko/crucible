@@ -2552,6 +2552,18 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::CpuTraits,
      "the traits of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
      "argument of a kernel signature"},
+    {^^::fixy::topology::NanosecondsTag, "the tag of a latency in nanoseconds: it holds no value and makes no claim"},
+    {^^::fixy::topology::MegabytesPerSecondTag,
+     "the tag of a bandwidth in megabytes per second: it holds no value and makes no claim"},
+    {^^::fixy::topology::MegahertzTag, "the tag of a clock in megahertz: it holds no value and makes no claim"},
+    {^^::fixy::topology::ProfileGroupTag, "the tag of a group of a host profile: it holds no value and makes no claim"},
+    {^^::fixy::topology::StreamBandwidth,
+     "the bandwidth of three streams of a host profile: a plain value that makes no claim"},
+    {^^::fixy::topology::HostIdentity,
+     "the identity of the host of a profile: a plain value that makes no claim and is never a template argument of "
+     "a kernel signature"},
+    {^^::fixy::topology::HostProfile,
+     "the measures of one host, read by placement and never a value in a kernel signature"},
     {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},
     {^^::fixy::topology::RingVictim,
      "a victim of a walk of the rings of a steal order: a plain value that makes no claim"},
