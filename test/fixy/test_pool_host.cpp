@@ -6,7 +6,8 @@
 // its own joins on its worker.  A nested run on a host whose one slot the run
 // holds runs alone, where a wait for a free slot would never end.  A reduce
 // through the host, and a reduce that runs alone, give the bits of the reduce
-// of a scoped pool.  A host that
+// of a scoped pool.  In a child of a fork a run runs alone, the host counts
+// no worker, and its end joins no seat.  A host that
 // ends right after its last run stops and joins its seats, a host whose seats
 // cannot start gives the refusal, and seat k of a flat plan takes the CPU k
 // of a mask.  Each seat of a host on the plan of this host runs on its CPU of
@@ -296,6 +297,36 @@ void test_a_reduce_that_runs_alone_gives_the_bits_of_the_scoped_pool() {
     ::fixy::check::pass(kTestRunner, "  a reduce that runs alone gives the bits of the scoped pool\n");
 }
 
+// In a child of a fork the seats of a host run only in the parent.  So a run
+// in the child runs alone and gives the bits of the scoped pool, the host
+// counts no worker, and its end joins no seat: a join there would wait for
+// ever, and the child would not reach its message.  The parent then runs on
+// the host as before.
+void test_a_child_sees_no_seat() {
+    std::uint64_t const reference = reduce_bits_of_scoped_pool();
+    ::fixy::Box<Host> host = mint_host(8);
+    ::fixy::check::expect_dies(
+        kTestRunner,
+        [&host, reference] noexcept {
+            RunCtx const ctx{eff::testing::bg()};
+            bool const is_alone_with_the_bits = host->run(ctx, [reference](Worker& alone) noexcept {
+                bool const is_alone = alone.index(kSnapshot) >= kMostWorkers + kSlots;
+                return is_alone && ::fixy::bit_cast<std::uint64_t>(reduce_grains(alone)) == reference;
+            });
+            std::uint32_t const workers = host->workers();
+            { ::fixy::Box<Host> const ended = std::move(host); }
+            ::fixy::fatal("the child ran {}, counted {} workers and ended the host",
+                          is_alone_with_the_bits ? ::fixy::TextView{"alone with the bits"}
+                                                 : ::fixy::TextView{"on the seats"},
+                          workers);
+        },
+        "the child ran alone with the bits, counted 0 workers and ended the host");
+    RunCtx const ctx{eff::testing::bg()};
+    double const sum = host->run(ctx, [](Worker& caller) noexcept { return reduce_grains(caller); });
+    CRUCIBLE_FATAL_INVARIANT(host->workers() == 8 && ::fixy::bit_cast<std::uint64_t>(sum) == reference);
+    ::fixy::check::pass(kTestRunner, "  a child of a fork runs alone on a host, and ends it with no join\n");
+}
+
 // A context that reads the affinity mask of its thread.
 using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
@@ -470,6 +501,7 @@ int main() {
     test_each_seat_takes_one_cpu_of_the_mask();
     test_a_reduce_gives_the_bits_of_the_scoped_pool();
     test_a_reduce_that_runs_alone_gives_the_bits_of_the_scoped_pool();
+    test_a_child_sees_no_seat();
     test_each_seat_runs_on_its_cpu_of_the_plan();
     test_a_parked_joiner_takes_new_work();
     test_a_host_ends_after_its_last_run();

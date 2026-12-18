@@ -62,6 +62,22 @@
 //   thread k of one call.  The thread door would give each seat the first
 //   CPU of the mask, because each seat is a call of its own.
 //
+// Fork
+//   A child of fork() holds only the thread that called fork, and a copy of
+//   the host whose seats run only in the parent.  So the mint arms the epoch
+//   of a fork (foundation/os/Fork.h), and the host keeps the epoch of its
+//   mint.  In a process of another epoch the host sees no seat:
+//     - A run runs alone on the calling thread, as a caller that finds each
+//       slot claimed does.  It claims no slot and posts no job, so no half of
+//       the child waits for a seat that the child lacks, and the child never
+//       steals a half that a thread of the parent published before the fork.
+//       A reduce gives the same bits, because the bits come only from the
+//       plan.
+//     - workers() gives 0.
+//     - The end of the host joins no seat: the OwnerThread of each seat runs
+//       no stop and no join in a child (fixy/os/OwnedThread.h).  The frames
+//       of the seats leak in the child, by intent.
+//
 // Stages of a pipeline
 //   A stage of fixy/concurrent/Pipeline.h loops for the life of its pipeline
 //   and parks on its channels, and stages wait on each other.  On a seat such
@@ -102,6 +118,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -284,15 +301,21 @@ public:
     // and gives the value of the body (the callers).  The value holds no
     // borrow, so no Ref of the worker of the run leaves it (PoolRunBody of
     // WorkerPool.h).  A caller that finds each slot claimed runs the body
-    // alone, with no wait.  Complexity: the body.
+    // alone, with no wait, and so does each caller in a child of a fork (the
+    // fork).  Complexity: the body.
     template <class Ctx, class Body>
         requires CtxVisitsPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, Worker>
     [[nodiscard]] auto run(Ctx const& ctx, Body&& body) const noexcept {
         ::foundation::linear::lend_kept(body);
+        if (!has_seats_here_()) [[unlikely]] {
+            return pool_.serve_alone(body);
+        }
         return pool_.serve_visitor(ctx, body);
     }
 
-    [[nodiscard]] std::uint32_t workers() const noexcept { return pool_.workers(); }
+    // The count of the seats that serve a run of the calling process: 0 in a
+    // child of a fork (the fork).
+    [[nodiscard]] std::uint32_t workers() const noexcept { return has_seats_here_() ? pool_.workers() : 0; }
 
     // The steals that the workers made, for a test and a bench.
     [[nodiscard]] std::uint64_t count_steals(::foundation::effects::cap::Nondet nondet) const noexcept {
@@ -341,14 +364,22 @@ private:
             [::foundation::core::Index<MaxWorkers>::check(index).expect("a worker of the host has a seat").raw()];
     }
 
+    // True when the seats run in the calling process: no fork came between
+    // the mint and this read (the fork).  One acquire load.
+    [[nodiscard]] bool has_seats_here_() const noexcept { return ::foundation::os::current_fork_epoch() == epoch_; }
+
+    // The epoch of the fork of the process of the mint, which armed it.
+    ::foundation::os::ForkEpoch const epoch_{::foundation::os::current_fork_epoch()};
     Pool const pool_;
     Seat seats_[MaxWorkers];
 };
 
 // Starts a host of one seat for each worker of the plan, and gives its Box,
 // or the RefusedSeats of the first seat that did not start (the seats).  The
-// host of a refusal ends in the mint and joins each seat that started.
-// Complexity: one start of a thread for each worker of the plan.
+// host of a refusal ends in the mint and joins each seat that started.  The
+// mint arms the epoch of a fork first (the fork), and a refused arm is the
+// refusal of each seat.  Complexity: one start of a thread for each worker of
+// the plan.
 template <std::size_t MaxWorkers, std::size_t MaxCallers, class Ctx>
     requires CtxRunsWorkerPool<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Box<PoolHost<MaxWorkers, MaxCallers>>, RefusedSeats>
@@ -356,6 +387,12 @@ mint_pool_host(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                WorkerPlan<MaxWorkers> const& plan) noexcept {
     using Host = PoolHost<MaxWorkers, MaxCallers>;
     using Answer = ::foundation::core::Result<::foundation::core::Box<Host>, RefusedSeats>;
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> armed =
+        ::foundation::os::arm_fork_epoch();
+    if (armed.is_err()) [[unlikely]] {
+        return Answer{
+            ::foundation::core::err(RefusedSeats{std::move(armed).err().expect("a refused arm holds its error"), 0})};
+    }
     ::foundation::core::Box<Host> host = ::foundation::core::mint_box<Host>(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
         HostKey<MaxWorkers, MaxCallers>{}, ctx, options, plan);

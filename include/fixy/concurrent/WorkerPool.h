@@ -727,6 +727,18 @@ public:
         return result;
     }
 
+    // Runs the body alone on the calling thread, as a caller that finds each
+    // slot claimed does (the caller slots).  It claims no slot and posts no
+    // job, so no worker of the pool sees the run, and each join and each
+    // split runs inline.  The door of a caller that must not reach the
+    // workers, such as a caller in a child of a fork, where the workers run
+    // only in the parent (fixy/concurrent/PoolHost.h).  Complexity: the body.
+    template <class Body>
+        requires PoolRunBody<Body, Worker>
+    [[nodiscard]] auto serve_alone(Body& body) const noexcept {
+        return run_alone_(body);
+    }
+
     // Stops each worker: a worker that ends its job finds the stop in its
     // next search.  A second stop does nothing more.
     void stop() const noexcept {
