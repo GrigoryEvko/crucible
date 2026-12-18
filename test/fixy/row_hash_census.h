@@ -193,6 +193,7 @@
 #include <foundation/effects/Resources.h>
 #include <foundation/effects/Row.h>
 #include <foundation/effects/ThreadClaim.h>
+#include <foundation/Locked.h>
 #include <foundation/NoObject.h>
 #include <foundation/permissions/Fwd.h>
 #include <foundation/permissions/Permission.h>
@@ -981,6 +982,11 @@ inline constexpr std::string_view kDescriptorDoor =
 
 inline constexpr StatedZero kZeros[] = {
     {^^::foundation::Pinned, "a CRTP marker base: it forbids moves on its deriver and is never a value"},
+    {^^::foundation::Locked,
+     "a value under a lock: the claim of a thread guards it, it lends the value only to a body, and it makes no "
+     "claim that a grade carries"},
+    {^^::foundation::SpinTurnDomain,
+     "the domain of a count of the turns of a spin: an empty tag of a count, and no value of it exists"},
     {^^::foundation::NoObject,
      "a CRTP base of a class that holds static members only: no object of its deriver exists, so it is never a "
      "value"},

@@ -3863,6 +3863,11 @@ foundation_neg_compile_test(neg_alloc_reserved_ring_window_outside_the_owner
 # a mint over a dirty span.
 foundation_test(test_alloc_span_cache)
 target_link_libraries(test_alloc_span_cache PRIVATE fixy)
+# A Locked runs each body under its lock, with_turns gives up after its turns
+# while another thread holds the lock, sixteen threads add with no lost add,
+# and a take by the holder ends the process.
+foundation_test(test_locked)
+target_link_libraries(test_locked PRIVATE fixy)
 # The zero mint takes only an element whose T{} is zero bytes, and the box
 # mint only a build of its own type and an object with no destructor.
 foundation_neg_compile_test(neg_alloc_zero_page_array_of_a_nonzero_default
