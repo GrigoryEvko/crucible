@@ -143,9 +143,12 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
     }
 
     // The word for the futex wait of the consumer.
-    [[nodiscard]] static ::fixy::futex::FutexWord const& futex_word_(WakeWord const& word) noexcept {
+    [[nodiscard]] static ::fixy::futex::FutexWord const& futex_word_(WakeWord const& word
+                                                                     CRUCIBLE_LIFETIMEBOUND) noexcept {
         return word.word_;
     }
+    static void futex_word_(WakeWord const&& word) =
+        delete("the futex word borrows its wake word, so a temporary word ends before the wait");
 
     // The exchange of the cold wake at the deadline of the consumer: true when
     // the word still held parked, so no notifier woke the consumer.
