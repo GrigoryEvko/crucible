@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::thread::OwnedThread{forge::rvalue<std::uint64_t>(), forge::rvalue<fixy::thread::detail::thread_task*>(), forge::rvalue<void (*)(fixy::thread::detail::thread_task&) noexcept>()};
+    [[maybe_unused]] auto forged = fixy::thread::OwnedThread{forge::rvalue<std::uint64_t>(), forge::rvalue<fixy::thread::detail::thread_task*>(), forge::rvalue<void (*)(fixy::thread::detail::thread_task&) noexcept>(), forge::rvalue<foundation::os::ForkEpoch>()};
     return 0;
 }
