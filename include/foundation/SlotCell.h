@@ -45,6 +45,22 @@
 //   store of the map orders the zero bytes before the next mint of the run.
 //   An offset is pinned, so no copy of it outlives its release.
 //
+// Fork
+//   A child of a fork keeps only the slot of the thread that called fork:
+//   the child hook of foundation/ThreadSlot.h frees each other held slot.
+//   The hook leaves each block as it is, as the end of a thread does.  So in
+//   the child the calling thread keeps each of its cells, and the cell of a
+//   freed slot holds the value that its last owner in the parent wrote before
+//   the fork.  A sum over the slots in the child thus holds the adds of the
+//   parent up to the fork, and the next owner of such a slot in the child
+//   reads that value, as the next owner of the slot of an ended thread does.
+//   A write that a thread of the parent left half done at the fork stays half
+//   done in its cell, as a read in the parent can see it at that instant.
+//   No offset changes at a fork.  A thread of the parent that took a run for
+//   the first use of a StaticSlotCell and did not store it before the fork
+//   leaves that run taken in the child: one run of the map leaks for each
+//   such thread, and the first use in the child takes a run of its own.
+//
 // This header stands apart from foundation/ThreadSlot.h, so a reader of the
 // slot of a thread includes no lifetime start and no array of the base.  The
 // cold bodies are in src/foundation/SlotCell.cpp.

@@ -16,8 +16,10 @@
 //   - Offsets hold disjoint runs at the alignment of their cells, and a new
 //     cell holds T{}.  Each thread writes its own cell, and the next owner of
 //     a slot reads the value of the last owner.  A release zeroes the cell in
-//     each block, and the next mint takes the run again.  A full map ends the
-//     process in a child with the reason.
+//     each block, and the next mint takes the run again.  A child of a fork
+//     keeps its own cell, and the cell of a slot that it freed keeps its
+//     value in the sum over the slots.  A full map ends the process in a
+//     child with the reason.
 
 #include <foundation/ThreadSlot.h>
 
@@ -270,6 +272,83 @@ void a_release_zeroes_each_cell(TestRunnerCtx const& test) {
     pass(test, "  a_release_zeroes_each_cell: PASSED\n");
 }
 
+// The offset of the cells of the fork test, minted at its first use, the slot
+// of its holder thread, and the flags of the holder.
+[[nodiscard]] ::foundation::SlotOffset<std::uint64_t> const& fork_offset() noexcept {
+    static ::foundation::SlotOffset<std::uint64_t> const offset = ::foundation::mint_slot_offset<std::uint64_t>();
+    return offset;
+}
+constinit core::Atomic<std::uint32_t> holder_slot{0};
+constinit core::Atomic<std::uint32_t> is_holder_ready{0};
+constinit core::Atomic<std::uint32_t> may_holder_end{0};
+
+// The cells of the fork offset that a child reads: the cell of the slot of
+// the holder, and the sum over the slots that a thread ever held.  The child
+// that reads them has one thread, so no write races the read.
+struct ForkCells {
+    std::uint64_t holder = 0;
+    std::uint64_t sum = 0;
+};
+
+[[nodiscard]] ForkCells read_fork_cells(std::uint32_t holder) noexcept {
+    ForkCells cells{};
+    std::uint32_t slot = 0;
+    ::foundation::for_each_slot_cell(fork_offset(), [&cells, &slot, holder](std::uint64_t const& cell) noexcept {
+        if (slot == holder) cells.holder = cell;
+        cells.sum += cell;
+        ++slot;
+    });
+    return cells;
+}
+
+// A holder thread writes 9 in its cell and holds its slot while a forker
+// thread writes 5 in its own cell and forks.  The child keeps only the slot
+// of the forker and its cell.  The slot of the holder is free there, and its
+// cell keeps 9, so the sum over the slots is 14.  The next owner of a slot
+// reads the cell of the slot (each_thread_writes_its_own_cell), so it reads
+// 9.  The child starts no thread: ThreadSanitizer refuses a start after a
+// fork of a process with threads.
+void a_child_keeps_the_cells_of_each_slot(TestRunnerCtx const& test) {
+    auto holder = [] noexcept {
+        ::foundation::own_slot_cell(fork_offset()) = 9;
+        holder_slot.store_release(::foundation::current_thread_slot().raw());
+        is_holder_ready.store_release(1U);
+        while (may_holder_end.load_acquire() == 0U) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    };
+    auto forker = [] noexcept {
+        ::foundation::own_slot_cell(fork_offset()) = 5;
+        while (is_holder_ready.load_acquire() == 0U) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        TestRunnerCtx const fork_test{::foundation::effects::testing::test()};
+        ::fixy::check::expect_dies(
+            fork_test,
+            [] noexcept {
+                std::uint32_t const holder_index = holder_slot.load_acquire();
+                auto const held = core::Index<::foundation::kMaxThreadSlots>::check(holder_index)
+                                      .expect("the holder holds a slot of the table");
+                bool const is_holder_free = ::foundation::slot_generation_at(held).try_free().is_some();
+                std::uint64_t const own = ::foundation::own_slot_cell(fork_offset());
+                ForkCells const cells = read_fork_cells(holder_index);
+                core::fatal("the child holds {} slots, the slot of the holder is {}, its own cell holds {}, the cell "
+                            "of the holder holds {}, and the sum is {}",
+                            ::foundation::live_thread_slots(),
+                            is_holder_free ? core::TextView{"free"} : core::TextView{"held"}, own, cells.holder,
+                            cells.sum);
+            },
+            "the child holds 1 slots, the slot of the holder is free, its own cell holds 5, the cell of the holder "
+            "holds 9, and the sum is 14");
+        may_holder_end.store_release(1U);
+    };
+    ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, test,
+                                         "the offset of the cells and the flags of the holder are the state of the run",
+                                         ::fixy::thread::ThreadOptions{}, std::move(holder), std::move(forker))
+        .expect("the thread door starts the holder and the forker");
+    pass(test, "  a_child_keeps_the_cells_of_each_slot: PASSED\n");
+}
+
 void a_full_map_ends_the_process(TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -297,6 +376,7 @@ int main() {
     offsets_hold_disjoint_aligned_runs(test);
     each_thread_writes_its_own_cell(test);
     a_release_zeroes_each_cell(test);
+    a_child_keeps_the_cells_of_each_slot(test);
     a_full_map_ends_the_process(test);
     pass(test, "test_thread_slot: PASSED\n");
     return 0;

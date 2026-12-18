@@ -61,7 +61,9 @@
 //   which runs on that thread: it frees each held slot but its own, and
 //   bumps the generation of each, so the child keeps no slot of a thread that
 //   it does not have.  No claim completes before the hook is registered, so
-//   each held slot is under the hook.
+//   each held slot is under the hook.  The hook leaves each block as it is,
+//   so the cells of a freed slot keep their values (the fork of
+//   foundation/SlotCell.h).
 //
 // Cells
 //   A sharded object is one cell at one offset of each block.
