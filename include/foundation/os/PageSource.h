@@ -154,13 +154,15 @@ class Reservation;
 
 }  // namespace foundation::os
 
-namespace foundation::alloc {
+namespace foundation::os {
 
-// The span source of the allocator (foundation/alloc/Spans.h), the one door
-// that takes the reservation of a booked span into its registry.
-class SpanSource;
+// The door of the span source of the allocator to the reservation of a booked
+// span, which the feed of a broker moves into a record of the source.  The
+// class has no definition here.  Its one definition is in
+// foundation/alloc/Spans.h, which the home row of utils/rule-table.txt names.
+class BookedSpanDoor;
 
-}  // namespace foundation::alloc
+}  // namespace foundation::os
 
 namespace foundation::core {
 
@@ -733,7 +735,7 @@ private:
     friend struct detail::PageSourceDoor;
     // The feed of a broker moves the reservation of an admitted span into a
     // record of the span source, which then owns the span.
-    friend class ::foundation::alloc::SpanSource;
+    friend class BookedSpanDoor;
 
     BookedSpan(Reservation&& reservation, CommittedRange const& range, Placement placement,
                core::Result<SpanCensus, Errno>&& census) noexcept

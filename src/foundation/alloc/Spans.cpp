@@ -257,7 +257,7 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     filled->first_ = span.address();
     filled->mapped_bytes_ = range.size().raw();
     filled->huge_units_ = first_units(units);
-    filled->reservation_.fill(std::move(span.reservation_));
+    filled->reservation_.fill(os::BookedSpanDoor::take_reservation_(std::move(span)));
     os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_);
     filled->state_ = SpanState::held;
     push_(nodes_[node.raw()].huge_heads[huge.raw()], record);

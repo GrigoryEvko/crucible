@@ -410,6 +410,23 @@ class SpanVoucher final : ::foundation::NoObject<SpanVoucher> {
     [[nodiscard]] static constexpr SpanBuilt built_of_word_(std::uint32_t word) noexcept { return SpanBuilt{word - 1}; }
 };
 
+}  // namespace foundation::alloc
+
+// The one definition of the door of the span source to the reservation of a
+// booked span (foundation/os/PageSource.h).  Its member is private, and its
+// one friend is the span source, whose feed moves the reservation of an
+// admitted span into a record.  No object of the class exists.
+class foundation::os::BookedSpanDoor final : ::foundation::NoObject<BookedSpanDoor> {
+    friend class ::foundation::alloc::SpanSource;
+
+    // The reservation of the span, which the span gives up.
+    [[nodiscard]] static Reservation take_reservation_(BookedSpan&& span) noexcept {
+        return static_cast<Reservation&&>(span.reservation_);
+    }
+};
+
+namespace foundation::alloc {
+
 // The door of a broker of huge pages to a source (the demand): the demand
 // words, the wake word and the feed of a booked span.  This layer names no
 // type of fixy, so the class has no definition here.  Its one definition is in

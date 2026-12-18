@@ -521,6 +521,7 @@ home owner fixy::PageBackingKeyDoor include/fixy/concurrent/HugePageBroker.h | t
 home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
+home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the door of the span source to the reservation of a booked span: BookedSpan befriends it, and its one definition gives the reservation only to the feed of the span source, which moves an admitted span into a record
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
@@ -709,6 +710,8 @@ witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foun
 witness <foundation/os/PageSource.h> private | foundation::os::WipeOnForkRegion | foundation::os::WipeOnForkRegion{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange const>()}
 # A box of cells comes only from its map, which built T{} in such a region.
 witness <foundation/os/WipeOnForkBox.h> private | foundation::os::WipeOnForkBox<foundation::core::Tally> | foundation::os::WipeOnForkBox<foundation::core::Tally>{forge::rvalue<foundation::os::WipeOnForkRegion>(), forge::rvalue<foundation::core::Tally*>()}
+# The reservation of a booked span reaches only the feed of the span source.
+witness <foundation/alloc/Spans.h> deleted | foundation::os::BookedSpanDoor | foundation::os::BookedSpanDoor{}
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}

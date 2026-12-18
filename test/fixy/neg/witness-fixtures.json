@@ -1802,6 +1802,11 @@
       "constructor": "(?<!~)\\bBookedSpan\\("
     },
     {
+      "name": "neg_witness_os_bookedspandoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bBookedSpanDoor\\("
+    },
+    {
       "name": "neg_witness_os_bookingdoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bBookingDoor\\("
@@ -2562,6 +2567,10 @@
     {
       "type": "foundation::os::WipeOnForkBox<foundation::core::Tally>",
       "header": "foundation/os/WipeOnForkBox.h"
+    },
+    {
+      "type": "foundation::os::BookedSpanDoor",
+      "header": "foundation/alloc/Spans.h"
     },
     {
       "type": "foundation::os::StatedCensusKey",
