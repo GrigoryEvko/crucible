@@ -171,6 +171,11 @@ struct RootDoor {
                    });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
         start_canary(root);
+        // The span cache registers its own hooks at its first fill, before
+        // or after this one, and the order does not matter.  Its prepare hook
+        // takes its lock and its child hook gives the lock back, while the
+        // child hook of the root takes no lock of the span cache: the repair
+        // reaches the heaps, the orphan stacks and an inbox, and no span.
         os::register_fork_hooks(os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = &repair_after_fork_})
             .match([](core::Unit) noexcept {},
                    [](os::Errno error) noexcept {
