@@ -29,6 +29,7 @@
 #include <foundation/Lifetime.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
@@ -236,11 +237,12 @@ concept IsOwnedExplicitSingletonPin = IsSingletonCpuPin<PinT> && !std::is_refere
 // regress.  Detecting the clock fault is the host monitoring layer's
 // job, not this one's.  It is a free function over the caller's floor so
 // that a test can hand it a regressing value, which no real clock will.
-[[nodiscard]] inline std::uint64_t clamp_non_decreasing(sf::AtomicMonotonic<std::uint64_t>& last,
+// The floor belongs to the thread of its reader, so the step is a plain
+// compare and store, with no locked instruction.
+[[nodiscard]] inline std::uint64_t clamp_non_decreasing(sf::Monotonic<std::uint64_t>& last,
                                                         std::uint64_t raw) noexcept {
     static_cast<void>(last.try_advance(raw));
-    const std::uint64_t observed = last.get();
-    return observed > raw ? observed : raw;
+    return last.get();
 }
 
 // A clock gives a value that changes from run to run, so a reader is
@@ -303,9 +305,15 @@ private:
 };
 }  // namespace detail
 
+// A reader belongs to the thread that minted it, so it states thread_bound{}
+// of foundation/Transfer.h.  The read of a clamped reader writes its floor
+// with a plain store, so two threads do not read one reader through a
+// reference to const either, and the reader states not_shareable{}.  The
+// doors of a thread thus refuse a body that captures a reader, and each
+// thread mints its own.
 template <ClockSource_v Source>
     requires ClockBacked<Source>
-struct ClockReader final {
+struct[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] ClockReader final {
     using result_type = sf::ClockSource<Source, std::uint64_t>;
     static constexpr ClockSource_v source = Source;
     static constexpr bool is_clamped = is_non_decreasing(Source);
@@ -333,8 +341,7 @@ struct ClockReader final {
 
     // The reader stays in the frame that minted it.  The gate of the mint
     // says that the frame is off the replay-bound foreground path, and a
-    // copy or a move could carry the reader onto that path.  A clamped
-    // reader is pinned by its floor as well.
+    // copy or a move could carry the reader onto that path.
     ClockReader(const ClockReader&) = delete("a clock reader stays in the frame whose context the mint read");
     ClockReader(ClockReader&&) = delete("a clock reader stays in the frame whose context the mint read");
     ClockReader& operator=(const ClockReader&) = delete("a clock reader is not assignable");
@@ -353,15 +360,14 @@ private:
 
     // The floor of every value this reader has returned.  Advancing it is
     // the read's own bookkeeping, which is why it is mutable behind a
-    // const read.  AtomicMonotonic is pinned, so a clamped reader has one
-    // address for the lifetime of its floor.  An unclamped reader carries
-    // nothing.
+    // const read.  Only the thread of the reader reads and writes it, so it
+    // is a plain Monotonic.  An unclamped reader carries nothing.
     struct NoClamp final {};
-    using clamp_state = std::conditional_t<is_clamped, sf::AtomicMonotonic<std::uint64_t>, NoClamp>;
+    using clamp_state = std::conditional_t<is_clamped, sf::Monotonic<std::uint64_t>, NoClamp>;
 
     static constexpr clamp_state make_clamp_state() noexcept {
         if constexpr (is_clamped) {
-            return sf::mint_atomic_monotonic<std::uint64_t>(0);
+            return sf::mint_monotonic<std::uint64_t>(0);
         } else {
             return NoClamp{};
         }

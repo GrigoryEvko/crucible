@@ -22,6 +22,7 @@
 #include <fixy/os/Time.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 
 #include <atomic>
@@ -198,6 +199,13 @@ concept compares_with = requires(A const& lhs, B const& rhs) { lhs == rhs; };
     return true;
 }
 static_assert(sources_stay_apart());
+
+// A reader stays on the thread that minted it: no door of a thread moves it
+// or shares it, so its floor takes no locked step.
+static_assert(!::foundation::transfer::Sendable<fixy::time::MonotonicClock>
+              && !::foundation::transfer::Shareable<fixy::time::MonotonicClock>);
+static_assert(!::foundation::transfer::Sendable<fixy::time::ClockReader<fixy::ClockSource_v::Realtime>>
+              && !::foundation::transfer::Shareable<fixy::time::ClockReader<fixy::ClockSource_v::Realtime>>);
 
 // Each context is handed the capability it claims: a context is not
 // evidence of a capability, it carries one.
@@ -582,7 +590,7 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
     // wins, and a later value above it advances it.
     std::uint64_t high = 1000;
     std::uint64_t low = 500;
-    auto last_returned = fixy::mint_atomic_monotonic<std::uint64_t>(0);
+    auto last_returned = fixy::mint_monotonic<std::uint64_t>(0);
     if (fixy::time::clamp_non_decreasing(last_returned, high) != high) {
         ::fixy::check::pass(kTest, "the clamp did not pass a value above the floor through\n");
         return 1;

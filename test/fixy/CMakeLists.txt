@@ -7667,6 +7667,11 @@ fixy_neg_compile_test(neg_os_clock_reader_read_without_nondet_tag
 fixy_neg_compile_test(neg_os_clock_reader_read_in_body_without_nondet
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::Nondet>\\(const fixy::BgDrainCtx&\\)."
   "required for the satisfaction of .CtxOwnsCapability<CtxT, E>.")
+# A clock reader stays on the thread that minted it.  Its read writes the
+# floor with a plain store, so a body of another thread does not borrow it.
+fixy_neg_compile_test(neg_os_clock_reader_shared_with_a_thread
+  "static assertion failed: run_joined: the body captures .clock. \\(field [_a-z]+, type const fixy::time::ClockReader<"
+  "its type is not Shareable")
 # A snapshot of a ring takes the tag of Nondet, as the read of a clock does.
 fixy_neg_compile_test(neg_ring_snapshot_without_nondet_tag
   "no matching function for call to .fixy::concurrent::SpscRing<int, 8>::empty_approx\\(\\)."
