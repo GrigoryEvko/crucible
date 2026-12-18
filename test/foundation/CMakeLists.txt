@@ -62,6 +62,10 @@ foundation_test(test_singleton_root)
 # claim keeps it for its owner, and a claim and a singleton root stay apart.
 foundation_test(test_singleton_claim)
 target_link_libraries(test_singleton_claim PRIVATE fixy)
+# A box of cells in a region of MADV_WIPEONFORK: the parent keeps its cells,
+# and a child reads each one at T{}.
+foundation_test(test_os_wipe_on_fork_box)
+target_link_libraries(test_os_wipe_on_fork_box PRIVATE fixy)
 # Each reduction of foundation/Simd.h at the limits of each lane type.  In
 # the preset ubsan-strict, a signed overflow ends the test.
 foundation_test(test_simd_reduction_limits)
