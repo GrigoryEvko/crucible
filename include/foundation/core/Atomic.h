@@ -1368,9 +1368,13 @@ class alignas(64) CacheLine {
     T cell_;
 
 public:
+    // A line of one or more arguments is explicit, so a value of the cell
+    // does not convert to a line.  The line of no argument is not explicit,
+    // so an array of lines and an aggregate that holds a line take {}.
     template <class... Args>
         requires std::constructible_from<T, Args&&...>
-    explicit constexpr CacheLine(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args&&...>)
+    constexpr explicit(sizeof...(Args) != 0)
+        CacheLine(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args&&...>)
         : cell_(static_cast<Args&&>(args)...) {}
 
     [[nodiscard]] constexpr T& operator*() & noexcept { return cell_; }

@@ -73,6 +73,19 @@ static_assert(!std::is_copy_assignable_v<Atomic<int>> && !std::is_move_assignabl
 static_assert(!std::is_copy_constructible_v<Tally> && !std::is_move_constructible_v<Tally>);
 static_assert(!std::is_copy_constructible_v<CacheLine<Atomic<int>>>);
 
+// A value of the cell does not convert to a line, but an aggregate of lines
+// takes {}, and each line of it starts with its cell value-initialized.
+static_assert(!std::is_convertible_v<int, CacheLine<int>>);
+struct TwoLines {
+    CacheLine<int> first;
+    CacheLine<int> second;
+};
+consteval bool lines_of_an_aggregate_start_at_zero() {
+    TwoLines const lines{};
+    return *lines.first == 0 && *lines.second == 0;
+}
+static_assert(lines_of_an_aggregate_start_at_zero());
+
 // No operator and no conversion: each operation names its order.
 static_assert(!std::is_convertible_v<Atomic<int>&, int>);
 static_assert(!std::is_assignable_v<Atomic<int>&, int>);
