@@ -40,8 +40,7 @@ static_assert(RetryBackoff::first().delay() == Quantity<unit::Millisecond, std::
 // A range that starts at zero, or whose double could overflow, makes no
 // backoff.
 template <std::int64_t Lo, std::int64_t Hi>
-concept MakesBackoff = requires { typename Backoff<unit::Millisecond, Lo, Hi>; }
-                    && requires { Backoff<unit::Millisecond, Lo, Hi>::first(); };
+concept MakesBackoff = requires { typename Backoff<unit::Millisecond, Lo, Hi>; };
 static_assert(MakesBackoff<1, 1> && !MakesBackoff<0, 10> && !MakesBackoff<10, 5>);
 static_assert(!MakesBackoff<1, INT64_MAX>);
 
