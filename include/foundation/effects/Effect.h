@@ -197,24 +197,13 @@ namespace cap {
 using Alloc = ::foundation::core::Alloc;
 
 // The doors of foundation/os take the tags of foundation/core/IoTag.h, a
-// layer below this one.  So these two names are aliases too, for the reason
-// that Alloc above gives.
+// layer below this one.  So these three names are aliases too, for the reason
+// that Alloc above gives.  Nondet is the right to read a source of
+// nondeterminism: a door that takes no context and reads a clock, a counter,
+// a merge or a peer takes this tag.
 using IO = ::foundation::core::IO;
 using Block = ::foundation::core::Block;
-
-// The right to read a source of nondeterminism: a door that takes no
-// context and reads a clock, a counter, a merge or a peer takes this tag.
-class Nondet {
-public:
-    constexpr Nondet(const Nondet&) noexcept {}
-    constexpr Nondet& operator=(const Nondet&) noexcept { return *this; }
-    ~Nondet() = default;
-
-private:
-    constexpr Nondet() noexcept {}
-
-    friend struct ::foundation::effects::host::AtomOwner;
-};
+using Nondet = ::foundation::core::Nondet;
 
 }  // namespace cap
 

@@ -1,13 +1,14 @@
 #pragma once
 
-// The capabilities IO and Block: the tags that show a call into the kernel
-// at a call site.  IO shows that a door reads or writes outside the process,
-// such as a file of /proc or /sys.  Block shows that the call can wait in the
-// kernel.  The doors of foundation/os take the two tags, and that layer is
-// below foundation/effects.  So the tags are defined here, and
-// foundation/effects/Effect.h gives them the names cap::IO and cap::Block
-// with an alias, as it does for the allocation tag of
-// foundation/core/AllocTag.h.
+// The capabilities IO, Block and Nondet: the tags that show a call into the
+// kernel, or a read of a source that changes from run to run, at a call site.
+// IO shows that a door reads or writes outside the process, such as a file of
+// /proc or /sys.  Block shows that the call can wait in the kernel.  Nondet
+// shows a read of a clock, a counter or a peer.  The doors of foundation/os
+// take these tags, and that layer is below foundation/effects.  So the tags
+// are defined here, and foundation/effects/Effect.h gives them the names
+// cap::IO, cap::Block and cap::Nondet with an alias, as it does for the
+// allocation tag of foundation/core/AllocTag.h.
 
 // The owner of the bare value atoms.  foundation/effects/Effect.h defines it,
 // and the rule home admits its definition only in that header.
@@ -51,6 +52,23 @@ public:
 
 private:
     constexpr Block() noexcept {}
+
+    friend struct ::foundation::effects::host::AtomOwner;
+};
+
+// The right to read a source of nondeterminism: a door that takes no context
+// and reads a clock, a counter, a merge or a peer takes this tag.  The
+// contexts with Nondet hold it, so ::foundation::effects::Nondet and
+// ctx.nondet name this one type.  The constructors follow the rule of IO
+// above.
+class Nondet {
+public:
+    constexpr Nondet(Nondet const&) noexcept {}
+    constexpr Nondet& operator=(Nondet const&) noexcept { return *this; }
+    ~Nondet() = default;
+
+private:
+    constexpr Nondet() noexcept {}
 
     friend struct ::foundation::effects::host::AtomOwner;
 };

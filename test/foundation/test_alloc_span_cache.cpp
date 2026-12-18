@@ -135,7 +135,7 @@ template <std::size_t Count>
 
 void test_the_count_of_one_key() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
-        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
+        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age = os::Nanoseconds{10 * kSecond}}};
     ::fixy::FixedList<alloc::ResidentSpan, 3> group = spans_on_one_node<3>(1);
     alloc::ResidentSpan first = take_first(group);
     alloc::SpanShape const key = first.key();
@@ -160,7 +160,7 @@ void test_the_count_of_one_key() {
 
 void test_the_byte_cap() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
-        .spans_per_key = 2, .byte_cap = std::size_t{3} * 4096, .max_age_nanoseconds = 10 * kSecond}};
+        .spans_per_key = 2, .byte_cap = std::size_t{3} * 4096, .max_age = os::Nanoseconds{10 * kSecond}}};
     // The first span and the third one share a node, so the take of the key
     // of the first one finds the third one.
     ::fixy::FixedList<alloc::ResidentSpan, 2> pages_of_one = spans_on_one_node<2>(1);
@@ -185,7 +185,7 @@ void test_the_byte_cap() {
 
 void test_the_age_bound() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
-        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
+        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age = os::Nanoseconds{10 * kSecond}}};
     alloc::ResidentSpan old = span_of(1);
     alloc::SpanShape const key = old.key();
     cache.release(std::move(old), at(kSecond));
@@ -364,7 +364,7 @@ void test_a_value_init_box_over_a_dirty_span() {
 // for a take after the hold.
 void test_a_held_lock_falls_back_after_its_turns() {
     alloc::SpanCache cache{alloc::SpanCacheLimits{
-        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
+        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age = os::Nanoseconds{10 * kSecond}}};
     alloc::ResidentSpan held = span_of(1);
     alloc::SpanShape const key = held.key();
     cache.release(std::move(held), at(1));

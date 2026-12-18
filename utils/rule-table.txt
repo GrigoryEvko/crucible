@@ -866,6 +866,7 @@ witness <foundation/effects/ImageRead.h> private | foundation::effects::host::Im
 witness <foundation/core/AllocTag.h> private | foundation::core::Alloc | foundation::core::Alloc{}
 witness <foundation/core/IoTag.h> private | foundation::core::IO | foundation::core::IO{}
 witness <foundation/core/IoTag.h> private | foundation::core::Block | foundation::core::Block{}
+witness <foundation/core/IoTag.h> private | foundation::core::Nondet | foundation::core::Nondet{}
 # An arena owns its blocks, and only the door of its brand builds one, so a
 # forger with a block size gets no arena of a family tag and no epoch arena
 # of a member tag.  The rule brand-escape refuses a local arena of a member
@@ -945,7 +946,6 @@ witness <foundation/SlotCell.h> private | foundation::SlotOffset<int> | foundati
 # A heap scope names the heap of the thread of its mint, and it holds the
 # permission of the owner.  Only mint_heap_scope builds one.
 witness <foundation/heap/HeapScope.h> private | foundation::heap::HeapScope<forge::brand> | foundation::heap::HeapScope<forge::brand>{forge::lvalue<foundation::alloc::HeapState>(), forge::rvalue<foundation::permissions::Permission<foundation::heap::heap_tag::Owner, forge::brand>>()}
-witness <foundation/effects/Effect.h> private | foundation::effects::cap::Nondet | foundation::effects::cap::Nondet{}
 witness <foundation/effects/Effect.h> private | foundation::effects::host::AtomOwner | foundation::effects::host::AtomOwner{}
 
 # -- Permissions -----------------------------------------------------

@@ -163,6 +163,11 @@ static_assert(std::is_same_v<decltype(testing::init().nondet), cap::Nondet>);
 static_assert(std::is_same_v<decltype(testing::test().nondet), cap::Nondet>);
 static_assert(std::is_same_v<bare_tag_t<Effect::Nondet>, cap::Nondet>);
 
+// The tags of foundation/core/IoTag.h are the bare tags, so a door of
+// foundation/os that takes core::Nondet takes the tag of a context.
+static_assert(std::is_same_v<cap::IO, ::foundation::core::IO> && std::is_same_v<cap::Block, ::foundation::core::Block>);
+static_assert(std::is_same_v<cap::Nondet, ::foundation::core::Nondet>);
+
 namespace detail::capabilities_self_test {
 
 // effect_name reads the enumerator by reflection.  Each atom renders as

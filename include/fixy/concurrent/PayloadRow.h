@@ -348,7 +348,7 @@ struct PayloadRowWalk {
     if (type == ^^::foundation::core::Alloc) return effect_bit(Effect::Alloc);
     if (type == ^^::foundation::core::IO) return effect_bit(Effect::IO);
     if (type == ^^::foundation::core::Block) return effect_bit(Effect::Block);
-    if (type == ^^::foundation::effects::cap::Nondet) return effect_bit(Effect::Nondet);
+    if (type == ^^::foundation::core::Nondet) return effect_bit(Effect::Nondet);
     return 0;
 }
 

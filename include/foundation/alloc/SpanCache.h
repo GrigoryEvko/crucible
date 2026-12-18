@@ -24,7 +24,7 @@
 //
 // Limits (SpanCacheLimits)
 //   The cache holds at most spans_per_key spans of one key, at most byte_cap
-//   bytes over each key, and no span older than max_age_nanoseconds.  A take
+//   bytes over each key, and no span older than max_age, a Nanoseconds.  A take
 //   and a release first drop each span past the age, so the decay needs no
 //   timer and no thread.  A release that would pass a limit drops the oldest
 //   spans until the new span fits, and a span larger than the cap is dropped
@@ -81,7 +81,9 @@ struct SpanShape {
 struct SpanCacheLimits {
     std::size_t spans_per_key = 2;
     std::size_t byte_cap = std::size_t{32} << 20;
-    std::uint64_t max_age_nanoseconds = 10000000000ULL;
+    // The age past which a take or a release drops a held span: 10 seconds,
+    // the decay time of jemalloc for dirty pages.
+    os::Nanoseconds max_age{std::uint64_t{10000000000}};
 };
 
 // A committed and resident reservation with its key.  The span states
@@ -278,9 +280,10 @@ private:
                                                         os::MonotonicStamp now) noexcept {
         std::size_t position = 0;
         for (Held const& held : state.held.view()) {
-            bool const is_stale = now.steps_since(held.released_at).is_some_and([&limits](std::uint64_t age) noexcept {
-                return age > limits.max_age_nanoseconds;
-            });
+            bool const is_stale =
+                os::nanoseconds_since(now, held.released_at).is_some_and([&limits](os::Nanoseconds age) noexcept {
+                    return age > limits.max_age;
+                });
             if (is_stale) {
                 return HeldIndex::check(position);
             }

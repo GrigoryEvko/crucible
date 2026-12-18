@@ -850,6 +850,19 @@ struct MonotonicClockTag final {};
 // A time of CLOCK_MONOTONIC in nanoseconds.
 using MonotonicStamp = ::foundation::core::Stamp<MonotonicClockTag, std::uint64_t>;
 
+// A span of time in nanoseconds, such as the age of a released span or a
+// decay time.
+using Nanoseconds = ::foundation::core::Quantity<::foundation::core::unit::Nanosecond, std::uint64_t>;
+
+// The nanoseconds from earlier to now, or none when earlier is later, such as
+// a stamp of a clock that a test stepped back.  Complexity: one compare.
+[[nodiscard]] constexpr core::Option<Nanoseconds> nanoseconds_since(MonotonicStamp now,
+                                                                    MonotonicStamp earlier) noexcept {
+    return now.steps_since(earlier).match(
+        [](std::uint64_t steps) noexcept { return core::Option<Nanoseconds>::some(Nanoseconds{steps}); },
+        []() noexcept { return core::Option<Nanoseconds>{core::none}; });
+}
+
 // The time of CLOCK_MONOTONIC, for the age of a released span of
 // foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
 // no page of the vDSO, so it costs a system call: a read for the cold path

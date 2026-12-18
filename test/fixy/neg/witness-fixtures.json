@@ -1157,6 +1157,11 @@
       "constructor": "(?<!~)\\bNodeLease\\("
     },
     {
+      "name": "neg_witness_core_nondet_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bNondet\\("
+    },
+    {
       "name": "neg_witness_core_nonzerocount_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bNonZeroCount\\("
@@ -1455,11 +1460,6 @@
       "name": "neg_witness_effects_cap_mint_key_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bcap_mint_key\\("
-    },
-    {
-      "name": "neg_witness_effects_cap_nondet_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bNondet\\("
     },
     {
       "name": "neg_witness_effects_capability_direct_construction",
@@ -2846,6 +2846,10 @@
       "header": "foundation/core/IoTag.h"
     },
     {
+      "type": "foundation::core::Nondet",
+      "header": "foundation/core/IoTag.h"
+    },
+    {
       "type": "foundation::core::BumpArena<forge::arena>",
       "header": "foundation/core/BumpArena.h"
     },
@@ -2956,10 +2960,6 @@
     {
       "type": "foundation::heap::HeapScope<forge::brand>",
       "header": "foundation/heap/HeapScope.h"
-    },
-    {
-      "type": "foundation::effects::cap::Nondet",
-      "header": "foundation/effects/Effect.h"
     },
     {
       "type": "foundation::effects::host::AtomOwner",

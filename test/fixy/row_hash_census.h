@@ -614,7 +614,6 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::foundation::algebra::lattices::counter_tags, kGradeVocabulary},
     {^^::foundation::algebra::net, "interaction nets, rule tables and their verdicts, which the compiler checks.  "
                                    "None of them is a value in a signature"},
-    {^^::foundation::effects::cap, kGradeVocabulary},
     {^^::foundation::effects::ctx_cap, kGradeVocabulary},
     {^^::foundation::effects::host, "the owners a context is minted for, never passed as values"},
     {^^::foundation::effects::testing, "the test context's witness, never passed as a value"},
@@ -1361,6 +1360,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::Alloc, kGradeVocabulary},
     {^^::foundation::core::IO, kGradeVocabulary},
     {^^::foundation::core::Block, kGradeVocabulary},
+    {^^::foundation::core::Nondet, kGradeVocabulary},
     {^^::foundation::core::Atomic,
      "a cell that two threads share: its value is process state, and the cell is never a kernel signature argument"},
     {^^::foundation::core::CasRefusal, kPayload},

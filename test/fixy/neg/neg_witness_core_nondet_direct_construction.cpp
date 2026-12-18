@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// foundation::effects::cap::Nondet in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::core::Nondet in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// foundation::effects::cap::Nondet attests to a fact that it cannot see.  The expression below is
+// foundation::core::Nondet attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <foundation/effects/Effect.h>
+#include <foundation/core/IoTag.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::effects::cap::Nondet{};
+    [[maybe_unused]] auto forged = foundation::core::Nondet{};
     return 0;
 }

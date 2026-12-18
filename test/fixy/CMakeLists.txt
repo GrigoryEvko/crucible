@@ -6048,7 +6048,7 @@ set_tests_properties(test_pool_channel PROPERTIES PROCESSORS 8)
 # a share and takes no token.
 fixy_neg_compile_test(neg_pool_channel_pop_without_nondet_tag
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::pool, int, 8, "
-  "no matching function for call to .with_consumer\\(Pool&, const foundation::effects::cap::Nondet&")
+  "no matching function for call to .with_consumer\\(Pool&, const foundation::core::Nondet&")
 fixy_neg_compile_test(neg_pool_channel_consumer_with_a_token
   "no matching function for call to .with_consumer\\(.anonymous.::Pool&, std::remove_reference<foundation::permissions::Permission<fixy::concurrent::channel_tag::Consumer<fixy::concurrent::ChannelForm::pool, "
   "the expression .!\\(PooledConsumerChannel<Channel>\\) \\[with Channel = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::pool, int, 8, ")
