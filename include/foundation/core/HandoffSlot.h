@@ -112,7 +112,7 @@ public:
     [[nodiscard]] bool is_full() const noexcept { return state_.load_acquire() == HandoffState::full; }
 
 private:
-    [[nodiscard]] T* value_() noexcept { return std::launder(static_cast<T*>(static_cast<void*>(storage_))); }
+    [[nodiscard]] T* value_() noexcept { return __builtin_launder(static_cast<T*>(static_cast<void*>(storage_))); }
 
     Atomic<HandoffState> state_{};
     alignas(T) unsigned char storage_[sizeof(T)]{};
