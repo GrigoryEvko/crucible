@@ -8674,6 +8674,19 @@ foundation_neg_compile_test(neg_sharded_cell_of_a_foreign_monoid
   "template constraint failure for .template<class Monoid, class T>  requires"
   "ShardMonoid<Monoid>")
 
+# The rows of words of each thread slot: zero words, a row of each thread,
+# the walk of the rows, a warm row, and the words of an ended thread in a
+# reused slot.  The mint takes only an unsigned word and a row of at most
+# 1 MiB.
+foundation_test(test_slot_rows)
+target_link_libraries(test_slot_rows PRIVATE fixy)
+foundation_neg_compile_test(neg_slot_rows_of_a_signed_word
+  "no matching function for call to .mint_slot_rows<int64_t, 16>"
+  "required for the satisfaction of .SlotRowsShape<T, N>.")
+foundation_neg_compile_test(neg_slot_rows_of_a_wide_row
+  "no matching function for call to .mint_slot_rows<uint64_t, "
+  "required for the satisfaction of .SlotRowsShape<T, N>.")
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.

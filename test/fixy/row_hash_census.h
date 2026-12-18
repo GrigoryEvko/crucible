@@ -1025,6 +1025,10 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::SlotOffset,
      "the offset of one cell in each slot block, which its owner holds in place: process state, never a value in a "
      "kernel signature"},
+    {^^::foundation::SlotRowsKey, kPasskey},
+    {^^::foundation::SlotRows,
+     "the rows of words of each thread slot in one reservation, which its owner holds: process state, never a value "
+     "in a kernel signature"},
     {^^::foundation::process_wide,
      "the mark of CRUCIBLE_PROCESS_WIDE: the value of an annotation, and never a value in a kernel signature"},
     {^^::foundation::lifetime_bound,
