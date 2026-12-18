@@ -143,8 +143,7 @@ static_assert(shard_start(10, 3, 1) == 4 && shard_start(10, 3, 2) == 7 && shard_
 template <std::size_t Total, std::size_t Parts, std::size_t Index>
 concept StartsShardAsConstant =
     requires { typename std::integral_constant<std::size_t, ::foundation::core::shard_start(Total, Parts, Index)>; };
-static_assert(StartsShardAsConstant<10, 3, 3> && !StartsShardAsConstant<10, 0, 0>
-              && !StartsShardAsConstant<10, 3, 4>);
+static_assert(StartsShardAsConstant<10, 3, 3> && !StartsShardAsConstant<10, 0, 0> && !StartsShardAsConstant<10, 3, 4>);
 
 // gcd is unsigned and total.
 static_assert(std::is_same_v<decltype(gcd(1, 2)), unsigned>

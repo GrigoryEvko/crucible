@@ -942,10 +942,10 @@ auto OwnedRegion<T, Tag, Brand>::split_into_impl_(std::index_sequence<Is...>) &&
     using Witness = Disjoint<Tag, Brand, SplitName, N>;
     return SplitParts<Witness, Shards>{
         Witness{detail::split_mint_t{}},
-        Shards{OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>{
-            base + ::foundation::core::shard_start(total, N, Is),
-            ::foundation::core::shard_start(total, N, Is + 1) - ::foundation::core::shard_start(total, N, Is),
-            std::move(sub_perms)}...}};
+        Shards{OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>{base + ::foundation::core::shard_start(total, N, Is),
+                                                                   ::foundation::core::shard_start(total, N, Is + 1)
+                                                                       - ::foundation::core::shard_start(total, N, Is),
+                                                                   std::move(sub_perms)}...}};
 }
 
 // The detection surface of OwnedRegion.  One reflection query answers
