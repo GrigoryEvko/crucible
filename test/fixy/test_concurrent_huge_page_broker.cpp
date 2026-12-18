@@ -302,6 +302,18 @@ void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "with THP off the broker books nothing, and each take misses\n");
 }
 
+// The delay of the next try after rounds refused rounds in a row: the first
+// delay doubled one time for each round, up to the cap of RetryBackoff.  The
+// double saturates, so no count of rounds shifts past the width of a word.
+// Complexity: O(rounds).
+[[nodiscard]] std::uint32_t delay_after(std::uint32_t rounds) noexcept {
+    concurrent::RetryBackoff backoff = concurrent::RetryBackoff::first();
+    for (std::uint32_t round = 0; round < rounds; ++round)
+        backoff = backoff.doubled();
+    return ::foundation::core::narrow<std::uint32_t>(backoff.delay().raw())
+        .expect("a delay of RetryBackoff is at most 30000 ms");
+}
+
 // With a headroom of the cgroup of less than one span and its margin, each
 // round refuses its booking before the source books: a demand fills no slot,
 // and each take misses, so the taker takes base pages.  The source ends the
@@ -324,12 +336,43 @@ void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_SPIN_PAUSE;
         state = broker->retry_state();
     }
-    CRUCIBLE_TEST_ASSERT(test, state.delay_ms == ::foundation::core::min(100U << state.refused_rounds, 30000U));
+    CRUCIBLE_TEST_ASSERT(test, state.delay_ms == delay_after(state.refused_rounds));
     CRUCIBLE_TEST_ASSERT(test, broker->status() == concurrent::BrokerStatus::running);
     CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none() && broker->misses() == 1);
     CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0 && counts_since(before).feeds == 0);
     ::fixy::check::pass(test, "with no headroom the broker refuses each booking, its delay doubles, and each take "
                               "misses\n");
+}
+
+// A refused round waits the whole delay of its backoff: the refused demand
+// still stands, and a miss wakes the park, but the broker parks again until
+// the same deadline with no new round.  The test waits for round 4, whose
+// delay is 1.6 s, so no slow step of the test reaches the deadline between
+// the two parks.  The test asserts between the two parks and does not wait
+// out the delay: the end of the broker at the end of the test stops it, and
+// the stop ends the wait at once.
+void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted =
+        mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
+    if (minted.is_none()) {
+        report_skip();
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    concurrent::StashNode const node = ::fixy::index<0>();
+    concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<1>());
+    while (broker->retry_state().refused_rounds < 4 || !broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    concurrent::RetryState const parked = broker->retry_state();
+    std::uint32_t const wakes = broker->count_wakes();
+    CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none());
+    CRUCIBLE_TEST_ASSERT(test, broker->count_wakes() == wakes + 1);
+    while (!broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    concurrent::RetryState const parked_again = broker->retry_state();
+    CRUCIBLE_TEST_ASSERT(test, parked_again.refused_rounds == parked.refused_rounds);
+    CRUCIBLE_TEST_ASSERT(test, parked_again.delay_ms == delay_after(parked.refused_rounds));
+    ::fixy::check::pass(test, "a refused round waits its whole delay, and a miss in the delay starts no round\n");
 }
 
 // A miss of the allocator wakes a parked broker: the broker with no demand
@@ -434,6 +477,7 @@ int main() {
     a_demand_fills_the_stash_of_its_node(test);
     thp_off_books_nothing(test);
     zero_headroom_books_nothing(test);
+    a_refused_round_waits_its_whole_delay(test);
     a_miss_of_the_allocator_wakes_a_parked_broker(test);
     a_miss_while_the_broker_runs_issues_no_wake(test);
     withdrawn_demand_issues_no_booking(test);

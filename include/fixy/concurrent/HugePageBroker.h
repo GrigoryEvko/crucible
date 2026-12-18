@@ -63,6 +63,7 @@
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Spans.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
@@ -443,7 +444,9 @@ concept CtxStartsBrokerOf =
     CtxStartsBroker<Ctx> && HugePageSource<Source> && std::is_nothrow_move_constructible_v<Source>;
 
 // The refused rounds of a broker and the delay of its next try, read as one
-// word, so a test reads a pair that one round wrote.
+// word, so a test reads a pair that one round wrote.  The count of the rounds
+// stays at its maximum, and the delay comes from RetryBackoff, which doubles
+// up to its cap: neither wraps.
 struct RetryState final {
     std::uint32_t refused_rounds = 0;
     std::uint32_t delay_ms = 0;
@@ -630,10 +633,34 @@ private:
         return has_feed_demand_();
     }
 
-    // Parks the thread until a demand, a miss or a stop.  With a standing
-    // demand, the park also ends at the deadline of the backoff, so the thread
-    // refills a slot that a take emptied with no wake from the take.
-    void wait_for_work_(BrokerCtx const& ctx, RetryBackoff backoff) noexcept {
+    // How a round of the thread ended.
+    enum class RoundEnd : std::uint8_t {
+        // No booking of the round was refused.
+        booked,
+        // The headroom, the source, the census or the admission refused a
+        // booking of the round.
+        refused,
+    };
+
+    // The deadline of the delay of the backoff, on the monotonic clock.
+    [[nodiscard]] static ::fixy::futex::Deadline deadline_of_(BrokerCtx const& ctx, RetryBackoff backoff) noexcept {
+        return ::fixy::futex::Deadline::after(
+                   ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+                   ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                   backoff.delay().raw() * kNanosecondsPerMillisecond)
+            .expect("the monotonic clock gives a reading");
+    }
+
+    // Parks the thread after a round.  After a refused round, the thread waits
+    // the whole delay of its backoff (wait_out_delay_).  After a round that
+    // booked, it parks until a demand, a miss or a stop.  With a standing
+    // demand, that park also ends at the deadline of the backoff, so the
+    // thread refills a slot that a take emptied with no wake from the take.
+    void wait_for_work_(BrokerCtx const& ctx, RetryBackoff backoff, RoundEnd end) noexcept {
+        if (end == RoundEnd::refused) {
+            wait_out_delay_(ctx, deadline_of_(ctx, backoff));
+            return;
+        }
         auto const has_work = [](HugePageBroker& broker) noexcept {
             return broker.should_stop_.load_acquire() || broker.lacks_spans_() || broker.has_feed_demand_();
         };
@@ -641,13 +668,21 @@ private:
             static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_work, *this));
             return;
         }
-        ::fixy::futex::Deadline const until =
-            ::fixy::futex::Deadline::after(
-                ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
-                backoff.delay().raw() * kNanosecondsPerMillisecond)
-                .expect("the monotonic clock gives a reading");
-        static_cast<void>(parker_.park_unless_until(ctx, wake_word_(), until, has_work, *this));
+        static_cast<void>(parker_.park_unless_until(ctx, wake_word_(), deadline_of_(ctx, backoff), has_work, *this));
+    }
+
+    // Parks the thread until the deadline or a stop.  The refused demand still
+    // stands, so a park that ended at that demand would book again at once,
+    // with no delay.  A miss or a new demand wakes the park, and the thread
+    // parks again until the same deadline.  So the refused booking runs again
+    // only after its delay.  Complexity: one park, and one more for each wake
+    // before the deadline.
+    void wait_out_delay_(BrokerCtx const& ctx, ::fixy::futex::Deadline until) noexcept {
+        auto const should_stop = [](HugePageBroker& broker) noexcept { return broker.should_stop_.load_acquire(); };
+        ParkEnd ended = ParkEnd::woken;
+        while (ended == ParkEnd::woken) {
+            ended = parker_.park_unless_until(ctx, wake_word_(), until, should_stop, *this);
+        }
     }
 
     // True when the headroom of the cgroup holds one more span of units units
@@ -749,8 +784,9 @@ private:
     // The body of the thread (broker).  The THP mode never ends it at its
     // start.  Each round books for each node of the stash that lacks spans and
     // for the demand of the span source, then parks.  A round with a refused
-    // booking doubles the backoff, and each other round starts it again at its
-    // first delay.
+    // booking doubles the backoff, and the thread waits the whole delay
+    // before the next round.  Each other round starts the backoff again at
+    // its first delay.
     void run_(BrokerCtx const& ctx) noexcept {
         SourceKey const key{};
         bool const is_thp_never = source_.thp_mode(key, ctx).match(
@@ -770,10 +806,10 @@ private:
                 }
             }
             if (!is_refused) is_refused = !feed_round_(ctx);
-            if (is_refused) ++refused_rounds;
+            if (is_refused) refused_rounds = ::foundation::core::saturating_add(refused_rounds, std::uint32_t{1});
             backoff = is_refused ? backoff.doubled() : RetryBackoff::first();
             publish_retry_(refused_rounds, backoff);
-            wait_for_work_(ctx, backoff);
+            wait_for_work_(ctx, backoff, is_refused ? RoundEnd::refused : RoundEnd::booked);
         }
         status_.store_release(BrokerStatus::stopped);
     }
