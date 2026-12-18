@@ -37,6 +37,18 @@
 //     owner.  The state is in the home of the owner states of fixy, so the
 //     roster of the owner probe holds it.
 //
+// Fork
+//     A child of fork() holds only the thread that called fork, and a copy
+//     of each owner of its parent.  The thread of such an owner runs only in
+//     the parent.  So the start arms the epoch of a fork
+//     (foundation/os/Fork.h), and the owner keeps the epoch of its start.
+//     The end of an owner in a process of another epoch does not join and
+//     does not end the frame: the body of the frame never ended there, and
+//     its storage stays.  The end of an OwnerThread there runs no stop.  A
+//     join() there ends the process, because its caller waits for a body that
+//     no thread of the child runs.  A start whose arm fails gives the error of
+//     the arm, and no thread runs.
+//
 // Gate
 //     The mint takes a context that owns Bg or Init, the authority to start
 //     threads (CtxStartsThreads of fixy/os/ThreadTasks.h), and that owns
@@ -103,6 +115,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstdint>
@@ -254,23 +267,32 @@ private:
 namespace fixy::detail::owner {
 
 // The fields of an owned thread: the handle of the thread, the task of the
-// frame that the thread reads, and the function that ends the frame through
-// that task.  An emptied state holds no thread, and its release does nothing.
+// frame that the thread reads, the function that ends the frame through that
+// task, and the epoch of the fork of the process that started the thread.  An
+// emptied state holds no thread, and its release does nothing.
 struct OwnedThreadState {
     using owner_state_mark = ::foundation::core::OwnerStateMark;
 
     std::uint64_t handle = 0;
     ::fixy::thread::detail::thread_task* task = nullptr;
     void (*end_frame)(::fixy::thread::detail::thread_task& task) noexcept = nullptr;
+    std::uint64_t epoch = 0;
 
     [[nodiscard]] static constexpr OwnedThreadState emptied(OwnedThreadState const& /*state*/) noexcept {
         return OwnedThreadState{};
     }
 
+    // True when the thread runs in the calling process: no fork came between
+    // the start and this read (the fork).  One acquire load.
+    [[nodiscard]] static bool runs_here(OwnedThreadState const& state) noexcept {
+        return ::foundation::os::current_fork_epoch().raw() == state.epoch;
+    }
+
     // Waits for the end of the body, and then ends the frame and the body on
-    // the thread that joins.
+    // the thread that joins.  In a child of a fork the thread does not run,
+    // so the release neither joins nor ends the frame (the fork).
     static void release(OwnedThreadState const& state) noexcept {
-        if (state.task == nullptr) return;
+        if (state.task == nullptr || !runs_here(state)) return;
         ::fixy::thread::detail::join_thread_task(state.handle);
         state.end_frame(*state.task);
     }
@@ -307,10 +329,16 @@ public:
     // core at its end finds no thread.
     ~OwnedThread() { this->reset_(); }
 
-    // Waits for the end of the body, and ends the frame and the owner.
+    // Waits for the end of the body, and ends the frame and the owner.  A
+    // join in a child of a fork ends the process (the fork).
     void join() && noexcept {
         if (this->state_.task == nullptr) [[unlikely]] {
             ::foundation::core::fatal("a join of an OwnedThread that holds no thread: a move or a join emptied it");
+        }
+        if (!State::runs_here(this->state_)) [[unlikely]] {
+            ::foundation::core::fatal("a join of an OwnedThread in a child of a fork: the thread runs only in the "
+                                      "parent, so no thread of the child ends its body.  Let the owner end, or "
+                                      "start a thread in the child");
         }
         this->reset_();
     }
@@ -318,15 +346,21 @@ public:
     // True when the owner holds a thread that it has not joined.
     [[nodiscard]] bool holds_thread() const noexcept { return this->state_.task != nullptr; }
 
+    // True when the owner holds a thread that runs in the calling process, and
+    // not a thread of the parent of a fork (the fork).
+    [[nodiscard]] bool holds_running_thread() const noexcept {
+        return holds_thread() && State::runs_here(this->state_);
+    }
+
 private:
     // The door of the mint.  A Result of an OwnedThread needs the complete
     // class, so no declaration in this class can name the mint.
     friend struct detail::owned_thread_door;
     friend struct detail::owner_thread_door;
 
-    OwnedThread(std::uint64_t handle, detail::thread_task* task,
-                void (*end_frame)(detail::thread_task& task) noexcept) noexcept
-        : Core{State{handle, task, end_frame}} {}
+    OwnedThread(std::uint64_t handle, detail::thread_task* task, void (*end_frame)(detail::thread_task& task) noexcept,
+                ::foundation::os::ForkEpoch epoch) noexcept
+        : Core{State{handle, task, end_frame, epoch.raw()}} {}
 
     // Takes the thread of the source into this empty owner, and empties the
     // source.  The OwnerThread of an owner keeps its thread with it.
@@ -345,17 +379,31 @@ namespace detail {
 struct owned_thread_door {
     // An owner that holds no thread, as the source of a move is.  An
     // OwnerThread starts empty with it.
-    [[nodiscard]] static OwnedThread empty() noexcept { return OwnedThread{0, nullptr, nullptr}; }
+    [[nodiscard]] static OwnedThread empty() noexcept {
+        return OwnedThread{0, nullptr, nullptr, ::foundation::os::ForkEpoch{0}};
+    }
 
-    // Moves the body into a frame and starts the thread of the frame (the
-    // frame).  A refused start gives back a body that holds a linear value,
-    // and ends each other body with its frame (the errors).  Complexity: one
-    // allocation and one start.
+    // Arms the epoch of a fork, moves the body into a frame, and starts the
+    // thread of the frame (the frame, the fork).  A refused arm or start gives
+    // back a body that holds a linear value, and ends each other body (the
+    // errors).  Complexity: one arm, one allocation and one start.
     template <typename Body>
     [[nodiscard]] static ::foundation::core::Result<OwnedThread, start_error_t<Body>>
     start(ThreadOptions const& options, Body&& body) noexcept {
         using Frame = owned_frame_<Body>;
         using Started = ::foundation::core::Result<OwnedThread, start_error_t<Body>>;
+        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const armed =
+            ::foundation::os::arm_fork_epoch();
+        if (armed.is_err()) [[unlikely]] {
+            ::foundation::os::Errno const error = armed.err().value_or(::foundation::os::Errno::enomem);
+            if constexpr (holds_linear_part_<Body>) {
+                return ::foundation::core::err(
+                    RefusedStart<Body>{error, ::foundation::core::Record<Body>{static_cast<Body&&>(body)}});
+            } else {
+                return ::foundation::core::err(error);
+            }
+        }
+        ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
         void* const storage = ::foundation::core::detail::heap_allocate_(::foundation::alloc::Layout::of<Frame>());
         Frame* const frame = ::new(storage) Frame{static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
@@ -365,8 +413,8 @@ struct owned_thread_door {
         ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> started =
             Frame::start_thread(*frame, options);
         return static_cast<::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>&&>(started).match(
-            [frame](std::uint64_t handle) noexcept -> Started {
-                return OwnedThread{handle, &Frame::task_of(*frame), &Frame::end};
+            [frame, epoch](std::uint64_t handle) noexcept -> Started {
+                return OwnedThread{handle, &Frame::task_of(*frame), &Frame::end, epoch};
             },
             [frame](::foundation::os::Errno error) noexcept -> Started {
                 if constexpr (holds_linear_part_<Body>) {
@@ -548,9 +596,15 @@ public:
     ~OwnerThread() { stop_and_join(); }
 
     // Calls the stop hook of the owner and joins the thread, when the
-    // OwnerThread holds one.  It is empty after the call.
+    // OwnerThread holds one.  It is empty after the call.  In a child of a
+    // fork the thread runs only in the parent, so the call runs no stop and
+    // ends the owner of the thread with no join (the fork).
     void stop_and_join() noexcept {
         if (!thread_.holds_thread()) return;
+        if (!thread_.holds_running_thread()) [[unlikely]] {
+            OwnedThread const of_parent{std::move(thread_)};
+            return;
+        }
         (owner_->*stop_)();
         OwnedThread taken{std::move(thread_)};
         std::move(taken).join();

@@ -3,9 +3,16 @@
 // owner gives: an explicit join, the end of the owner, a move and then a
 // join, and the end of an Option that holds the owner.  The thread of an
 // owner ends when its owner ends or stops it, while each other member of the
-// owner is alive.  The tsan preset runs the same binary.
+// owner is alive.  In a child of a fork, the end of an owner of a thread of
+// the parent neither joins nor stops, and a join ends the child.  Each check
+// in a child ends the child through fatal with a text of its facts, and the
+// parent reads that text (expect_dies).  The tsan preset runs the same
+// binary.
 
 #include <fixy/os/OwnedThread.h>
+
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
@@ -48,9 +55,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 static_assert(::foundation::transfer::Sendable<::fixy::thread::OwnedThread>
               && !::foundation::transfer::Shareable<::fixy::thread::OwnedThread>);
 
-// The owner holds the handle, the frame and the end of the frame, and the
-// owner core adds no byte.
-static_assert(sizeof(::fixy::thread::OwnedThread) == sizeof(std::uint64_t) + 2 * sizeof(void*));
+// The owner holds the handle, the frame, the end of the frame and the epoch of
+// the fork of its start, and the owner core adds no byte.
+static_assert(sizeof(::fixy::thread::OwnedThread) == 2 * sizeof(std::uint64_t) + 2 * sizeof(void*));
 
 namespace {
 
@@ -442,6 +449,85 @@ void test_refused_owner_start_gives_back_a_linear_body() {
     CRUCIBLE_FATAL_INVARIANT(stop_hook_calls.load_acquire() == 0);
 }
 
+// The context of the checks that run a child.
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+
+// A child of a fork holds a copy of the owner, and the thread runs only in
+// the parent.  The end of the owner in the child neither joins nor ends the
+// frame, so the child goes on.  A join in the child ends it with the reason.
+// The parent then ends its own thread.  The owner moves only in the child, a
+// copy of the parent, so each child runs in a function of its own.
+void end_owner_in_a_child(OwnedThread& thread) {
+    ::fixy::check::expect_dies(
+        kTest,
+        [&thread] noexcept {
+            bool const is_of_parent = !thread.holds_running_thread();
+            { OwnedThread const ended{std::move(thread)}; }
+            ::foundation::core::fatal("the child ended the owner of a thread of its parent: {}", is_of_parent ? 1 : 0);
+        },
+        ::foundation::core::TextView{"the child ended the owner of a thread of its parent: 1"});
+}
+
+void join_owner_in_a_child(OwnedThread& thread) {
+    ::fixy::check::expect_dies(
+        kTest,
+        [&thread] noexcept {
+            OwnedThread joined{std::move(thread)};
+            std::move(joined).join();
+        },
+        ::foundation::core::TextView{"a join of an OwnedThread in a child of a fork"});
+}
+
+// A thread that waits for may_finish, whose owner the end of its scope joins.
+[[nodiscard]] OwnedThread start_waiting_thread() noexcept {
+    return start_or_end(
+        ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {
+            while (!may_finish.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+            has_finished.store_release(true);
+        }));
+}
+
+void test_owner_in_a_child_of_a_fork_does_not_join() {
+    reset_cells();
+    {
+        OwnedThread thread = start_waiting_thread();
+        CRUCIBLE_FATAL_INVARIANT(thread.holds_running_thread());
+        end_owner_in_a_child(thread);
+        CRUCIBLE_FATAL_INVARIANT(!has_finished.load_acquire());
+        may_finish.store_release(true);
+    }
+    CRUCIBLE_FATAL_INVARIANT(has_finished.load_acquire());
+    reset_cells();
+    {
+        OwnedThread thread = start_waiting_thread();
+        join_owner_in_a_child(thread);
+        CRUCIBLE_FATAL_INVARIANT(!has_finished.load_acquire());
+        may_finish.store_release(true);
+    }
+    CRUCIBLE_FATAL_INVARIANT(has_finished.load_acquire());
+}
+
+// The end of the thread of an owner in a child of a fork runs no stop hook
+// and joins nothing.  The parent then stops its own thread one time.
+void test_owner_thread_in_a_child_of_a_fork_runs_no_stop() {
+    reset_cells();
+    LoopingOwner owner{};
+    LoopingOwner::StarterKey key = owner.claim_starter();
+    owner.start(key, ThreadOptions{}).expect("the door starts the thread of an owner with the default options");
+    ::fixy::check::expect_dies(
+        kTest,
+        [&owner, &key] noexcept {
+            owner.stop(key);
+            ::foundation::core::fatal("the child stopped the owner with {} calls of the hook and holds a thread: {}",
+                                      stop_hook_calls.load_acquire(), owner.holds_thread() ? 1 : 0);
+        },
+        ::foundation::core::TextView{"the child stopped the owner with 0 calls of the hook and holds a thread: 0"});
+    CRUCIBLE_FATAL_INVARIANT(owner.holds_thread() && stop_hook_calls.load_acquire() == 0);
+    owner.stop(key);
+    CRUCIBLE_FATAL_INVARIANT(stop_hook_calls.load_acquire() == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -457,5 +543,7 @@ int main() {
     test_early_stop_empties_the_member();
     test_refused_start_leaves_the_member_empty();
     test_refused_owner_start_gives_back_a_linear_body();
+    test_owner_in_a_child_of_a_fork_does_not_join();
+    test_owner_thread_in_a_child_of_a_fork_runs_no_stop();
     return 0;
 }
