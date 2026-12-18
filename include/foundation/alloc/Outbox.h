@@ -11,12 +11,13 @@
 //
 // Open envelopes
 //   A free of a block of another heap writes the address into an open
-//   envelope of the outbox of the freeing heap.  An envelope that is not full
-//   stays open until a later event posts it.  A thread that parks or ends
-//   with open envelopes keeps up to 64 envelopes, so up to 61 blocks each,
-//   away from their owner heaps.  So a thread flushes its outbox before it
-//   parks, at a task boundary of a pool, and at the end of each batch of
-//   items of a pipeline stage.
+//   envelope of the outbox of the freeing heap.  An envelope stays open until
+//   a later event posts it, also when the free fills it: the next free of its
+//   key, a free of another key in its slot, or a flush.  A thread that parks,
+//   ends or frees no more blocks of those keys keeps up to 64 envelopes, so
+//   up to 62 blocks each, away from their owner heaps.  So a thread flushes
+//   its outbox before it parks, at a task boundary of a pool, and at the end
+//   of each batch of items of a pipeline stage.
 //
 // Cost
 //   The heap counts its open envelopes, so a flush with none open is one call,
