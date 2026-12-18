@@ -67,7 +67,7 @@ test/fixy/ | float-to-integer | 2 | - | the tests build bit patterns, all-ones v
 test/fixy/ | sign-change | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | width-cut | 166 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | sign-change | 121 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/foundation/ | width-cut | 529 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/foundation/ | width-cut | 528 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/ | sign-change | 3 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | sign-change | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | width-cut | 9 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
