@@ -2266,12 +2266,15 @@ inline constexpr StatedZero kZeros[] = {
                                             "destructured at the call site; each member folds on its own"},
     {^^::fixy::concurrent::TreeScanParts, "a return bundle of the result of a parallel scan and its region of "
                                           "carries, destructured at the call site; each member folds on its own"},
-    {^^::fixy::concurrent::ProcessStageCpuClaims,
+    {^^::fixy::concurrent::ProcessCpuClaims,
      "the type of the one table of claimed CPUs of the process: an object of libfixy, and never a value in a "
      "signature"},
-    {^^::fixy::concurrent::StageCpuClaims,
-     "the table of the CPUs that the pinned stages of the live pipeline runs hold: an object of libfixy, and never a "
-     "value in a signature"},
+    {^^::fixy::concurrent::CpuClaims,
+     "the table of the CPUs that the pinned stages, spin threads and pool workers hold: an object of libfixy, and "
+     "never a value in a signature"},
+    {^^::fixy::concurrent::CpuSetClaim,
+     "the owner of a set of claimed CPUs, such as the cores of a pool or of a spin thread: it gives them back at "
+     "its end, and it is never a value in a kernel signature"},
     {^^::fixy::concurrent::StageCpuClaim,
      "the owner of the CPUs of the stages of one pipeline run: a local of the run, which its end gives back, and "
      "never a value in a signature"},

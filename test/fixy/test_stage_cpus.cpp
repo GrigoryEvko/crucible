@@ -102,7 +102,7 @@ template <std::size_t Stages>
 // More stages than one cluster: the extra stages take the next cluster.
 [[nodiscard]] int six_stages_take_the_next_cluster() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<6> const plan =
         cc::claim_stage_cpus<6>(claims, AffinityMask::range(0, 7), topology.cache_clusters(), AffinityMask{});
     return expect_plan("six stages on two clusters of four CPUs", plan.cpus(),
@@ -114,7 +114,7 @@ template <std::size_t Stages>
 // unpinned.
 [[nodiscard]] int stages_past_the_mask_run_unpinned() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<10> const plan =
         cc::claim_stage_cpus<10>(claims, AffinityMask::range(0, 7), topology.cache_clusters(), AffinityMask{});
     return expect_plan("ten stages on eight CPUs", plan.cpus(),
@@ -127,7 +127,7 @@ template <std::size_t Stages>
 // holds.  After the first run gives its CPUs back, a third run takes them.
 [[nodiscard]] int two_live_runs_share_no_cpu() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<3> first =
         cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters(), AffinityMask{});
     cc::StageCpuClaim<3> second =
@@ -157,7 +157,7 @@ template <std::size_t Stages>
 // each other CPU of the run.
 [[nodiscard]] int one_stage_gives_its_cpu_back() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     int failures = 0;
     {
         cc::StageCpuClaim<2> plan =
@@ -178,7 +178,7 @@ template <std::size_t Stages>
 // the mask are candidates.  An empty mask pins no stage.
 [[nodiscard]] int the_mask_orders_the_clusters() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> plan = cc::claim_stage_cpus<4>(claims, mask_of(FixedArray<std::uint16_t, 4>{1, 4, 5, 6}),
                                                         topology.cache_clusters(), AffinityMask{});
     int failures = expect_plan("a mask with three CPUs of the second cluster", plan.cpus(),
@@ -294,7 +294,7 @@ struct PipelineRun {
         ++failures;
     }
     for (std::uint32_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
-        if (!cc::process_stage_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) continue;
+        if (!cc::process_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) continue;
         ::fixy::report(::fixy::Sink::Err, "CPU {} stays claimed after the two runs\n", cpu);
         ++failures;
         break;
@@ -309,7 +309,7 @@ Atomic<std::uint32_t> claims_seen_by_unpinned_stages{0};
 // claimed CPUs of the process while its run lives.
 void unpinned_stage(PinConsumer&&, PinProducer&&) noexcept {
     for (std::uint32_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
-        if (cc::process_stage_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) {
+        if (cc::process_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) {
             static_cast<void>(claims_seen_by_unpinned_stages.fetch_add_acq_rel(1));
         }
     }

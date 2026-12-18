@@ -72,7 +72,7 @@ template <std::size_t Stages>
 // the first stage, as the claim did before a run named its producer.
 [[nodiscard]] int an_unnamed_producer_shares_its_cpu() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
         cc::claim_stage_cpus<4>(claims, cc::stage_mask_avoiding(AffinityMask::range(0, 7), AffinityMask{}),
                                 topology.cache_clusters(), AffinityMask{});
@@ -86,7 +86,7 @@ template <std::size_t Stages>
     Topology const topology = planted_topology();
     int failures = 0;
     for (std::uint16_t producer = 0; producer < 8; ++producer) {
-        cc::StageCpuClaims claims{};
+        cc::CpuClaims claims{};
         cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
             claims, cc::stage_mask_avoiding(AffinityMask::range(0, 7), AffinityMask::single(producer)),
             topology.cache_clusters(), AffinityMask::single(producer));
@@ -108,7 +108,7 @@ template <std::size_t Stages>
 // the run has no CPU for each stage, so its stages park with no spin.
 [[nodiscard]] int a_host_of_one_cpu_pins_no_stage() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
         cc::claim_stage_cpus<4>(claims, cc::stage_mask_avoiding(AffinityMask::single(0), AffinityMask::single(0)),
                                 topology.cache_clusters(), AffinityMask::single(0));
@@ -122,7 +122,7 @@ template <std::size_t Stages>
 // each other stage runs unpinned, and the stages park with no spin.
 [[nodiscard]] int a_host_of_two_cpus_leaves_stages_unpinned() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
         cc::claim_stage_cpus<4>(claims, cc::stage_mask_avoiding(AffinityMask::range(0, 1), AffinityMask::single(0)),
                                 topology.cache_clusters(), AffinityMask::single(0));
@@ -136,7 +136,7 @@ template <std::size_t Stages>
 // the order of the clusters, and the run lets its stages spin.
 [[nodiscard]] int a_host_of_six_cpus_has_room_for_each_stage() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
         cc::claim_stage_cpus<4>(claims, cc::stage_mask_avoiding(AffinityMask::range(0, 5), AffinityMask::single(0)),
                                 topology.cache_clusters(), AffinityMask::single(0));
@@ -152,7 +152,7 @@ template <std::size_t Stages>
 // fills the first cluster.
 [[nodiscard]] int the_stages_share_the_cluster_of_the_producer() noexcept {
     Topology const topology = planted_topology();
-    cc::StageCpuClaims claims{};
+    cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
         cc::claim_stage_cpus<4>(claims, cc::stage_mask_avoiding(AffinityMask::range(0, 7), AffinityMask::single(5)),
                                 topology.cache_clusters(), AffinityMask::single(5));

@@ -48,9 +48,20 @@
 //   A plan holds its arrays in place, with no allocation.  So a pool holds it
 //   by value as a const part, and a copy shares nothing.  of_host allocates
 //   only the two steal orders of its work, and frees them before it returns.
+//
+// Claims
+//   A pool that pins its workers first claims its cores in the table of
+//   claimed CPUs of the process (claim_pool_cores below, and CpuClaims of
+//   fixy/concurrent/StageCpus.h), and builds its plan from the CPUs of that
+//   claim.  So the pool keeps off each core of a stage, of a thread that
+//   spins, and of the isolated CPUs, and two pools share no core.
+//
+//     auto cores = claim_pool_cores(alloc, *process_cpu_claims(), topology, allowed, WorkerCount{n});
+//     auto plan = WorkerPlan<Max>::of_host(alloc, topology, cores.cpus(), WorkerCount{n}, CallerPlace::none);
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/concurrent/StageCpus.h>
 #include <fixy/os/Topology.h>
 
 #include <foundation/ByteSeal.h>
@@ -255,8 +266,31 @@ private:
     FixedList<::fixy::topology::StealRings, MaxWorkers> rings_{};
     ::fixy::topology::StealRingNames names_{};
     CallerPlace caller_ = CallerPlace::none;
+    // A plan is a value, so the claim of its cores is a CpuSetClaim beside it
+    // (claim_pool_cores below).
     // No byte route builds a plan, so each plan comes from one of its doors.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// Claims the cores of a pool of at most count workers in the table of claimed
+// CPUs (the claims), and gives the owner of those CPUs.  The pool takes no
+// core that holds a claimed CPU, such as the CPU of a stage or of a thread
+// that spins, and no core that holds an isolated or a nohz_full CPU of the
+// topology, which the deployment keeps for the threads that spin.  The cores
+// take the order of WorkerPlan::of_host, so the plan of the CPUs of the claim
+// has the same workers in the same order.  A host with fewer free cores than
+// count gives a claim of fewer CPUs.  Complexity: n log n in the CPUs of the
+// mask, one time.
+[[nodiscard]] inline CpuSetClaim claim_pool_cores(::foundation::effects::cap::Alloc alloc, CpuClaims& claims,
+                                                  ::fixy::topology::Topology const& topology,
+                                                  ::fixy::topology::AffinityMask const& allowed,
+                                                  WorkerCount count) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    ::fixy::topology::AffinityMask const busy = AffinityLattice::join(
+        claims.claimed(), AffinityLattice::join(topology.isolated_cpus(), topology.nohz_full_cpus()));
+    ::fixy::topology::AffinityMask const cores = ::fixy::topology::one_cpu_of_each_free_core(topology, allowed, busy);
+    ::fixy::topology::StealOrder const order{alloc, topology, cores};
+    return claims.claim_each(order.workers(), count.raw());
+}
 
 }  // namespace fixy::concurrent

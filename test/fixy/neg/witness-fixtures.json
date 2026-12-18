@@ -317,6 +317,11 @@
       "constructor": "(?<!~)\\bArrival\\("
     },
     {
+      "name": "neg_witness_concurrent_cpusetclaim_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCpuSetClaim\\("
+    },
+    {
       "name": "neg_witness_concurrent_demandlease_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bDemandLease\\("
@@ -2765,6 +2770,10 @@
     },
     {
       "type": "fixy::concurrent::StageCpuClaim<1>",
+      "header": "fixy/concurrent/StageCpus.h"
+    },
+    {
+      "type": "fixy::concurrent::CpuSetClaim",
       "header": "fixy/concurrent/StageCpus.h"
     },
     {

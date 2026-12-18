@@ -1087,6 +1087,37 @@ void test_worker_plan_walks() {
                                      CpuDistance::Remote));
 }
 
+// A pool keeps off the spin cores: the claim of its cores takes no core with a
+// claimed CPU, such as the CPU of a thread that spins, and no core with an
+// isolated or nohz_full CPU.  A second pool takes no core of the first, and
+// takes them after the first gives them back.
+void test_pool_keeps_off_the_spin_cores() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    cc::CpuClaims claims{};
+    ::fixy::FixedArray<CpuIndex, 1> const spin_cpu{CpuIndex{4}};
+    cc::CpuSetClaim const spin = claims.claim_each(spin_cpu.view(), 1);
+    CRUCIBLE_TEST_ASSERT(kTest, spin.cpus() == AffinityMask::single(4));
+    {
+        cc::CpuSetClaim const pool = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo,
+                                                          AffinityMask::range(0, 47), cc::WorkerCount{64});
+        CRUCIBLE_TEST_ASSERT(kTest, pool.cpus() == mask_of_list("0-3,5-19"));
+        cc::WorkerPlan<64> const plan = cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, pool.cpus(),
+                                                                    cc::WorkerCount{64}, cc::CallerPlace::none)
+                                            .expect("the claim holds cores");
+        CRUCIBLE_TEST_ASSERT(kTest, plan.count() == 19);
+        cc::CpuSetClaim const second = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo,
+                                                            AffinityMask::range(0, 47), cc::WorkerCount{64});
+        CRUCIBLE_TEST_ASSERT(kTest, second.cpus().is_empty());
+    }
+    cc::CpuSetClaim const after =
+        cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, AffinityMask::range(0, 47), cc::WorkerCount{4});
+    CRUCIBLE_TEST_ASSERT(kTest, after.cpus() == mask_of_list("0-3"));
+    CRUCIBLE_TEST_ASSERT(kTest, claims.claimed() == mask_of_list("0-4"));
+}
+
 // A mask with no online CPU and a refused tree give a refusal.  A flat plan
 // holds one group and one node, no CPU, and one ring of each worker.
 void test_worker_plan_refusals_and_flat_plan() {
@@ -1360,6 +1391,7 @@ int main() {
     test_worker_plan_of_few_workers();
     test_worker_plan_walks();
     test_worker_plan_refusals_and_flat_plan();
+    test_pool_keeps_off_the_spin_cores();
     test_level_orders_of_planted_hosts();
     test_map_refuses_a_cpu_past_the_capacity();
     test_two_probes_give_one_map();

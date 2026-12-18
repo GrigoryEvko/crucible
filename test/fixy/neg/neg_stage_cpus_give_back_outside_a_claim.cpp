@@ -8,7 +8,7 @@
 namespace {
 
 [[maybe_unused]] void attempt() {
-    ::fixy::concurrent::StageCpuClaims claims{};
+    ::fixy::concurrent::CpuClaims claims{};
     claims.give_back_(::foundation::algebra::lattices::CpuIndex{3});
 }
 

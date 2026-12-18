@@ -939,9 +939,10 @@ private:
     // two stages to one CPU, no stage pins to a CPU of avoided, and a mask
     // that the caller sets after the first run still applies.  With the
     // topology of the host, the candidates are one CPU of each core that holds
-    // no CPU of avoided (one_cpu_of_each_free_core of fixy/os/Topology.h).  So
-    // no two stages, and no stage and a thread of avoided, spin on the two SMT
-    // siblings of one core.  The cluster of each CPU of avoided comes first, so
+    // no CPU of avoided and no claimed CPU (one_cpu_of_each_free_core of
+    // fixy/os/Topology.h).  So no two stages, and no stage and a thread of
+    // avoided, a pool worker or a spin thread, spin on the two SMT siblings of
+    // one core.  The cluster of each CPU of avoided comes first, so
     // the stages share the last-level cache of the thread that feeds them, such
     // as the foreground thread, where that cluster has room.  The run gives its
     // CPUs back after the join.  The threads start and join in
@@ -961,13 +962,15 @@ private:
             stage_mask_avoiding(caller_affinity_(ctx), avoided);
         StageCpuClaim<sizeof...(Is)> affinity_cpus = ParallelismRule::with_host_topology(
             [&allowed, &avoided](::fixy::topology::Topology const& host) noexcept {
-                return claim_stage_cpus<sizeof...(Is)>(
-                    *process_stage_cpu_claims(), ::fixy::topology::one_cpu_of_each_free_core(host, allowed, avoided),
-                    host.cache_clusters(), avoided);
+                ::foundation::algebra::lattices::AffinityMask const busy =
+                    ::foundation::algebra::lattices::AffinityLattice::join(avoided, process_cpu_claims()->claimed());
+                return claim_stage_cpus<sizeof...(Is)>(*process_cpu_claims(),
+                                                       ::fixy::topology::one_cpu_of_each_free_core(host, allowed, busy),
+                                                       host.cache_clusters(), avoided);
             },
             [&allowed, &avoided]() noexcept {
                 return claim_stage_cpus<sizeof...(Is)>(
-                    *process_stage_cpu_claims(), allowed,
+                    *process_cpu_claims(), allowed,
                     ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{}, avoided);
             });
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);

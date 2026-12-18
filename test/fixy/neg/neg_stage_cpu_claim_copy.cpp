@@ -9,7 +9,7 @@
 namespace {
 
 [[maybe_unused]] void attempt() {
-    ::fixy::concurrent::StageCpuClaims claims{};
+    ::fixy::concurrent::CpuClaims claims{};
     ::foundation::core::FixedArray<::foundation::algebra::lattices::AffinityMask, 1> const clusters{
         ::foundation::algebra::lattices::AffinityMask::single(0)};
     ::fixy::concurrent::StageCpuClaim<1> const claim =
