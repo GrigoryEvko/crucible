@@ -113,3 +113,34 @@ core::Result<ThpSetting, os::Errno> prctl_sys(::fixy::GrantKey<sc::SyscallId::pr
 }
 
 }  // namespace fixy::pages::detail
+
+namespace fixy::pages {
+
+// The first bracket pair of the text holds the mode: the kernel writes each
+// mode and puts the active one in brackets.
+::foundation::core::Result<ThpMode, ::foundation::os::Errno>
+ThpModeOfText::check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept {
+    namespace core = ::foundation::core;
+    constexpr core::Result<ThpMode, ::foundation::os::Errno> kNoMode{core::err(::foundation::os::Errno::einval)};
+    core::TextView const view = text.view();
+    std::size_t const absent = view.size();
+    std::size_t open = absent;
+    std::size_t close = absent;
+    std::size_t position = 0;
+    for (char const character : view) {
+        if (character == '[' && open == absent) {
+            open = position;
+        } else if (character == ']' && open != absent && close == absent) {
+            close = position;
+        }
+        ++position;
+    }
+    if (close == absent) return kNoMode;
+    CRUCIBLE_LET_ELSE(word, view.window(open + 1, close - open - 1), kNoMode);
+    if (word == core::TextView{"always"}) return ThpMode::always;
+    if (word == core::TextView{"madvise"}) return ThpMode::madvise;
+    if (word == core::TextView{"never"}) return ThpMode::never;
+    return kNoMode;
+}
+
+}  // namespace fixy::pages

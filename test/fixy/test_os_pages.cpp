@@ -1,7 +1,9 @@
 // The page doors of fixy/os/Pages.h, run against the kernel.
 //
 // Each case locks, unlocks or advises the pages of a real range of memory,
-// or changes the THP setting of this process and puts it back.  A call that
+// or changes the THP setting of this process and puts it back.  The THP mode
+// of the system parses from the word in brackets of its file, and the read
+// of the host gives one of the three modes.  A call that
 // needs a privilege that the host can lack, such as a lock past the limit
 // RLIMIT_MEMLOCK, accepts the error of an unprivileged process.
 
@@ -358,9 +360,44 @@ void thp_exchange_reads_and_sets_the_setting() {
     CRUCIBLE_FATAL_INVARIANT(back == first);
 }
 
+// The THP mode of a text: the word in the first bracket pair, and einval for
+// a text with no pair or with a word that names no mode.
+[[nodiscard]] core::Result<pages::ThpMode, os::Errno> mode_of(core::TextView text) noexcept {
+    core::FixedText<pages::kThpModeTextBytes> held{};
+    held.append(text).expect("a test text fits the text of the mode");
+    return pages::parse_thp_mode(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(held)));
+}
+
+[[nodiscard]] bool names_mode(core::Result<pages::ThpMode, os::Errno> const& parsed, pages::ThpMode mode) noexcept {
+    return parsed.is_ok_and([mode](pages::ThpMode held) noexcept { return held == mode; });
+}
+
+[[nodiscard]] bool names_no_mode(core::Result<pages::ThpMode, os::Errno> const& parsed) noexcept {
+    return parsed.is_err_and([](os::Errno error) noexcept { return error == os::Errno::einval; });
+}
+
+void thp_mode_parses_the_word_in_brackets() {
+    CRUCIBLE_FATAL_INVARIANT(names_mode(mode_of("always [madvise] never\n"), pages::ThpMode::madvise));
+    CRUCIBLE_FATAL_INVARIANT(names_mode(mode_of("[always] madvise never\n"), pages::ThpMode::always));
+    CRUCIBLE_FATAL_INVARIANT(names_mode(mode_of("always madvise [never]"), pages::ThpMode::never));
+    CRUCIBLE_FATAL_INVARIANT(names_no_mode(mode_of("always madvise never\n")));
+    CRUCIBLE_FATAL_INVARIANT(names_no_mode(mode_of("always [sometimes] never")));
+    CRUCIBLE_FATAL_INVARIANT(names_no_mode(mode_of("always [madvise never")));
+    CRUCIBLE_FATAL_INVARIANT(names_no_mode(mode_of("")));
+}
+
+// The THP mode of the host is one of the three, or the host has no THP and
+// the read gives enoent.
+void thp_mode_reads_the_mode_of_the_host() {
+    core::Result<pages::ThpMode, os::Errno> const mode = pages::read_thp_mode(kStartup);
+    CRUCIBLE_FATAL_INVARIANT(mode.is_ok() || mode.err().value_or(os::Errno::eio) == os::Errno::enoent);
+}
+
 }  // namespace
 
 int main() {
+    thp_mode_parses_the_word_in_brackets();
+    thp_mode_reads_the_mode_of_the_host();
     lock_and_unlock_reach_the_kernel();
     huge_page_advice_covers_the_whole_huge_pages();
     populate_faults_in_each_page_of_the_range();

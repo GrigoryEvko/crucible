@@ -2339,6 +2339,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::PageRange,
      "a range of the pages of an owner: an address word and a count that only the page doors give to the kernel, "
      "which carries no claim to fold, and it is never a template argument of a kernel signature"},
+    {^^::fixy::pages::ThpModeOfText,
+     "the validator of the text of the THP mode: it has a static check only, no object of it exists, and it is "
+     "never a value"},
     {^^::fixy::net::ForeignSocketRef, kDescriptor},
     {^^::fixy::net::SocketIdentityTag,
      "the tag of the identity of a socket: an incomplete class that an Id names, and never a value"},

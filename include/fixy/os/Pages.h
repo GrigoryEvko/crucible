@@ -33,24 +33,37 @@
 //   the syscall catalog, IO and Block: a lock can fault in each page of its
 //   range.  The THP setting is a state of the whole process, so its gate
 //   also needs Init.
+//
+// THP mode
+//   The THP mode of the system is the word in brackets of the file
+//   /sys/kernel/mm/transparent_hugepage/enabled, such as "always [madvise]
+//   never".  read_thp_mode reads the file as a text from outside the process
+//   (a Tagged External text), and parse_thp_mode admits it into ThpMode.  The
+//   read is one read of a small file, so its gate is IO and Block.
 
+#include <fixy/Tagged.h>
+#include <fixy/Tags.h>
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/File.h>
 #include <foundation/os/MapWords.h>
+#include <foundation/os/PathText.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace fixy::pages {
 
@@ -65,6 +78,44 @@ enum class ThpSetting : std::uint32_t {
     allowed = 0,
     refused = 1,
 };
+
+// The THP mode of the system (THP mode).  always gives a huge page to each
+// fault of an aligned range that one fits, madvise only to a range of
+// MADV_HUGEPAGE, and never to no range.
+enum class ThpMode : std::uint8_t {
+    always,
+    madvise,
+    never,
+};
+
+// The text of the file of the THP mode: three words and an end of line, with
+// room to spare.
+inline constexpr std::size_t kThpModeTextBytes = 64;
+
+// The text of the file of the THP mode, as the kernel wrote it: a value from
+// outside the process (fixy/Tagged.h).
+using ThpModeText = ::fixy::Tagged<::foundation::core::FixedText<kThpModeTextBytes>, ::fixy::tags::source::External>;
+
+// The validator of the text of the THP mode (fixy/Tagged.h): the mode that
+// the first bracket pair of the text names, or einval for a text with no pair
+// or a word that names no mode.  Complexity: linear in the text.
+struct ThpModeOfText {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+    [[nodiscard]] static ::foundation::core::Result<ThpMode, ::foundation::os::Errno>
+    check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept;
+};
+
+// The THP mode that the text names, through its validator (THP mode).
+[[nodiscard]] inline ::foundation::core::Result<ThpMode, ::foundation::os::Errno>
+parse_thp_mode(ThpModeText&& text) noexcept {
+    return ::fixy::validate<ThpModeOfText>(std::move(text))
+        .map([](::fixy::Tagged<ThpMode, ::fixy::tags::source::Sanitized> mode) noexcept { return mode.value(); });
+}
+
+// A context that reads the THP mode: one that owns IO and Block (THP mode).
+template <typename Ctx>
+concept CtxReadsThpMode =
+    eff::CtxOwnsCapability<Ctx, eff::Effect::IO> && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
 
 // The row of the page calls of this header: mlock, mlock2, munlock and
 // madvise.  Each is a call of the mapping family, so each lifts IO and
@@ -325,6 +376,23 @@ template <eff::IsCtx Ctx>
 [[nodiscard]] ::foundation::core::Result<ThpSetting, ::foundation::os::Errno>
 exchange_thp_setting(Ctx const&, ::fixy::GrantKey<sc::SyscallId::prctl> key, ThpSetting next) noexcept {
     return detail::prctl_sys(key, next);
+}
+
+// The file of the THP mode of the system.
+inline constexpr ::foundation::os::AbsoluteCText kThpModePath{"/sys/kernel/mm/transparent_hugepage/enabled"};
+
+// Reads the THP mode of the system (THP mode).  A read that fails gives its
+// error, such as enoent on a kernel with no THP.  A text that names no mode
+// gives einval.  Complexity: one read of a small file.
+template <typename Ctx>
+    requires CtxReadsThpMode<Ctx>
+[[nodiscard]] ::foundation::core::Result<ThpMode, ::foundation::os::Errno> read_thp_mode(Ctx const& ctx) noexcept {
+    ::foundation::core::FixedText<kThpModeTextBytes> text{};
+    CRUCIBLE_TRY(read,
+                 ::foundation::os::read_file(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                             eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), kThpModePath, text));
+    static_cast<void>(read);
+    return parse_thp_mode(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(text)));
 }
 
 }  // namespace fixy::pages
