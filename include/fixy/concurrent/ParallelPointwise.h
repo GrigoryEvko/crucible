@@ -15,10 +15,10 @@
 // Split
 //   Shard s writes the positions [start(s), start(s + 1)) of the first axis
 //   of out, by the cut of for_each_cut of fixy/concurrent/Spawn.h
-//   (fixy::detail::shard_start), and it reads the same positions of each
-//   input.  The form reborrows out and gives the lent view to the loop in
-//   cuts(), and the view of const elements of each input in windows().  The
-//   loop cuts each one on the first axis with split_by of
+//   (shard_start of foundation/core/Arithmetic.h), and it reads the same
+//   positions of each input.  The form reborrows out and gives the lent view
+//   to the loop in cuts(), and the view of const elements of each input in
+//   windows().  The loop cuts each one on the first axis with split_by of
 //   foundation/core/Strided.h, so the rows of two shards share no element by
 //   their types, and the rows and the windows of one shard hold the same
 //   positions.  Each shard runs the walk of write_pointwise over its rows and

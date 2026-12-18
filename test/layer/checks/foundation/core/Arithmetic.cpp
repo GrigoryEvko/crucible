@@ -4,6 +4,7 @@
 
 #include <foundation/core/Domain.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <meta>
 #include <type_traits>
@@ -112,6 +113,38 @@ static_assert(div_ceil(min_of<std::int8_t>, std::int8_t{-2}) == std::int8_t{64})
 static_assert(std::is_same_v<decltype(div_ceil(std::uint8_t{1}, std::uint8_t{1})), std::uint8_t>);
 static_assert(DividesCeilAsConstant<7, 2> && !DividesCeilAsConstant<7, 0> && !DividesCeilAsConstant<min_of<int>, -1>
               && !DividesCeilAsConstant<std::uint8_t{0}, std::uint8_t{0}>);
+
+// The cut of shard_start tiles its total.  Over each total from 0 to 64 and
+// each count of parts from 1 to 16: part 0 starts at 0, the last part ends at
+// the total, and the length of each part is total / parts or one item more.
+// test/fixy/test_owned_region.cpp does the split and the rebuild of split_in
+// of fixy/OwnedRegion.h at run time over the same grid.
+[[nodiscard]] consteval bool shard_starts_tile_every_total() noexcept {
+    for (std::size_t total = 0; total <= 64; ++total) {
+        for (std::size_t parts = 1; parts <= 16; ++parts) {
+            if (shard_start(total, parts, 0) != 0) return false;
+            if (shard_start(total, parts, parts) != total) return false;
+            for (std::size_t index = 0; index < parts; ++index) {
+                std::size_t const start = shard_start(total, parts, index);
+                std::size_t const next = shard_start(total, parts, index + 1);
+                if (next < start || next - start > total / parts + 1 || next - start < total / parts) return false;
+            }
+        }
+    }
+    return true;
+}
+static_assert(shard_starts_tile_every_total());
+static_assert(shard_start(5, 4, 3) == 4, "5 items into 4 parts puts the last part at index 4");
+static_assert(shard_start(~std::size_t{0}, 3, 3) == ~std::size_t{0}, "the largest total does not wrap");
+static_assert(shard_start(10, 3, 1) == 4 && shard_start(10, 3, 2) == 7 && shard_start(2, 5, 2) == 2);
+
+// A cut into no part and an index past the parts end the process through
+// fatal(), so their calls are no constants.
+template <std::size_t Total, std::size_t Parts, std::size_t Index>
+concept StartsShardAsConstant =
+    requires { typename std::integral_constant<std::size_t, ::foundation::core::shard_start(Total, Parts, Index)>; };
+static_assert(StartsShardAsConstant<10, 3, 3> && !StartsShardAsConstant<10, 0, 0>
+              && !StartsShardAsConstant<10, 3, 4>);
 
 // gcd is unsigned and total.
 static_assert(std::is_same_v<decltype(gcd(1, 2)), unsigned>

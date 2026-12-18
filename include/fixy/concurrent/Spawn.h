@@ -227,6 +227,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -1595,7 +1596,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         std::size_t grains = 0;
 
         [[nodiscard]] constexpr std::size_t operator()(::foundation::core::Index<Ranges> range) const noexcept {
-            return ::fixy::detail::shard_start(grains, Ranges, range.raw()) * Scale;
+            return ::foundation::core::shard_start(grains, Ranges, range.raw()) * Scale;
         }
     };
 
@@ -1838,8 +1839,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     static void run_range_(Loop const& loop, Body& body, std::index_sequence<Os...> /*outputs*/) noexcept {
         namespace core = ::foundation::core;
         using T = typename Loop::element_type;
-        std::size_t const first = ::fixy::detail::shard_start(loop.grains, Loop::ranges, Range);
-        if (::fixy::detail::shard_start(loop.grains, Loop::ranges, Range + 1) == first) return;
+        std::size_t const first = core::shard_start(loop.grains, Loop::ranges, Range);
+        if (core::shard_start(loop.grains, Loop::ranges, Range + 1) == first) return;
         auto& slot = loop.slots->at(core::index<Range>());
         if constexpr (Loop::inputs == core::GrainInputs::Run) {
             static_cast<void>(::foundation::linear::call_lent(
@@ -1862,8 +1863,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     static void run_cut_range_(Loop const& loop, Body& body, std::index_sequence<Os...> /*outputs*/,
                                std::index_sequence<Ws...> /*windows*/) noexcept {
         namespace core = ::foundation::core;
-        std::size_t const first = ::fixy::detail::shard_start(loop.units, Loop::ranges, Range);
-        if (::fixy::detail::shard_start(loop.units, Loop::ranges, Range + 1) == first) return;
+        std::size_t const first = core::shard_start(loop.units, Loop::ranges, Range);
+        if (core::shard_start(loop.units, Loop::ranges, Range + 1) == first) return;
         static_cast<void>(::foundation::linear::call_lent(
             body, std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...,
             loop.ins->at(core::index<Ws>()).at(core::index<Range>())...));

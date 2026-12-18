@@ -28,6 +28,9 @@
 //                                           positive infinity.  A zero
 //                                           divisor and the minimum by -1
 //                                           end the process
+//   shard_start(total, parts, index)        the first item of part index
+//                                           of the cut of total items into
+//                                           parts parts of nearly one size
 //   gcd(a, b)                             the greatest common divisor as
 //                                           an unsigned value, for each input
 //   midpoint(a, b)                          the floor of the exact mean of a
@@ -139,6 +142,7 @@
 
 #include <compare>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -366,6 +370,23 @@ template <Integer T>
         rounds_up = rounds_up && (remainder < T{0}) == (divisor < T{0});
     }
     return rounds_up ? static_cast<T>(quotient + T{1}) : quotient;
+}
+
+// The first item of part `index` when a cut gives `total` items to `parts`
+// parts.  Each of the first total % parts parts holds one item more than the
+// other parts.  Part i ends where part i + 1 starts, part 0 starts at 0 and
+// part `parts` starts at total.  So the parts tile [0, total) with no gap and
+// no overlap, and no start is past total.  The arithmetic cannot wrap,
+// because index * (total / parts) is not more than total for an index that
+// is not more than parts.  A cut into no part and an index past the parts
+// end the process.  Complexity: O(1).
+[[nodiscard]] constexpr std::size_t shard_start(std::size_t total, std::size_t parts, std::size_t index) noexcept {
+    if (parts == 0 || index > parts) [[unlikely]] {
+        fatal("shard_start got a cut into no part, or an index past the parts of the cut");
+    }
+    std::size_t const smaller_count = total / parts;
+    std::size_t const larger_parts = total % parts;
+    return index * smaller_count + (index < larger_parts ? index : larger_parts);
 }
 
 template <Integer T>

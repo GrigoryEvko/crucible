@@ -35,6 +35,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
@@ -76,19 +77,6 @@ struct split_mint_t {};
 // and rebuild of a region.  Its members are private, and split_in is its one
 // friend.
 struct SplitInDoor;
-
-// The first index of shard `index` when a split cuts `total` elements
-// into `shards` parts.  Each of the first total % shards parts holds one
-// element more than the other parts.  Shard i ends where shard i + 1
-// starts, shard 0 starts at 0 and shard `shards` starts at total.  So the
-// shards tile [0, total) with no gap and no overlap, and no start is past
-// total.  The arithmetic cannot wrap, because index * (total / shards)
-// is not more than total for an index that is not more than `shards`.
-[[nodiscard]] constexpr std::size_t shard_start(std::size_t total, std::size_t shards, std::size_t index) noexcept {
-    const std::size_t smaller_count = total / shards;
-    const std::size_t larger_shards = total % shards;
-    return index * smaller_count + (index < larger_shards ? index : larger_shards);
-}
 
 }  // namespace detail
 
@@ -955,8 +943,9 @@ auto OwnedRegion<T, Tag, Brand>::split_into_impl_(std::index_sequence<Is...>) &&
     return SplitParts<Witness, Shards>{
         Witness{detail::split_mint_t{}},
         Shards{OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>{
-            base + detail::shard_start(total, N, Is),
-            detail::shard_start(total, N, Is + 1) - detail::shard_start(total, N, Is), std::move(sub_perms)}...}};
+            base + ::foundation::core::shard_start(total, N, Is),
+            ::foundation::core::shard_start(total, N, Is + 1) - ::foundation::core::shard_start(total, N, Is),
+            std::move(sub_perms)}...}};
 }
 
 // The detection surface of OwnedRegion.  One reflection query answers

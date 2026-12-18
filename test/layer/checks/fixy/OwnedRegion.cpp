@@ -84,29 +84,6 @@ static_assert(std::is_trivially_destructible_v<OR_int_a_branded>,
 static_assert(std::is_nothrow_move_constructible_v<OR_int_a> && !std::is_move_assignable_v<OR_int_a>);
 static_assert(!std::is_move_assignable_v<OR_int_a_branded> && !std::is_copy_assignable_v<OR_int_a_branded>);
 
-// The partition of a split tiles its region.  Over each total from 0 to
-// 64 and each shard count from 1 to 16: shard 0 starts at 0, the last
-// shard ends at the total, and the length of each shard is total / N or
-// one element more.  test/fixy/test_owned_region.cpp does the split and
-// the rebuild of split_in at run time over the same grid.
-[[nodiscard]] consteval bool shard_starts_tile_every_total() noexcept {
-    for (std::size_t total = 0; total <= 64; ++total) {
-        for (std::size_t shards = 1; shards <= 16; ++shards) {
-            if (detail::shard_start(total, shards, 0) != 0) return false;
-            if (detail::shard_start(total, shards, shards) != total) return false;
-            for (std::size_t index = 0; index < shards; ++index) {
-                const std::size_t start = detail::shard_start(total, shards, index);
-                const std::size_t next = detail::shard_start(total, shards, index + 1);
-                if (next < start || next - start > total / shards + 1 || next - start < total / shards) return false;
-            }
-        }
-    }
-    return true;
-}
-static_assert(shard_starts_tile_every_total());
-static_assert(detail::shard_start(5, 4, 3) == 4, "5 elements into 4 shards puts the last shard at index 4");
-static_assert(detail::shard_start(~std::size_t{0}, 3, 3) == ~std::size_t{0}, "the largest total does not wrap");
-
 static_assert(is_owned_region_v<OR_int_a>);
 static_assert(is_owned_region_v<OR_double_a>);
 static_assert(is_owned_region_v<OR_int_b>);
