@@ -34,6 +34,10 @@
 //   clock read         the mint of a MonotonicClock of fixy/os/Time.h and one
 //                      read of it: the read of the clock of the vDSO and the
 //                      clamp of the floor of the reader of the thread
+//   region register    register_hot_region of crucible/warden/Registry.h for a
+//                      region of the stack of the thread, and the withdrawal
+//                      of its key: the fill and the empty of one slot of the
+//                      table of the hot regions
 //   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
@@ -193,6 +197,7 @@
 //   kPauseThreads threads of the harness.
 
 #include <crucible/observe/HdrHistogram.h>
+#include <crucible/warden/Registry.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/channels/SwmrSession.h>
@@ -202,6 +207,7 @@
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/SpscRing.h>
 #include <fixy/os/Args.h>
+#include <fixy/os/Pages.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/Linear.h>
@@ -233,9 +239,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 31 ops.
+// The rows of one op, at most, and the latency reports of the 32 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 31 * kMaxRows;
+constexpr std::size_t kMaxReports = 32 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -360,6 +366,7 @@ enum class OpKind : std::uint8_t {
     IdentityMint,
     FpScope,
     ClockRead,
+    RegionRegister,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -421,7 +428,7 @@ inline constexpr bool kHasConsumer =
     Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax
     && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord && Kind != OpKind::PoolLend
     && Kind != OpKind::PoolUpgrade && Kind != OpKind::IdentityMint && Kind != OpKind::FpScope
-    && Kind != OpKind::ClockRead;
+    && Kind != OpKind::ClockRead && Kind != OpKind::RegionRegister;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -712,6 +719,15 @@ template <OpKind Kind, class Line>
         bench::do_not_optimize(clock.read(eff::extract_bare_from_ctx<eff::Effect::Nondet>(observe))
                                    .expect("the monotonic clock gives a reading")
                                    .peek());
+    } else if constexpr (Kind == OpKind::RegionRegister) {
+        // The region is on the stack of the thread, so each thread fills and
+        // empties a slot of its own range, as an owner of a ring does at its
+        // construction and at its end.
+        ::fixy::FixedArray<std::byte, 64> const region{};
+        for (crucible::warden::HotRegionKey const key :
+             crucible::warden::register_hot_region(::fixy::pages::storage_of(region.view())).ok()) {
+            crucible::warden::unregister_hot_region(key);
+        }
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
@@ -1017,6 +1033,7 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::IdentityMint) return ::fixy::TextView{"identity mint"};
     if constexpr (Kind == OpKind::FpScope) return ::fixy::TextView{"fp scope"};
     if constexpr (Kind == OpKind::ClockRead) return ::fixy::TextView{"clock read"};
+    if constexpr (Kind == OpKind::RegionRegister) return ::fixy::TextView{"region register"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1781,6 +1798,8 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         run_op_rows<OpKind::FpScope>(spread, counts, "fp scope: an FP scope in the mode of the register", reports);
         run_op_rows<OpKind::ClockRead>(spread, counts, "clock read: the mint and one read of a monotonic clock",
                                        reports);
+        run_op_rows<OpKind::RegionRegister>(spread, counts, "region register: a registration and its withdrawal",
+                                            reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
