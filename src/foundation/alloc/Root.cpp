@@ -472,10 +472,17 @@ core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexc
     return RootDoor::spans(alloc_root_).take(request);
 }
 
-core::Ref<SpanSource> process_span_source_() noexcept {
+// The source is a part of a static object, so GCC 16 at -O3 proves the
+// reference not null and suggests the attribute returns_nonnull.  GCC
+// refuses that attribute on a function that gives a reference, so the
+// suggestion is off for this body, as in src/foundation/os/Heap.cpp.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsuggest-attribute=returns_nonnull"
+SpanSource& process_span_source_() noexcept {
     ensure_root();
-    return core::erase_brand(core::to(RootDoor::spans(alloc_root_)));
+    return RootDoor::spans(alloc_root_);
 }
+#pragma GCC diagnostic pop
 
 void arm_fork_epoch_of_root_() noexcept {
     os::arm_fork_epoch().match([](core::Unit) noexcept {},
