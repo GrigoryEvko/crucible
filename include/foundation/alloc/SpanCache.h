@@ -16,8 +16,9 @@
 //                       which builds T() over it when T() writes each byte
 //                       (ValueInitWritesEachByte of foundation/Lifetime.h).
 //                       So no byte of an earlier owner reaches a new owner
-//   SpanCache           a cache: take(key, now) and release(span, now)
-//   take_released_span(key), release_span(span), released_span_counts()
+//   SpanCache           a cache: take(key, now), release(span, now),
+//                       counts(ctx) and with_counts(ctx, body)
+//   take_released_span(key), release_span(span), released_span_counts(ctx)
 //                       the take, the release and the counts of the one cache
 //                       of the process, at the time of the monotonic clock
 //
@@ -34,12 +35,18 @@
 // Threads
 //   Each thread that mints or ends an owner of pages writes the cache, under
 //   its lock: the holder of the lock is the one writer at each time.  The
-//   lock is a spin on one word, and only the cold path of a mint or an end
-//   takes it.  The caller of a cache gives the time, so a test steps it.
+//   lock is a Locked of foundation/Locked.h, and only the cold path of a mint
+//   or an end takes it.  A take and a release have no context, so they spin
+//   at most SpanCache::turns, a stated multiple of the longest section.  When
+//   the turns run out, such as for a holder that lost its core, the take
+//   misses and the release unmaps its span, and the cache counts a fallback.
+//   The counts take a context that owns Div and spin with no bound.  The
+//   caller of a cache gives the time, so a test steps it.
 //
 // Complexity: a take and a release scan the held spans, at most max_held.
 
 #include <foundation/Lifetime.h>
+#include <foundation/Locked.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -167,7 +174,9 @@ public:
     }
 };
 
-// The counts of a cache, for a test and a report.
+// The counts of a cache, for a test and a report.  fallbacks counts the takes
+// that gave a miss and the releases that unmapped their span because the
+// turns of the lock ran out.
 struct SpanCacheCounts {
     std::size_t held = 0;
     std::size_t held_bytes = 0;
@@ -175,6 +184,7 @@ struct SpanCacheCounts {
     std::uint64_t hits = 0;
     std::uint64_t releases = 0;
     std::uint64_t drops = 0;
+    std::uint64_t fallbacks = 0;
 };
 
 class SpanCache final {
@@ -194,38 +204,50 @@ public:
     // The most spans that a cache holds at a time.
     static constexpr std::size_t max_held = 16;
 
+    // The visits of a held span in the longest section of the lock, a release
+    // that drops each held span.  The decay scans the held spans once for
+    // each stale span, at most max_held^2 visits.  The drops for the count of
+    // one key scan them twice for each drop (count_of_ and oldest_), at most
+    // 2 * max_held^2 visits.  The drops for the byte cap scan them once for
+    // each drop, at most max_held^2 visits.  So a section visits at most
+    // 4 * max_held^2 = 1024 held spans, and no section makes a system call:
+    // a dropped span unmaps after the lock.
+    static constexpr std::uint32_t section_visits = 4U * std::uint32_t{max_held} * std::uint32_t{max_held};
+
+    // The turns of the spin of a take and of a release: 64 times the visits
+    // of the longest section, 65536 turns.  One turn, a read of the claim and
+    // a pause, takes at least as long as one visit, a compare of a key and a
+    // stamp: a pause is a few cycles on aarch64 and up to about 140 cycles on
+    // x86-64.  The factor 64 covers a section whose visits miss the cache.  So
+    // a holder that keeps its core leaves the lock long before the turns run
+    // out, and only a holder that lost its core runs them out.  The take then
+    // misses and the release unmaps its span (SpanCacheCounts::fallbacks).
+    static constexpr ::foundation::SpinTurns turns{64U * section_visits};
+
 private:
     using HeldList = core::FixedList<Held, max_held>;
     using HeldIndex = core::Index<max_held>;
 
-    SpanCacheLimits limits_;
-    // The lock word: 1 while a thread holds the lock, and 0 at each other
-    // time.  Its own cache line, so the spin of a waiter writes no line of
-    // the held spans.
-    alignas(64) core::Atomic<std::uint32_t> lock_word_{0U};
-    alignas(64) HeldList held_{};
-    SpanCacheCounts counts_{};
-
-    // Holds the lock for the life of the guard.
-    class [[nodiscard]] Guard final {
-        SpanCache& cache_;
-
-    public:
-        explicit Guard(SpanCache& cache) noexcept : cache_{cache} {
-            while (cache_.lock_word_.exchange_acq_rel(1U) != 0U)
-                CRUCIBLE_SPIN_PAUSE;
-        }
-        ~Guard() { cache_.lock_word_.store_release(0U); }
-        Guard(Guard const&) = delete("a guard holds the lock of one scope");
-        Guard& operator=(Guard const&) = delete("a guard holds the lock of one scope");
+    // The state under the lock: the held spans and the counts of the steps
+    // that held the lock.
+    struct State {
+        HeldList held{};
+        SpanCacheCounts counts{};
     };
 
+    SpanCacheLimits limits_;
+    ::foundation::Locked<State> state_{};
+    // The takes and the releases whose turns ran out.  They never held the
+    // lock, so the count is a tally outside it.
+    core::Tally fallbacks_{};
+
     // The index of the oldest held span of the key, or of any key, or none.
-    [[nodiscard]] core::Option<HeldIndex> oldest_(KeyFilter filter, SpanShape const& key) const noexcept {
+    [[nodiscard]] static core::Option<HeldIndex> oldest_(State const& state, KeyFilter filter,
+                                                         SpanShape const& key) noexcept {
         core::Option<HeldIndex> oldest{};
         os::MonotonicStamp oldest_at{};
         std::size_t position = 0;
-        for (Held const& held : held_.view()) {
+        for (Held const& held : state.held.view()) {
             bool const is_of_key = filter == KeyFilter::any_key || held.span.key() == key;
             if (is_of_key && (oldest.is_none() || held.released_at < oldest_at)) {
                 oldest = HeldIndex::check(position);
@@ -239,11 +261,12 @@ private:
     // The index of a held span released before the age bound of now, or none.
     // A span released after now, such as in a test that steps its clock
     // back, has no age and stays.
-    [[nodiscard]] core::Option<HeldIndex> stale_(os::MonotonicStamp now) const noexcept {
+    [[nodiscard]] static core::Option<HeldIndex> stale_(State const& state, SpanCacheLimits const& limits,
+                                                        os::MonotonicStamp now) noexcept {
         std::size_t position = 0;
-        for (Held const& held : held_.view()) {
-            bool const is_stale = now.steps_since(held.released_at).is_some_and([this](std::uint64_t age) noexcept {
-                return age > limits_.max_age_nanoseconds;
+        for (Held const& held : state.held.view()) {
+            bool const is_stale = now.steps_since(held.released_at).is_some_and([&limits](std::uint64_t age) noexcept {
+                return age > limits.max_age_nanoseconds;
             });
             if (is_stale) {
                 return HeldIndex::check(position);
@@ -255,28 +278,77 @@ private:
 
     // Moves the held span at index into dropped, which unmaps it after the
     // lock is released.
-    void drop_(HeldIndex index, HeldList& dropped) noexcept {
-        Held held = held_.remove(index).expect("the index names a held span");
-        counts_.held_bytes -= held.span.size();
-        ++counts_.drops;
+    static void drop_(State& state, HeldIndex index, HeldList& dropped) noexcept {
+        Held held = state.held.remove(index).expect("the index names a held span");
+        state.counts.held_bytes -= held.span.size();
+        ++state.counts.drops;
         static_cast<void>(dropped.append(static_cast<Held&&>(held)).expect("dropped holds each held span"));
     }
 
     // Drops each span released before the age bound of now.
-    void decay_(os::MonotonicStamp now, HeldList& dropped) noexcept {
+    static void decay_(State& state, SpanCacheLimits const& limits, os::MonotonicStamp now,
+                       HeldList& dropped) noexcept {
         while (true) {
-            core::Option<HeldIndex> stale = stale_(now);
+            core::Option<HeldIndex> stale = stale_(state, limits, now);
             if (stale.is_none()) return;
-            drop_(static_cast<core::Option<HeldIndex>&&>(stale).expect("the span is stale"), dropped);
+            drop_(state, static_cast<core::Option<HeldIndex>&&>(stale).expect("the span is stale"), dropped);
         }
     }
 
-    [[nodiscard]] std::size_t count_of_(SpanShape const& key) const noexcept {
+    [[nodiscard]] static std::size_t count_of_(State const& state, SpanShape const& key) noexcept {
         std::size_t count = 0;
-        for (Held const& held : held_.view()) {
+        for (Held const& held : state.held.view()) {
             if (held.span.key() == key) ++count;
         }
         return count;
+    }
+
+    // The section of a take: the newest held span of the key, or none.
+    [[nodiscard]] static core::Option<DirtySpan> take_held_(State& state, SpanCacheLimits const& limits,
+                                                            SpanShape const& key, os::MonotonicStamp now,
+                                                            HeldList& dropped) noexcept {
+        ++state.counts.takes;
+        decay_(state, limits, now, dropped);
+        core::Option<HeldIndex> newest{};
+        os::MonotonicStamp newest_at{};
+        std::size_t position = 0;
+        for (Held const& held : state.held.view()) {
+            if (held.span.key() == key && (newest.is_none() || held.released_at >= newest_at)) {
+                newest = HeldIndex::check(position);
+                newest_at = held.released_at;
+            }
+            ++position;
+        }
+        if (newest.is_none()) return core::Option<DirtySpan>{core::none};
+        Held held = state.held.remove(static_cast<core::Option<HeldIndex>&&>(newest).expect("a span of the key"))
+                        .expect("the index names a held span");
+        state.counts.held_bytes -= held.span.size();
+        ++state.counts.hits;
+        return core::Option<DirtySpan>::some(DirtySpan{static_cast<ResidentSpan&&>(held.span)});
+    }
+
+    // The section of a release: keeps the span, or leaves a span larger than
+    // the cap with its caller, which unmaps it after the lock.
+    static void keep_held_(State& state, SpanCacheLimits const& limits, ResidentSpan&& span, os::MonotonicStamp now,
+                           HeldList& dropped) noexcept {
+        ++state.counts.releases;
+        decay_(state, limits, now, dropped);
+        std::size_t const bytes = span.size();
+        if (bytes > limits.byte_cap || limits.spans_per_key == 0) {
+            ++state.counts.drops;
+            return;
+        }
+        SpanShape const key = span.key();
+        while (count_of_(state, key) >= limits.spans_per_key) {
+            drop_(state, oldest_(state, KeyFilter::one_key, key).expect("a key with a held span has an oldest span"),
+                  dropped);
+        }
+        while (state.counts.held_bytes + bytes > limits.byte_cap || state.held.size() == max_held) {
+            drop_(state, oldest_(state, KeyFilter::any_key, key).expect("a cache past a limit holds a span"), dropped);
+        }
+        state.counts.held_bytes += bytes;
+        static_cast<void>(
+            state.held.append(Held{static_cast<ResidentSpan&&>(span), now}).expect("the drops made room"));
     }
 
 public:
@@ -287,62 +359,74 @@ public:
     ~SpanCache() = default;
 
     // The newest held span of the key, or none.  The span holds the bytes of
-    // its last owner, so it comes out as a DirtySpan.
+    // its last owner, so it comes out as a DirtySpan.  A take whose turns run
+    // out gives none and counts a fallback.
+    //
+    // Whether the turns run out depends on the schedule of the threads, but
+    // the cache states no Nondet: each arm gives the caller a span with the
+    // same bytes through the doors of the cache.  A held span comes out as a
+    // DirtySpan, which zeroed() and build_value_init() write in each byte, and
+    // a miss maps a new span, which reads zero.  So only the cost changes (the
+    // rule of fixy/os/SpinBudget.h).  The budget is SpanCache::turns, 64
+    // times the visits of a held span in the longest section, so only a
+    // holder that lost its core runs it out.
     [[nodiscard]] core::Option<DirtySpan> take(SpanShape const& key, os::MonotonicStamp now) noexcept {
         HeldList dropped{};
-        Guard const guard{*this};
-        ++counts_.takes;
-        decay_(now, dropped);
-        core::Option<HeldIndex> newest{};
-        os::MonotonicStamp newest_at{};
-        std::size_t position = 0;
-        for (Held const& held : held_.view()) {
-            if (held.span.key() == key && (newest.is_none() || held.released_at >= newest_at)) {
-                newest = HeldIndex::check(position);
-                newest_at = held.released_at;
-            }
-            ++position;
-        }
-        if (newest.is_none()) return core::Option<DirtySpan>{core::none};
-        Held held = held_.remove(static_cast<core::Option<HeldIndex>&&>(newest).expect("a span of the key"))
-                        .expect("the index names a held span");
-        counts_.held_bytes -= held.span.size();
-        ++counts_.hits;
-        return core::Option<DirtySpan>::some(DirtySpan{static_cast<ResidentSpan&&>(held.span)});
+        SpanCacheLimits const limits = limits_;
+        core::Option<core::Option<DirtySpan>> taken =
+            state_.with_turns(turns, [&key, &dropped, limits, now](State& state) noexcept {
+                return take_held_(state, limits, key, now, dropped);
+            });
+        core::Tally& fallbacks = fallbacks_;
+        return static_cast<core::Option<core::Option<DirtySpan>>&&>(taken).match(
+            [](core::Option<DirtySpan> held) noexcept { return held; },
+            [&fallbacks]() noexcept {
+                fallbacks.add(1U);
+                return core::Option<DirtySpan>{core::none};
+            });
     }
 
     // Keeps the span for a later take, and drops the oldest spans that the
     // limits then pass.  A span larger than the cap is dropped at once.  The
     // key of the span takes the node of its first page, so a take on that
-    // node finds it.
+    // node finds it.  A release whose turns run out leaves the span with its
+    // caller, which unmaps it, and counts a fallback.  The fallback changes
+    // only the cost of a later take, as for take above, so the cache states no
+    // Nondet, and the budget is the same SpanCache::turns.
     void release(ResidentSpan&& span, os::MonotonicStamp now) noexcept {
         span.take_node_of_first_page();
         HeldList dropped{};
-        Guard const guard{*this};
-        ++counts_.releases;
-        decay_(now, dropped);
-        std::size_t const bytes = span.size();
-        if (bytes > limits_.byte_cap || limits_.spans_per_key == 0) {
-            ++counts_.drops;
-            return;
-        }
-        SpanShape const key = span.key();
-        while (count_of_(key) >= limits_.spans_per_key) {
-            drop_(oldest_(KeyFilter::one_key, key).expect("a key with a held span has an oldest span"), dropped);
-        }
-        while (counts_.held_bytes + bytes > limits_.byte_cap || held_.size() == max_held) {
-            drop_(oldest_(KeyFilter::any_key, key).expect("a cache past a limit holds a span"), dropped);
-        }
-        counts_.held_bytes += bytes;
-        static_cast<void>(held_.append(Held{static_cast<ResidentSpan&&>(span), now}).expect("the drops made room"));
+        SpanCacheLimits const limits = limits_;
+        core::Tally& fallbacks = fallbacks_;
+        state_
+            .with_turns(turns,
+                        [&span, &dropped, limits, now](State& state) noexcept {
+                            keep_held_(state, limits, static_cast<ResidentSpan&&>(span), now, dropped);
+                        })
+            .match([](core::Unit) noexcept {}, [&fallbacks]() noexcept { fallbacks.add(1U); });
+    }
+
+    // Lends body the counts at the call, under the lock of the cache, and
+    // gives the result of body.  The spin of the lock has no bound, so the
+    // context owns Div (SpinWaitCtx of foundation/Locked.h).  A test holds the
+    // lock through it while another thread takes or releases.
+    template <::foundation::SpinWaitCtx CtxT, class Body>
+        requires ::foundation::LockBody<Body, SpanCacheCounts const>
+    auto with_counts(CtxT const& ctx, Body&& body) noexcept {
+        core::Tally const& fallbacks = fallbacks_;
+        return state_.with(ctx, [&body, &fallbacks](State& state) noexcept {
+            SpanCacheCounts read = state.counts;
+            read.held = state.held.size();
+            read.fallbacks = fallbacks.read();
+            SpanCacheCounts const& counts = read;
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), counts);
+        });
     }
 
     // The counts at the call.
-    [[nodiscard]] SpanCacheCounts counts() noexcept {
-        Guard const guard{*this};
-        SpanCacheCounts counts = counts_;
-        counts.held = held_.size();
-        return counts;
+    template <::foundation::SpinWaitCtx CtxT>
+    [[nodiscard]] SpanCacheCounts counts(CtxT const& ctx) noexcept {
+        return with_counts(ctx, [](SpanCacheCounts const& read) noexcept { return read; });
     }
 };
 
@@ -374,7 +458,11 @@ inline void release_span(ResidentSpan&& span) noexcept {
     detail::process_spans_().release(static_cast<ResidentSpan&&>(span), os::monotonic_nanoseconds());
 }
 
-// The counts of the cache of the process at the call.
-[[nodiscard]] inline SpanCacheCounts released_span_counts() noexcept { return detail::process_spans_().counts(); }
+// The counts of the cache of the process at the call.  The context owns Div
+// (SpinWaitCtx of foundation/Locked.h).
+template <::foundation::SpinWaitCtx CtxT>
+[[nodiscard]] SpanCacheCounts released_span_counts(CtxT const& ctx) noexcept {
+    return detail::process_spans_().counts(ctx);
+}
 
 }  // namespace foundation::alloc

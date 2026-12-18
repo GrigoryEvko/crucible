@@ -5,7 +5,9 @@
 // its cap of bytes, it drops a span larger than the cap at once, and a take
 // or a release drops each span past the age bound.  The times are steps of
 // the test, so the age bound holds with no clock.  A take gives the newest
-// span of its key.
+// span of its key.  While one thread holds the lock of the cache, a take of
+// another thread misses after its turns and a release leaves its span, and
+// the cache counts both fallbacks.
 //
 // An owner of pages that ends hands its span to the cache of the process, and
 // the next mint of the same key takes it: the count of the hits of the cache
@@ -29,6 +31,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/MonotonicClock.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/PageSource.h>
@@ -42,7 +46,12 @@ namespace {
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace alloc = ::foundation::alloc;
+namespace eff = ::foundation::effects;
 namespace os = ::foundation::os;
+
+// The context of the counts of a cache: the row of the test context narrowed
+// to Test and Div, so it may spin on the lock of the cache.
+constexpr auto kSpin = kTest.in_row<eff::Row<eff::Effect::Test, eff::Effect::Div>>();
 
 // The page source reads the clock with a raw call and the word of the kernel.
 // The clock door of fixy compares its id of the monotonic clock with
@@ -136,7 +145,7 @@ void test_the_count_of_one_key() {
     alloc::ResidentSpan third = take_first(group);
     std::uintptr_t const newest = third.address();
     cache.release(static_cast<alloc::ResidentSpan&&>(third), at(3));
-    alloc::SpanCacheCounts const counts = cache.counts();
+    alloc::SpanCacheCounts const counts = cache.counts(kSpin);
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.drops == 1 && counts.held_bytes == 2 * 4096);
     ::fixy::Option<alloc::DirtySpan> taken = cache.take(key, at(4));
     CRUCIBLE_TEST_ASSERT(kTest, taken.is_some());
@@ -145,7 +154,7 @@ void test_the_count_of_one_key() {
     alloc::SpanShape other = key;
     other.bytes = 2 * 4096;
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(other, at(5)).is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().hits == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 1 && cache.counts(kSpin).hits == 1);
     ::fixy::check::pass(kTest, "a cache keeps two spans of one key, drops the oldest, and gives the newest\n");
 }
 
@@ -160,16 +169,16 @@ void test_the_byte_cap() {
     cache.release(static_cast<alloc::ResidentSpan&&>(one), at(1));
     alloc::ResidentSpan two = span_of(2);
     cache.release(std::move(two), at(2));
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 2 && cache.counts().held_bytes == 3 * 4096);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 2 && cache.counts(kSpin).held_bytes == 3 * 4096);
     // A third span passes the cap, so the oldest span goes.
     alloc::ResidentSpan another = take_first(pages_of_one);
     cache.release(static_cast<alloc::ResidentSpan&&>(another), at(3));
-    alloc::SpanCacheCounts const counts = cache.counts();
+    alloc::SpanCacheCounts const counts = cache.counts(kSpin);
     CRUCIBLE_TEST_ASSERT(kTest, counts.held == 2 && counts.held_bytes == 3 * 4096 && counts.drops == 1);
     // A span larger than the cap goes at once, and the held spans stay.
     alloc::ResidentSpan large = span_of(4);
     cache.release(std::move(large), at(4));
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 2 && cache.counts().drops == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 2 && cache.counts(kSpin).drops == 2);
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(key_of_one, at(5)).is_some());
     ::fixy::check::pass(kTest, "a cache holds at most its cap of bytes and drops a span larger than the cap\n");
 }
@@ -186,7 +195,7 @@ void test_the_age_bound() {
     // At 11 s past its release, the old span is past the bound, and a take of
     // another key drops it.
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(young_key, at(11 * kSecond + 1)).is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 0 && cache.counts().drops == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 0 && cache.counts(kSpin).drops == 1);
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, at(11 * kSecond + 2)).is_none());
     // A span at the bound stays, and a release past the bound of a held span
     // drops it.  The take uses the key of the kept span, whose node can
@@ -199,13 +208,13 @@ void test_the_age_bound() {
     cache.release(std::move(stale), at(40 * kSecond));
     alloc::ResidentSpan fresh = span_of(2);
     cache.release(std::move(fresh), at(50 * kSecond + 1));
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().drops == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 1 && cache.counts(kSpin).drops == 2);
     // A clock that steps back gives a span released after now no age, so the
     // span stays.
     alloc::ResidentSpan later = span_of(1);
     alloc::SpanShape const later_key = later.key();
     cache.release(std::move(later), at(200 * kSecond));
-    CRUCIBLE_TEST_ASSERT(kTest, cache.counts().held == 1 && cache.counts().drops == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.counts(kSpin).held == 1 && cache.counts(kSpin).drops == 3);
     CRUCIBLE_TEST_ASSERT(kTest, cache.take(later_key, at(100 * kSecond)).is_some());
     ::fixy::check::pass(kTest, "a take and a release drop each span past the age bound, and no span of the future\n");
 }
@@ -294,12 +303,12 @@ void test_a_mint_after_an_end_takes_the_span() {
             alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
         rows.fill(Row{.count = 7, .weight = ~std::uint64_t{0}});
     }
-    alloc::SpanCacheCounts const before = alloc::released_span_counts();
+    alloc::SpanCacheCounts const before = alloc::released_span_counts(kSpin);
     os::NumaNodeId const node_before = node_of_thread();
     alloc::PageArray<Row, kRows> again =
         alloc::mint_zero_page_array<Row, kRows>(os::ReserveAlignment::page).expect("the host maps the rows");
     os::NumaNodeId const node_after = node_of_thread();
-    alloc::SpanCacheCounts const after = alloc::released_span_counts();
+    alloc::SpanCacheCounts const after = alloc::released_span_counts(kSpin);
     CRUCIBLE_TEST_ASSERT(kTest, is_each_byte_zero(again.storage()) && "a zero mint reads zero in each byte");
     bool const is_reused = after.hits == before.hits + 1 && after.held + 1 == before.held;
     if (!is_reused) {
@@ -324,7 +333,7 @@ void test_a_value_init_box_over_a_dirty_span() {
                                         }).expect("the host maps a box");
         CRUCIBLE_TEST_ASSERT(kTest, filler->first == ~std::uint64_t{0});
     }
-    alloc::SpanCacheCounts const before = alloc::released_span_counts();
+    alloc::SpanCacheCounts const before = alloc::released_span_counts(kSpin);
     os::NumaNodeId const node_before = node_of_thread();
     alloc::PageBox<Tagged> tagged =
         alloc::mint_page_box<Tagged>(os::ReserveAlignment::page, alloc::value_init_build<Tagged>)
@@ -332,7 +341,7 @@ void test_a_value_init_box_over_a_dirty_span() {
     os::NumaNodeId const node_after = node_of_thread();
     CRUCIBLE_TEST_ASSERT(kTest, tagged->tag == 3 && tagged->count == 9);
     CRUCIBLE_TEST_ASSERT(kTest, is_zero_past_the_members(tagged.storage()) && "T() zeroes each padding byte");
-    bool const is_reused = alloc::released_span_counts().hits == before.hits + 1;
+    bool const is_reused = alloc::released_span_counts(kSpin).hits == before.hits + 1;
     if (!is_reused) {
         HeldSpan held = take_on_any_node(sizeof(Filler));
         CRUCIBLE_TEST_ASSERT(kTest, held.span.is_some() && "the end of a box hands its span to the cache");
@@ -346,6 +355,48 @@ void test_a_value_init_box_over_a_dirty_span() {
                                         && "T() over a dirty span zeroes each padding byte of the last owner");
     }
     ::fixy::check::pass(kTest, "a box built by T() over a dirty span holds no byte of the last owner\n");
+}
+
+// One thread holds the lock of the cache through the counts until the second
+// thread gave up.  The second thread waits for the hold, and then its take of
+// a held key misses after the turns, and its release leaves the span with it,
+// with no hang.  The cache counts the two fallbacks, and keeps the held span
+// for a take after the hold.
+void test_a_held_lock_falls_back_after_its_turns() {
+    alloc::SpanCache cache{alloc::SpanCacheLimits{
+        .spans_per_key = 2, .byte_cap = std::size_t{64} << 20, .max_age_nanoseconds = 10 * kSecond}};
+    alloc::ResidentSpan held = span_of(1);
+    alloc::SpanShape const key = held.key();
+    cache.release(std::move(held), at(1));
+    ::foundation::core::Atomic<std::uint32_t> is_held{0U};
+    ::foundation::core::Atomic<std::uint32_t> has_given_up{0U};
+    ::foundation::core::Atomic<std::uint32_t> did_fall_back{0U};
+    auto holder = [&cache, &is_held, &has_given_up] noexcept {
+        cache.with_counts(kSpin, [&is_held, &has_given_up](alloc::SpanCacheCounts const& /*counts*/) noexcept {
+            is_held.store_release(1U);
+            while (has_given_up.load_acquire() == 0U) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        });
+    };
+    auto waiter = [&cache, &is_held, &has_given_up, &did_fall_back, key] noexcept {
+        while (is_held.load_acquire() == 0U) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        bool const is_miss = cache.take(key, at(2)).is_none();
+        cache.release(span_of(1), at(3));
+        did_fall_back.store_release(is_miss ? 1U : 0U);
+        has_given_up.store_release(1U);
+    };
+    ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
+                                         "the cache under test and its flags are the state of the run",
+                                         ::fixy::thread::ThreadOptions{}, std::move(holder), std::move(waiter))
+        .expect("the thread door starts the holder and the waiter");
+    alloc::SpanCacheCounts const counts = cache.counts(kSpin);
+    CRUCIBLE_TEST_ASSERT(kTest, did_fall_back.load_acquire() == 1U);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.fallbacks == 2 && counts.held == 1 && counts.takes == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, cache.take(key, at(4)).is_some());
+    ::fixy::check::pass(kTest, "a take and a release on a held lock fall back after their turns, with no hang\n");
 }
 
 void test_the_clock_steps() {
@@ -363,6 +414,7 @@ int main() {
     test_the_age_bound();
     test_a_mint_after_an_end_takes_the_span();
     test_a_value_init_box_over_a_dirty_span();
+    test_a_held_lock_falls_back_after_its_turns();
     test_the_clock_steps();
     return 0;
 }
