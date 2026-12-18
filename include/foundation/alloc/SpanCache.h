@@ -49,6 +49,7 @@
 #include <foundation/Locked.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Budget.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Index.h>
@@ -174,6 +175,11 @@ public:
     }
 };
 
+// The domain of the held bytes of a cache: the budget of the byte cap counts
+// them, so no count of another domain passes as held bytes.
+struct HeldByteDomain final {};
+using HeldBytes = core::CountOf<HeldByteDomain>;
+
 // The counts of a cache, for a test and a report.  fallbacks counts the takes
 // that gave a miss and the releases that unmapped their span because the
 // turns of the lock ran out.
@@ -228,15 +234,19 @@ private:
     using HeldList = core::FixedList<Held, max_held>;
     using HeldIndex = core::Index<max_held>;
 
-    // The state under the lock: the held spans and the counts of the steps
-    // that held the lock.
+    // The state under the lock: the held spans, the counts of the steps that
+    // held the lock, and the budget of the held bytes, whose cap is the byte
+    // cap of the limits.  The spent part of the budget is the count of the
+    // held bytes, so counts.held_bytes stays zero here, and a read of the
+    // counts takes the spent part.
     struct State {
         HeldList held{};
         SpanCacheCounts counts{};
+        core::Budget<HeldByteDomain> bytes;
     };
 
     SpanCacheLimits limits_;
-    ::foundation::Locked<State> state_{};
+    ::foundation::Locked<State> state_;
     // The takes and the releases whose turns ran out.  They never held the
     // lock, so the count is a tally outside it.
     core::Tally fallbacks_{};
@@ -280,7 +290,7 @@ private:
     // lock is released.
     static void drop_(State& state, HeldIndex index, HeldList& dropped) noexcept {
         Held held = state.held.remove(index).expect("the index names a held span");
-        state.counts.held_bytes -= held.span.size();
+        state.bytes.refund(HeldBytes{held.span.size()});
         ++state.counts.drops;
         static_cast<void>(dropped.append(static_cast<Held&&>(held)).expect("dropped holds each held span"));
     }
@@ -322,7 +332,7 @@ private:
         if (newest.is_none()) return core::Option<DirtySpan>{core::none};
         Held held = state.held.remove(static_cast<core::Option<HeldIndex>&&>(newest).expect("a span of the key"))
                         .expect("the index names a held span");
-        state.counts.held_bytes -= held.span.size();
+        state.bytes.refund(HeldBytes{held.span.size()});
         ++state.counts.hits;
         return core::Option<DirtySpan>::some(DirtySpan{static_cast<ResidentSpan&&>(held.span)});
     }
@@ -343,16 +353,23 @@ private:
             drop_(state, oldest_(state, KeyFilter::one_key, key).expect("a key with a held span has an oldest span"),
                   dropped);
         }
-        while (state.counts.held_bytes + bytes > limits.byte_cap || state.held.size() == max_held) {
-            drop_(state, oldest_(state, KeyFilter::any_key, key).expect("a cache past a limit holds a span"), dropped);
+        while (state.held.size() == max_held) {
+            drop_(state, oldest_(state, KeyFilter::any_key, key).expect("a full cache holds a span"), dropped);
         }
-        state.counts.held_bytes += bytes;
+        // The span fits the cap, so the drops end at the latest when the cache
+        // holds no span.
+        while (state.bytes.spend(HeldBytes{bytes}).is_none()) {
+            drop_(state, oldest_(state, KeyFilter::any_key, key).expect("a cache past its byte cap holds a span"),
+                  dropped);
+        }
         static_cast<void>(
             state.held.append(Held{static_cast<ResidentSpan&&>(span), now}).expect("the drops made room"));
     }
 
 public:
-    explicit SpanCache(SpanCacheLimits limits) noexcept : limits_{limits} {}
+    explicit SpanCache(SpanCacheLimits limits) noexcept
+        : limits_{limits},
+          state_{State{.held = {}, .counts = {}, .bytes = core::Budget<HeldByteDomain>{HeldBytes{limits.byte_cap}}}} {}
 
     SpanCache(SpanCache const&) = delete("a cache owns its spans alone");
     SpanCache& operator=(SpanCache const&) = delete("a cache owns its spans alone");
@@ -417,6 +434,7 @@ public:
         return state_.with(ctx, [&body, &fallbacks](State& state) noexcept {
             SpanCacheCounts read = state.counts;
             read.held = state.held.size();
+            read.held_bytes = state.bytes.spent().raw();
             read.fallbacks = fallbacks.read();
             SpanCacheCounts const& counts = read;
             return ::foundation::linear::call_lent(static_cast<Body&&>(body), counts);
