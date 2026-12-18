@@ -64,7 +64,7 @@ struct Sample final {
     alloc::LeaseCell<SampleTag> cell{};
     std::uint64_t value = 0;
 
-    [[nodiscard]] alloc::LeaseCell<SampleTag>& lease_cell() noexcept { return cell; }
+    [[nodiscard]] alloc::LeaseCell<SampleTag>& state() noexcept { return cell; }
     [[nodiscard]] alloc::LiveGeneration live_generation() const noexcept { return cell.live_generation(); }
 };
 

@@ -13,7 +13,7 @@
 //                                  edges
 //   LeaseCell<Tag>                 the state word of a record: its generation
 //                                  and its state in one atomic word
-//   LeasedRecord<T, Tag>           a record whose lease_cell() gives its cell
+//   LeasedRecord<T, Tag>           a record whose state() gives its cell
 //   RecordLease<T, Tag, State>     the linear lease of one life of a record in
 //                                  State
 //   mint_record_lease<State>(key, view, built)
@@ -289,10 +289,13 @@ private:
     ::foundation::core::Atomic<LeaseWord> word_{LeaseWord{}};
 };
 
-// A record whose lease_cell() gives its state word.
+// A record whose state() gives its state word.  The name state is an
+// accessor of the rule escape-doors, so a record hands out the reference to
+// its cell through a getter of a part of itself, and the cell gives no door
+// that writes it.
 template <class T, class Tag>
 concept LeasedRecord = LeaseTag<Tag> && requires(T& record) {
-    { record.lease_cell() } noexcept -> std::same_as<LeaseCell<Tag>&>;
+    { record.state() } noexcept -> std::same_as<LeaseCell<Tag>&>;
 };
 
 namespace detail {
@@ -407,7 +410,7 @@ private:
     // The cell of the record.  The deduced type names LeaseCell<Tag> only at
     // a call, so the class of each tag stays complete, for the witness row of
     // utils/rule-table.txt.
-    [[nodiscard]] auto& cell_() const noexcept { return (*view_.at(built_)).lease_cell(); }
+    [[nodiscard]] auto& cell_() const noexcept { return (*view_.at(built_)).state(); }
 
     // The view and the Built each hold a byte seal, so the lease is sealed
     // through them, and a seal of its own would add a byte.
@@ -423,7 +426,7 @@ template <class State, class T, class Tag>
     requires MintsRecordLease<State, T, Tag>
 [[nodiscard]] RecordLease<T, Tag, State> mint_record_lease(detail::RecordLeaseKey /*key*/, RecordView<T, Tag> view,
                                                            Built<T, Tag> built) noexcept {
-    LeaseCell<Tag>& cell = (*view.at(built)).lease_cell();
+    LeaseCell<Tag>& cell = (*view.at(built)).state();
     LiveGeneration const generation = detail::LeaseCellDoor::read(cell).generation();
     detail::LeaseCellDoor::swap(cell, LeaseWord::of(generation, detail::state_word_v<Tag, lease_start_t<Tag>>),
                                 LeaseWord::of(generation, detail::state_word_v<Tag, State>));
@@ -439,7 +442,7 @@ template <class State, class T, class Tag>
     requires ResumesRecordLease<State, T, Tag>
 [[nodiscard]] RecordLease<T, Tag, State> resume_record_lease(detail::RecordLeaseKey /*key*/, RecordView<T, Tag> view,
                                                              Built<T, Tag> built) noexcept {
-    LeaseWord const word = detail::LeaseCellDoor::read((*view.at(built)).lease_cell());
+    LeaseWord const word = detail::LeaseCellDoor::read((*view.at(built)).state());
     if (word.state() != detail::state_word_v<Tag, State>) [[unlikely]] {
         detail::die_lease_not_parked();
     }

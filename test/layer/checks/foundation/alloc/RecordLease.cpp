@@ -39,7 +39,7 @@ struct StrayEdgeTag final {
 struct Sample final {
     LeaseCell<SampleTag> cell{};
     std::uint64_t value = 0;
-    [[nodiscard]] LeaseCell<SampleTag>& lease_cell() noexcept { return cell; }
+    [[nodiscard]] LeaseCell<SampleTag>& state() noexcept { return cell; }
 };
 struct Bare final {
     std::uint64_t value = 0;

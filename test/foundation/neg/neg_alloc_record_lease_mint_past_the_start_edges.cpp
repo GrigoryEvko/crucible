@@ -25,7 +25,7 @@ struct Sample final {
     alloc::LeaseCell<SampleTag> cell{};
     std::uint64_t value = 0;
 
-    [[nodiscard]] alloc::LeaseCell<SampleTag>& lease_cell() noexcept { return cell; }
+    [[nodiscard]] alloc::LeaseCell<SampleTag>& state() noexcept { return cell; }
 };
 
 [[maybe_unused]] void attempt(alloc::RecordView<Sample, SampleTag> view, alloc::Built<Sample, SampleTag> built) {
