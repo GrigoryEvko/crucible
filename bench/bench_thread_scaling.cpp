@@ -10,6 +10,13 @@
 //                      no locked instruction
 //   sharded max        add of a ShardedMonotonic: a load, a maximum and a
 //                      store of the shard of the thread
+//   hdr record         record of one HdrHistogram of
+//                      crucible/observe/HdrHistogram.h that each thread of
+//                      the row writes: two fetch_add_acq_rel, on a bucket
+//                      and on the total
+//   sharded hdr record record of a ShardedHdrHistogram: a load and a store
+//                      of the bucket in the shard of the thread, with no
+//                      total.  Each thread records its own value in both rows
 //   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
@@ -168,6 +175,7 @@
 //   so each row of that run is noisy.  The pause check reads at most
 //   kPauseThreads threads of the harness.
 
+#include <crucible/observe/HdrHistogram.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/LaneRing.h>
@@ -203,9 +211,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the twenty ops.
+// The rows of one op, at most, and the latency reports of the 26 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 20 * kMaxRows;
+constexpr std::size_t kMaxReports = 26 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -224,6 +232,11 @@ constexpr std::size_t kLaneCapacity = 1024;
 using BenchLaneIndex = ::fixy::concurrent::LaneIndex<kBenchLanes>;
 // The spin hints of the slow producer before each push (the slow producer).
 constexpr std::uint32_t kSlowPauses = 64;
+// The histograms of the hdr rows, with the layout of the latency histogram
+// of the product, and the value of the first thread.
+using BenchHistogram = ::crucible::observe::HdrHistogram<>;
+using BenchShardedHistogram = ::crucible::observe::ShardedHdrHistogram<>;
+constexpr std::uint64_t kFirstHdrValue = 1000;
 
 }  // namespace
 
@@ -318,6 +331,8 @@ enum class OpKind : std::uint8_t {
     OwnAdd,
     ShardedAdd,
     ShardedMax,
+    HdrRecord,
+    ShardedHdrRecord,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -376,7 +391,8 @@ struct LanesOwner final {
 // True for an op with one consumer on the thread of a slot.
 template <OpKind Kind>
 inline constexpr bool kHasConsumer =
-    Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax;
+    Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax
+    && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -526,6 +542,8 @@ struct RowState : RowControl {
     ProvenOwner::Ring spsc_proven{};
     // The items of each batch push.  No thread writes them after the start.
     ::fixy::FixedArray<Item, kBatch> batch{};
+    // The histogram of the hdr record, whose counts are Atomic.
+    BenchHistogram hdr{};
 };
 
 // The pinned references of a row, which each row builds beside its state.
@@ -615,6 +633,16 @@ template <OpKind Kind>
     static ::foundation::ShardedMonotonic const monotonic{};
     return monotonic;
 }
+[[nodiscard]] BenchShardedHistogram const& sharded_histogram() noexcept {
+    static BenchShardedHistogram const histogram =
+        ::crucible::observe::reserve_sharded_hdr_histogram<>().expect("the host reserves the shards of the bench");
+    return histogram;
+}
+
+// The value that the thread of the seat records in each hdr row.
+[[nodiscard]] BenchHistogram::value_type hdr_value_of(Seat const& seat) noexcept {
+    return BenchHistogram::checked_value(kFirstHdrValue + seat.lane.raw());
+}
 
 // One op of a producer (the ops).  Only the own add writes the line of the
 // thread, so only its arm opens the frame of the line.  The line is a
@@ -636,6 +664,10 @@ template <OpKind Kind, class Line>
         // An add stores the maximum each time, also when it does not grow,
         // so a constant value of the thread measures each add.
         sharded_monotonic().add(std::uint64_t{seat.lane.raw()} + 1);
+    } else if constexpr (Kind == OpKind::HdrRecord) {
+        state.hdr.record(hdr_value_of(seat));
+    } else if constexpr (Kind == OpKind::ShardedHdrRecord) {
+        sharded_histogram().record(hdr_value_of(seat));
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
@@ -934,6 +966,8 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::OwnAdd) return ::fixy::TextView{"own add"};
     if constexpr (Kind == OpKind::ShardedAdd) return ::fixy::TextView{"sharded add"};
     if constexpr (Kind == OpKind::ShardedMax) return ::fixy::TextView{"sharded max"};
+    if constexpr (Kind == OpKind::HdrRecord) return ::fixy::TextView{"hdr record"};
+    if constexpr (Kind == OpKind::ShardedHdrRecord) return ::fixy::TextView{"sharded hdr record"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1591,6 +1625,9 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
                                         reports);
         run_op_rows<OpKind::ShardedMax>(spread, counts, "sharded max: the shard of the thread of a ShardedMonotonic",
                                         reports);
+        run_op_rows<OpKind::HdrRecord>(spread, counts, "hdr record: one HdrHistogram for all threads", reports);
+        run_op_rows<OpKind::ShardedHdrRecord>(
+            spread, counts, "sharded hdr record: the shard of the thread of a ShardedHdrHistogram", reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
