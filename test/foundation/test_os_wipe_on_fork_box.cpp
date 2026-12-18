@@ -27,14 +27,14 @@ struct DemandCells {
 void cells_read_empty_in_a_child(::fixy::TestRunnerCtx const& test) {
     os::WipeOnForkBox<DemandCells> const box =
         os::map_wipe_on_fork_box<DemandCells>(test.cap().alloc).expect("the host maps a box of cells");
-    DemandCells& cells = box.cells();
+    DemandCells& cells = *box;
     CRUCIBLE_TEST_ASSERT(test, cells.demand.load_acquire() == 0 && cells.parked->load_acquire() == 0);
     cells.demand.store_release(7);
     cells.parked->store_release(5);
     ::fixy::check::expect_dies(
         test,
         [&box] noexcept {
-            DemandCells& seen = box.cells();
+            DemandCells& seen = *box;
             core::fatal("the child reads {} and {}", seen.demand.load_acquire(), seen.parked->load_acquire());
         },
         core::TextView{"the child reads 0 and 0"});

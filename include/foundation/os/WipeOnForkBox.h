@@ -5,7 +5,7 @@
 //
 //   WipeOnForkCells<T>          a class of cells that a child reads at T{}
 //   map_wipe_on_fork_box<T>()   the box of T{} in a new region
-//   box.cells()                 the cells, which each holder of the box
+//   *box, box->cell             the cells, which each holder of the box
 //                               reaches
 //
 // The cells of an owner that a child must read empty, such as the slots of a
@@ -74,15 +74,19 @@ public:
     // The cells, which each holder of the box writes through their atomic
     // operations (the box).  A box that moved out holds no cells, and a read
     // of it ends the process.
-    [[nodiscard]] T& cells() const& noexcept {
+    [[nodiscard]] T& operator*() const& noexcept { return *held_(); }
+    [[nodiscard]] T* operator->() const& noexcept { return held_(); }
+    T& operator*() const&& = delete("the cells of a temporary box are unmapped at the end of the full expression");
+    T* operator->() const&& = delete("the cells of a temporary box are unmapped at the end of the full expression");
+
+private:
+    [[nodiscard]] T* held_() const noexcept {
         if (cells_ == nullptr) [[unlikely]] {
             core::fatal("a read of the cells of a WipeOnForkBox that moved out: the box holds no region");
         }
-        return *cells_;
+        return cells_;
     }
-    void cells() const&& = delete("the cells of a temporary box are unmapped at the end of the full expression");
 
-private:
     template <WipeOnForkCells Cells>
     friend core::Result<WipeOnForkBox<Cells>, Errno> map_wipe_on_fork_box(core::Alloc alloc) noexcept;
 

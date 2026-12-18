@@ -704,6 +704,8 @@ witness <foundation/os/PageSource.h> private | foundation::os::BookedSpan | foun
 # A region that a child reads as zeros comes only from its map, which
 # advised MADV_WIPEONFORK.
 witness <foundation/os/PageSource.h> private | foundation::os::WipeOnForkRegion | foundation::os::WipeOnForkRegion{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange const>()}
+# A box of cells comes only from its map, which built T{} in such a region.
+witness <foundation/os/WipeOnForkBox.h> private | foundation::os::WipeOnForkBox<foundation::core::Tally> | foundation::os::WipeOnForkBox<foundation::core::Tally>{forge::rvalue<foundation::os::WipeOnForkRegion>(), forge::rvalue<foundation::core::Tally*>()}
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
