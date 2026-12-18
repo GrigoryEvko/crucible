@@ -17,6 +17,15 @@
 //   sharded hdr record record of a ShardedHdrHistogram: a load and a store
 //                      of the bucket in the shard of the thread, with no
 //                      total.  Each thread records its own value in both rows
+//   pool lend         a reader frame (with_reader) of one SwmrSession of
+//                      fixy/channels/SwmrSession.h, with an empty body: a
+//                      lend of the SharedPermissionPool of its readers
+//                      (foundation/permissions/SharedPermission.h) and the end
+//                      of the share, the read side of a reader-writer lock
+//   pool upgrade       the withdraw of the reader root of that session, the
+//                      upgrade of the pool, and its deposit when the withdraw
+//                      gives it: the write side.  A withdraw that finds the
+//                      root out counts as an op
 //   mpsc push         try_push of fixy/concurrent/MpscRing.h from each thread
 //                      of the row but the last, and try_pop on the last
 //                      thread, the one consumer
@@ -178,6 +187,7 @@
 #include <crucible/observe/HdrHistogram.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/channels/SwmrSession.h>
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
@@ -211,9 +221,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 26 ops.
+// The rows of one op, at most, and the latency reports of the 28 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 26 * kMaxRows;
+constexpr std::size_t kMaxReports = 28 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -333,6 +343,8 @@ enum class OpKind : std::uint8_t {
     ShardedMax,
     HdrRecord,
     ShardedHdrRecord,
+    PoolLend,
+    PoolUpgrade,
     MpscPush,
     MpscPackedPush,
     MpscBatchPush,
@@ -392,7 +404,8 @@ struct LanesOwner final {
 template <OpKind Kind>
 inline constexpr bool kHasConsumer =
     Kind != OpKind::SharedAdd && Kind != OpKind::OwnAdd && Kind != OpKind::ShardedAdd && Kind != OpKind::ShardedMax
-    && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord;
+    && Kind != OpKind::HdrRecord && Kind != OpKind::ShardedHdrRecord && Kind != OpKind::PoolLend
+    && Kind != OpKind::PoolUpgrade;
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
@@ -968,6 +981,8 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::ShardedMax) return ::fixy::TextView{"sharded max"};
     if constexpr (Kind == OpKind::HdrRecord) return ::fixy::TextView{"hdr record"};
     if constexpr (Kind == OpKind::ShardedHdrRecord) return ::fixy::TextView{"sharded hdr record"};
+    if constexpr (Kind == OpKind::PoolLend) return ::fixy::TextView{"pool lend"};
+    if constexpr (Kind == OpKind::PoolUpgrade) return ::fixy::TextView{"pool upgrade"};
     if constexpr (Kind == OpKind::MpscPush) return ::fixy::TextView{"mpsc push"};
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
@@ -1408,6 +1423,95 @@ template <OpKind Kind>
     }
 }
 
+// The tags of the session of the pool rows.  Their effect rows are empty, so
+// a context that holds Nondet opens a reader frame.
+struct PoolRowWriterTag final {
+    using permission_row = eff::Row<>;
+};
+struct PoolRowReaderTag final {
+    using permission_row = eff::Row<>;
+};
+
+// The brand of the writer root of the session, which no pool row mints.
+struct PoolRowWriterBrand final {};
+
+// The session of a pool row over the brand of its reader root: its reader
+// frame is a lend of its reader pool and the end of the share, and the
+// withdraw of its reader root is the upgrade of that pool.
+template <class ReaderBrand>
+using PoolRowSession = ::fixy::channels::swmr_session::SwmrSession<Item, PoolRowWriterTag, PoolRowReaderTag,
+                                                                   ReaderBrand, PoolRowWriterBrand>;
+
+// One op of a pool row: a reader frame of the session with an empty body, or
+// the withdraw of the reader root and its deposit when the withdraw gives it.
+template <OpKind Kind, class Session>
+[[gnu::always_inline]] inline void run_pool_op(Session& session) noexcept {
+    ::fixy::TestRunnerCtx const reader{eff::testing::test()};
+    if constexpr (Kind == OpKind::PoolLend) {
+        auto const read = ::fixy::channels::swmr_session::with_reader(reader, session, [](auto /*handle*/) noexcept {});
+        static_cast<void>(read.is_some());
+    } else {
+        auto root = session.try_withdraw_reader_root(reader);
+        if (root.is_some()) session.deposit_reader_root(std::move(root).expect("the test above found the root"));
+    }
+}
+
+// The worker of the slot Slot of a pool row: it runs the op of the row on the
+// session until the row stops.
+template <OpKind Kind, std::size_t Slot, class Session>
+[[nodiscard]] auto make_pool_worker(RowControl& control, Session& session) noexcept {
+    return [&control, &session]() noexcept {
+        run_producer_loop<Kind>(
+            control, [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); },
+            LineIndex{::fixy::index<Slot>()});
+    };
+}
+
+// One pool row with Threads threads: the main thread and the workers of the
+// slots 1 to Threads - 1 run the op on one session, which lives in the frame
+// of the row.  The row mints the reader root in its frame, so the brand of the
+// root stays in the scope that made it.  The session states synchronized{},
+// so each worker borrows it.
+template <OpKind Kind, std::uint32_t Threads, std::size_t... Workers>
+[[nodiscard, gnu::noinline]] RowResult run_pool_row(bench::Spread const& spread,
+                                                    std::index_sequence<Workers...> /*workers*/) {
+    RowControl control{};
+    auto root = perm::mint_permission_root<PoolRowReaderTag>();
+    PoolRowSession<::foundation::brand::brand_of_t<decltype(root)>> session{std::move(root), Item{0}};
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    auto op = [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); };
+    auto measure = [&control, &op, main_cpu]() noexcept {
+        while (control.ready.value.load_acquire() + 1 < Threads)
+            CRUCIBLE_SPIN_PAUSE;
+        return finish_row<Kind>(control, ThreadCount{Threads}, ConsumerPlace::LastSlot, main_cpu, op);
+    };
+    return run_beside_workers(spread, bench::ThreadSlot{1}, measure,
+                              make_pool_worker<Kind, Workers + 1>(control, session)...);
+}
+
+// The pool row of a count of threads, or no row for a count that the bench
+// builds no row of.  A count of threads is a count of bodies, so the rows take
+// the counts 1, 2, 4, 8 and 16.
+template <OpKind Kind>
+[[nodiscard]] ::fixy::Option<RowResult> run_pool_row_of(bench::Spread const& spread, ThreadCount threads) noexcept {
+    if (threads.raw() > spread.count()) return ::fixy::none;
+    switch (threads.raw()) {
+        case 1:
+            return ::fixy::some(run_pool_row<Kind, 1>(spread, std::make_index_sequence<0>{}));
+        case 2:
+            return ::fixy::some(run_pool_row<Kind, 2>(spread, std::make_index_sequence<1>{}));
+        case 4:
+            return ::fixy::some(run_pool_row<Kind, 4>(spread, std::make_index_sequence<3>{}));
+        case 8:
+            return ::fixy::some(run_pool_row<Kind, 8>(spread, std::make_index_sequence<7>{}));
+        case 16:
+            return ::fixy::some(run_pool_row<Kind, 16>(spread, std::make_index_sequence<15>{}));
+        default:
+            return ::fixy::none;
+    }
+}
+
 // The producers of a row: each thread, but the consumers.
 template <OpKind Kind>
 [[nodiscard]] std::uint64_t producers_of(ThreadCount threads) noexcept {
@@ -1467,6 +1571,13 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
     } else if constexpr (Kind == OpKind::MpscPermissionedPush || Kind == OpKind::LanesPermissionedPush) {
         for (ThreadCount const threads : counts) {
             ::fixy::Option<RowResult> row = run_permissioned_row_of<Kind>(spread, threads);
+            if (row.is_none()) continue;
+            static_cast<void>(rows.append(std::move(row).expect("the test above found a row"))
+                                  .expect("an op has at most kMaxRows rows"));
+        }
+    } else if constexpr (Kind == OpKind::PoolLend || Kind == OpKind::PoolUpgrade) {
+        for (ThreadCount const threads : counts) {
+            ::fixy::Option<RowResult> row = run_pool_row_of<Kind>(spread, threads);
             if (row.is_none()) continue;
             static_cast<void>(rows.append(std::move(row).expect("the test above found a row"))
                                   .expect("an op has at most kMaxRows rows"));
@@ -1628,6 +1739,10 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         run_op_rows<OpKind::HdrRecord>(spread, counts, "hdr record: one HdrHistogram for all threads", reports);
         run_op_rows<OpKind::ShardedHdrRecord>(
             spread, counts, "sharded hdr record: the shard of the thread of a ShardedHdrHistogram", reports);
+        run_op_rows<OpKind::PoolLend>(spread, counts, "pool lend: a share of one SharedPermissionPool and its end",
+                                      reports);
+        run_op_rows<OpKind::PoolUpgrade>(spread, counts, "pool upgrade: the exclusive of that pool and its deposit",
+                                         reports);
     }
     if (has_group(OpGroup::Mpsc)) {
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
