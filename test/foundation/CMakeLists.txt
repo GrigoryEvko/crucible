@@ -2936,6 +2936,9 @@ foundation_neg_compile_test(neg_core_fixed_text_zero_capacity
 # CRUCIBLE_TRY consumes an rvalue of an Option or a Result, in a function
 # whose return takes the failure.
 foundation_test(test_core_call_ref)
+# The delay of a retry: each refusal doubles it up to its bound, and a
+# success starts again at the first delay.
+foundation_test(test_core_backoff)
 foundation_test(test_core_choice)
 crucible_property_test(test_core_choice)
 foundation_test(test_core_try)

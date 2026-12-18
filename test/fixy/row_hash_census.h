@@ -1519,6 +1519,9 @@ inline constexpr StatedZero kZeros[] = {
      "the error of a drop of a cyclic index with no live position: it holds nothing"},
     {^^::foundation::core::Ranged,
      "an integer whose range is its type: a number, which makes no claim that a grade carries"},
+    {^^::foundation::core::Backoff,
+     "the delay of a retry, a number of a range: it lives in the state of its retrier, and makes no claim that a "
+     "grade carries"},
     {^^::foundation::core::MpscLink,
      "the link of a node of an intrusive queue: one address that a producer writes, and it makes no claim"},
     {^^::foundation::core::IntrusiveMpscQueue,
