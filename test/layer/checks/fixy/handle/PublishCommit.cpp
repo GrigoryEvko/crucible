@@ -18,8 +18,8 @@ static_assert(alignof(PublishCommitCell<ProbeTag, ProbeAuth>) == 64);
 
 // The cell states synchronized_by_proof{}, and the check of the mark holds on
 // it: no door keeps a borrow that a caller gives it.  The check of
-// synchronized{} runs first, so the token of the writer is a token of one
-// thread that only its stage builds.
+// synchronized{} runs first, and each door that writes takes the proof of the
+// one writer that only the token makes.
 class PublishingStage;
 class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] Publisher final {
     Publisher() noexcept {}

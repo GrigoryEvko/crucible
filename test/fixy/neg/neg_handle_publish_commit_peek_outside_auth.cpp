@@ -1,9 +1,11 @@
 // The relaxed read of the commit count is the read of its one writer, and it
-// takes the token of the publishing stage.  A stage that is not the publisher
-// builds a token to read, so it would read a count that another thread stores
-// with no order, and conclude that the writes of the publisher are visible.
+// takes the proof that the token of the publishing stage makes.  A stage that
+// is not the publisher builds the proof to read, so it would read a count that
+// another thread stores with no order, and conclude that the writes of the
+// publisher are visible.
 
 #include <fixy/handle/PublishCommit.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 
 #include <cstdint>
@@ -22,7 +24,7 @@ public:
 struct OtherStage {
     template <class Cell>
     static std::uint64_t peek(Cell const& cell) noexcept {
-        return cell.peek_relaxed(Publisher{});
+        return cell.peek_relaxed(::foundation::SoleWriterProof<Publisher, CommitTag>{});
     }
 };
 

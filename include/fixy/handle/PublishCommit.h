@@ -6,15 +6,17 @@
 // side effects it was waiting for are visible.  This cell makes the counter
 // writable only from the stage that publishes, so the two cannot drift apart.
 //
-// WriteAuth names the token of the stage that publishes.  Each write and the
-// read of the writer take the token.  The token is closed and states
-// thread_bound{} and not_shareable{}, so only a mint of its owner builds one,
-// and no other thread holds it or reads it (the build of a token of
-// foundation/Transfer.h).  The alias write_auth_type ties the token to the
-// cell, so the door check of synchronized{} reads the token as the proof of
-// the one writer.
+// WriteAuth names the token of the stage that publishes, and Tag names the
+// role of the count.  Each write and the read of the writer take the proof of
+// the one writer that WriteAuth makes for the role Tag (the proof of the one
+// writer of foundation/SoleWriterProof.h).  Only WriteAuth makes such a proof,
+// so code with no token of the stage writes no count.  The comment of WriteAuth
+// states how one thread at a time holds the token, and how each handoff of it
+// is an acquire and release pair.  So the writer reads its own count with no
+// order and stores the sum with a release store, with no locked instruction.
 
 #include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/TypeParts.h>
@@ -29,31 +31,43 @@ namespace fixy::handle {
 // cell type even when their WriteAuth differs.
 //
 // The count is private, each door reads or writes it atomically, and each
-// write takes the token of the one writer, so two threads can use one cell at
+// write takes the proof of the one writer, so two threads can use one cell at
 // the same time, and the class states synchronized{} (foundation/Transfer.h).
 // No door keeps a borrow that a caller gives it, so the cell states
 // synchronized_by_proof{} too (foundation/core/TypeParts.h), and a body that
 // captures the cell by reference passes the store check.
 template <typename Tag, typename WriteAuth>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] PublishCommitCell {
-    // A cell of the Atomic family (foundation/core/Atomic.h), so a model check
-    // of the family reaches the count.
-    alignas(64)::foundation::core::Atomic<uint64_t> value_{uint64_t{0}};
-
 public:
     using tag_type = Tag;
     using write_auth_type = WriteAuth;
+    // The proof of the one writer of the count, which only WriteAuth makes.
+    using writer_proof_type = ::foundation::SoleWriterProof<WriteAuth, Tag>;
 
-    // The release half of acq_rel pairs with load_acquire below.
-    uint64_t bump_by(WriteAuth const& /*auth*/, uint64_t delta) noexcept { return value_.fetch_add_acq_rel(delta); }
+private:
+    // The cell of an owner of the Atomic family (foundation/core/Atomic.h), so
+    // a model check of the family reaches the count.
+    alignas(64)::foundation::core::Atomic<uint64_t, writer_proof_type> value_{uint64_t{0}};
 
-    uint64_t bump(WriteAuth const& auth) noexcept { return bump_by(auth, 1); }
+public:
+    // Adds delta and gives the count before the add.  The release store pairs
+    // with load_acquire below, so a reader that sees the sum sees each write
+    // of the writer before the bump.  The count wraps past 2^64 - 1, which a
+    // count of items does not reach.
+    uint64_t bump_by(writer_proof_type const& proof, uint64_t delta) noexcept {
+        uint64_t const before = value_.load_owned(proof);
+        value_.store_release(proof, before + delta);
+        return before;
+    }
 
-    // The read of the one writer of its own count: the holder of the token
-    // stores each value of the cell.  The cell of each thread has no relaxed
-    // read, so the read takes acquire order, which is the same plain load on
-    // x86-64.  A reader on another thread reads the count with load_acquire.
-    [[nodiscard]] uint64_t peek_relaxed(WriteAuth const& /*auth*/) const noexcept { return value_.load_acquire(); }
+    uint64_t bump(writer_proof_type const& proof) noexcept { return bump_by(proof, 1); }
+
+    // The read of the one writer of its own count: the holder of the proof
+    // stored each value of the cell, so the read needs no order.  A reader on
+    // another thread reads the count with load_acquire.
+    [[nodiscard]] uint64_t peek_relaxed(writer_proof_type const& proof) const noexcept {
+        return value_.load_owned(proof);
+    }
 
     constexpr PublishCommitCell() noexcept = default;
 

@@ -1,9 +1,10 @@
-// Each write of the cell takes the token of the publishing stage, and only
-// that stage builds the token.  A stage that is not the publisher builds a
-// token to bump the counter, so a reader could be released before the side
-// effects the count announces.
+// Each write of the cell takes the proof of the one writer that the token of
+// the publishing stage makes, and only the token makes it.  A stage that is
+// not the publisher builds the proof to bump the counter, so a reader could
+// be released before the side effects the count announces.
 
 #include <fixy/handle/PublishCommit.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 
 struct CommitTag {};
@@ -20,7 +21,7 @@ public:
 struct OtherStage {
     template <class Cell>
     static void bump(Cell& cell) noexcept {
-        (void)cell.bump(Publisher{});
+        (void)cell.bump(::foundation::SoleWriterProof<Publisher, CommitTag>{});
     }
 };
 

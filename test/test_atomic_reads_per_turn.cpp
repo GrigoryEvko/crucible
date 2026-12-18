@@ -66,8 +66,9 @@ struct SnapshotRole final {};
 using ProbeSnapshot =
     ::fixy::concurrent::AtomicSnapshot<std::uint64_t, ::foundation::SoleWriterProof<SnapshotOwner, SnapshotRole>>;
 
-// The token of the one writer of the commit cell of the probe.  Its read of
-// its own count is the relaxed read of the cell.  Only its owner builds one.
+// The token of the one writer of the commit cell of the probe.  Its proof
+// reads its own count with the relaxed read of the cell.  Only its owner
+// builds one.
 class ProbeWriter final {
     ProbeWriter() noexcept {}
     friend struct ProbeOwner;
@@ -76,6 +77,10 @@ public:
     ProbeWriter(ProbeWriter const&) = delete("the token names the one writer of the cell");
     ProbeWriter& operator=(ProbeWriter const&) = delete("the token names the one writer of the cell");
     ~ProbeWriter() = default;
+
+    [[nodiscard]] ::foundation::SoleWriterProof<ProbeWriter, ProbeTag> prove_sole_writer() const noexcept {
+        return ::foundation::SoleWriterProof<ProbeWriter, ProbeTag>{};
+    }
 };
 
 // The owner of the token of the probe.
@@ -141,14 +146,15 @@ int main() {
 
     const fixy::handle::PublishCommitCell<ProbeTag, ProbeWriter> commit{};
     ProbeWriter const writer = ProbeOwner::mint_writer();
+    auto const proof = writer.prove_sole_writer();
     failures += failures_of(
         fixy::TextView{"PublishCommitCell::load_acquire"},
         [&commit] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept { return commit.load_acquire(); },
         0u);
     failures += failures_of(
         fixy::TextView{"PublishCommitCell::peek_relaxed"},
-        [&commit, &writer] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
-            return commit.peek_relaxed(writer);
+        [&commit, &proof] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
+            return commit.peek_relaxed(proof);
         },
         0u);
 

@@ -1302,7 +1302,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // pairs with the foreground's acquire load.
                     owner.release_meta_log(PublishStage{}, commit.meta_floor);
                     owner.release_tails(PublishStage{}, commit.tail_floor);
-                    (void)owner.total_processed.bump_by(PublishStage{}, commit.commit_count);
+                    (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(),
+                                                        commit.commit_count);
                     // The count comes first, and then the notify wakes each flush
                     // that parks.  With no flush that parks, the notify is one
                     // fence and one load.

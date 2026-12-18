@@ -7426,17 +7426,17 @@ fixy_test(test_handle_publish)
 
 # The commit counter: only the publishing stage bumps it, and a reader
 # that sees a count sees the writes made before the bump.  Each write takes
-# the token of that stage, and the fixture is the witness that no other
-# stage builds the token.
+# the proof of the one writer that the token of that stage makes, and the
+# fixture is the witness that no other stage builds the proof.
 fixy_test(test_handle_publish_commit)
 fixy_neg_compile_test(neg_handle_publish_commit_bump_outside_auth
   "is private within this context"
-  "Publisher::Publisher\\(\\)")
+  "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = Publisher. Role = CommitTag.")
 # The relaxed read is the read of the writer of its own count.  A reader on
 # another thread reads with acquire order.
 fixy_neg_compile_test(neg_handle_publish_commit_peek_outside_auth
   "is private within this context"
-  "Publisher::Publisher\\(\\)")
+  "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = Publisher. Role = CommitTag.")
 
 # The cell of one owner thread: each door takes the proof of that thread,
 # and the result of a body holds no borrow of the value.  The fixtures

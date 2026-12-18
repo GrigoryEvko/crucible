@@ -1582,12 +1582,13 @@ private:
     detail::BackgroundPipelineState pipeline_state_{};
 
 public:
-    // Total entries fully processed.  Each write takes the PublishStage proof,
-    // so only the publishing stage can advance it: a bump from an earlier
-    // stage races the publish callback, and that stage holds no such proof.
+    // Total entries fully processed.  Each write takes the proof of the one
+    // writer that the PublishStage token makes for PublishStageTag, so only
+    // the publishing stage can advance it: a bump from an earlier stage races
+    // the publish callback, and that stage holds no such proof.
     //
     // The foreground must see every prior background write when its acquire
-    // load sees the count.  bump_by's acq_rel supplies the release half.
+    // load sees the count.  The release store of bump_by supplies that order.
     struct PublishStageTag {};
     using TotalProcessedCell = ::fixy::handle::PublishCommitCell<PublishStageTag, PublishStage>;
     TotalProcessedCell total_processed;
