@@ -318,10 +318,13 @@ public:
     void require_register_mode() const noexcept { CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().mode() == Mode); }
 
 private:
+    // The scope takes its epoch first, so it holds no value live across the
+    // cold refill of the range of its thread (the take of foundation/IdBatch.h).
+    // The word and the epoch of before then stay in registers.
     FpScope() noexcept
-        : previous_word_{FpControlWord::read()},
-          previous_epoch_{detail::fp_scope_epoch_of_thread},
-          epoch_{detail::fp_scope_epochs.take()} {
+        : epoch_{detail::fp_scope_epochs.take()},
+          previous_word_{FpControlWord::read()},
+          previous_epoch_{detail::fp_scope_epoch_of_thread} {
         if (previous_word_.mode() != Mode) write_(previous_word_.with_mode(Mode));
         detail::fp_scope_epoch_of_thread = epoch_;
     }
@@ -342,9 +345,11 @@ private:
         requires EncodableFpMode<FriendMode> && FpScopeBody<Body, FriendMode>
     friend auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<FriendMode> const&>;
 
+    // The epoch comes first, so the constructor takes it before it reads the
+    // register and the epoch of before.
+    std::uint64_t epoch_ = 0;
     FpControlWord previous_word_;
     std::uint64_t previous_epoch_ = 0;
-    std::uint64_t epoch_ = 0;
 };
 
 // Opens an FP scope of Mode on the calling thread, calls the body with it, and

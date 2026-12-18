@@ -68,6 +68,15 @@ struct IdRange {
 // the id of a sole writer and the identity of a slot map keep the word
 // private and compare it with ==, and the epoch of an FP scope and a pin event
 // meet only a test of equality with the value of the calling thread.
+//
+// A take inlines into its caller, with three cold calls: the claim of the
+// cell, the claim of the slot and the refill of the range.  A value that the
+// caller holds live across the take must then live across a call, so the
+// compiler keeps it on the stack.  So a caller takes its id before it holds a
+// value live.  An FP scope that reads the register and the epoch of before
+// ahead of its take spills both values, and the spill adds 3.5 ns to a scope
+// of 18 ns on one thread.  So FpScope of foundation/os/FpControl.h takes its
+// epoch first, and it keeps the two values in registers.
 class[[= ::foundation::transfer::synchronized{}]] IdDomain {
 public:
     // A domain whose ids start at first.  It takes no cell until its first
