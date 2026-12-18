@@ -6,7 +6,9 @@
 #include <foundation/reflect/Members.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <meta>
+#include <type_traits>
 
 namespace foundation::os {
 
@@ -79,6 +81,13 @@ constexpr OpenHowFlags kRegularWord = regular_only_word(
 static_assert(kRegularWord.raw() == (kOpenat2Regular | std::uint64_t{kOpenCloseOnExec}));
 static_assert(kRegularWord.is_regular_only() && kRegularWord.open_flags() == kOpenCloseOnExec);
 static_assert(!OpenHowFlags{kOpenCloseOnExec}.is_regular_only());
+
+// The seal of the word refuses each byte route, so no std::bit_cast makes a
+// word with kOpenat2Regular.  The copy stays trivial, so the word still goes
+// in a register, and the seal adds no byte.
+static_assert(!std::is_trivially_copyable_v<OpenHowFlags>);
+static_assert(std::is_trivially_copy_constructible_v<OpenHowFlags>);
+static_assert(sizeof(OpenHowFlags) == sizeof(std::uint64_t));
 
 }  // namespace
 

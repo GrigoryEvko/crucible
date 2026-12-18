@@ -18,6 +18,8 @@
 //
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
+#include <foundation/ByteSeal.h>
+
 #include <cstdint>
 
 namespace foundation::os {
@@ -191,6 +193,9 @@ private:
     std::uint32_t open_bits_ = 0;
     // The high half: the bits that only openat2 takes.
     std::uint32_t openat2_bits_ = 0;
+    // The seal refuses each byte route, such as std::bit_cast, so no bytes
+    // make a word with kOpenat2Regular and skip the proof of the row.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // The argument of openat2 (struct open_how of <linux/openat2.h>): the open
