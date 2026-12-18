@@ -4,7 +4,7 @@ format 1
 rule narrowing-cast
 bench/ | float-to-integer | 107 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
 bench/ | sign-change | 27 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
-bench/ | width-cut | 65 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
+bench/ | width-cut | 63 | - | the benches convert measured times, counts and sizes between integer types and from double for the report, and fill buffers with the low bits of a counter
 include/crucible/ | sign-change | 11 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/ | width-cut | 35 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/cntp/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter

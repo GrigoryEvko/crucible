@@ -194,30 +194,48 @@ core::Option<ClaimedChunk> ChunkSource::claim_chunk() noexcept {
     }
 }
 
+namespace {
+
+// The extent of a chunk of a window.  A window holds at most kMostExtents
+// extents, so a chunk of the window has one.
+[[nodiscard]] ExtentIndex extent_of(ChunkIndex chunk) noexcept {
+    return ExtentIndex::check(chunk.raw() >> (kExtentShift - kChunkShift))
+        .expect("a window holds at most 1 TiB of extents");
+}
+
+// The word of the map of the committed extents that holds the bit of an
+// extent, and the bit in that word.  The map holds kExtentMapWords words of
+// 64 bits, so each part of an extent index is in range by its type.
+[[nodiscard]] core::Index<kExtentMapWords> extent_word_of(ExtentIndex extent) noexcept {
+    return core::Index<kExtentMapWords>::mask(extent.raw() / 64);
+}
+[[nodiscard]] std::uint64_t extent_bit_of(ExtentIndex extent) noexcept {
+    return std::uint64_t{1} << (extent.raw() % 64);
+}
+
+}  // namespace
+
 bool ChunkSource::is_extent_committed(ChunkIndex chunk) const noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < window_.record_.chunk_count());
-    std::size_t const extent = chunk.raw() >> (kExtentShift - kChunkShift);
-    std::uint64_t const word =
-        committed_extents_.get(extent / 64).expect("a window holds at most 1 TiB of extents")->load_acquire();
-    return ((word >> (extent % 64)) & 1U) != 0;
+    ExtentIndex const extent = extent_of(chunk);
+    return (committed_extents_.at(extent_word_of(extent)).load_acquire() & extent_bit_of(extent)) != 0;
 }
 
 core::Result<core::Unit, os::Errno> ChunkSource::commit_extent_of(ChunkIndex chunk) noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < window_.record_.chunk_count());
     CRUCIBLE_FATAL_INVARIANT(!is_guard_chunk(chunk));
     if (is_extent_committed(chunk)) return core::Unit{};
-    std::size_t const extent = chunk.raw() >> (kExtentShift - kChunkShift);
-    CRUCIBLE_TRY(committed, commit_part(window_.window_, start_at(core::ByteCount{extent << kExtentShift}),
+    ExtentIndex const extent = extent_of(chunk);
+    CRUCIBLE_TRY(committed, commit_part(window_.window_, start_at(core::ByteCount{extent.raw() << kExtentShift}),
                                         core::ByteCount{kExtentBytes - kChunkBytes}));
     static_cast<void>(committed);
     // Each word of the extent map is an Atomic, so the heaps of two threads
     // set their bits in one word at the same time.  The element door writes
     // no state of the array itself.
-    std::uint64_t const bit = std::uint64_t{1} << (extent % 64);
-    committed_extents_.with_element(
-        core::Index<decltype(committed_extents_)::size()>::check(extent / 64)
-            .expect("a window holds at most 1 TiB of extents"),
-        [bit](core::Atomic<std::uint64_t>& word) noexcept { static_cast<void>(word.fetch_or_acq_rel(bit)); });
+    std::uint64_t const bit = extent_bit_of(extent);
+    committed_extents_.with_element(extent_word_of(extent), [bit](core::Atomic<std::uint64_t>& word) noexcept {
+        static_cast<void>(word.fetch_or_acq_rel(bit));
+    });
     return core::Unit{};
 }
 

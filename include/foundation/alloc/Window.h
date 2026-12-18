@@ -146,9 +146,15 @@
 
 namespace foundation::alloc {
 
+// The extents of a window of 1 TiB, the largest window of the ladder.
+inline constexpr std::size_t kMostExtents = (std::size_t{1} << 40) >> kExtentShift;
+
 // The words of the map of the committed extents of a window: one bit for
 // each extent of a window of 1 TiB.
-inline constexpr std::size_t kExtentMapWords = ((std::size_t{1} << 40) >> kExtentShift) / 64;
+inline constexpr std::size_t kExtentMapWords = kMostExtents / 64;
+
+// The number of an extent of a window, below kMostExtents.
+using ExtentIndex = ::foundation::core::Index<kMostExtents>;
 
 // The reason that the window door gives no room (the full window).
 enum class WindowFull : std::uint8_t {
