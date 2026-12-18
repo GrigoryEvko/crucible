@@ -47,6 +47,7 @@
 //   holds the slot, so the owner of the slot ends it only when no thread
 //   takes from it.
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
@@ -116,8 +117,12 @@ public:
         return taken;
     }
 
-    // True when the slot holds a value, with acquire order.
-    [[nodiscard]] bool is_full() const noexcept { return state_.load_acquire() == HandoffState::full; }
+    // True when the slot holds a value, with acquire order.  The test reads
+    // the state word and no value, so it is a state test of the rule
+    // view-escape: a test after a take reads no value that the take moved.
+    [[= ::foundation::linear::tests_full{}]] [[nodiscard]] bool is_full() const noexcept {
+        return state_.load_acquire() == HandoffState::full;
+    }
 
 private:
     Atomic<HandoffState> state_{};
