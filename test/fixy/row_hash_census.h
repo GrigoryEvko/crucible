@@ -2499,6 +2499,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::HugePageBroker,
      "the one broker of huge pages of the process: a pinned owner of a thread in a Box, and it is never a template "
      "argument of a kernel signature"},
+    {^^::fixy::concurrent::RetryState,
+     "the refused rounds of a broker and the delay of its next try: a reading for a test, and it makes no claim that "
+     "a grade carries"},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "
                          "exists, and it is never a value"},
     {^^::fixy::LockedMmap, "a shared lock that owns a mapping: it lends the mapping only to a body, and it is never a "

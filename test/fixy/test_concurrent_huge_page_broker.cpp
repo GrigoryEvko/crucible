@@ -11,7 +11,8 @@
 // and it fills the stash of a node for the standing demand of the node.  The
 // source also states the THP mode and the headroom of the host, so the test
 // runs the arms of THP off and of no headroom, where the broker books
-// nothing and each take misses.
+// nothing and each take misses.  The broker feeds a span source of the test
+// for the demand of its misses, and parks on the wake word of that source.
 
 #include <fixy/concurrent/HugePageBroker.h>
 
@@ -19,6 +20,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/SpanCensus.h>
+#include <foundation/alloc/Spans.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/effects/Effect.h>
@@ -30,6 +33,7 @@
 namespace {
 
 namespace os = ::foundation::os;
+namespace alloc = ::foundation::alloc;
 namespace concurrent = ::fixy::concurrent;
 
 // A booking of two units, which ends the test when the host refuses it.
@@ -87,11 +91,18 @@ void a_census_of_another_span_gives_the_span_back(::fixy::TestRunnerCtx const& t
 using ::fixy::pages::ThpMode;
 using Headroom = ::foundation::core::Option<::foundation::core::ByteCount>;
 
+// The bookings of each stated source, and a gate that holds each booking on
+// the thread of the broker while it is set, so the broker runs while a test
+// acts.
+constinit ::foundation::core::Atomic<std::uint32_t> bookings{0U};
+constinit ::foundation::core::Atomic<bool> is_booking_held{false};
+
 // A source that states the THP mode and the headroom of the host, books
 // through the test door, and states each unit of its spans huge, so the
 // broker admits each span on each host.  With the mode never, or with a
 // headroom of less than one unit, the broker must book nothing, so a booking
-// there ends the process.
+// there ends the process.  Each booking counts, and waits while the gate is
+// set.
 class StatedSource final {
 public:
     StatedSource(::fixy::TestRunnerCtx test, ThpMode mode, Headroom headroom) noexcept
@@ -119,6 +130,9 @@ public:
         if (mode_ == ThpMode::never || has_no_room) {
             ::foundation::core::fatal("the broker booked a span with THP off or with no headroom");
         }
+        static_cast<void>(bookings.fetch_add_acq_rel(1U));
+        while (is_booking_held.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
         return concurrent::book_test_span(test_, units, placement);
     }
 
@@ -156,8 +170,9 @@ using StartCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 // A broker of spans of one unit with a source of the mode and the headroom,
-// or no value when the kernel is older than its floor, when the base page is
-// not 4 KiB, or when another broker lives.
+// which feeds the span source of the process, or no value when the kernel is
+// older than its floor, when the base page is not 4 KiB, or when another
+// broker lives.
 [[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test, ThpMode mode,
                                                                        Headroom headroom) noexcept {
     using os::KernelFlag;
@@ -172,6 +187,35 @@ using StartCtx =
 // A broker of a host with THP on and no limit of memory.
 [[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test) noexcept {
     return mint_stated_broker(test, ThpMode::madvise, Headroom{});
+}
+
+// A span of units units on node 0, which each host has, from the span source
+// of the process.  The tests share that source, so each test takes a class of
+// its own: its demand word and its huge stack hold nothing that another test
+// left.
+[[nodiscard]] alloc::NodeSpan take_units(::fixy::TestRunnerCtx const& test, std::size_t units) noexcept {
+    alloc::SpanRequest const request{::foundation::core::ByteCount{units * ::foundation::core::kHugePageBytes.raw()},
+                                     os::Placement::on_node(os::NumaNodeId::constant<0>())};
+    return alloc::mint_node_span(test.cap().alloc, request).expect("the host maps a span");
+}
+
+// The counts of the span source of the process since the counts before.
+[[nodiscard]] alloc::SpanCounts counts_since(alloc::SpanCounts const& before) noexcept {
+    alloc::SpanCounts const now = alloc::process_span_counts();
+    return alloc::SpanCounts{now.fresh_maps - before.fresh_maps,
+                             now.stack_takes - before.stack_takes,
+                             now.stack_gives - before.stack_gives,
+                             now.unmaps - before.unmaps,
+                             now.built_records,
+                             now.huge_takes - before.huge_takes,
+                             now.huge_misses - before.huge_misses,
+                             now.feeds - before.feeds};
+}
+
+// The line of a test that the host cannot run.
+void report_skip() noexcept {
+    ::fixy::report(::fixy::Sink::Err,
+                   "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
 }
 
 // Spins until the stash of the node holds count spans.  False when the broker
@@ -203,8 +247,7 @@ using StartCtx =
 void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
     if (minted.is_none()) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
+        report_skip();
         return;
     }
     {
@@ -237,8 +280,7 @@ void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
 void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
     ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, ThpMode::never, Headroom{});
     if (minted.is_none()) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
+        report_skip();
         return;
     }
     BrokerBox const broker = std::move(minted).expect("a broker of the process");
@@ -249,30 +291,138 @@ void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
     concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<2>());
     CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none() && broker->misses() == 1);
     CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0 && broker->refusals() == 0);
+    // A take of the allocator misses its huge stack and maps base pages, and
+    // no broker feeds the stack.  The thread of the broker ended, so the wake
+    // word holds running, and the miss issues no wake.
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    std::uint32_t const wakes = broker->count_wakes();
+    alloc::NodeSpan const span = take_units(test, 1);
+    alloc::SpanCounts const counted = counts_since(before);
+    CRUCIBLE_TEST_ASSERT(test, span.huge_units().size() == 0 && counted.huge_misses == 1);
+    CRUCIBLE_TEST_ASSERT(test, counted.feeds == 0 && broker->count_wakes() == wakes);
     ::fixy::check::pass(test, "with THP off the broker books nothing, and each take misses\n");
 }
 
 // With a headroom of the cgroup of less than one span and its margin, each
 // round refuses its booking before the source books: a demand fills no slot,
 // and each take misses, so the taker takes base pages.  The source ends the
-// process at a booking.
+// process at a booking.  Each refused round doubles the delay of the next try
+// from 100 ms, and the broker writes the count of its refused rounds and the
+// delay as one word.
 void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
+    alloc::SpanCounts const before = alloc::process_span_counts();
     ::foundation::core::Option<BrokerBox> minted =
         mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
     if (minted.is_none()) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "[skipped] the broker: the kernel is older than its floor, or the base page is not 4 KiB\n");
+        report_skip();
         return;
     }
     BrokerBox const broker = std::move(minted).expect("a broker of the process");
     concurrent::StashNode const node = ::fixy::index<0>();
     concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<2>());
-    while (broker->refusals() == 0)
+    concurrent::RetryState state = broker->retry_state();
+    while (state.refused_rounds < 2) {
         CRUCIBLE_SPIN_PAUSE;
+        state = broker->retry_state();
+    }
+    CRUCIBLE_TEST_ASSERT(test, state.delay_ms == ::foundation::core::min(100U << state.refused_rounds, 30000U));
     CRUCIBLE_TEST_ASSERT(test, broker->status() == concurrent::BrokerStatus::running);
     CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none() && broker->misses() == 1);
-    CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0);
-    ::fixy::check::pass(test, "with no headroom the broker refuses each booking, and each take misses\n");
+    CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 0 && counts_since(before).feeds == 0);
+    ::fixy::check::pass(test, "with no headroom the broker refuses each booking, its delay doubles, and each take "
+                              "misses\n");
+}
+
+// A miss of the allocator wakes a parked broker: the broker with no demand
+// parks on the wake word of the span source, the take of the allocator
+// raises the demand of its huge stack and issues one futex wake, and the
+// broker feeds one span of huge pages onto the stack in its next round.  The
+// next take gets that span, whose record holds each unit huge.  The test
+// takes spans of two units, a class that no other test takes.
+void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+    if (minted.is_none()) {
+        report_skip();
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    while (!broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    std::uint32_t const wakes = broker->count_wakes();
+    {
+        alloc::NodeSpan const missed = take_units(test, 2);
+        CRUCIBLE_TEST_ASSERT(test, missed.huge_units().size() == 0 && counts_since(before).huge_misses == 1);
+    }
+    while (counts_since(before).feeds == 0 && broker->refusals() == 0)
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(test, counts_since(before).feeds == 1 && broker->refusals() == 0);
+    CRUCIBLE_TEST_ASSERT(test, broker->count_wakes() == wakes + 1U);
+    alloc::NodeSpan const fed = take_units(test, 2);
+    CRUCIBLE_TEST_ASSERT(test, fed.huge_units().size() == 2 && counts_since(before).huge_takes == 1);
+    ::fixy::check::pass(test, "a miss of the allocator wakes a parked broker, which feeds a span of huge pages\n");
+}
+
+// While the broker runs, held inside a booking of its stash, a take of the
+// stash gives none at once, and a miss of the allocator issues no futex wake:
+// the wake word holds running.  The broker feeds the demand of the miss in
+// the same round, after the gate opens, with no wake.  The test takes spans
+// of four units, a class that no other test takes.
+void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+    if (minted.is_none()) {
+        report_skip();
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    while (!broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    std::uint32_t const booked = bookings.load_acquire();
+    is_booking_held.store_release(true);
+    concurrent::StashNode const node = ::fixy::index<0>();
+    concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<1>());
+    while (bookings.load_acquire() == booked)
+        CRUCIBLE_SPIN_PAUSE;
+    std::uint32_t const wakes = broker->count_wakes();
+    CRUCIBLE_TEST_ASSERT(test, broker->take(node).is_none());
+    {
+        alloc::NodeSpan const missed = take_units(test, 4);
+        CRUCIBLE_TEST_ASSERT(test, counts_since(before).huge_misses == 1);
+    }
+    CRUCIBLE_TEST_ASSERT(test, broker->count_wakes() == wakes);
+    is_booking_held.store_release(false);
+    while (counts_since(before).feeds == 0 && broker->refusals() == 0)
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(test, counts_since(before).feeds == 1 && broker->count_wakes() == wakes);
+    ::fixy::check::pass(test, "a miss while the broker runs issues no futex wake, and a take never waits on it\n");
+}
+
+// A demand that its lease withdraws while the broker books issues no booking
+// after the one in flight: the broker reads the demand before each booking,
+// and parks when no demand is left.
+void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+    if (minted.is_none()) {
+        report_skip();
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    while (!broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    std::uint32_t const booked = bookings.load_acquire();
+    is_booking_held.store_release(true);
+    {
+        concurrent::DemandLease const lease =
+            broker->declare(::fixy::index<0>(), concurrent::DemandCount::constant<2>());
+        while (bookings.load_acquire() == booked)
+            CRUCIBLE_SPIN_PAUSE;
+    }
+    is_booking_held.store_release(false);
+    while (!broker->is_parked())
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(test, bookings.load_acquire() == booked + 1U && broker->refusals() == 0);
+    ::fixy::check::pass(test, "a withdrawn demand issues no booking after the one in flight\n");
 }
 
 }  // namespace
@@ -285,5 +435,8 @@ int main() {
     a_demand_fills_the_stash_of_its_node(test);
     thp_off_books_nothing(test);
     zero_headroom_books_nothing(test);
+    a_miss_of_the_allocator_wakes_a_parked_broker(test);
+    a_miss_while_the_broker_runs_issues_no_wake(test);
+    withdrawn_demand_issues_no_booking(test);
     return 0;
 }

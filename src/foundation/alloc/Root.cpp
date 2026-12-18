@@ -472,6 +472,11 @@ core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexc
     return RootDoor::spans(alloc_root_).take(request);
 }
 
+SpanSource& process_span_source_() noexcept {
+    ensure_root();
+    return RootDoor::spans(alloc_root_);
+}
+
 void arm_fork_epoch_of_root_() noexcept {
     os::arm_fork_epoch().match([](core::Unit) noexcept {},
                                [](os::Errno error) noexcept {

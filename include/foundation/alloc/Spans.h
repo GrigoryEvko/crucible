@@ -544,6 +544,11 @@ namespace detail {
 // allocator holds the source (foundation/alloc/Root.h).
 [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept;
 
+// The span source of the process, which lives for the process: the source
+// that the broker of huge pages feeds (huge stacks and demand).  Only
+// SpanFeedDoor calls it.
+[[nodiscard]] SpanSource& process_span_source_() noexcept;
+
 }  // namespace detail
 
 // The counts of the span source of the process, each one read with acquire.

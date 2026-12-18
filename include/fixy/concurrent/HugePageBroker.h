@@ -33,6 +33,17 @@
 //   backoff, and a booking that would pass the headroom of the cgroup waits
 //   too.  The THP mode never ends the thread at its start.
 //
+// Feed of the allocator
+//   The broker also feeds the span source of the process, the source of
+//   mint_node_span (foundation/alloc/Spans.h).  A take of the source that
+//   finds a huge stack empty raises a demand word and wakes the broker through
+//   the wake word of the source.  The broker parks on that word, so a miss of
+//   the allocator and a notify of the broker reach it through one word.  It
+//   books a span of the class of each demand on its node and feeds it onto
+//   the huge stack, through the one definition of SpanFeedDoor in this
+//   header.  The source keeps the census of each span, so the taker reads the
+//   kind of its pages.
+//
 // This header is in the layer X4_concurrent of utils/rule-table.txt.
 
 #include <fixy/Bands.h>
@@ -45,11 +56,13 @@
 #include <fixy/os/Membarrier.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/Pages.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/NoObject.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
@@ -255,6 +268,37 @@ concept HugePageSource = requires(Source& source, SourceKey const& key, BrokerCt
 template <HugePageSource Source>
 class HugePageBroker;
 
+}  // namespace fixy::concurrent
+
+// The one definition of the door of a broker to the span source of the
+// process (foundation/alloc/Spans.h): the demand words, the wake word and the
+// feed of a booked span.  Its members are private, and its one friend is the
+// broker, so only the thread of a broker feeds the source.  The source lives
+// for the process, so the broker holds no borrow of it.  No object of the
+// class exists.
+class foundation::alloc::SpanFeedDoor final : ::foundation::NoObject<SpanFeedDoor> {
+    template <::fixy::concurrent::HugePageSource Source>
+    friend class ::fixy::concurrent::HugePageBroker;
+
+    // The demand of the huge class on the node, with acquire order.
+    [[nodiscard]] static std::uint32_t demand_(NodeStackIndex node, HugeSpanClass huge_class) noexcept {
+        return detail::process_span_source_().huge_demand_(node, huge_class);
+    }
+
+    // The word on which the broker parks, which a miss of the source wakes.
+    [[nodiscard]] static ::foundation::os::WakeWord const& wake_word_() noexcept {
+        return detail::process_span_source_().demand_wake_;
+    }
+
+    // The feed of an admitted span onto its huge stack, or the span back.
+    [[nodiscard]] static ::foundation::core::Option<::foundation::os::BookedSpan>
+    feed_(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept {
+        return detail::process_span_source_().feed_(static_cast<::foundation::os::BookedSpan&&>(span), census);
+    }
+};
+
+namespace fixy::concurrent {
+
 // The constructors are user-provided, so no byte route builds a key.
 class [[nodiscard]] SourceKey final {
     template <HugePageSource Source>
@@ -396,15 +440,31 @@ template <class Ctx, class Source>
 concept CtxStartsBrokerOf =
     CtxStartsBroker<Ctx> && HugePageSource<Source> && std::is_nothrow_move_constructible_v<Source>;
 
+// The refused rounds of a broker and the delay of its next try, read as one
+// word, so a test reads a pair that one round wrote.
+struct RetryState final {
+    std::uint32_t refused_rounds = 0;
+    std::uint32_t delay_ms = 0;
+};
+
 // The one broker of huge pages of the process (broker).  Its thread books
 // spans for the standing demand of each node, inside the headroom of its
-// cgroup, and fills the slots of the stash.  Each thread takes a span of its
-// node with take, which issues no system call.  A miss counts and wakes the
-// thread of the broker with at most one futex wake.  A refused booking waits
-// a backoff before its next try.  The THP mode never stops the thread at its
-// start.  The broker does not move, so mint_huge_page_broker builds it in a
-// Box.  Its constructor takes the singleton claim of the broker of the
-// process and the box of its cells, which only their mints make.
+// cgroup, and fills the slots of the stash.  It also books for the demand
+// words of the span source of the process, and feeds each booked span onto
+// the huge stack of the source (foundation/alloc/Spans.h).  Each thread takes
+// a span of its node with take, which issues no system call.  A miss counts
+// and wakes the thread of the broker with at most one futex wake.  A refused
+// round waits a backoff before its next try.  The THP mode never stops the
+// thread at its start.  The broker does not move, so mint_huge_page_broker
+// builds it in a Box.  Its constructor takes the singleton claim of the
+// broker of the process and the box of its cells, which only their mints
+// make.
+//
+// The thread parks on the wake word of the span source, so a miss of the
+// allocator and a notify of the broker wake it through one word.  With no
+// demand of either kind, it parks with no deadline, so an idle broker wakes
+// for no timer.  The span source lives for the process, so the broker holds
+// no borrow of it.
 //
 // The source is a plain part that only the thread of the broker writes, and
 // each public door is const, so the class is synchronized{}.
@@ -422,11 +482,12 @@ public:
           units_{units},
           claim_{static_cast<::foundation::permissions::SingletonClaim<HugePageBrokerTag>&&>(claim)},
           cells_{static_cast<::foundation::os::WipeOnForkBox<StashCells>&&>(cells)},
-          park_{seed} {
+          parker_{seed} {
         auto started = ::fixy::thread::mint_owner_thread<&HugePageBroker::thread_, &HugePageBroker::request_stop_>(
             ctx, ::fixy::thread::ThreadOptions{}, *this, [](HugePageBroker& broker) noexcept {
                 BrokerCtx const broker_ctx{
                     ::foundation::effects::host::BackgroundOwner::mint_background_context<BrokerThread>()};
+                set_normal_policy_(broker_ctx);
                 broker.run_(broker_ctx);
             });
         static_cast<void>(started);
@@ -449,7 +510,7 @@ public:
             if (taken.is_some()) return taken;
         }
         misses_.add(1);
-        park_.notify();
+        parker_.notify(wake_word_());
         return ::foundation::core::Option<BackedHugeSpan>{};
     }
 
@@ -458,8 +519,22 @@ public:
     [[nodiscard]] DemandLease declare(StashNode node, DemandCount count) const noexcept {
         ::foundation::core::Atomic<std::uint32_t>& cell = *cells_->demand[node.raw()];
         static_cast<void>(cell.fetch_add_acq_rel(count.raw()));
-        park_.notify();
+        parker_.notify(wake_word_());
         return DemandLease{cell, count.raw()};
+    }
+
+    // True when the thread of the broker parks on the wake word, for a test.
+    [[nodiscard]] bool is_parked() const noexcept { return wake_word_().is_parked(); }
+
+    // The futex wakes that the wake word issued, for a test: a miss while the
+    // broker runs issues none.
+    [[nodiscard]] std::uint32_t count_wakes() const noexcept { return wake_word_().count_wakes(); }
+
+    // The refused rounds and the delay of the next try, as the last round
+    // wrote them.
+    [[nodiscard]] RetryState retry_state() const noexcept {
+        std::uint64_t const word = retry_.load_acquire();
+        return RetryState{static_cast<std::uint32_t>(word >> 32U), static_cast<std::uint32_t>(word)};
     }
 
     // The count of the spans that the stash of the node holds.  A take on
@@ -472,15 +547,51 @@ public:
     // The count of the takes that found no span.
     [[nodiscard]] std::uint64_t misses() const noexcept { return misses_.read(); }
 
-    // The count of the bookings that the headroom, the source or the
-    // admission refused.
-    [[nodiscard]] std::uint64_t refusals() const noexcept { return refusals_.read(); }
+    // The count of the rounds in which the headroom, the source, the census or
+    // the admission refused a booking.
+    [[nodiscard]] std::uint64_t refusals() const noexcept { return retry_state().refused_rounds; }
 
 private:
     // The stop hook of the thread: the body reads the stop at its next round.
     void request_stop_() noexcept {
         should_stop_.store_release(true);
-        park_.wake();
+        wake_word_().wake();
+    }
+
+    // The word on which the thread parks: the wake word of the span source.
+    [[nodiscard]] ::foundation::os::WakeWord const& wake_word_() const noexcept {
+        return ::foundation::alloc::SpanFeedDoor::wake_word_();
+    }
+
+    // The policy of a thread that may wait in the kernel: SCHED_OTHER at nice
+    // 0.  A start inherits the policy and the nice value of its starter, and a
+    // starved broker that holds a lock of the kernel stalls each other thread.
+    // A refused call keeps the inherited value: a raise of the nice value back
+    // to 0 needs a privilege.
+    static void set_normal_policy_(BrokerCtx const& ctx) noexcept {
+        namespace sc = ::fixy::atom::syscall;
+        static_cast<void>(::fixy::sched::mint_scheduler_policy<::fixy::SchedulerPolicy_v::Other>(
+            ctx, ::fixy::mint_grant_key<sc::SyscallId::sched_setscheduler>(ctx), [](auto /*proof*/) noexcept {}));
+        static_cast<void>(::fixy::sched::mint_priority<0>(ctx, ::fixy::mint_grant_key<sc::SyscallId::setpriority>(ctx),
+                                                          [](auto /*proof*/) noexcept {}));
+    }
+
+    // True when a demand word of the span source asks for a span.  Complexity:
+    // kNodeStackCount × kHugeSpanClassCount loads.
+    [[nodiscard]] bool has_feed_demand_() const noexcept {
+        for (std::size_t node = 0; node < ::foundation::alloc::kNodeStackCount; ++node) {
+            for (std::size_t huge = 0; huge < ::foundation::alloc::kHugeSpanClassCount; ++huge) {
+                if (feed_demand_(node, huge) != 0) return true;
+            }
+        }
+        return false;
+    }
+
+    // The demand word of the huge class on the node of the span source.
+    [[nodiscard]] std::uint32_t feed_demand_(std::size_t node, std::size_t huge) const noexcept {
+        return ::foundation::alloc::SpanFeedDoor::demand_(
+            ::foundation::alloc::NodeStackIndex::check(node).expect("a node with stacks"),
+            ::foundation::alloc::HugeSpanClass::check(huge).expect("a huge class"));
     }
 
     // The count of the full slots of the node.
@@ -506,12 +617,13 @@ private:
         return false;
     }
 
-    // True when a node has a standing demand.  Complexity: kStashNodes loads.
+    // True when a node has a standing demand of the stash or of the span
+    // source.  Complexity: the loads of has_feed_demand_.
     [[nodiscard]] bool has_demand_() const noexcept {
         for (std::size_t node = 0; node < kStashNodes; ++node) {
             if (wanted_spans_(node) != 0) return true;
         }
-        return false;
+        return has_feed_demand_();
     }
 
     // Parks the thread until a demand, a miss or a stop.  With a standing
@@ -519,10 +631,10 @@ private:
     // refills a slot that a take emptied with no wake from the take.
     void wait_for_work_(BrokerCtx const& ctx, RetryBackoff backoff) noexcept {
         auto const has_work = [](HugePageBroker& broker) noexcept {
-            return broker.should_stop_.load_acquire() || broker.lacks_spans_();
+            return broker.should_stop_.load_acquire() || broker.lacks_spans_() || broker.has_feed_demand_();
         };
         if (!has_demand_()) {
-            static_cast<void>(park_.park_unless(ctx, has_work, *this));
+            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_work, *this));
             return;
         }
         ::fixy::futex::Deadline const until =
@@ -531,14 +643,14 @@ private:
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
                 backoff.delay().raw() * kNanosecondsPerMillisecond)
                 .expect("the monotonic clock gives a reading");
-        static_cast<void>(park_.park_unless_until(ctx, until, has_work, *this));
+        static_cast<void>(parker_.park_unless_until(ctx, wake_word_(), until, has_work, *this));
     }
 
-    // True when the headroom of the cgroup holds one more span and the
-    // margin.  A host with no limit, or a cgroup that the source cannot read,
-    // gives true.
-    [[nodiscard]] bool has_headroom_(SourceKey const& key, BrokerCtx const& ctx) noexcept {
-        std::uint64_t const needed = units_.raw() * ::foundation::core::kHugePageBytes.raw() + kHeadroomMarginBytes;
+    // True when the headroom of the cgroup holds one more span of units units
+    // and the margin.  A host with no limit, or a cgroup that the source cannot
+    // read, gives true.
+    [[nodiscard]] bool has_headroom_(SourceKey const& key, BrokerCtx const& ctx, std::size_t units) noexcept {
+        std::uint64_t const needed = units * ::foundation::core::kHugePageBytes.raw() + kHeadroomMarginBytes;
         return source_.memory_headroom(key, ctx).match(
             [needed](::foundation::core::Option<::foundation::core::ByteCount> room) noexcept {
                 return room.match(
@@ -548,19 +660,46 @@ private:
             [](::foundation::os::Errno) noexcept { return true; });
     }
 
+    // Books one span of units units on the node, inside the headroom: no
+    // value when the headroom or the source refuses it.
+    [[nodiscard]] ::foundation::core::Option<::foundation::os::BookedSpan>
+    book_one_(SourceKey const& key, BrokerCtx const& ctx, std::size_t node,
+              ::foundation::os::SpanUnits units) noexcept {
+        using Answer = ::foundation::core::Option<::foundation::os::BookedSpan>;
+        if (!has_headroom_(key, ctx, units.raw())) return Answer{};
+        ::foundation::os::Placement const placement = ::foundation::os::NumaNodeId::check(node).match(
+            [](::foundation::os::NumaNodeId id) noexcept { return ::foundation::os::Placement::on_node(id); },
+            []() noexcept { return ::foundation::os::Placement::unknown(); });
+        return source_.book(key, ctx, units, placement).ok();
+    }
+
+    // Books one span of the huge class on the node for the span source, and
+    // feeds it onto the huge stack of the source.  False when the headroom,
+    // the source or the census refuses the booking, or when the source gives
+    // the span back because its census holds a unit of base pages.  The span
+    // then ends.
+    [[nodiscard]] bool feed_one_(BrokerCtx const& ctx, std::size_t node, std::size_t huge) noexcept {
+        SourceKey const key{};
+        ::foundation::os::SpanUnits const units =
+            ::foundation::os::SpanUnits::check(std::int64_t{1} << huge).expect("a huge class holds at most 64 units");
+        ::foundation::core::Option<::foundation::os::BookedSpan> booked = book_one_(key, ctx, node, units);
+        CRUCIBLE_LET_ELSE(span, std::move(booked), false);
+        ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno> counted =
+            source_.census_of(key, span);
+        CRUCIBLE_LET_ELSE(census, std::move(counted).ok(), false);
+        ::foundation::core::Option<::foundation::os::BookedSpan> back =
+            ::foundation::alloc::SpanFeedDoor::feed_(std::move(span), census);
+        return back.is_none();
+    }
+
     // Books one span for the node and puts it in a slot of the node.  False
     // when the headroom, the source, the census or the admission refuses the
     // booking.  A span that finds no empty slot ends: a take on another
     // thread holds a slot for a moment, and the next booking fills it.
     [[nodiscard]] bool book_for_(BrokerCtx const& ctx, std::size_t node) noexcept {
         SourceKey const key{};
-        if (!has_headroom_(key, ctx)) return false;
-        ::foundation::os::Placement const placement = ::foundation::os::NumaNodeId::check(node).match(
-            [](::foundation::os::NumaNodeId id) noexcept { return ::foundation::os::Placement::on_node(id); },
-            []() noexcept { return ::foundation::os::Placement::unknown(); });
-        ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno> booked =
-            source_.book(key, ctx, units_, placement);
-        CRUCIBLE_LET_ELSE(span, std::move(booked).ok(), false);
+        ::foundation::core::Option<::foundation::os::BookedSpan> booked = book_one_(key, ctx, node, units_);
+        CRUCIBLE_LET_ELSE(span, std::move(booked), false);
         ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno> counted =
             source_.census_of(key, span);
         CRUCIBLE_LET_ELSE(census, std::move(counted).ok(), false);
@@ -582,10 +721,32 @@ private:
         fill_from_(proof, node, slot + 1, std::move(back).expect("a slot that is not empty gives the span back"));
     }
 
+    // One round of the feed of the span source: a booking for each span of
+    // demand of each huge class on each node, while no booking is refused.
+    // True when no booking was refused.  Complexity: one booking for each span
+    // of demand, and the loads of has_feed_demand_.
+    [[nodiscard]] bool feed_round_(BrokerCtx const& ctx) noexcept {
+        for (std::size_t node = 0; node < ::foundation::alloc::kNodeStackCount; ++node) {
+            for (std::size_t huge = 0; huge < ::foundation::alloc::kHugeSpanClassCount; ++huge) {
+                while (feed_demand_(node, huge) != 0 && !should_stop_.load_acquire()) {
+                    if (!feed_one_(ctx, node, huge)) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Writes the refused rounds and the delay of the next try as one word.
+    void publish_retry_(std::uint32_t refused_rounds, RetryBackoff backoff) noexcept {
+        std::uint64_t const delay = backoff.delay().raw();
+        retry_.store_release((std::uint64_t{refused_rounds} << 32U) | delay);
+    }
+
     // The body of the thread (broker).  The THP mode never ends it at its
-    // start.  Each round books for each node that lacks spans, then parks.  A
-    // round with a refused booking doubles the backoff, and each other round
-    // starts it again at its first delay.
+    // start.  Each round books for each node of the stash that lacks spans and
+    // for the demand of the span source, then parks.  A round with a refused
+    // booking doubles the backoff, and each other round starts it again at its
+    // first delay.
     void run_(BrokerCtx const& ctx) noexcept {
         SourceKey const key{};
         bool const is_thp_never = source_.thp_mode(key, ctx).match(
@@ -596,6 +757,7 @@ private:
             return;
         }
         RetryBackoff backoff = RetryBackoff::first();
+        std::uint32_t refused_rounds = 0;
         while (!should_stop_.load_acquire()) {
             bool is_refused = false;
             for (std::size_t node = 0; node < kStashNodes && !is_refused; ++node) {
@@ -603,8 +765,10 @@ private:
                     is_refused = !book_for_(ctx, node);
                 }
             }
-            if (is_refused) refusals_.add(1);
+            if (!is_refused) is_refused = !feed_round_(ctx);
+            if (is_refused) ++refused_rounds;
             backoff = is_refused ? backoff.doubled() : RetryBackoff::first();
+            publish_retry_(refused_rounds, backoff);
             wait_for_work_(ctx, backoff);
         }
         status_.store_release(BrokerStatus::stopped);
@@ -616,20 +780,23 @@ private:
     ::foundation::os::SpanUnits const units_;
     ::foundation::permissions::SingletonClaim<HugePageBrokerTag> const claim_;
     ::foundation::os::WipeOnForkBox<StashCells> const cells_;
-    ParkWord const park_;
+    WordParker const parker_;
     mutable ::foundation::core::Tally misses_{};
-    ::foundation::core::Tally refusals_{};
+    // The refused rounds in the high half and the delay of the next try in
+    // milliseconds in the low half (publish_retry_).
+    ::foundation::core::Atomic<std::uint64_t> retry_{std::uint64_t{RetryBackoff::first().delay().raw()}};
     ::foundation::core::Atomic<bool> should_stop_{false};
     ::foundation::core::Atomic<BrokerStatus> status_{BrokerStatus::running};
     ::fixy::thread::OwnerThread<HugePageBroker> thread_{};
 };
 
-// The broker of the process, with spans of units units, in a Box (broker).
-// The proofs tell that the kernel faults a fresh mapping under the lock of
-// the mapping and gives the census of a span.  No value when the base page is
-// not 4 KiB, when another broker lives, when the cells do not map, or when
-// the thread does not start.  Complexity: two system calls of the map and one
-// start of a thread.
+// The broker of the process, with spans of units units for its stash, which
+// feeds the span source of the process, in a Box (broker).  The proofs tell
+// that the kernel faults a fresh mapping under the lock of the mapping and
+// gives the census of a span.  No value when the base page is not 4 KiB, when
+// another broker lives, when the cells do not map, or when the thread does
+// not start.  Complexity: two system calls of the map and one start of a
+// thread.
 template <class Ctx, class Source>
     requires CtxStartsBrokerOf<Ctx, Source>
 [[nodiscard]] ::foundation::core::Option<::foundation::core::Box<HugePageBroker<Source>>>

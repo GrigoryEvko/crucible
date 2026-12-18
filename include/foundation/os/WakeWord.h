@@ -69,6 +69,10 @@ public:
         wake_if_parked();
     }
 
+    // True when the word holds parked, with acquire order: a consumer parks
+    // or is about to test its condition, for a test.
+    [[nodiscard]] bool is_parked() const noexcept { return word_.load_acquire() == kParked; }
+
     // The futex wakes that the word issued, modulo 2^32, with acquire order: a
     // test reads that a notifier that found the word running issued no system
     // call.

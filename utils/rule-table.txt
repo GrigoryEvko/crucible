@@ -520,6 +520,7 @@ home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verb
 home owner fixy::PageBackingKeyDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a band of huge pages: PageBackingKey befriends it, and its one definition makes the key only for admit_huge_span, which admits a span when the census of its own range holds each unit huge
 home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
+home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
@@ -727,6 +728,9 @@ witness <fixy/concurrent/HugePageBroker.h> deleted | fixy::concurrent::HugeSpanD
 witness <fixy/concurrent/HugePageBroker.h> private | fixy::concurrent::SourceKey | fixy::concurrent::SourceKey{}
 witness <fixy/concurrent/HugePageBroker.h> deleted | fixy::concurrent::StashFiller | fixy::concurrent::StashFiller{}
 witness <fixy/concurrent/HugePageBroker.h> private | fixy::concurrent::DemandLease | fixy::concurrent::DemandLease{forge::lvalue<foundation::core::Atomic<std::uint32_t>>(), forge::rvalue<std::uint32_t>()}
+# The demand words, the wake word and the feed of a span source reach only a
+# broker, through the one definition of its door.
+witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::alloc::SpanFeedDoor | foundation::alloc::SpanFeedDoor{}
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}
