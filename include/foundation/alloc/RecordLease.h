@@ -23,7 +23,11 @@
 //                                  holds
 //   std::move(lease).end(proofs...)
 //                                  the admitted edge back to Start, which ends
-//                                  the life: the one drop door
+//                                  the life: the drop door of a life
+//   std::move(lease).park(key)     leaves the lease in its record, with no
+//                                  holder: the drop door of a holder
+//   resume_record_lease<State>(key, view, built)
+//                                  the lease that waits parked in the record
 //
 // States and edges
 //   The tag of a record table names the states of its records in the member
@@ -45,11 +49,22 @@
 //   the record and the generation of the life.  It does not hold the record.
 //   The mint starts a life from Start, and end() closes it: the generation
 //   steps and the state goes back to Start.  A lease is linear: each edge
-//   takes it by move and gives the lease of the next state, end() is its one
-//   drop door, and it does not copy (neg_alloc_record_lease_copied).  So one
-//   lease holds each life.  The lease carries its view, and no door takes a
-//   lease with another view, so no lease reaches a record of another table of
-//   the same type.
+//   takes it by move and gives the lease of the next state, end() and park()
+//   are its two drop doors, and it does not copy
+//   (neg_alloc_record_lease_copied).  So one lease holds each life.  The
+//   lease carries its view, and no door takes a lease with another view, so
+//   no lease reaches a record of another table of the same type.
+//
+// Parked leases
+//   A parked lease is the one form in which a record holds a state with no
+//   holder, such as a chunk that its owner heap keeps by its address alone,
+//   or a record on a lock-free stack.  park() leaves the state and the
+//   generation in the record and ends the value.  resume_record_lease gives
+//   the lease again from the record: it reads the word, and a record in
+//   another state ends the process.  Both doors take the key, so only the
+//   base parks a lease.  A resume writes nothing, so a second resume of one
+//   parked lease gives a second value, and the edge of the later value finds
+//   the word that the first one wrote and ends the process.
 //
 // State word
 //   The record holds its generation and its state in one atomic word of 64
@@ -287,6 +302,11 @@ namespace detail {
                               "wrote the state behind the lease");
 }
 
+[[noreturn]] CRUCIBLE_COLD inline void die_lease_not_parked() noexcept {
+    ::foundation::core::fatal("the state word of a record holds another state than the parked lease that a resume "
+                              "names: no lease of that state waits in the record");
+}
+
 struct LeaseCellDoor final : ::foundation::NoObject<LeaseCellDoor> {
     // One compare-and-swap of the word of the cell from expected to next.
     // A word that differs ends the process.
@@ -312,6 +332,12 @@ template <class State, class T, class Tag>
 concept MintsRecordLease =
     LeasedRecord<T, Tag> && is_lease_state_v<Tag, State> && (!std::is_same_v<State, lease_start_t<Tag>>)
     && is_lease_edge_v<Tag, lease_start_t<Tag>, State>;
+
+// The lease of a record in State, which a lease of the state parked (the
+// parked leases).  No lease holds Start, so none parks in it.
+template <class State, class T, class Tag>
+concept ResumesRecordLease =
+    LeasedRecord<T, Tag> && is_lease_state_v<Tag, State> && (!std::is_same_v<State, lease_start_t<Tag>>);
 
 // The lease of one life of a record in State (the lives).
 template <class T, class Tag, class State>
@@ -344,8 +370,8 @@ public:
     }
 
     // The admitted edge back to Start, which ends the life: the generation
-    // steps and the record holds no lease.  The one drop door.  Complexity:
-    // O(1).
+    // steps and the record holds no lease.  The drop door of a life.
+    // Complexity: O(1).
     template <class... Proofs>
         requires is_lease_edge_v<Tag, State, lease_start_t<Tag>, Proofs...>
     [[= ::foundation::linear::drop_door{}]] void end(Proofs... proofs) && noexcept {
@@ -355,6 +381,12 @@ public:
             LeaseWord::of(next_generation(generation_), detail::state_word_v<Tag, lease_start_t<Tag>>));
     }
 
+    // Parks the lease in its record (the parked leases): the record keeps
+    // the state and the generation of the lease, and no value holds the
+    // lease until resume_record_lease gives it again.  It writes nothing.
+    // The drop door of a holder, behind the key.  Complexity: O(1).
+    [[= ::foundation::linear::drop_door{}]] void park(detail::RecordLeaseKey /*key*/) && noexcept {}
+
 private:
     template <class, class, class>
     friend class RecordLease;
@@ -363,6 +395,11 @@ private:
     friend RecordLease<MintT, MintTag, MintState> mint_record_lease(detail::RecordLeaseKey key,
                                                                     RecordView<MintT, MintTag> view,
                                                                     Built<MintT, MintTag> built) noexcept;
+    template <class ResumeState, class ResumeT, class ResumeTag>
+        requires ResumesRecordLease<ResumeState, ResumeT, ResumeTag>
+    friend RecordLease<ResumeT, ResumeTag, ResumeState> resume_record_lease(detail::RecordLeaseKey key,
+                                                                            RecordView<ResumeT, ResumeTag> view,
+                                                                            Built<ResumeT, ResumeTag> built) noexcept;
 
     constexpr RecordLease(RecordView<T, Tag> view, Built<T, Tag> built, LiveGeneration generation) noexcept
         : view_{view}, built_{built}, generation_{generation} {}
@@ -391,6 +428,22 @@ template <class State, class T, class Tag>
     detail::LeaseCellDoor::swap(cell, LeaseWord::of(generation, detail::state_word_v<Tag, lease_start_t<Tag>>),
                                 LeaseWord::of(generation, detail::state_word_v<Tag, State>));
     return RecordLease<T, Tag, State>{view, built, generation};
+}
+
+// The lease that the record holds parked in State, at the generation that
+// the record holds (the parked leases).  A record in another state ends the
+// process.  It writes nothing: the next edge of the lease swaps the word, so
+// a second resume of one parked lease ends the process at the edge of the
+// later of the two.  Complexity: O(1), one load.
+template <class State, class T, class Tag>
+    requires ResumesRecordLease<State, T, Tag>
+[[nodiscard]] RecordLease<T, Tag, State> resume_record_lease(detail::RecordLeaseKey /*key*/, RecordView<T, Tag> view,
+                                                             Built<T, Tag> built) noexcept {
+    LeaseWord const word = detail::LeaseCellDoor::read((*view.at(built)).lease_cell());
+    if (word.state() != detail::state_word_v<Tag, State>) [[unlikely]] {
+        detail::die_lease_not_parked();
+    }
+    return RecordLease<T, Tag, State>{view, built, word.generation()};
 }
 
 }  // namespace foundation::alloc

@@ -7,6 +7,9 @@
 //   - The edge with a proof takes the proof.
 //   - In a child process, a mint on a record that a lease holds ends the
 //     process: the state word is no start state.
+//   - A parked lease resumes from its record in its state at its generation.
+//     In a child process, a resume in another state ends the process, and so
+//     does the edge of the later of two resumes of one parked lease.
 //   - Two threads run lives on disjoint records of one table at one time.
 //     The ThreadSanitizer build runs it with no suppression.
 
@@ -86,11 +89,14 @@ constexpr std::size_t kLives = 2000;
         .expect("the build of a record of the test");
 }
 
-// The first edge of a life of the record, from Free to Held.  It holds the
-// one use of the key of the mint in the test.
+// The key of the mint, the park and the resume of a lease.  It holds the one
+// use of the key in the test.
+[[nodiscard]] auto lease_key() noexcept { return alloc::detail::RecordLeaseKey{}; }
+
+// The first edge of a life of the record, from Free to Held.
 [[nodiscard]] alloc::RecordLease<Sample, SampleTag, Held> lease_held(alloc::RecordView<Sample, SampleTag> view,
                                                                      SampleBuilt built) noexcept {
-    return alloc::mint_record_lease<Held>(alloc::detail::RecordLeaseKey{}, view, built);
+    return alloc::mint_record_lease<Held>(lease_key(), view, built);
 }
 
 // One life of the record: from Free to Held to Spent and back to Free.
@@ -139,6 +145,62 @@ void held_record_refuses_a_second_lease(TestRunnerCtx const& test) {
     pass(test, "  held_record_refuses_a_second_lease: PASSED\n");
 }
 
+// A parked lease waits in its record with no holder, and the resume gives it
+// back in its state at its generation.
+void parked_lease_resumes_from_its_record(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    Table table{reservation, place_of_test()};
+    SampleBuilt const built = build_at(table, 7);
+    alloc::RecordView<Sample, SampleTag> const view = table.view();
+    Sample& record = *view.at(built);
+    lease_held(view, built).to<Spent>(NothingLive::census()).park(lease_key());
+    CRUCIBLE_TEST_ASSERT(test, record.cell.is_in<Spent>() && record.live_generation() == alloc::LiveGeneration{0U});
+    alloc::RecordLease<Sample, SampleTag, Spent> resumed = alloc::resume_record_lease<Spent>(lease_key(), view, built);
+    CRUCIBLE_TEST_ASSERT(test, resumed.built() == built && resumed.generation() == alloc::LiveGeneration{0U});
+    std::move(resumed).end();
+    CRUCIBLE_TEST_ASSERT(test, record.cell.is_in<Free>() && record.live_generation() == alloc::LiveGeneration{1U});
+    pass(test, "  parked_lease_resumes_from_its_record: PASSED\n");
+}
+
+// A resume that names another state than the parked one ends the process: no
+// lease of that state waits in the record.
+void resume_in_another_state_dies(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            os::Reservation reservation = fresh_reservation();
+            Table table{reservation, place_of_test()};
+            SampleBuilt const built = build_at(table, 9);
+            lease_held(table.view(), built).park(lease_key());
+            alloc::resume_record_lease<Spent>(lease_key(), table.view(), built).end();
+        },
+        core::TextView{"foundation: fatal: the state word of a record holds another state than the parked lease "
+                       "that a resume names: no lease of that state waits in the record"});
+    pass(test, "  resume_in_another_state_dies: PASSED\n");
+}
+
+// Two resumes of one parked lease give two values, and the edge of the later
+// one finds the word that the first one wrote and ends the process.
+void second_resume_dies_at_its_edge(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            os::Reservation reservation = fresh_reservation();
+            Table table{reservation, place_of_test()};
+            SampleBuilt const built = build_at(table, 11);
+            lease_held(table.view(), built).park(lease_key());
+            alloc::RecordLease<Sample, SampleTag, Held> first =
+                alloc::resume_record_lease<Held>(lease_key(), table.view(), built);
+            alloc::RecordLease<Sample, SampleTag, Held> second =
+                alloc::resume_record_lease<Held>(lease_key(), table.view(), built);
+            std::move(first).to<Spent>(NothingLive::census()).end();
+            std::move(second).to<Spent>(NothingLive::census()).end();
+        },
+        core::TextView{"foundation: fatal: the state word of a record holds another state or another life than its "
+                       "lease: a door wrote the state behind the lease"});
+    pass(test, "  second_resume_dies_at_its_edge: PASSED\n");
+}
+
 // Each thread builds the record of its own index, the records 0 and 1 side by
 // side, and runs its lives on it.  A Built is not sendable, so each thread
 // builds its own and reads its record after its last life.
@@ -169,6 +231,9 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     each_edge_moves_the_state_word(test);
     held_record_refuses_a_second_lease(test);
+    parked_lease_resumes_from_its_record(test);
+    resume_in_another_state_dies(test);
+    second_resume_dies_at_its_edge(test);
     two_threads_run_lives_on_disjoint_records(test);
     pass(test, "test_alloc_record_lease: PASSED\n");
     return 0;

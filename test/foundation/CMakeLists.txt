@@ -3939,7 +3939,8 @@ foundation_test(test_alloc_record_table)
 target_link_libraries(test_alloc_record_table PRIVATE fixy)
 # The state leases of foundation/alloc/RecordLease.h: each edge moves the state
 # word, the end of a life steps the generation, a mint on a held record dies
-# in a child process, and two threads run lives on disjoint records.  The
+# in a child process, a parked lease resumes, a resume in another state and a
+# second resume die, and two threads run lives on disjoint records.  The
 # fixtures: an edge with the wrong proofs, a copy of a lease, a mint of a
 # state with no edge from the start, and a mint of a record with no cell.
 foundation_test(test_alloc_record_lease)

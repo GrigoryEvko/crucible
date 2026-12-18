@@ -98,6 +98,15 @@ static_assert(MintsRecordLease<record_lease_check::Held, record_lease_check::Sam
 static_assert(!MintsRecordLease<record_lease_check::Spent, record_lease_check::Sample, record_lease_check::SampleTag>);
 static_assert(!MintsRecordLease<record_lease_check::Free, record_lease_check::Sample, record_lease_check::SampleTag>);
 
+// A resume gives a lease of each state but the start, which no lease holds,
+// so none parks in it.  A state that the list lacks has no resume.
+static_assert(
+    ResumesRecordLease<record_lease_check::Held, record_lease_check::Sample, record_lease_check::SampleTag>
+    && ResumesRecordLease<record_lease_check::Spent, record_lease_check::Sample, record_lease_check::SampleTag>);
+static_assert(
+    !ResumesRecordLease<record_lease_check::Free, record_lease_check::Sample, record_lease_check::SampleTag>
+    && !ResumesRecordLease<record_lease_check::Stray, record_lease_check::Sample, record_lease_check::SampleTag>);
+
 // A lease is the view, the Built and the generation in 16 bytes.  It moves
 // and does not copy, and no value builds one but a mint and an edge.  The
 // seals of the view and the Built keep std::bit_cast from building one.
