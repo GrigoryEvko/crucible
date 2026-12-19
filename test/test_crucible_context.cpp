@@ -1498,12 +1498,97 @@ static void test_switch_past_the_room_records(::fixy::TestRunnerCtx const& test)
     ::fixy::check::pass(test, "  test_switch_past_the_room_records: PASSED\n");
 }
 
+using PlanRefusal = crucible::BackgroundThread::PlanRefusal;
+
+// A region of two ops whose plan the planner makes from a copy of slots, as
+// the publish stage makes it: the region holds the plan only when the planner
+// gives one.  The refusal of the planner goes to refusal.  Complexity: O(n)
+// for n slots, plus the sweep of the planner.
+static crucible::DagRef<RegionNode> make_region_of_planned_slots(::fixy::BumpArena<DagArena>& arena,
+                                                                 ::fixy::View<TensorSlot const> slots,
+                                                                 ::fixy::Option<PlanRefusal>& refusal) {
+    return ::foundation::core::with_arena_frame(arena, [slots, &refusal](auto& frame) noexcept {
+        auto ops_run = frame.template build_array<TraceEntry>(g_test.alloc, ::fixy::ElementCount{2},
+                                                              [](::fixy::RunStart) noexcept { return TraceEntry{}; });
+        const auto region = crucible::mint_dag_node<RegionNode>(g_test.alloc, frame);
+        frame.store(region, &RegionNode::ops, ops_run);
+        auto planned = crucible::test::plan_in_frame(g_test.alloc, frame, slots);
+        if (planned.is_err()) {
+            refusal = std::move(planned).err();
+        } else {
+            frame.store(region, &RegionNode::plan, std::move(planned).expect("the test above found the plan"));
+        }
+        return region.weaken();
+    });
+}
+
+// The child of a test of a refused plan: it plans the slots as the publish
+// stage does, then activates the region.  The region of a refused plan has no
+// plan, so the activation gives no_plan, and the context records as after
+// deactivate.  A planner that gives the plan leaves the region with a plan
+// that PoolAllocator::init refuses by a precondition, and the child ends.
+static void activate_planned_slots(::fixy::View<TensorSlot const> slots, PlanRefusal expected) {
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    ::fixy::Option<PlanRefusal> refusal{};
+    const crucible::DagRef<RegionNode> region = make_region_of_planned_slots(arena, slots, refusal);
+    crucible::test::LeaseRig rig{g_test.alloc, region};
+    CrucibleContext ctx{g_test.alloc, rig.held};
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).err() == ::fixy::some(ActivationRefusal::no_plan));
+    CRUCIBLE_TEST_ASSERT(kTest, is_as_after_deactivate(ctx) && ctx.storage_refusals() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, refusal == ::fixy::some(expected) && region->plan.option().is_none());
+}
+
+// A region of more slots than a pool takes (PoolAllocator::kMaxNumSlots) gets
+// no plan from the planner, so it stays eager, and its activation gives
+// no_plan.  Each slot is external, so the sweep reads no lifetime.  The
+// activation runs in a child, because a plan of that many slots ends the
+// process in PoolAllocator::init.
+static void test_slots_past_the_pool_stay_eager(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
+        constexpr uint32_t kCount = crucible::PoolAllocator::kMaxNumSlots + 1;
+        ::fixy::HeapArray<TensorSlot> const slots = ::fixy::mint_heap_array_with<TensorSlot>(
+            g_test.alloc, ::fixy::ElementCount{kCount}, [](size_t position) noexcept {
+                TensorSlot slot{};
+                slot.is_external = true;
+                slot.slot_id = SlotId{::fixy::narrow<uint32_t>(position).expect("a position is below kCount")};
+                return slot;
+            });
+        activate_planned_slots(slots.view(), PlanRefusal::SlotCountTooLarge);
+    });
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "  test_slots_past_the_pool_stay_eager: PASSED\n");
+}
+
+// A region whose sweep needs a pool larger than a pool takes
+// (PoolAllocator::kMaxPoolBytes) gets no plan from the planner, so it stays
+// eager, and its activation gives no_plan.  The two slots of 160 GiB live at
+// the same time, so the pool takes 320 GiB.  The activation runs in a child,
+// because a plan of that pool ends the process in PoolAllocator::init.
+static void test_pool_past_the_ceiling_stays_eager(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
+        ::fixy::HeapArray<TensorSlot> const slots = ::fixy::mint_heap_array_with<TensorSlot>(
+            g_test.alloc, ::fixy::ElementCount{2}, [](size_t position) noexcept {
+                TensorSlot slot{};
+                slot.nbytes = uint64_t{160} << 30;
+                slot.birth_op = OpIndex{0};
+                slot.death_op = OpIndex{1};
+                slot.slot_id = SlotId{::fixy::narrow<uint32_t>(position).expect("a position is below two")};
+                return slot;
+            });
+        activate_planned_slots(slots.view(), PlanRefusal::PoolTooLarge);
+    });
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "  test_pool_past_the_ceiling_stays_eager: PASSED\n");
+}
+
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_crucible_context:\n");
     // Each test of a refused pool runs its activations in a child process, so
     // main runs them first.
     test_activation_past_the_room_records(kTest);
     test_switch_past_the_room_records(kTest);
+    test_slots_past_the_pool_stay_eager(kTest);
+    test_pool_past_the_ceiling_stays_eager(kTest);
     test_initial_state();
     test_activate();
     test_activate_no_plan();

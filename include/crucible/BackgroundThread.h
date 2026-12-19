@@ -2814,6 +2814,12 @@ public:
         // name a slot by its position, and the replay registers each
         // external slot under its position.
         SlotOutOfPlace,
+        // The slots are more than a pool takes (PoolAllocator::kMaxNumSlots).
+        // The planner refuses them before the sweep takes any scratch.
+        SlotCountTooLarge,
+        // The pool of the sweep is larger than a pool takes
+        // (PoolAllocator::kMaxPoolBytes).
+        PoolTooLarge,
     };
 
     // The device that a memory plan is for: the rank, the size of the world
@@ -2845,10 +2851,14 @@ public:
     // sweep would index past its arrays.  The plan goes into plan_storage, a
     // plan of a DAG arena, the arrays of the sweep go into scratch, and the
     // result is plan_storage, or a PlanRefusal: a slot whose id is not its
-    // position, or a span or an end of the pool that does not fit in 64
-    // bits.  The sweep writes the offsets into the slots, and the plan copies
-    // the device of target.  The caller stores the slots in the plan with the
-    // frame of the plan (MemoryPlan::slots is a run slot of a frame).
+    // position, a span or an end of the pool that does not fit in 64 bits,
+    // or more slots or a larger pool than a pool takes.  So each plan that
+    // the planner gives passes the preconditions of PoolAllocator::init on
+    // the count of the slots and the bytes of the pool, and an activation of
+    // its region ends no process.  The sweep writes the offsets into the
+    // slots, and the plan copies the device of target.  The caller stores
+    // the slots in the plan with the frame of the plan (MemoryPlan::slots is
+    // a run slot of a frame).
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static ::fixy::Result<DagRef<MemoryPlan>, PlanRefusal>
     compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target, DagRef<MemoryPlan> plan_storage,
                         PlanScratch::Epoch& scratch, ::fixy::ArenaRun<TensorSlot, DagArena> slots) noexcept;

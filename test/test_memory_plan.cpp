@@ -1,5 +1,6 @@
 #include <crucible/MerkleDag.h>
 #include <crucible/BackgroundThread.h>
+#include <crucible/PoolAllocator.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -95,6 +96,28 @@ refusal_of_ids(::foundation::core::FixedArray<crucible::SlotId, 2> const& ids) {
         });
 }
 
+// The refusal of the planner for count external slots, each with its position
+// as its id, or no refusal.  Complexity: O(count).
+[[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal_of_external_slots(std::uint32_t count) {
+    auto test = ::foundation::effects::testing::test();
+    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
+    // A run larger than a block takes a block of its own.
+    ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
+    auto slots_run = arena.array(test.alloc, count, crucible::TensorSlot{});
+    std::uint32_t position = 0;
+    for (crucible::TensorSlot& slot : slots_run.view()) {
+        slot.is_external = true;
+        slot.slot_id = crucible::SlotId{position};
+        ++position;
+    }
+    const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
+    crucible::BackgroundThread::PlanTarget const target{};
+    return scratch.arena.with_epoch(
+        [target, alloc = test.alloc, plan_storage, &slots_run](crucible::PlanScratch::Epoch& epoch) noexcept {
+            return crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slots_run).err();
+        });
+}
+
 // True when the planner gave the expected refusal.
 [[nodiscard]] bool is_refusal(::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal,
                               crucible::BackgroundThread::PlanRefusal expected) noexcept {
@@ -113,6 +136,20 @@ void test_refuses_spans_past_64_bits(::fixy::TestRunnerCtx const& test) {
         test, is_refusal(refusal_of_spans(std::uint64_t{1} << 63, std::uint64_t{1} << 63), Refusal::PoolEndOverflow));
     CRUCIBLE_TEST_ASSERT(test, refusal_of_spans(1024, 2048).is_none());
     ::fixy::check::pass(test, "  test_refuses_spans_past_64_bits: PASSED\n");
+}
+
+// A pool takes at most PoolAllocator::kMaxPoolBytes bytes and at most
+// PoolAllocator::kMaxNumSlots slots.  The planner gives a plan at each
+// ceiling, and it refuses one slot or one unit of the alignment past it.
+void test_refuses_plans_past_the_pool_ceilings(::fixy::TestRunnerCtx const& test) {
+    using Refusal = crucible::BackgroundThread::PlanRefusal;
+    constexpr std::uint64_t kHalfPool = crucible::PoolAllocator::kMaxPoolBytes / 2;
+    constexpr std::uint32_t kMaxSlots = crucible::PoolAllocator::kMaxNumSlots;
+    CRUCIBLE_TEST_ASSERT(test, refusal_of_spans(kHalfPool, kHalfPool).is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_refusal(refusal_of_spans(kHalfPool, kHalfPool + 1), Refusal::PoolTooLarge));
+    CRUCIBLE_TEST_ASSERT(test, refusal_of_external_slots(kMaxSlots).is_none());
+    CRUCIBLE_TEST_ASSERT(test, is_refusal(refusal_of_external_slots(kMaxSlots + 1), Refusal::SlotCountTooLarge));
+    ::fixy::check::pass(test, "  test_refuses_plans_past_the_pool_ceilings: PASSED\n");
 }
 
 // The ops name a slot by its position, so the planner refuses each slot whose
@@ -284,6 +321,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_refuses_slot_lifetimes_outside_the_sweep(test);
     test_refuses_spans_past_64_bits(test);
+    test_refuses_plans_past_the_pool_ceilings(test);
     test_refuses_slot_ids_out_of_place(test);
     test_plan_reuses_space(test);
     return 0;

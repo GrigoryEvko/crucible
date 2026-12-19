@@ -8,6 +8,7 @@
 
 #include <crucible/BackgroundThread.h>
 
+#include <crucible/PoolAllocator.h>
 #include <crucible/TraceGraph.h>
 #include <fixy/Core.h>
 
@@ -27,8 +28,14 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     // the sweep reads them from the run.
     MemoryPlan& plan = *plan_storage;
     const ::fixy::View<TensorSlot> slots = slot_run.view();
+    // A pool takes at most kMaxNumSlots slots (PoolAllocator::init), so the
+    // plan refuses more before it writes a field or takes scratch.  Then the
+    // scratch of the sweep holds at most 8 bytes for each slot of that bound.
+    if (slots.size() > PoolAllocator::kMaxNumSlots) [[unlikely]] {
+        return ::fixy::err(PlanRefusal::SlotCountTooLarge);
+    }
     const uint32_t num_slots =
-        ::fixy::narrow<uint32_t>(slots.size()).expect("the pool allocator takes at most kMaxNumSlots slots");
+        ::fixy::narrow<uint32_t>(slots.size()).expect("the test above holds the slots at most kMaxNumSlots");
     plan.num_external = 0;
     plan.pool_bytes = 0;
 
@@ -297,6 +304,10 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
         }
     }
 
+    // A pool holds at most kMaxPoolBytes bytes (PoolAllocator::init).
+    if (pool_end > PoolAllocator::kMaxPoolBytes) [[unlikely]] {
+        return ::fixy::err(PlanRefusal::PoolTooLarge);
+    }
     plan.pool_bytes = pool_end;
     return plan_storage;
 }
