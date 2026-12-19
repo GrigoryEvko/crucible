@@ -197,6 +197,7 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinBudget.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/WakeProbe.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/ByteSeal.h>
@@ -1353,6 +1354,9 @@ struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
     template <std::size_t MaxWorkers, class Ctx, class Body>
     [[nodiscard]] static auto run(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                   WorkerPlan<MaxWorkers> const& plan, Body& body) noexcept {
+        // The first start of a pool in the process probes the wake cost, when
+        // no host profile gave it (fixy/os/WakeProbe.h).
+        ::fixy::time::probe_wake_cost_once(ctx);
         ::foundation::core::Box<WorkerPool<MaxWorkers, 0>> const owned =
             ::foundation::core::mint_box<WorkerPool<MaxWorkers, 0>>(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),

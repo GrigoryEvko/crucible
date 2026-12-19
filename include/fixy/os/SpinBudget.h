@@ -67,12 +67,35 @@
 //   foundation/os/WaitEngine.h reads the budget.
 //
 // Wait budget of the process
-//   The wait budget of the process is the defaults of WaitFacts at the rate
-//   of the process, at each read.  A wait of the base that has no
+//   The wait budget of the process is the wait facts of the process at the
+//   rate of the process, at each read.  A wait of the base that has no
 //   budget of its own, such as the start gate of a thread or the futex wait
 //   of a blocking lock, reads it at its start.  The read of a door of the
 //   base has no gate, because the budget goes only to the engine, and
 //   wait_budget_of_process gives it to a caller with the tag of Nondet.
+//
+// Wait facts of the process
+//   One cell of the process holds the three facts, and the budgets read them
+//   there.  The cell is one for each process (CRUCIBLE_PROCESS_WIDE), so each
+//   library reads the same facts.  The start-up hook of the first library
+//   measures two of them, after the rate, and the hook of a later library,
+//   such as one that a dlopen loads, keeps them:
+//     pause   the time of kPauseProbeTurns turns of the plain arm of the
+//             process, at the rate
+//     steal   the share of the steal time in the first line of /proc/stat,
+//             since the boot, through the one parse of the file
+//             (cpu_times_of_line and steal_share_of of fixy/os/HostReads.h)
+//   The wake cost comes from three sources, in this order:
+//     1. the host profile of the process (fixy/os/HostProfile.h), when it
+//        holds a measured futex wake (WakeSource::profile)
+//     2. else one probe at the first start of a pipeline or of a pool: a
+//        futex ping-pong of kWakeProbeRounds round trips between the starter
+//        and a new thread, whose median it takes (fixy/os/WakeProbe.h).  The
+//        probe never runs on the record path (WakeSource::probe)
+//     3. else kDefaultWakeNanos of foundation/os/WaitBudget.h
+//   A source writes the wake cost one time, and a source of a lower rank
+//   never replaces it.  Each fact is an atomic word, so a write after the
+//   start of other threads is safe, and a wait reads the facts at its start.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
 // is src/fixy/os/SpinBudget.cpp.
@@ -81,8 +104,10 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
@@ -179,6 +204,34 @@ namespace detail {
     return detail::read_tick_rate_();
 }
 
+// The nanoseconds of ticks at rate, the inverse of ticks_of: ticks times
+// 2^shift over the multiplier, or no value at the rate of zero.  A time past
+// the largest value counts as that value.
+[[nodiscard]] constexpr ::foundation::core::Option<::foundation::os::WaitNanoseconds>
+nanoseconds_of(TickRate rate, CounterTicks ticks) noexcept {
+    using Time = ::foundation::core::Option<::foundation::os::WaitNanoseconds>;
+    if (rate.multiplier == 0) return Time{};
+    constexpr detail::WideTicks kLargest = ~std::uint64_t{0};
+    detail::WideTicks const scaled = (detail::WideTicks{ticks.raw()} << rate.shift) / rate.multiplier;
+    detail::WideTicks const clamped = scaled > kLargest ? kLargest : scaled;
+    return Time::some(::foundation::os::WaitNanoseconds{static_cast<std::uint64_t>(clamped & kLargest)});
+}
+
+// The turns of the plain arm that the start-up hook times for the pause of
+// the process (wait facts of the process).
+inline constexpr std::uint32_t kPauseProbeTurns = 1024;
+
+// The round trips of the probe of the wake cost (wait facts of the process).
+inline constexpr std::uint32_t kWakeProbeRounds = 16;
+
+// The source of the wake cost of the process, by rank (wait facts of the
+// process): a source of a higher rank replaces one of a lower rank.
+enum class WakeSource : std::uint32_t {
+    none = 0,
+    probe = 1,
+    profile = 2,
+};
+
 namespace detail {
 
 // The wait budget of the process (wait budget of the process), with no gate.
@@ -186,16 +239,36 @@ namespace detail {
 // of foundation/os/WaitEngine.h, which gives no value of it to a caller.
 [[nodiscard]] ::foundation::os::WaitBudget read_wait_budget_() noexcept;
 
+// The wait facts of the process, with no gate (wait facts of the process).
+[[nodiscard]] ::foundation::os::WaitFacts read_wait_facts_() noexcept;
+
+// Writes the wake cost of the process from source, and gives the spin of the
+// budget of the process again (wait facts of the process).  True when the
+// write took: no source of the same or a higher rank wrote first.  The
+// sources are the probe of fixy/os/WakeProbe.h and the load of the host
+// profile of the process.
+[[nodiscard]] bool fix_wake_cost_(WakeSource source, ::foundation::os::WaitNanoseconds wake) noexcept;
+
+// True for the one caller that may probe the wake cost: the first caller,
+// while no source wrote the wake cost (fixy/os/WakeProbe.h).
+[[nodiscard]] bool claim_wake_probe_() noexcept;
+
 }  // namespace detail
 
-// The wait budget of the process: the defaults of WaitFacts at the rate of
-// the process.  Before the start-up hook of the rate, and after a failed
-// calibration, the rate is zero and the budget is WaitBudget::zero(), so a wait
-// then parks at once by design.  The process holds no measured fact of a
-// wait.  The budget is a fact of the host, so the read takes the bare tag of
-// Nondet.
+// The wait budget of the process: the wait facts of the process at the rate
+// of the process.  Before the start-up hook of the rate, and after a failed
+// calibration, the rate is zero and the budget is WaitBudget::zero(), so a
+// wait then parks at once by design.  The budget is a fact of the host, so
+// the read takes the bare tag of Nondet.
 [[nodiscard]] inline ::foundation::os::WaitBudget wait_budget_of_process(eff::cap::Nondet /*nondet*/) noexcept {
     return detail::read_wait_budget_();
+}
+
+// The wait facts of the process (wait facts of the process): each fact
+// that a source measured, or none.  The facts are facts of the host, so the
+// read takes the bare tag of Nondet.
+[[nodiscard]] inline ::foundation::os::WaitFacts wait_facts_of_process(eff::cap::Nondet /*nondet*/) noexcept {
+    return detail::read_wait_facts_();
 }
 
 class SpinDeadline;

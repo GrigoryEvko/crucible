@@ -108,13 +108,13 @@ void test_the_process_has_a_rate(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(ticks_of_a_second <= 10000000000U);
 }
 
-// The start-up hook gave the process the wait budget of the defaults of
-// WaitFacts at its rate: a spin of the default wake cost, and a sign.
+// The start-up hook gave the process the wait budget of its wait facts at
+// its rate: a spin, and a sign.
 void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     ::foundation::os::WaitBudget const budget = spin::wait_budget_of_process(nondet);
     CRUCIBLE_FATAL_INVARIANT(
-        budget == spin::wait_budget_of(::foundation::os::WaitFacts{}, spin::tick_rate_of_process(nondet)));
+        budget == spin::wait_budget_of(spin::wait_facts_of_process(nondet), spin::tick_rate_of_process(nondet)));
     CRUCIBLE_FATAL_INVARIANT(budget.spin_ticks().raw() > 0 && budget.has_sign());
 }
 

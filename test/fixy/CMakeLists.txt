@@ -10159,6 +10159,10 @@ fixy_test(test_os_spin_hint)
 # reads the counter, so it takes the bare tag of Nondet, and only a context
 # whose row holds Nondet gives the tag.
 fixy_test(test_os_spin_budget)
+# test_os_wake_probe reads the wait facts of the process: the pause and the
+# steal of the start-up hook, one probe of the wake cost, and the measured wake
+# of a host profile, which replaces the probe.
+fixy_test(test_os_wake_probe)
 fixy_neg_compile_test(neg_spin_deadline_from_the_foreground
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::Nondet>\\("
   "required for the satisfaction of .CtxOwnsCapability<CtxT, E>.")

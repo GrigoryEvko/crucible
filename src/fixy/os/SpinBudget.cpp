@@ -1,5 +1,11 @@
 // The door of fixy/os/SpinBudget.h: the start-up hook that computes the rate
-// of the counter of the process (the rate of the header).
+// of the counter of the process (the rate of the header), and the cell of the
+// wait facts of the process (the wait facts of the process of the header).
+//
+// The hook also times the pause of the plain arm, and reads the steal share
+// of /proc/stat through the read with no tag of foundation/os/File.h, because
+// a start-up hook has no context.  The facts leave the file only as a budget
+// of the wait engine, or with the tag of Nondet.
 //
 // On aarch64 the hook reads CNTFRQ_EL0.  On x86_64 it reads CPUID through
 // foundation/os/Cpuid.h, and it takes the rate of leaf 0x15 only on an Intel
@@ -17,11 +23,16 @@
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Time.h>
 #include <foundation/NoObject.h>
+#include <fixy/os/HostReads.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Text.h>
 #include <foundation/os/Cpuid.h>
+#include <foundation/os/File.h>
 #include <foundation/os/Hypervisor.h>
+#include <foundation/os/PathText.h>
 #include <foundation/os/SpinHint.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace fixy::time {
@@ -48,6 +59,24 @@ static ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> read_c
     return read_clock_nanos(CalibrationClockKey::make_(), clockid_for(ClockSource_v::Monotonic));
 }
 
+// The cells of the wait facts of the process (the wait facts of the process
+// of the header).  Each is one for each process, so each library reads the
+// same facts.  Zero is no fact in each of them.
+//   g_pause_nanos   the pause in nanoseconds plus one, which the hook of the
+//                   first library writes
+//   g_steal_share   the steal share in thousandths plus one, which the hook
+//                   of the first library writes
+//   g_wake_cell     the rank of the source of the wake cost in the high 32
+//                   bits, and the nanoseconds, up to 2^32 - 1, in the low 32
+//                   bits.  A source of a higher rank replaces it with a
+//                   compare-exchange
+//   g_is_wake_probe_claimed
+//                   true after the first claim of the probe of the wake cost
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint32_t> g_pause_nanos{0};
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint32_t> g_steal_share{0};
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint64_t> g_wake_cell{0};
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<bool> g_is_wake_probe_claimed{false};
+
 }  // namespace detail
 
 namespace {
@@ -67,6 +96,9 @@ constexpr std::uint32_t kBracketsPerSample = 8;
 // library through the dlopen that ran the write.  Before the hook, the rate
 // is zero (the rate of the header).
 constinit TickRate tick_rate_at_load{};
+
+// The low 32 bits of a word of a cell of the facts.
+constexpr std::uint64_t kLowWordMask = 0xFFFFFFFFU;
 
 // One read of CLOCK_MONOTONIC: the span from the start of the clock, or no
 // value for a read that failed.
@@ -175,9 +207,89 @@ struct ClockSample {
     return calibrate_against_the_clock();
 }
 
-// The hook of the rate.  The priority 104 comes after the start-up check of
-// the kernel floor (101), and before each constructor with no priority.
-[[gnu::constructor(104)]] void compute_tick_rate_at_start() noexcept { tick_rate_at_load = read_rate_of_counter(); }
+// The pause of the plain arm of the process: the time of kPauseProbeTurns
+// turns over the turns, or none at the rate of zero or for a counter that
+// did not rise (the wait facts of the process of the header).
+[[nodiscard]] ::foundation::core::Option<::foundation::os::WaitNanoseconds> measure_pause(TickRate rate) noexcept {
+    using Time = ::foundation::core::Option<::foundation::os::WaitNanoseconds>;
+    ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+    std::uint64_t const before = ::foundation::os::read_spin_counter();
+    for (std::uint32_t turn = 0; turn < kPauseProbeTurns; ++turn) {
+        ::foundation::os::spin_turn(arm);
+    }
+    std::uint64_t const after = ::foundation::os::read_spin_counter();
+    if (after <= before) return Time{};
+    return nanoseconds_of(rate, CounterTicks{after - before})
+        .match(
+            [](::foundation::os::WaitNanoseconds total) noexcept {
+                return Time::some(::foundation::os::WaitNanoseconds{total.raw() / kPauseProbeTurns});
+            },
+            []() noexcept { return Time{}; });
+}
+
+// The bytes of the read of /proc/stat: more than its first line.
+inline constexpr std::size_t kStatTextBytes = 256;
+
+// The first line of a text, with no newline.  Complexity: linear in the line.
+[[nodiscard]] ::foundation::core::TextView first_line_of(::foundation::core::TextView text) noexcept {
+    std::size_t length = 0;
+    for (char const character : text) {
+        if (character == '\n') break;
+        ++length;
+    }
+    return text.prefix_up_to(length);
+}
+
+// The steal share of the process, from the first line of /proc/stat, the
+// line of each CPU together, or none when the read fails or the line does
+// not parse.  The hook reads the file through the read with no tag, and the
+// line goes through the one parse of /proc/stat of fixy/os/HostReads.h.
+[[nodiscard]] ::foundation::core::Option<::foundation::os::StealShare> read_steal_share() noexcept {
+    using Share = ::foundation::core::Option<::foundation::os::StealShare>;
+    ::foundation::core::FixedText<kStatTextBytes> text{};
+    if (::foundation::os::detail::read_file_floor_(::foundation::os::AbsoluteCText{"/proc/stat"}, text).is_err()) {
+        return Share{};
+    }
+    return ::fixy::os::cpu_times_of_line(first_line_of(text.view()))
+        .match(
+            [](::fixy::os::CpuTimes times) noexcept {
+                return times.owner == ::fixy::os::CpuTimesOwner::all_cpus ? ::fixy::os::steal_share_of(times) : Share{};
+            },
+            []() noexcept { return Share{}; });
+}
+
+// The fact of a cell of the facts: the word minus one, or none for zero.
+template <class Fact>
+[[nodiscard]] ::foundation::core::Option<Fact> fact_of_cell(std::uint32_t word) noexcept {
+    if (word == 0) return ::foundation::core::Option<Fact>{};
+    return ::foundation::core::Option<Fact>::some(Fact{word - 1});
+}
+
+// Writes a fact into its cell as the word plus one, when the cell holds no
+// fact: the hook of the first library writes it, and a later hook keeps it.
+// A fact of 2^32 - 1 or more counts as 2^32 - 2.
+void write_first_fact(::foundation::core::Atomic<std::uint32_t>& cell, std::uint64_t fact) noexcept {
+    std::uint64_t const kept = fact < kLowWordMask - 1 ? fact : kLowWordMask - 1;
+    static_cast<void>(cell.cas_acq_rel(0, static_cast<std::uint32_t>((kept + 1) & kLowWordMask)));
+}
+
+// The hook of the rate and of the wait facts of the process.  The priority
+// 105 comes after the start-up check of the kernel floor (101) and after the
+// choice of the spin arms (104 of src/foundation/os/SpinHint.cpp), whose
+// plain arm the pause times, and before each constructor with no priority.
+[[gnu::constructor(105)]] void compute_tick_rate_at_start() noexcept {
+    tick_rate_at_load = read_rate_of_counter();
+    if (detail::g_pause_nanos.load_acquire() == 0) {
+        for (::foundation::os::WaitNanoseconds const pause : measure_pause(tick_rate_at_load)) {
+            write_first_fact(detail::g_pause_nanos, pause.raw());
+        }
+    }
+    if (detail::g_steal_share.load_acquire() == 0) {
+        for (::foundation::os::StealShare const steal : read_steal_share()) {
+            write_first_fact(detail::g_steal_share, steal.raw());
+        }
+    }
+}
 
 }  // namespace
 
@@ -185,10 +297,44 @@ namespace detail {
 
 TickRate read_tick_rate_() noexcept { return tick_rate_at_load; }
 
-// The budget comes from the rate at each read, so it needs no cell of its
-// own: a few products, on the path of a wait that spins.
+::foundation::os::WaitFacts read_wait_facts_() noexcept {
+    std::uint64_t const cell = g_wake_cell.load_acquire();
+    ::foundation::core::Option<::foundation::os::WaitNanoseconds> wake{};
+    if ((cell >> 32) != 0) {
+        wake = ::foundation::core::Option<::foundation::os::WaitNanoseconds>::some(
+            ::foundation::os::WaitNanoseconds{cell & kLowWordMask});
+    }
+    return ::foundation::os::WaitFacts{wake,
+                                       fact_of_cell<::foundation::os::WaitNanoseconds>(g_pause_nanos.load_acquire()),
+                                       fact_of_cell<::foundation::os::StealShare>(g_steal_share.load_acquire())};
+}
+
+// The budget comes from the facts and the rate at each read, so it needs no
+// cell of its own: some products, on the path of a wait that spins.
 ::foundation::os::WaitBudget read_wait_budget_() noexcept {
-    return wait_budget_of(::foundation::os::WaitFacts{}, tick_rate_at_load);
+    return wait_budget_of(read_wait_facts_(), tick_rate_at_load);
+}
+
+bool fix_wake_cost_(WakeSource source, ::foundation::os::WaitNanoseconds wake) noexcept {
+    std::uint64_t const rank = static_cast<std::uint64_t>(source);
+    std::uint64_t const nanoseconds = wake.raw() < kLowWordMask ? wake.raw() : kLowWordMask;
+    std::uint64_t const desired = (rank << 32) | nanoseconds;
+    std::uint64_t seen = g_wake_cell.load_acquire();
+    for (;;) {
+        if ((seen >> 32) >= rank) return false;
+        bool const is_written = g_wake_cell.cas_acq_rel(seen, desired)
+                                    .match([](::foundation::core::Unit) noexcept { return true; },
+                                           [&seen](::foundation::core::CasRefusal<std::uint64_t> refusal) noexcept {
+                                               seen = refusal.observed;
+                                               return false;
+                                           });
+        if (is_written) return true;
+    }
+}
+
+bool claim_wake_probe_() noexcept {
+    if ((g_wake_cell.load_acquire() >> 32) != 0) return false;
+    return !g_is_wake_probe_claimed.exchange_acq_rel(true);
 }
 
 }  // namespace detail
