@@ -1491,6 +1491,33 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::os::LineTooLong,
      "the error of a line longer than the buffer of its reader: it holds nothing, and it is never a value in a "
      "kernel signature"},
+    {^^::foundation::core::WordCursor,
+     "a cursor of the words of a text: a borrow of a run of characters, as a TextView, that owns nothing and makes "
+     "no claim about what a word holds"},
+    {^^::fixy::os::FileLinesError, kPayload},
+    {^^::fixy::os::FileLinesRead, kPayload},
+    {^^::fixy::os::LongLine,
+     "the domain of a count of the lines longer than the buffer of a reader: an empty tag of a count, and no value "
+     "of it exists"},
+    {^^::fixy::os::HostReadError, kPayload},
+    {^^::fixy::os::UnknownClock,
+     "the domain of a count of the clocksources that no enumerator names: an empty tag of a count, and no value of "
+     "it exists"},
+    {^^::fixy::os::TimekeepingFacts, kPayload},
+    {^^::fixy::os::IdleFacts, kPayload},
+    {^^::fixy::os::IdleState, kPayload},
+    {^^::fixy::os::ProcfsTick,
+     "the domain of a count of the ticks of the clock of procfs: an empty tag of a count, and no value of it "
+     "exists"},
+    {^^::fixy::os::ProcfsTickRate, kPayload},
+    {^^::fixy::os::CpuSteal, kPayload},
+    {^^::fixy::os::TimerInterrupt,
+     "the domain of a count of the interrupts of a local timer: an empty tag of a count, and no value of it exists"},
+    {^^::fixy::os::CpuTimerCount, kPayload},
+    {^^::fixy::os::LocalTimerCounts, kPayload},
+    {^^::fixy::os::Timeslice,
+     "the domain of a count of the runs of a thread on a CPU: an empty tag of a count, and no value of it exists"},
+    {^^::fixy::os::ThreadSchedStat, kPayload},
     {^^::fixy::ReleasedMapping,
      "the address and the length of the pages of a mapping that its owner released: it owns nothing and makes no "
      "claim about the bytes"},
