@@ -3,15 +3,20 @@
 // The vocabulary of the purge of a chunk source (the purge of
 // foundation/alloc/Window.h).
 //
-//   PurgeCensus              the counts of one purge of one generation
+//   PurgeCensus              the counts of one step of a purge
+//   add_census(total, more)  the sum of two censuses
+//   PurgeStep                the census of one step and its progress: the
+//                            flip of the epoch, or the rest carried to the
+//                            next step
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
 //   HostChunkPurgeDoor       the owner of the proof of the one purger of the
 //                            host source of the root
 //   purge_host_chunks(writer)
-//                            purges the older dirty generation of the host
-//                            source, for the one purger of the host (the
-//                            purge of the host of foundation/alloc/Root.h)
+//                            one step of the purge of the older dirty
+//                            generation of the host source, for the one
+//                            purger of the host (the purge of the host of
+//                            foundation/alloc/Root.h)
 //
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
@@ -22,10 +27,11 @@
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace foundation::alloc {
 
-// The counts of one generation of a purge (the purge): the chunks that went
+// The counts of one step of a purge (the purge): the chunks that went
 // purged, the decommits that gave their pages back, and the decommits that
 // the kernel refused with the chunks that they kept dirty.
 struct PurgeCensus final {
@@ -33,6 +39,33 @@ struct PurgeCensus final {
     ::foundation::core::ElementCount runs{std::size_t{0}};
     ::foundation::core::ElementCount refused_runs{std::size_t{0}};
     ::foundation::core::ElementCount refused_chunks{std::size_t{0}};
+};
+
+// The sum of two censuses, such as of the steps of one generation.  The
+// counts of a window stay far below the range of a count, so no sum wraps.
+[[nodiscard]] constexpr PurgeCensus add_census(PurgeCensus total, PurgeCensus more) noexcept {
+    return PurgeCensus{
+        .purged_chunks = ::foundation::core::ElementCount{total.purged_chunks.raw() + more.purged_chunks.raw()},
+        .runs = ::foundation::core::ElementCount{total.runs.raw() + more.runs.raw()},
+        .refused_runs = ::foundation::core::ElementCount{total.refused_runs.raw() + more.refused_runs.raw()},
+        .refused_chunks = ::foundation::core::ElementCount{total.refused_chunks.raw() + more.refused_chunks.raw()},
+    };
+}
+
+// The progress of one step of a purge (the purge).
+enum class PurgeProgress : std::uint8_t {
+    // The older generation of each node was empty at the end of the step, so
+    // the step flipped the epoch.
+    flipped,
+    // The step spent its bound of runs, and the older generation keeps the
+    // rest for the next step.  The epoch did not flip.
+    carried,
+};
+
+// The census of one step of a purge and its progress (the purge).
+struct PurgeStep final {
+    PurgeCensus census{};
+    PurgeProgress progress{PurgeProgress::carried};
 };
 
 // The role of the one purger of a chunk source (the purge).
@@ -54,12 +87,13 @@ using ChunkPurgeWriter = ::foundation::SoleWriterProof<Owner, ChunkSourcePurge>;
 // singleton claim of the purger of the process.
 class HostChunkPurgeDoor;
 
-// Purges the older dirty generation of the host source of the root, and then
-// flips its epoch (the purge of foundation/alloc/Window.h).  The writer
-// proves the one purger of the host source, and only HostChunkPurgeDoor
-// makes it.  No other door purges the host source: the root gives the source
-// out to no caller.  The call initializes the root at its first use.
-// Complexity: the purge of one generation of the host source.
-[[nodiscard]] PurgeCensus purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept;
+// One step of the purge of the older dirty generation of the host source of
+// the root (purge_step of foundation/alloc/Window.h).  The writer proves the
+// one purger of the host source, and only HostChunkPurgeDoor makes it.  No
+// other door purges the host source: the root gives the source out to no
+// caller.  The call initializes the root at its first use.  Complexity: one
+// step of the purge of the host source, at most kPurgeRunsPerStep madvise
+// calls.
+[[nodiscard]] PurgeStep purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept;
 
 }  // namespace foundation::alloc

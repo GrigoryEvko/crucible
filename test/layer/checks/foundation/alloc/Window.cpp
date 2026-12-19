@@ -5,6 +5,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/core/Index.h>
 
+#include <concepts>
 #include <cstddef>
 #include <type_traits>
 
@@ -56,8 +57,12 @@ static_assert(!std::is_copy_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>)
 static_assert(!std::is_move_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>);
 static_assert(!std::is_default_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>);
 template <class S>
-concept PurgesWithNoWriter = requires(S& source) { source.purge_dirty_generation(); };
-static_assert(!PurgesWithNoWriter<ChunkSource>);
+concept PurgesWithNoWriter = requires(S& source) { source.purge_step(); };
+template <class S, class Owner>
+concept PurgesWithWriter = requires(S& source, ChunkPurgeWriter<Owner> const& writer) {
+    { source.purge_step(writer) } -> std::same_as<PurgeStep>;
+};
+static_assert(!PurgesWithNoWriter<ChunkSource> && PurgesWithWriter<ChunkSource, SamplePurgeOwner>);
 
 // The diagnostic gives its text only to a caller that holds it.
 template <class D>

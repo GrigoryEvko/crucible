@@ -433,9 +433,10 @@ bool ChunkSource::decommit_run_(ChunkIndex first, std::size_t count) noexcept {
         .is_ok();
 }
 
-bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
-                               NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current, os::NumaNodeId node,
-                               PurgeCensus& census) noexcept {
+ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
+                                                NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
+                                                os::NumaNodeId node, PurgeCensus& census,
+                                                std::size_t& runs_left) noexcept {
     ChunkView const view = chunk_records_.view();
     // The batch keeps its chunks in the order of their index as it fills.
     core::FixedList<ChunkBuilt, kPurgeBatch> batch{};
@@ -454,7 +455,7 @@ bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_
     }
     std::size_t const count = batch.size();
     std::size_t start = 0;
-    while (start < count) {
+    while (start < count && runs_left > 0) {
         std::uint32_t const first = batch.get(start).expect("a start below the count holds a chunk")->index().raw();
         std::size_t length = 1;
         while (start + length < count
@@ -462,6 +463,7 @@ bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_
                       == first + length) {
             ++length;
         }
+        --runs_left;
         bool const is_returned = decommit_run_(ChunkIndex{first}, length);
         if (is_returned) {
             census.runs = core::ElementCount{census.runs.raw() + 1};
@@ -483,10 +485,16 @@ bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_
         }
         start += length;
     }
-    return count == kPurgeBatch;
+    // The chunks that the bound did not reach go back onto the older
+    // generation, so a later step takes them.
+    for (std::size_t index = start; index < count; ++index) {
+        older.push(view, node, *batch.get(index).expect("a position below the count holds a chunk"));
+    }
+    if (start < count) return BatchEnd::bound_spent;
+    return count == kPurgeBatch ? BatchEnd::full : BatchEnd::emptied;
 }
 
-PurgeCensus ChunkSource::purge_dirty_generation_() noexcept {
+PurgeStep ChunkSource::purge_step_() noexcept {
     if (purging_.exchange_acq_rel(1) != 0) {
         core::fatal("foundation: two purges ran on one chunk source at one time.  The owner of the writer of the "
                     "purge must keep one purger of the source, such as with the singleton claim of the purger of "
@@ -495,14 +503,28 @@ PurgeCensus ChunkSource::purge_dirty_generation_() noexcept {
     std::uint32_t const epoch = dirty_epoch_.load_acquire();
     NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older = dirty_generation_(epoch + 1);
     NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current = dirty_generation_(epoch);
-    PurgeCensus census{};
+    PurgeStep step{};
+    std::size_t runs_left = kPurgeRunsPerStep;
+    bool is_carried = false;
     for (auto const index : core::IndexRange<os::kMaxNumaNodes>{}) {
         os::NumaNodeId const node{index};
-        while (purge_batch_(older, current, node, census)) {}
+        BatchEnd end = BatchEnd::full;
+        while (end == BatchEnd::full) {
+            // A spent bound before the next batch carries the rest, also when
+            // the generation of the node happens to be empty.
+            end = runs_left == 0 ? BatchEnd::bound_spent : purge_batch_(older, current, node, step.census, runs_left);
+        }
+        if (end == BatchEnd::bound_spent) {
+            is_carried = true;
+            break;
+        }
     }
-    static_cast<void>(dirty_epoch_.fetch_add_acq_rel(1));
+    if (!is_carried) {
+        static_cast<void>(dirty_epoch_.fetch_add_acq_rel(1));
+        step.progress = PurgeProgress::flipped;
+    }
     purging_.store_release(0);
-    return census;
+    return step;
 }
 
 void detail::publish_host_window_(WindowRecord record, WindowTable& table) noexcept {

@@ -462,11 +462,11 @@ struct RootDoor {
     // The span source of the process, after the init.
     [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
 
-    // The purge of the host source, after the init, for the one purger of
-    // the host (the purge of the host).
-    [[nodiscard]] static PurgeCensus purge_host(AllocRoot& root,
-                                                ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
-        return root.host_source_.get()->purge_dirty_generation(writer);
+    // One step of the purge of the host source, after the init, for the one
+    // purger of the host (the purge of the host).
+    [[nodiscard]] static PurgeStep purge_host(AllocRoot& root,
+                                              ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+        return root.host_source_.get()->purge_step(writer);
     }
 
 private:
@@ -633,7 +633,7 @@ void ThreadHeapDuty::end() && noexcept {
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
-PurgeCensus purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+PurgeStep purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
     ensure_root();
     return detail::RootDoor::purge_host(alloc_root_, writer);
 }

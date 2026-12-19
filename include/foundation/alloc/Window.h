@@ -52,10 +52,11 @@
 //                                    as an OwnedChunk of a new life, or none
 //   ChunkPurgeWriter<Owner>          the proof of the one purger of a source
 //                                    that Owner holds (the purge)
-//   source.purge_dirty_generation(writer)
-//                                    gives the pages of the older dirty
-//                                    generation back to the kernel, and
-//                                    flips the epoch (the purge)
+//   source.purge_step(writer)        gives the pages of at most
+//                                    kPurgeRunsPerStep runs of the older
+//                                    dirty generation back to the kernel,
+//                                    and flips the epoch when that
+//                                    generation is empty (the purge)
 //   WindowTableWriter<Owner>         the proof of the one writer of a window
 //                                    table that Owner holds (the writers of a
 //                                    table)
@@ -178,10 +179,13 @@
 //   The decay reads no clock: the dirty chunks of a node are in two
 //   generations, and the parity of an epoch names the current one.  A
 //   release pushes onto the current generation and stamps the epoch in the
-//   record.  purge_dirty_generation empties the older generation of each
-//   node, and then raises the epoch, so the current generation becomes the
-//   older one.  So each chunk that a purge gives back went dirty before the
-//   last flip.  When the caller flips once each decay time D, a purged chunk
+//   record.  The steps of purge_step empty the older generation of each
+//   node, and the step that finds it empty raises the epoch, so the current
+//   generation becomes the older one.  So each chunk that a purge gives back
+//   went dirty before the last flip.  One step gives back at most
+//   kPurgeRunsPerStep runs, so a caller such as the publish stage of the
+//   background thread spends a bounded time in one call, and the older
+//   generation keeps the rest for the next step.  When the caller flips once each decay time D, a purged chunk
 //   was dirty at least D and at most 2D.  A release that read the epoch just
 //   before a flip pushes onto the generation that the flip makes older, so it
 //   still waits a whole period.  Only a release that the scheduler holds
@@ -250,6 +254,10 @@ enum class ChunkRelease : std::uint8_t {
 // The most dirty chunks of one node that one batch of a purge holds (the
 // purge).
 inline constexpr std::size_t kPurgeBatch = 64;
+
+// The most runs that one step of a purge gives back, one madvise and one
+// shootdown of the TLB for each (the purge).
+inline constexpr std::size_t kPurgeRunsPerStep = 32;
 
 // The largest count of the characters of the text of a WindowDiagnostic.
 inline constexpr std::size_t kWindowDiagnosticBytes = 384;
@@ -352,7 +360,7 @@ private:
 //                            write the owner of one built record and one
 //                            entry of the chunk map, and link one record
 //                            on a dirty stack of the source, or off it
-//   purge_dirty_generation   gives the frames of dirty chunks back with
+//   purge_step               gives the frames of dirty chunks back with
 //                            MADV_DONTNEED.  Each page stays mapped with
 //                            its access and reads zero, and no borrow of a
 //                            caller names a byte of a dirty chunk: no door
@@ -477,30 +485,33 @@ public:
     [[nodiscard]] ::foundation::core::Option<OwnedChunk>
     take_dirty_chunk_of_other_node(::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
 
-    // Purges the older dirty generation of each node, and then flips the
-    // epoch, so the current generation becomes the older one (the purge).
-    // Each chunk of the older generation went dirty before the last flip.
-    // The door pops the older generation of a node in batches of
-    // kPurgeBatch, each in the order of the index of its chunks, until the
-    // generation is empty.  Each run of adjacent chunks goes back with one
-    // madvise(MADV_DONTNEED) of a part of the range of its extent, which
-    // Reservation::part_of makes with no call.  Each chunk of a run that the
-    // kernel took goes from dirty to purged with the proof of the decommit,
-    // onto the purged stack of its node.  A refused run, or a run whose
-    // extent holds no range yet, keeps each chunk dirty on the current
-    // generation, and the census counts it.  So no popped chunk leaves both
-    // generations and the purged stack.
+    // One step of the purge of the older dirty generation of each node (the
+    // purge).  Each chunk of the older generation went dirty before the last
+    // flip.  The step pops the older generation of a node in batches of
+    // kPurgeBatch, each in the order of the index of its chunks.  Each run of
+    // adjacent chunks goes back with one madvise(MADV_DONTNEED) of a part of
+    // the range of its extent, which Reservation::part_of makes with no call.
+    // Each chunk of a run that the kernel took goes from dirty to purged with
+    // the proof of the decommit, onto the purged stack of its node.  A
+    // refused run, or a run whose extent holds no range yet, keeps each chunk
+    // dirty on the current generation, and the census counts it.
+    //   The step gives back at most kPurgeRunsPerStep runs.  When it spends
+    // that bound, it puts the rest of its batch back onto the older
+    // generation and gives carried, and the epoch stays.  When the older
+    // generation of each node is empty, the step flips the epoch, so the
+    // current generation becomes the older one, and gives flipped.  So no
+    // popped chunk leaves both generations and the purged stack.
     //   A purge changes only which pages are resident and which address a
     // later take gives.  It changes no value that a caller reads: a dirty
     // chunk holds no live block, and its take gives a new life in each case.
-    // One purge runs at a time: the writer proves the one purger of the
-    // source.  A second purge at the same time still ends the process, as a
-    // check of the owner that made the proof.  Complexity: O(chunks of the
-    // older generation * kPurgeBatch) moves of the batches, one madvise for
-    // each run, and O(kMaxNumaNodes) pops of empty stacks.
+    // One step runs at a time: the writer proves the one purger of the
+    // source.  A second step at the same time still ends the process, as a
+    // check of the owner that made the proof.  Complexity: at most
+    // kPurgeRunsPerStep madvise calls, O(kPurgeRunsPerStep * kPurgeBatch)
+    // moves of the batches, and O(kMaxNumaNodes) pops of empty stacks.
     template <class Owner>
-    [[nodiscard]] PurgeCensus purge_dirty_generation(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
-        return purge_dirty_generation_();
+    [[nodiscard]] PurgeStep purge_step(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
+        return purge_step_();
     }
 
 private:
@@ -523,17 +534,29 @@ private:
     [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
     bytes_of_chunk_(OwnedChunk chunk) noexcept;
 
-    // The body of purge_dirty_generation (the purge).
-    [[nodiscard]] PurgeCensus purge_dirty_generation_() noexcept;
+    // How one batch of a purge ended (the purge).
+    enum class BatchEnd : std::uint8_t {
+        // The pop found the older generation of the node empty.
+        emptied,
+        // The batch was full, so the generation can hold more.
+        full,
+        // The bound of runs ran out, and the rest of the batch went back onto
+        // the older generation.
+        bound_spent,
+    };
+
+    // The body of purge_step (the purge).
+    [[nodiscard]] PurgeStep purge_step_() noexcept;
 
     // The dirty generation of the parity of the epoch (the purge).
     [[nodiscard]] NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& dirty_generation_(std::uint32_t epoch) noexcept;
 
-    // One batch of the older generation of the node (the purge): gives true
-    // when the batch was full, so the generation can hold more.
-    [[nodiscard]] bool purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
-                                    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
-                                    ::foundation::os::NumaNodeId node, PurgeCensus& census) noexcept;
+    // One batch of the older generation of the node, with at most runs_left
+    // runs, each of which it takes from runs_left (the purge).
+    [[nodiscard]] BatchEnd purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
+                                        NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
+                                        ::foundation::os::NumaNodeId node, PurgeCensus& census,
+                                        std::size_t& runs_left) noexcept;
 
     // The pages of the run of count chunks from first given back: one
     // madvise of a part of the range of the extent, or false when the kernel

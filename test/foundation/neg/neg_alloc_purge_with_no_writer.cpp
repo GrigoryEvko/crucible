@@ -7,7 +7,7 @@
 namespace {
 
 [[maybe_unused]] void purge_with_no_writer(::foundation::alloc::ChunkSource& source) noexcept {
-    static_cast<void>(source.purge_dirty_generation());
+    static_cast<void>(source.purge_step());
 }
 
 }  // namespace

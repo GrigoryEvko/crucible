@@ -3967,7 +3967,7 @@ foundation_neg_compile_test(neg_alloc_purge_writer_outside_its_owner
   "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = .anonymous.::PurgeOwner. Role = foundation::alloc::ChunkSourcePurge.. is private within this context"
   "neg_alloc_purge_writer_outside_its_owner\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_alloc_purge_with_no_writer
-  "no matching function for call to .foundation::alloc::ChunkSource::purge_dirty_generation\\(\\)."
+  "no matching function for call to .foundation::alloc::ChunkSource::purge_step\\(\\)."
   "neg_alloc_purge_with_no_writer\\.cpp:[0-9]+:[0-9]+: error:")
 # The purge of the host source takes only the proof of the door of the one
 # purger of the host.

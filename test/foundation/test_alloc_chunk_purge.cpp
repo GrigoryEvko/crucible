@@ -2,13 +2,16 @@
 // foundation/alloc/Window.h).
 //
 //   - A released chunk waits one generation: the first purge keeps it dirty,
-//     the second gives its pages back and makes it purged.  The take of the
+//     the second gives its pages back and makes it purged.  A purge here is
+//     the steps of one generation up to its flip.  The take of the
 //     purged chunk ends its life, and the chunk reads zero.
 //   - Adjacent dirty chunks go back in one run, and a gap starts a new run.
 //   - A run at the start of an extent and a run at its end each go back in
 //     one call, and a run stops at the guard chunk of the extent.
 //   - A node with 200 dirty chunks goes back whole, in batches of 64, and
 //     each chunk comes back from the purged stack.
+//   - One step gives back at most kPurgeRunsPerStep runs and carries the
+//     rest, and the step that empties the older generation flips.
 //   - A refused decommit keeps each chunk of its run dirty, the census counts
 //     it, and the next purge gives the chunks back once the kernel takes them.
 //   - Four threads send chunks through the stacks while a fifth purges.  Each
@@ -26,6 +29,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/NumaNode.h>
@@ -74,9 +78,22 @@ inline constexpr os::NumaNodeId kNodeZero{core::Index<os::kMaxNumaNodes>{core::S
 // of the one purger at each purge (the purge of foundation/alloc/Window.h).
 class TestPurger final {
 public:
-    [[nodiscard]] static alloc::PurgeCensus purge(alloc::ChunkSource& source) noexcept {
+    // One step of the purge.
+    [[nodiscard]] static alloc::PurgeStep step(alloc::ChunkSource& source) noexcept {
         alloc::ChunkPurgeWriter<TestPurger> const writer{};
-        return source.purge_dirty_generation(writer);
+        return source.purge_step(writer);
+    }
+
+    // The steps of one generation up to its flip, and the sum of their
+    // censuses.
+    [[nodiscard]] static alloc::PurgeCensus purge(alloc::ChunkSource& source) noexcept {
+        alloc::PurgeStep one = step(source);
+        alloc::PurgeCensus total = one.census;
+        while (one.progress == alloc::PurgeProgress::carried) {
+            one = step(source);
+            total = alloc::add_census(total, one.census);
+        }
+        return total;
     }
 };
 
@@ -187,6 +204,35 @@ void node_with_many_chunks_purges_each(TestRunnerCtx const& test) {
     pass(test, "  node_with_many_chunks_purges_each: PASSED\n");
 }
 
+void step_bounds_its_runs(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    // Each second chunk goes dirty, so each dirty chunk is a run of its own:
+    // two full bounds and one run more.
+    std::uint32_t const runs = core::narrow<std::uint32_t>(2 * alloc::kPurgeRunsPerStep + 1)
+                                   .expect("two bounds of runs fit a count of 32 bits");
+    for (std::uint32_t index = 0; index < runs; ++index) {
+        source.release_chunk(start_next_chunk(source, alloc::HeapId{3}), kNodeZero).expect("a new chunk holds no slab");
+        static_cast<void>(start_next_chunk(source, alloc::HeapId{3}));
+    }
+    // The older generation is empty, so the first step flips at once.
+    alloc::PurgeStep const flip = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, flip.progress == alloc::PurgeProgress::flipped && flip.census.runs.raw() == 0);
+    alloc::PurgeStep const first = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, first.progress == alloc::PurgeProgress::carried);
+    CRUCIBLE_TEST_ASSERT(test, first.census.runs.raw() == alloc::kPurgeRunsPerStep);
+    alloc::PurgeStep const second = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, second.progress == alloc::PurgeProgress::carried);
+    CRUCIBLE_TEST_ASSERT(test, second.census.runs.raw() == alloc::kPurgeRunsPerStep);
+    alloc::PurgeStep const last = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, last.progress == alloc::PurgeProgress::flipped && last.census.runs.raw() == 1);
+    std::uint32_t taken = 0;
+    while (source.take_dirty_chunk(kNodeZero, owner_of_test()).is_some()) {
+        ++taken;
+    }
+    CRUCIBLE_TEST_ASSERT(test, taken == runs);
+    pass(test, "  step_bounds_its_runs: PASSED\n");
+}
+
 void refused_decommit_keeps_the_chunks_dirty(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
     alloc::OwnedChunk const first = start_next_chunk(source, alloc::HeapId{3});
@@ -287,6 +333,7 @@ int main() {
     adjacent_chunks_go_back_in_one_run(test);
     runs_at_each_end_of_an_extent(test);
     node_with_many_chunks_purges_each(test);
+    step_bounds_its_runs(test);
     refused_decommit_keeps_the_chunks_dirty(test);
     threads_cycle_chunks_beside_a_purger(test);
     pass(test, "test_alloc_chunk_purge: PASSED\n");
