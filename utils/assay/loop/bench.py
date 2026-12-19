@@ -116,9 +116,9 @@ Cores of a run
     claimed() takes the cores of one claim.  It reads the groups of the cores
     that share one L3 cache, from the cache of level 3 in sysfs
     (cpuN/cache/indexK/shared_cpu_list).  When sysfs gives no such cache for
-    any core, the cores are one group.  In a group, the cores of a low recent
-    share of steal come first, from the lowest share, then the cores with no
-    recent busy time, then the cores of a higher share, then the lower
+    any core, the cores are one group.  In a group, the cores of a low share
+    of steal in their last runs come first, from the lowest share, then the
+    cores with no run in the record, then the cores of a higher share, then the lower
     numbers (the steal time).  The group with the lower sum of the ranks of
     its cores comes first, then the lower sum of their shares, then the group
     of the lower first core.  A claim that fits in one group takes all its cores in
@@ -169,21 +169,26 @@ Steal time
     each core of its claim, also with no steal: the date in UTC, the core, the
     steal time and the wall time of the run, as
     "2026-12-19T01:00:00Z cpu228 40 ms 61.200 s".  A probe of the claim adds
-    no line.  The recent share of steal of a core is the steal time of its
-    runs of the last RECENT_S seconds over their wall time.  The vCPUs of
-    luks-a lose a p90 of 0.030 % of their time to steal, and a vCPU loses a
-    tick in about 10 % of its windows of 10 s, so a rule of no steal at all
-    refuses each core that does work.  A share of at most SHARE_LOW_PCT % is
-    low.  A core with no run in that time has no known share: an idle vCPU in
-    HLT accrues no steal, so its quiet record tells nothing.  A write keeps
-    the lines of the last RECORD_KEEP_S seconds when the record grows past
-    RECORD_PRUNE_BYTES.  To clear the record of a host, delete the file.
+    no line.  The share of steal of a core is the steal time of its last
+    CORE_RUNS runs over their wall time, of the lines of the last
+    RECORD_KEEP_S seconds.  An idle vCPU in HLT accrues no steal, so a time
+    with no run tells nothing of a core, and its last runs stay its share
+    however old they are.  A core with no run in the record has no known
+    share.  The vCPUs of luks-a lose a p90 of 0.030 % of their time to steal,
+    and a vCPU loses a tick in about 10 % of its windows of 10 s, so a rule
+    of no steal at all refuses each core that does work.  A share of at most
+    SHARE_LOW_PCT % is low.  A write keeps the lines of the last
+    RECORD_KEEP_S seconds when the record grows past RECORD_PRUNE_BYTES.  To
+    clear the record of a host, delete the file.
 
-    A reserved core whose recent share passes SHARE_OUT_PCT % is out of each
-    claim, and a line names it (excluded_cores()).  It comes back when its
-    runs of the last RECENT_S seconds fall under the bound.  The fence of the
-    host, such as the partition bench.slice, stays as the host sets it.  An
-    A/B takes its cores in the same order.
+    A reserved core whose last runs lost more than SHARE_OUT_PCT % of their
+    busy time is out of each claim, and a line names it (excluded_cores()).
+    The share that judges it takes at least BUSY_FLOOR_S of busy time, so one
+    tick in one short run does not put a core out.  A core out of the claims
+    runs no bench, so it stays out until its last runs pass RECORD_KEEP_S, or
+    until a person deletes the record.  The fence of the host, such as the
+    partition bench.slice, stays as the host sets it.  An A/B takes its cores
+    in the same order.
 
     The rounds of one bench hold one claim, so the record of a round puts a
     core out only of the next claim.  Between two rounds the command reads
@@ -233,6 +238,7 @@ rounds of a bench refused a report, and 2 on a usage error or a failed self-test
 from __future__ import annotations
 
 import calendar
+import collections
 import contextlib
 import dataclasses
 import fcntl
@@ -292,10 +298,13 @@ STAT_FILE = Path("/proc/stat")
 STEAL_COLUMN = 8
 # The record of the runs on each core, with their steal time and their wall time, in CORE_LOCK_DIR (the steal time).
 STEAL_RECORD = "steal-record.txt"
-# The age of the lines of the record that count toward the recent share of steal of a core, in seconds (the steal
-# time).
-RECENT_S = 30 * 60
-# The share of the busy time of a core, in percent, above which its recent steal puts it out of each claim, and the
+# The runs of a core whose steal judges it, its last runs, and the least busy time over which its share is judged, in
+# seconds (the steal time).  A run lasts about 10 s to 60 s, so 20 runs hold minutes of busy time.  A share of
+# SHARE_OUT_PCT of BUSY_FLOOR_S is 100 ms, 10 ticks of the steal column, while a vCPU of luks-a loses a tick in about
+# 10 % of its windows of 10 s.  So one tick in one short run does not put a core out.
+CORE_RUNS = 20
+BUSY_FLOOR_S = 100.0
+# The share of the busy time of a core, in percent, above which the steal of its last runs puts it out of each claim, and the
 # share at most which it is low.  The vCPUs of luks-a lose a p90 of 0.030 % of their time to steal (the steal time).
 # The harness bounds the loss of a spinning thread by the same share (kSpinLostShareDivisor of HARNESS), and the
 # self-test refuses two shares that differ.
@@ -743,8 +752,8 @@ def cache_groups(cores: tuple[int, ...], cpu_root: Path = CPU_ROOT) -> tuple[tup
 def ranked_groups(groups: tuple[tuple[int, ...], ...], load: dict[int, CoreLoad]) -> tuple[tuple[int, ...], ...]:
     """Return the groups in the order of a claim, and the cores of each group in that order (the cores of a run).
 
-    In a group, the cores of a low recent share of steal come first, from the lowest share, then the cores with no
-    recent busy time, then the cores of a higher share, and then the lower number (rank_of()).  A group with the lower
+    In a group, the cores of a low share of steal in their last runs come first, from the lowest share, then the cores
+    with no run in the record, then the cores of a higher share, and then the lower number (rank_of()).  A group with the lower
     sum of the ranks of its cores comes first, then the lower sum of the shares, then the lower first core.
     Complexity: O(n log n) in the cores.
     """
@@ -858,19 +867,30 @@ def lock_dir_of(root: Path = REPO_ROOT) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class CoreLoad:
-    """The recent runs of one core in the record: the sum of their steal time in ms and of their wall time in s."""
+    """The last runs of one core in the record: the sum of their steal time in ms, the sum of their wall time in s, and
+    their count."""
 
     stolen_ms: float
     wall_s: float
+    runs: int = 0
 
     @property
     def share_pct(self) -> float:
         """Return the steal time of the runs as a share of their wall time, in percent, or 0 for no wall time."""
         return 100.0 * self.stolen_ms / (self.wall_s * 1000.0) if self.wall_s > 0 else 0.0
 
+    @property
+    def judged_pct(self) -> float:
+        """Return the steal time of the runs as a share of the larger of their wall time and BUSY_FLOOR_S, in percent.
 
-# The ranks of a core in the order of a claim: a low recent share of steal, no recent busy time, and a share above
-# the low bound (the steal time).
+        A core with little busy time is judged as if it had BUSY_FLOOR_S of it, so a tick of steal in one short run
+        does not put it out of the claims (excluded_cores()).
+        """
+        return 100.0 * self.stolen_ms / (max(self.wall_s, BUSY_FLOOR_S) * 1000.0)
+
+
+# The ranks of a core in the order of a claim: a low share of steal in its last runs, no run in the record, and a
+# share above the low bound (the steal time).
 RANK_LOW = 0
 RANK_UNKNOWN = 1
 RANK_RAISED = 2
@@ -907,10 +927,13 @@ def run_line_of(line: str) -> RunLine | None:
 
 
 def read_steal_load(record: Path, moment: float | None = None) -> dict[int, CoreLoad]:
-    """Return the load of each core in the runs of the last RECENT_S seconds of the record (the steal time).
+    """Return the load of each core in its last CORE_RUNS runs of the record, of the last RECORD_KEEP_S seconds (the
+    steal time).
 
-    An idle vCPU in HLT accrues no steal, so a core with no recent run has no load: its steal is not known.  A line
-    that does not read, and a record that does not exist, count nothing.
+    An idle vCPU in HLT accrues no steal, so a time with no run tells nothing of a core, and the last runs of a core
+    stay its load however old they are, up to RECORD_KEEP_S.  A core with no run in that time has no load: its steal
+    is not known.  The record holds its lines in the order of their writes, so the last lines of a core are its last
+    runs.  A line that does not read, and a record that does not exist, count nothing.
 
     Args:
         record: The record file
@@ -918,29 +941,32 @@ def read_steal_load(record: Path, moment: float | None = None) -> dict[int, Core
 
     Complexity: linear in the lines.
     """
-    oldest = (time.time() if moment is None else moment) - RECENT_S
-    sums: dict[int, tuple[float, float]] = {}
+    oldest = (time.time() if moment is None else moment) - RECORD_KEEP_S
+    last: dict[int, collections.deque[RunLine]] = {}
     for line in read_text(record).splitlines():
         found = run_line_of(line)
         if found is None or found.stamp < oldest:
             continue
-        stolen_ms, wall_s = sums.get(found.core, (0.0, 0.0))
-        sums[found.core] = (stolen_ms + found.stolen_ms, wall_s + found.wall_s)
-    return {core: CoreLoad(stolen_ms, wall_s) for core, (stolen_ms, wall_s) in sums.items()}
+        last.setdefault(found.core, collections.deque(maxlen=CORE_RUNS)).append(found)
+    return {
+        core: CoreLoad(sum(run.stolen_ms for run in runs), sum(run.wall_s for run in runs), len(runs))
+        for core, runs in last.items()
+    }
 
 
-def excluded_cores(load: dict[int, CoreLoad]) -> dict[int, float]:
-    """Return the share in percent of each core whose recent steal passes SHARE_OUT_PCT of its busy time (the steal
-    time).
+def excluded_cores(load: dict[int, CoreLoad]) -> dict[int, CoreLoad]:
+    """Return the load of each core whose last runs lost more than SHARE_OUT_PCT % of their busy time to steal, judged
+    over at least BUSY_FLOOR_S (CoreLoad.judged_pct, the steal time).
 
-    A claim takes no such core.  The core comes back when its runs of the last RECENT_S seconds fall under the bound.
+    A claim takes no such core, so the core runs no bench, and its last runs keep it out until they pass
+    RECORD_KEEP_S.  A host that stole from a core ends nothing of its record: a delete of the record clears it.
     """
-    return {core: found.share_pct for core, found in sorted(load.items()) if found.share_pct > SHARE_OUT_PCT}
+    return {core: found for core, found in sorted(load.items()) if found.judged_pct > SHARE_OUT_PCT}
 
 
 def rank_of(core: int, load: dict[int, CoreLoad]) -> tuple[int, float, int]:
-    """Return the key of a core in the order of a claim: its rank, its recent share of steal, and its number (the
-    steal time)."""
+    """Return the key of a core in the order of a claim: its rank, its share of steal in its last runs, and its number
+    (the steal time)."""
     found = load.get(core)
     if found is None or found.wall_s <= 0:
         return (RANK_UNKNOWN, 0.0, core)
@@ -1127,7 +1153,7 @@ def claimed(
 
     With no reserved core and no CRUCIBLE_BENCH_CORE, the block gets no pin and no lock.  `loop evidence run
     measurement` takes a claim for each run of a bench (assay.loop.evidence.measurement).  A reserved core whose
-    recent steal passes the bound of excluded_cores() is out of the claim, and a line names it.  The claim takes the
+    last runs pass the bound of excluded_cores() is out of the claim, and a line names it.  The claim takes the
     cores in the order of ranked_groups().
 
     Args:
@@ -1163,10 +1189,10 @@ def claimed(
     load = read_steal_load(record, hooks.clock())
     if reserved.source:
         excluded = excluded_cores({core: load[core] for core in cores if core in load})
-        for core, share in excluded.items():
+        for core, kept_out in excluded.items():
             warn(
-                f"cpu{core} is out of the claims: its runs of the last {RECENT_S // 60} min lost {share:.3f} % of "
-                f"their time to steal, more than {SHARE_OUT_PCT:g} %"
+                f"cpu{core} is out of the claims: its last {bench_record.counted(kept_out.runs, 'run')} lost "
+                f"{kept_out.judged_pct:.3f} % of their busy time to steal, more than {SHARE_OUT_PCT:g} %"
             )
         cores = tuple(core for core in cores if core not in excluded)
     if count.value > len(cores):
@@ -1813,7 +1839,7 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     record_run(ranked / STEAL_RECORD, 226, 20.0, 30.0, now - 60)
     with claim(2, ranked) as unknown:
         expect(
-            "a group with a core of a raised share of steal comes after a group of cores with no recent run",
+            "a group with a core of a raised share of steal comes after a group of cores with no run in the record",
             unknown.cores == (240, 242),
         )
     low = work / "low"
@@ -1821,7 +1847,7 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         record_run(low / STEAL_RECORD, core, 10.0, 60.0, now - 60)
     with claim(2, low) as quiet:
         expect(
-            "a group of cores with a low recent share comes before a group of cores with no recent run",
+            "a group of cores with a low share comes before a group of cores with no run in the record",
             quiet.cores == (224, 226),
         )
     noisy = work / "noisy"
@@ -1832,7 +1858,7 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     expected = (*group_b, 226, 228, 232, 234, 236, 238, 230, 224)
     expect(
         "a claim of 16 cores orders its cores by the record: the group of no raised share first, then the cores of no "
-        f"recent run, then the raised shares from the lowest, so cpu224 at 0.09 % comes last: {whole.order}",
+        f"run in the record, then the raised shares from the lowest, so cpu224 at 0.09 % comes last: {whole.order}",
         whole.cores == tuple(sorted(expected))
         and whole.order == expected
         and f"{ORDER_VARIABLE}={','.join(str(core) for core in expected)}" in whole.prefix
@@ -1936,13 +1962,14 @@ def exclusion_cases(
     group_a: tuple[int, ...],
     group_b: tuple[int, ...],
 ) -> None:
-    """Check the exclusion of a core by its recent share of steal, and a claim when each core had steal (the steal
-    time)."""
+    """Check the exclusion of a core by the share of steal of its last runs, and a claim when each core had steal (the
+    steal time)."""
     excluded = work / "excluded"
     for minutes in (1, 2, 3):
-        record_run(excluded / STEAL_RECORD, 224, 20.0, 10.0, now - 60 * minutes)
-    record_run(excluded / STEAL_RECORD, 242, 45.0, 30.0, now - 60)
+        record_run(excluded / STEAL_RECORD, 224, 200.0, 10.0, now - 60 * minutes)
+    record_run(excluded / STEAL_RECORD, 242, 150.0, 30.0, now - 60)
     record_run(excluded / STEAL_RECORD, 226, 20.0, 30.0, now - 60)
+    record_run(excluded / STEAL_RECORD, 228, 10.0, 10.0, now - 60)
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
         with claim(14, excluded) as rest:
             pass
@@ -1952,28 +1979,47 @@ def exclusion_cases(
         except BenchError:
             is_refused = True
     expect(
-        "a core whose runs of the last 30 min lost more than 0.1 % of their time to steal is out of each claim, and a "
-        f"line names it: {rest.cores}",
+        "a core whose last runs lost more than 0.1 % of their busy time to steal, judged over at least 100 s, is out "
+        f"of each claim, and a line names it: {rest.cores}",
         224 not in rest.cores
         and 242 not in rest.cores
         and 226 in rest.cores
         and is_refused
-        and "cpu224 is out of the claims: its runs of the last 30 min lost 0.200 % of their time to steal"
-        in said.getvalue()
-        and "cpu242 is out of the claims: its runs of the last 30 min lost 0.150 % of their time to steal"
-        in said.getvalue(),
+        and "cpu224 is out of the claims: its last 3 runs lost 0.600 % of their busy time to steal" in said.getvalue()
+        and "cpu242 is out of the claims: its last 1 run lost 0.150 % of their busy time to steal" in said.getvalue(),
     )
-    aged = work / "aged"
-    record_run(aged / STEAL_RECORD, 224, 500.0, 10.0, now - 31 * 60)
+    expect(
+        "one tick of steal in one run of 10 s is 0.01 % of the floor of 100 s, so the core stays in the claims",
+        228 in rest.cores and "cpu228" not in said.getvalue(),
+    )
+    idle = work / "idle"
+    record_run(idle / STEAL_RECORD, 224, 3920.0, 60.0, now - 3600)
+    record_run(idle / STEAL_RECORD, 230, 3920.0, 60.0, now - RECORD_KEEP_S - 60)
     with (
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()) as said,
-        claim(16, aged) as each,
+        claim(15, idle) as kept,
     ):
         pass
     expect(
-        "a run older than 30 min counts nothing, so a core whose steal is old is back in the claims",
-        224 in each.cores and "out of the claims" not in said.getvalue(),
+        "a core that lost steal in its last run stays out after an hour with no run, because an idle core accrues no "
+        f"steal, and a run older than the record counts nothing: {kept.cores}",
+        224 not in kept.cores
+        and 230 in kept.cores
+        and "cpu224 is out of the claims: its last 1 run lost 3.920 % of their busy time to steal" in said.getvalue()
+        and "cpu230" not in said.getvalue(),
+    )
+    last = work / "last"
+    record_run(last / STEAL_RECORD, 232, 3920.0, 60.0, now - 7200)
+    for run in range(CORE_RUNS):
+        record_run(last / STEAL_RECORD, 232, 0.0, 10.0, now - 3600 + run)
+    load = read_steal_load(last / STEAL_RECORD, now)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), claim(16, last) as each:
+        pass
+    expect(
+        f"only the last {CORE_RUNS} runs of a core count, so a stolen run before them puts it out of no claim: "
+        f"{load.get(232)}",
+        load.get(232) == CoreLoad(0.0, 10.0 * CORE_RUNS, CORE_RUNS) and 232 in each.cores,
     )
     busy = work / "busy"
     for core in (*group_a, *group_b):
@@ -1981,7 +2027,7 @@ def exclusion_cases(
     with contextlib.redirect_stdout(io.StringIO()), claim(9, busy) as nine:
         pass
     expect(
-        "each core lost a tick to steal in the last 30 min, under the bound, and a claim of nine cores takes them in "
+        "each core lost a tick to steal in its last run, under the bound, and a claim of nine cores takes them in "
         f"the order of the claim: {nine.cores}",
         nine.cores == (*group_a, 240),
     )
@@ -2333,18 +2379,19 @@ def self_test() -> int:
             "the record holds the date in UTC, the core, the steal time and the wall time of each run, and a bad line "
             "or a line of the form with no wall time counts nothing",
             read_text(record).splitlines()[0] == "2026-11-16T13:18:43Z cpu220 4 ms 30.000 s"
-            and load == {220: CoreLoad(10.0, 60.0), 224: CoreLoad(30.0, 50.0)}
-            and abs(load[220].share_pct - 10.0 / 600.0) < 1e-12,
+            and load == {220: CoreLoad(10.0, 60.0, 2), 224: CoreLoad(30.0, 50.0, 1)}
+            and abs(load[220].share_pct - 10.0 / 600.0) < 1e-12
+            and abs(load[220].judged_pct - 10.0 / 1000.0) < 1e-12,
         )
         aged = Path(work, "aged.txt")
-        record_run(aged, 230, 20.0, 10.0, now - RECENT_S - 1)
-        record_run(aged, 232, 20.0, 10.0, now - RECENT_S + 1)
+        record_run(aged, 230, 20.0, 10.0, now - RECORD_KEEP_S - 1)
+        record_run(aged, 232, 20.0, 10.0, now - RECORD_KEEP_S + 1)
         expect(
-            "a line older than 30 min counts nothing, and a line of the last 30 min counts",
-            read_steal_load(aged, now) == {232: CoreLoad(20.0, 10.0)},
+            "a line older than the record counts nothing, and an old line of the record counts",
+            read_steal_load(aged, now) == {232: CoreLoad(20.0, 10.0, 1)},
         )
         expect(
-            "the rank of a core: a low share first, then no recent run, then a raised share",
+            "the rank of a core: a low share first, then no run in the record, then a raised share",
             rank_of(220, load) == (RANK_LOW, 10.0 / 600.0, 220)
             and rank_of(222, load) == (RANK_UNKNOWN, 0.0, 222)
             and rank_of(224, load)[0] == RANK_RAISED,
@@ -2357,7 +2404,7 @@ def self_test() -> int:
                 claim(Settings("b", "p")) as fourth,
             ):
                 expect(
-                    "the cores of no recent run come next, and the core of a raised share comes last",
+                    "the cores of no run in the record come next, and the core of a raised share comes last",
                     second.cores == (222,) and third.cores == (226,) and fourth.cores == (224,),
                 )
         noted = Path(work, "noted.txt")
@@ -2367,7 +2414,7 @@ def self_test() -> int:
         expect(
             "a run on a claim adds one line for each core of the claim, also with no steal, and a run of no claim adds "
             "none",
-            read_steal_load(noted) == {226: CoreLoad(2 * tick_ms(), 10.0), 228: CoreLoad(3 * tick_ms(), 5.0)},
+            read_steal_load(noted) == {226: CoreLoad(2 * tick_ms(), 10.0, 2), 228: CoreLoad(3 * tick_ms(), 5.0, 1)},
         )
         pruned = Path(work, "pruned.txt")
         old_line = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - RECORD_KEEP_S - 60)) + " cpu230 0 ms 1.000 s\n"
