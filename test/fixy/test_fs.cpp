@@ -802,6 +802,34 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     return 0;
 }
 
+// A root of a reader looks up a path beneath it and lists its entries, with
+// the rights lookup and list alone.  A restrict of its borrow gives fewer
+// rights, and the lookup still works through it.
+[[nodiscard]] int read_root_looks_up_and_lists(fixy::TestRunnerCtx const& test) {
+    fs::ReadRootHandle const proc =
+        fs::open_root_directory<fs::read_root_rights>(test, fixy::absolute_path("/proc")).expect("/proc opens");
+    if (!fs::has_entry_at(test, proc.ref(), "self/status").value_or(false)) {
+        fixy::report(fixy::Sink::Err, "a root of a reader did not see /proc/self/status\n");
+        return 1;
+    }
+    std::size_t listed = 0;
+    bool const is_listed =
+        fs::for_each_entry(test, proc.ref(), [&listed](foundation::os::DirectoryEntry const&) noexcept {
+            ++listed;
+            return foundation::os::Visit::proceed;
+        }).is_ok();
+    if (!is_listed || listed == 0) {
+        fixy::report(fixy::Sink::Err, "a root of a reader did not list /proc\n");
+        return 1;
+    }
+    fs::DirectoryRef<fixy::os::RightSet::lookup> const lookup = proc.ref().restrict<fixy::os::RightSet::lookup>();
+    if (!fs::has_entry_at(test, lookup, "self/status").value_or(false)) {
+        fixy::report(fixy::Sink::Err, "the restricted borrow of a root did not see /proc/self/status\n");
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -826,5 +854,6 @@ int main() {
     if (const int rc = open_under_a_directory_refuses_a_symbolic_link(); rc != 0) return rc;
     if (const int rc = has_entry_reads_a_path_under_a_root(); rc != 0) return rc;
     if (const int rc = root_door_takes_only_an_absolute_path(); rc != 0) return rc;
+    if (const int rc = read_root_looks_up_and_lists(test); rc != 0) return rc;
     return 0;
 }

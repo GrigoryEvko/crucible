@@ -9248,6 +9248,22 @@ fixy_neg_compile_test(neg_os_fs_root_directory_relative_path
   "no matching function for call"
   "open_root_directory<fixy::fs::read_root_rights>\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>")
 
+# The root door has no default rights, so a call states the rights of its
+# root.  A root holds only rights of a directory, and a root of a reader
+# makes no file and no directory.
+fixy_neg_compile_test(neg_os_fs_root_without_rights
+  "no matching function for call to .open_root_directory\\(\\{anonymous\\}::IoBlockCtx&, fixy::AbsolutePath\\)."
+  "couldn.t deduce template parameter .Rights.")
+fixy_neg_compile_test(neg_os_fs_root_right_outside_directory
+  "no matching function for call to .open_root_directory<fixy::os::RightSet::read>\\("
+  "required for the satisfaction of .RootRights<Rights>. \\[with Rights = fixy::os::RightSet::read\\]")
+fixy_neg_compile_test(neg_os_fs_read_root_makes_a_file
+  "no matching function for call to .mint_file_at<\\{anonymous\\}::WriteTruncate>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
+  "required for the satisfaction of .HoldsRights<Held, \\(\\(fixy::os::RightSet\\)open_at_needs<Atoms ...>\\(\\)\\)>. \\[with Held = \\(fixy::os::RightSet\\)2112")
+fixy_neg_compile_test(neg_os_fs_read_root_makes_a_directory
+  "no matching function for call to .make_directory_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
+  "the expression .* \\[with Held = \\(fixy::os::RightSet\\)2112; Needed = fixy::os::RightSet::create\\]. evaluated to .false.")
+
 fixy_neg_compile_test(neg_os_fs_replace_commit_none
   "no matching function for call"
   "replace_file_at<fixy::fs::atomicity::None>")
