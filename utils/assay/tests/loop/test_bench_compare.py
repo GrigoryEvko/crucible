@@ -86,27 +86,59 @@ def ab_cases(expect: testing.Expect) -> None:
     result = bench_compare.ab_runs(run_one, 2, said.append)
     status, lines = bench_compare.ab_lines(result, 2)
     expect(
-        f"an A/B runs A B then B A, drops a run with steal with its pair, runs the pair again, and decides when each "
-        f"pair changes in one direction: {order} {lines}",
+        f"an A/B runs A B then B A, counts no pair with a run that does not count, runs one pair more, and decides "
+        f"when each pair changes in one direction: {order} {lines}",
         order == ["A", "B", "B", "A", "A", "B"]
-        and len(result.pairs) == 2
-        and [record.run for record in result.dropped] == ["run3"]
-        and said == [f"loop bench: the run run3 is dropped: {STEAL}"]
+        and len(result.pairs) == 3
+        and len(result.clean_pairs("push")) == 2
+        and said == [f"loop bench: the run run3 does not count: {STEAL}"]
         and status == 0
         and "B is slower in each pair" in lines[1]
-        and lines[-1]
-        == "loop bench: the other processes used from 1.0 to 1.0 % of the host in the runs of the valid pairs",
+        and "over 2 clean pairs" in lines[1]
+        and lines[-1] == "loop bench: the other processes used from 1.0 to 1.0 % of the host in the usable runs",
     )
     order.clear()
     stolen_at.update(range(1, 100))
     result = bench_compare.ab_runs(run_one, 2, said.append)
     status, lines = bench_compare.ab_lines(result, 2)
     expect(
-        f"an A/B with fewer valid pairs than it needs stops at its limit and refuses: {len(order)} runs, {lines[0]}",
+        f"an A/B with no usable run stops at its limit and refuses: {len(order)} runs, {lines[0]}",
         len(order) == 2 * 2 * bench_compare.AB_RUN_FACTOR and status == 1 and "REFUSED" in lines[0],
     )
+
+    def run_dropped(label: str) -> bench_record.RunRecord:
+        """Give a record of a run with the reports push and pop, whose report pop B drops for a pause each time."""
+        record = record_of(f"{label}{len(order)}", 10.0)
+        both = replace(record, reports=(*record.reports, {**record.reports[0], "name": "pop"}))
+        order.append(label)
+        return replace(both, drops={"pop": bench_record.DROP_PAUSE}) if label == "B" else both
+
+    order.clear()
+    result = bench_compare.ab_runs(run_dropped, 2, said.append)
+    status, lines = bench_compare.ab_lines(result, 2)
+    expect(
+        f"an A/B counts each report apart, and the refusal names the report that fell short: {lines[0]}",
+        len(result.pairs) == 2 * bench_compare.AB_RUN_FACTOR
+        and len(result.clean_pairs("push")) == len(result.pairs)
+        and status == 1
+        and lines[0]
+        == "loop bench: REFUSED, 1 of 2 reports fell short after 6 pairs of at most 6: pop (0 of 2 clean pairs).  "
+        "Run the A/B again on a quiet host",
+    )
+    final_order: list[str] = []
+
+    def run_final(label: str) -> bench_record.RunRecord:
+        """Give a record of a run that stopped with the status 3."""
+        final_order.append(label)
+        return replace(record_of(f"f{len(final_order)}", 10.0), exit=3)
+
+    result = bench_compare.ab_runs(run_final, 2, said.append)
+    expect(
+        "an A/B stops at a run with an exit other than 0",
+        final_order == ["A"] and result.pairs == () and "the A/B stops at f1" in said[-1],
+    )
     mixed = bench_compare.AbResult(
-        ((record_of("a1", 10.0), record_of("b1", 11.0)), (record_of("a2", 10.0), record_of("b2", 9.5))), ()
+        ((record_of("a1", 10.0), record_of("b1", 11.0)), (record_of("a2", 10.0), record_of("b2", 9.5)))
     )
     status, lines = bench_compare.ab_lines(mixed, 2)
     expect(

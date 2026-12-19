@@ -1,27 +1,55 @@
-"""bench_record — the judgment of one run of a bench, and the record of each run of `loop bench`.
+"""bench_record — the judgment of one run of a bench, the record of each run of `loop bench`, and the rounds.
 
 The judgment
-    judgment_of() gives each reason why a run of a bench is not valid, in
+    judgment_of() gives each reason why a run of a bench does not count, in
     this sequence: an exit other than 0, a tail that does not read, a run
-    with no pin, a busy host, steal time on a core of the run, and a report
-    with a pause over the bound of the harness (the pause check of
-    bench/bench_harness.h).  A run with no reason is valid.  `loop bench`
-    and the evidence runner (assay.loop.evidence.measurement) judge a run
-    with this one function.  The host is busy above QUIET_OTHERS_PCT of
-    assay.loop.history.  The fence of a run is an input: on the cores of a
-    partition or of the isolated CPUs, a busy host is a note and not a
-    reason, because the fence keeps the other processes off those cores.
-    The gate runs for most of each day, and a busy host would make each run
-    on this host not valid.  Steal time and a pause reach a fenced core, so
-    they stay reasons.  The evidence runner judges with no fence, so a busy
-    host stays a reason there.
+    with no pin, a busy host, and steal time on a core of the run that no
+    report can judge.  It also gives each report that it drops: a report
+    whose cores lost a tick of steal in its sampled loop, and a report with
+    a pause over the bound of the harness (the pause check of
+    bench/bench_harness.h).  A run with no reason and no drop is valid.  A
+    run with no reason is usable: each report that it does not drop is a
+    clean copy.  `loop bench` and the evidence runner
+    (assay.loop.evidence.measurement) judge a run with this one function.
+    The host is busy above QUIET_OTHERS_PCT of assay.loop.history.  The
+    fence of a run is an input: on the cores of a partition or of the
+    isolated CPUs, a busy host is a note and not a reason, because the fence
+    keeps the other processes off those cores.  The gate runs for most of
+    each day, and a busy host would make each run on this host not valid.
+    Steal time and a pause reach a fenced core, so they stay reasons or
+    drops.  The evidence runner judges with no fence, so a busy host stays a
+    reason there.
+
+    The harness reads the steal of the cores of the claim at the start and
+    at the end of the sampled loop of each report.  When a report gives
+    such a reading, the steal of the whole run is a note, because steal
+    outside each sampled loop changes no sample, and the report whose loop
+    saw a tick is dropped.  A report of a program built before that reading
+    gives none, and the steal of the whole run then stays a reason.  A tick
+    of the steal column is TICK_MS, so a steal of less than one tick in a
+    sampled loop is not seen.  A report whose other threads park is judged
+    by those ticks alone, and a note says so.
+
+The rounds
+    A report of record needs ROUNDS clean copies.  run_rounds() runs a bench
+    again on its claim until each report has them, or until ROUNDS *
+    ROUND_FACTOR rounds.  It stops at the first round with an exit other
+    than 0, with no pin, or with no report, because a round more does not
+    change that.  rounds_record() gives the record of the rounds: for each
+    report its copies, the rounds that it needed, its drops by kind, the
+    median of its p50 with the first and the third quartile, the median of
+    its p99, its largest max, and the notes.  rounds_lines() refuses the
+    rounds when a report has fewer clean copies than it needs, and it names
+    each such report.  The record of the rounds is RUN.json in ROUNDS_DIR,
+    with the names of the records of its rounds.
 
 The record
     Each run of `loop bench` writes one record, RUN.json in RUNS_DIR of the
     work root of the cache: the target, the tree, its HEAD, the sha256 of the
     program, the host, the cores, the steal time of each core in ms, the
     share of the other processes, the exit, the reports of the JSON tail
-    (assay.readers.bench), the reasons and the notes.  The name RUN is the UTC time,
+    (assay.readers.bench), the reasons, the notes and the kind of each drop
+    of a report.  The name RUN is the UTC time,
     the target and a short random part, such as
     20261211T140203-bench_philox-3fa9.  A record older than RECORD_DAYS days
     goes at the next write, and so does each record past the newest
@@ -34,9 +62,11 @@ import hashlib
 import json
 import os
 import secrets
+import statistics
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from assay.core import cache
@@ -52,6 +82,23 @@ DAY_S = 24 * 3600.0
 # The bytes of the random part of the name of a run, and the block of a read of a program for its hash (the record).
 RANDOM_BYTES = 2
 HASH_BLOCK = 1 << 20
+# The tick of the steal column of /proc/stat in ms, the USER_HZ of 100 (the judgment).
+TICK_MS = 10
+# The bound of the pause check of the harness in ms, kPauseBoundNs of bench/bench_harness.h (the judgment).
+PAUSE_BOUND_MS = 1
+# The kinds of the drop of a report from a round: its cores lost a tick of steal in its sampled loop, a thread lost
+# more than the bound of the pause check, the round has a reason so no report of it counts, or the round has no such
+# report (the rounds).
+DROP_STEAL = "steal"
+DROP_PAUSE = "pause"
+DROP_ROUND = "round"
+DROP_ABSENT = "absent"
+# The clean copies that a report of record needs by default, the most rounds for each copy that it needs, and the
+# directory of the records of the rounds (the rounds).
+ROUNDS = 5
+ROUND_FACTOR = 3
+ROUNDS_DIR = Path("bench") / "rounds"
+VOICE = "loop bench"
 
 
 class RecordError(Exception):
@@ -64,8 +111,9 @@ class RunRecord:
 
     `stolen_ms` maps the name of each core of the run, such as cpu224, to its steal time in ms.  `others_pct` is the
     share of the other processes of the host, or None when the host gave none.  `reports` holds the fields of each
-    report of the JSON tail.  `reasons` holds each reason of judgment_of(), and a valid run has none.  `notes` holds
-    each note of judgment_of(), such as a busy host outside the fenced cores of the run.
+    report of the JSON tail.  `reasons` holds each reason of judgment_of(), and a usable run has none.  `notes` holds
+    each note of judgment_of(), such as a busy host outside the fenced cores of the run.  `drops` maps the name of each
+    report that judgment_of() drops to the kind of the drop, DROP_STEAL or DROP_PAUSE.
     """
 
     run: str
@@ -82,15 +130,40 @@ class RunRecord:
     reasons: tuple[str, ...]
     time: str = ""
     notes: tuple[str, ...] = ()
+    drops: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def is_usable(self) -> bool:
+        """True when the run has no reason of judgment_of(), so each report that it does not drop is a clean copy."""
+        return not self.reasons
 
     @property
     def is_valid(self) -> bool:
-        """True when the run has no reason of judgment_of()."""
-        return not self.reasons
+        """True when the run has no reason of judgment_of() and drops no report."""
+        return not self.reasons and not self.drops
 
     def report_map(self) -> dict[str, dict[str, float | str]]:
         """Return the reports of the run by their names."""
         return {str(report["name"]): report for report in self.reports}
+
+    def clean_report(self, name: str) -> dict[str, float | str] | None:
+        """Return the report of a name when it is a clean copy: the run is usable and does not drop it, or None."""
+        if not self.is_usable or name in self.drops:
+            return None
+        return self.report_map().get(name)
+
+    def drop_of(self, name: str) -> str | None:
+        """Return the kind of the drop of the report of a name from this run, or None for a clean copy (the rounds)."""
+        if not self.is_usable:
+            return DROP_ROUND
+        if name not in self.report_map():
+            return DROP_ABSENT
+        return self.drops.get(name)
+
+    def drop_lines(self) -> list[str]:
+        """Return one line for each report that the run drops, with the facts of the report (the judgment)."""
+        found = self.report_map()
+        return [drop_line(name, kind, found.get(name, {})) for name, kind in sorted(self.drops.items())]
 
 
 # ── The judgment ───────────────────────────────────────────────────────────
@@ -101,12 +174,53 @@ def steal_text(stolen: Mapping[int, float]) -> str:
     return ", ".join(f"cpu{core} {stolen_ms:.0f} ms" for core, stolen_ms in sorted(stolen.items()) if stolen_ms > 0)
 
 
+def number_of(report: Mapping[str, float | str], key: str) -> float:
+    """Return a number field of the fields of a report, or 0.0 when the report does not give it."""
+    value = report.get(key, 0.0)
+    return float(value) if isinstance(value, int | float) else 0.0
+
+
+def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
+    """Return the line of the drop of one report, with the facts of its fields (the judgment)."""
+    if kind == DROP_STEAL:
+        return (
+            f"the report {name} is dropped: its cores lost {number_of(report, 'steal_ticks'):.0f} ticks of steal of "
+            f"{TICK_MS} ms in its sampled loop, on {number_of(report, 'stolen_cores'):.0f} of "
+            f"{number_of(report, 'steal_cores'):.0f} cores"
+        )
+    if kind == DROP_PAUSE:
+        return (
+            f"the report {name} is dropped: it lost {number_of(report, 'pause_ns') / 1e6:.2f} ms to a pause, and a "
+            f"spinning thread {number_of(report, 'spin_lost_ns') / 1e6:.2f} ms, more than the bound of "
+            f"{PAUSE_BOUND_MS} ms of the pause check of the harness"
+        )
+    return f"the report {name} is dropped: {kind}"
+
+
+def report_drop(report: bench_reader.Report) -> str | None:
+    """Return the kind of the drop of one report, DROP_STEAL before DROP_PAUSE, or None for a clean report."""
+    if report.is_stolen:
+        return DROP_STEAL
+    if report.is_paused:
+        return DROP_PAUSE
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Judgment:
-    """The judgment of one run: each reason why it is not valid, and each note that does not make it invalid."""
+    """The judgment of one run: each reason why it does not count, each note, and each report that it drops.
+
+    `drops` maps the name of each dropped report to the kind of its drop, DROP_STEAL or DROP_PAUSE.
+    """
 
     reasons: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    drops: dict[str, str] = field(default_factory=dict)
+
+    def skip_reasons(self, reports: Sequence[bench_reader.Report]) -> tuple[str, ...]:
+        """Return each reason of the run, then the line of each drop, for a caller that counts a whole run."""
+        fields = {report.name: report_fields(report) for report in reports}
+        return (*self.reasons, *(drop_line(name, kind, fields.get(name, {})) for name, kind in self.drops.items()))
 
 
 def judgment_of(
@@ -117,10 +231,12 @@ def judgment_of(
     is_pinned: bool = True,
     is_fenced: bool = False,
 ) -> Judgment:
-    """Return the judgment of one run of a bench: each reason in the sequence of the judgment, and each note.
+    """Return the judgment of one run of a bench: each reason in the sequence of the judgment, each note and each drop.
 
     On fenced cores, a busy host, or a host that gives no busy time, is a note: the fence keeps the other processes
-    off the cores of the run.  Steal time and a pause reach a fenced core, so they stay reasons (the judgment).
+    off the cores of the run.  Steal time and a pause reach a fenced core, so they stay reasons or drops.  When a
+    report reads the steal of its own cores, the steal of the whole run is a note, and each report whose sampled loop
+    saw a tick is a drop (the judgment).
 
     Args:
         status: The exit of the program, or None for a run past its time limit
@@ -132,6 +248,7 @@ def judgment_of(
     """
     reasons: list[str] = []
     notes: list[str] = []
+    reports = () if found is None or isinstance(found, str) else found
     if status is None:
         reasons.append("the bench ran for more time than its limit")
     elif status != 0:
@@ -150,20 +267,22 @@ def judgment_of(
         notes.append(f"{host}, outside the fenced cores of the run")
     elif host:
         reasons.append(host)
+    drops = {report.name: kind for report in reports if (kind := report_drop(report)) is not None}
     lost = steal_text(stolen or {})
     if lost:
         total = sum(stolen_ms for stolen_ms in (stolen or {}).values() if stolen_ms > 0)
-        reasons.append(
-            f"the cores lost {total:.0f} ms to steal ({lost}): the hypervisor ran other work on their host cores"
-        )
-    reports = () if found is None or isinstance(found, str) else found
-    paused = [report for report in reports if report.is_paused]
-    if paused:
-        reasons.append(
-            f"the report {paused[0].name} lost {paused[0].pause_ns / 1e6:.2f} ms to a pause, more than the bound of "
-            "the pause check of the harness"
-        )
-    return Judgment(tuple(reasons), tuple(notes))
+        steal = f"the cores lost {total:.0f} ms to steal ({lost})"
+        if not any(report.steal_cores > 0 for report in reports):
+            reasons.append(f"{steal}: the hypervisor ran other work on their host cores")
+        elif DROP_STEAL not in drops.values():
+            notes.append(f"{steal} outside the sampled loops of the reports, so no sample holds it")
+    notes += [
+        f"the report {report.name} has {report.parked_threads:.0f} threads that park, so only the steal ticks of "
+        f"{TICK_MS} ms judge their cores"
+        for report in reports
+        if report.parked_threads > 0
+    ]
+    return Judgment(tuple(reasons), tuple(notes), drops)
 
 
 # ── The record ─────────────────────────────────────────────────────────────
@@ -254,6 +373,7 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["reports"] = tuple(value["reports"])
         value["reasons"] = tuple(value["reasons"])
         value["notes"] = tuple(value.get("notes", ()))
+        value["drops"] = dict(value.get("drops", {}))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None
@@ -262,3 +382,271 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
 def host_name() -> str:
     """Return the name of the host."""
     return os.uname().nodename
+
+
+# ── The rounds ─────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class RowRecord:
+    """The record of one report over the rounds of a bench (the rounds).
+
+    `copies` counts its clean copies, and `rounds` the rounds that it needed for the copies of record, or None when it
+    has fewer.  `drops` counts its drops by kind.  `p50` is the median of the p50 of its copies, with the first and
+    the third quartile, `p99` the median of their p99, and `max` the largest max.  The numbers are 0.0 for a report
+    with no copy.
+    """
+
+    name: str
+    copies: int
+    rounds: int | None
+    drops: dict[str, int]
+    p50: float
+    p50_q1: float
+    p50_q3: float
+    p99: float
+    max: float
+
+
+@dataclass(frozen=True, slots=True)
+class RoundsRecord:
+    """The record of the rounds of one bench on one claim: the copies that each report needs, the most rounds, the
+    names of the records of the rounds, the record of each report, and the notes (the rounds)."""
+
+    run: str
+    target: str
+    host: str
+    cores: tuple[int, ...]
+    needed: int
+    limit: int
+    runs: tuple[str, ...]
+    rows: tuple[RowRecord, ...]
+    notes: tuple[str, ...]
+    time: str = ""
+
+    @property
+    def short(self) -> tuple[RowRecord, ...]:
+        """Return the record of each report with fewer clean copies than it needs."""
+        return tuple(row for row in self.rows if row.rounds is None)
+
+    @property
+    def is_valid(self) -> bool:
+        """True when the rounds gave a report, and each report has the clean copies that it needs."""
+        return bool(self.rows) and not self.short
+
+
+def report_names(records: Sequence[RunRecord]) -> list[str]:
+    """Return the name of each report of the usable rounds, in the order of their first round.
+
+    Complexity: linear in the reports of the rounds.
+    """
+    names: dict[str, None] = {}
+    for record in records:
+        if record.is_usable:
+            names.update(dict.fromkeys(record.report_map()))
+    return list(names)
+
+
+def rounds_needed(records: Sequence[RunRecord], name: str, needed: int) -> int | None:
+    """Return the count of the rounds after which the report of a name has `needed` clean copies, or None."""
+    copies = 0
+    for count, record in enumerate(records, start=1):
+        if record.clean_report(name) is not None:
+            copies += 1
+            if copies >= needed:
+                return count
+    return None
+
+
+def is_complete(records: Sequence[RunRecord], needed: int) -> bool:
+    """True when the rounds gave a report, and each report has `needed` clean copies.
+
+    Complexity: O(n * r) in the reports and the rounds.
+    """
+    names = report_names(records)
+    return bool(names) and all(rounds_needed(records, name, needed) is not None for name in names)
+
+
+def is_final(record: RunRecord) -> bool:
+    """True when a round more cannot change the round: an exit other than 0, no pin, or no report (the rounds)."""
+    return record.exit != 0 or not record.cores or not record.reports
+
+
+def quartiles(values: Sequence[float]) -> tuple[float, float, float]:
+    """Return the first quartile, the median and the third quartile of the values, by the inclusive method.
+
+    One value is its own quartiles, and no value gives zeros.  Complexity: O(n log n) for the sort.
+    """
+    if not values:
+        return 0.0, 0.0, 0.0
+    if len(values) == 1:
+        return values[0], values[0], values[0]
+    first, middle, third = statistics.quantiles(values, n=4, method="inclusive")
+    return first, middle, third
+
+
+def row_of(records: Sequence[RunRecord], name: str, needed: int) -> RowRecord:
+    """Return the record of the report of a name over the rounds (the rounds)."""
+    copies = [report for record in records if (report := record.clean_report(name)) is not None]
+    first, middle, third = quartiles([number_of(report, "p50") for report in copies])
+    p99 = statistics.median(number_of(report, "p99") for report in copies) if copies else 0.0
+    largest = max((number_of(report, "max") for report in copies), default=0.0)
+    drops = Counter(kind for record in records if (kind := record.drop_of(name)) is not None)
+    return RowRecord(
+        name,
+        len(copies),
+        rounds_needed(records, name, needed),
+        dict(sorted(drops.items())),
+        middle,
+        first,
+        third,
+        p99,
+        largest,
+    )
+
+
+def run_rounds(
+    run_one: Callable[[], RunRecord], needed: int = ROUNDS, say: Callable[[str], None] = print
+) -> tuple[RunRecord, ...]:
+    """Run a bench in rounds until each report has `needed` clean copies, or for at most needed * ROUND_FACTOR rounds.
+
+    `run_one` runs the bench one time on the claim of the caller, and it gives the record of the round.  The rounds
+    stop at a round that is final (is_final()).  Each round that does not count and each drop is said with its reason.
+    Complexity: at most needed * ROUND_FACTOR runs.
+    """
+    limit = needed * ROUND_FACTOR
+    records: list[RunRecord] = []
+    while len(records) < limit:
+        record = run_one()
+        records.append(record)
+        if is_final(record):
+            say(
+                f"{VOICE}: the rounds stop at {record.run}: a round more does not change its exit, its pin or its reports"
+            )
+            break
+        if not record.is_usable:
+            say(f"{VOICE}: the round {record.run} does not count: {'; '.join(record.reasons)}")
+        for line in record.drop_lines():
+            say(f"{VOICE}: in the round {record.run}, {line}")
+        if is_complete(records, needed):
+            break
+    return tuple(records)
+
+
+def tick_note() -> str:
+    """Return the note of the resolution of the judgment of a report, which each record of rounds states."""
+    return (
+        f"the steal column of /proc/stat counts in ticks of {TICK_MS} ms, so a sampled loop that lost less than one "
+        f"tick to steal reads as clean.  The pause check judges the measuring thread and each spinning thread at "
+        f"{PAUSE_BOUND_MS} ms"
+    )
+
+
+def rounds_record(records: Sequence[RunRecord], needed: int, target: str, moment: float) -> RoundsRecord:
+    """Return the record of the rounds of one bench (the rounds).
+
+    The notes are the note of the resolution, then each note of the rounds one time, in the order of their first round.
+    """
+    notes = dict.fromkeys((tick_note(), *(note for record in records for note in record.notes)))
+    first = records[0] if records else None
+    return RoundsRecord(
+        run_name(target, moment),
+        target,
+        first.host if first else host_name(),
+        first.cores if first else (),
+        needed,
+        needed * ROUND_FACTOR,
+        tuple(record.run for record in records),
+        tuple(row_of(records, name, needed) for name in report_names(records)),
+        tuple(notes),
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
+    )
+
+
+def counted(count: int, noun: str) -> str:
+    """Return a count with its noun, such as "1 round" or "5 rounds"."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def drops_text(drops: Mapping[str, int]) -> str:
+    """Return the drops of a report by kind, such as ", dropped: pause 1, steal 2", or ""."""
+    return f", dropped: {', '.join(f'{kind} {count}' for kind, count in drops.items())}" if drops else ""
+
+
+def rounds_lines(record: RoundsRecord) -> tuple[int, list[str]]:
+    """Return the exit and the lines of the verdict of the rounds of one bench (the rounds).
+
+    The verdict refuses the rounds when a report has fewer clean copies than it needs, and the refusal names each such
+    report.  Rounds with no report, such as the rounds of a bench with no JSON tail, give no report of record and no
+    refusal.
+    """
+    if not record.rows:
+        return 0, [f"{VOICE}: the rounds of {record.target} gave no report of the harness, so no report is of record"]
+    short = record.short
+    if short:
+        named = ", ".join(
+            f"{row.name} ({row.copies} of {record.needed} clean copies{drops_text(row.drops)})" for row in short
+        )
+        head = (
+            f"{VOICE}: REFUSED, {len(short)} of {len(record.rows)} reports fell short after "
+            f"{counted(len(record.runs), 'round')} of at most {record.limit}: {named}"
+        )
+    else:
+        head = (
+            f"{VOICE}: each of the {len(record.rows)} reports has {record.needed} clean copies after "
+            f"{counted(len(record.runs), 'round')}"
+        )
+    lines = [head]
+    for row in record.rows:
+        if row.copies == 0:
+            continue
+        needed = f"{counted(row.rounds, 'round')} needed" if row.rounds is not None else "short"
+        lines.append(
+            f"{VOICE}: {row.name}: p50 {row.p50:.1f} ns (q1 {row.p50_q1:.1f}, q3 {row.p50_q3:.1f}), p99 {row.p99:.1f} "
+            f"ns, max {row.max:.1f} ns, {row.copies} clean copies, {needed}{drops_text(row.drops)}"
+        )
+    lines += [f"{VOICE}: note: {note}" for note in record.notes]
+    return (1 if short else 0), lines
+
+
+def rounds_dir() -> Path:
+    """Return the directory of the records of the rounds in the work root of the cache."""
+    return cache.work_root() / ROUNDS_DIR
+
+
+def written_rounds(record: RoundsRecord, directory: Path | None = None, now: float | None = None) -> Path:
+    """Write a record of rounds into the directory of the records of the rounds, prune the old ones, and return its path.
+
+    Raises:
+        RecordError: If the record cannot be written
+    """
+    folder = directory if directory is not None else rounds_dir()
+    path = folder / f"{record.run}.json"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        cache.write_atomic(path, json.dumps(asdict(record), indent=1, sort_keys=True).encode("utf-8"))
+    except OSError as problem:
+        raise RecordError(f"the record of the rounds {path} cannot be written: {problem}") from None
+    pruned(folder, time.time() if now is None else now)
+    return path
+
+
+def read_rounds(name: str, directory: Path | None = None) -> RoundsRecord:
+    """Return the record of rounds of a name, its file name or its path.
+
+    Raises:
+        RecordError: If no such record exists, or it does not read
+    """
+    folder = directory if directory is not None else rounds_dir()
+    path = Path(name)
+    if not path.is_file():
+        path = folder / (name if name.endswith(".json") else f"{name}.json")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["cores"] = tuple(value["cores"])
+        value["runs"] = tuple(value["runs"])
+        value["notes"] = tuple(value["notes"])
+        value["rows"] = tuple(RowRecord(**row) for row in value["rows"])
+        return RoundsRecord(**value)
+    except (OSError, ValueError, TypeError, KeyError) as problem:
+        raise RecordError(f"the record of the rounds {name} does not read from {path}: {problem}") from None

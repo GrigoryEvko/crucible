@@ -24,11 +24,13 @@ Run
     lines to the record of that section.  Only one run occurs at a time,
     because two runs at the same time change the times of the two.
       * A run counts when its status is 0, the host was quiet, the cores lost
-        no time to steal, and no report has a pause over the bound of the
-        harness (the pause check of bench/bench_harness.h).  The host is
-        quiet at QUIET_OTHERS_PCT of assay.loop.history.  judgment_of() of
-        assay.loop.bench_record gives this judgment with no fence, which
-        `loop bench` shares, and the first reason is the reason of the skip.
+        no time to steal that the reports do not judge, and no report is
+        dropped for a tick of steal in its sampled loop or for a pause over
+        the bound of the harness (the pause check of bench/bench_harness.h).
+        The host is quiet at QUIET_OTHERS_PCT of assay.loop.history.
+        judgment_of() of assay.loop.bench_record gives this judgment with no
+        fence, which `loop bench` shares.  The first reason, or else the
+        first drop, is the reason of the skip.
         The run adds one
         sample of the quantity 1.  A bench that does not use the reports of
         the harness prints no JSON tail.  Its run counts on a quiet host.
@@ -229,7 +231,8 @@ def judged(ran: Ran, core_facts: Sequence[tuple[str, str]]) -> Judged:
     largest = max((report.cv for report in found or ()), default=0.0)
     spread = max((report.window_spread for report in found or ()), default=0.0)
     facts = (*facts, ("cv", f"{largest:.4f}"), ("spread", f"{spread:.4f}"), ("reports", str(len(found or ()))))
-    reasons = bench_record.judgment_of(ran.completed.exit, found, ran.stolen, ran.others_pct).reasons
+    judgment = bench_record.judgment_of(ran.completed.exit, found, ran.stolen, ran.others_pct)
+    reasons = judgment.skip_reasons(found or ())
     if not reasons:
         return Judged(1.0, (*facts, *again_facts(largest, spread)))
     return Judged(0.0, (*facts, ("skip", reasons[0])))

@@ -17,15 +17,19 @@ The compare
 The A/B
     ab_runs() runs two programs on one claim of cores in the order A B, B
     A, A B, B A, one pair at a time, so a drift of the host goes to the two
-    sides alike.  A run that is not valid goes with its reasons, and its
-    pair runs again.  The A/B stops at `pairs` valid pairs, or after
-    pairs * AB_RUN_FACTOR pairs.  ab_lines() refuses fewer than `pairs`
-    valid pairs.  For each report it gives the median p50 of A and of B
-    over the valid pairs, the change of the medians, and the range of the
-    change of each pair.  It decides only when each pair changes in one
-    direction.  It also gives the range of the shares of the other processes
-    of the host over the runs of the valid pairs.  `loop bench --ab` of
-    assay.loop.bench holds one claim for each run of the A/B.
+    sides alike.  A pair counts for a report when the two copies of the
+    report are clean: each run is usable, and neither drops the report (the
+    judgment of assay.loop.bench_record).  A run that does not count and
+    each drop of a report are said with their reasons.  The A/B stops when
+    each report has `pairs` clean pairs, or after pairs * AB_RUN_FACTOR
+    pairs.  ab_lines() refuses a report with fewer than `pairs` clean
+    pairs, and it names each such report.  For each report it gives the
+    median p50 of A and of B over its clean pairs, the change of the
+    medians, and the range of the change of each pair.  It decides only
+    when each pair changes in one direction.  It also gives the range of
+    the shares of the other processes of the host over the usable runs.
+    `loop bench --ab` of assay.loop.bench holds one claim for each run of
+    the A/B.
 
 Usage
     loop bench --compare RUN_A RUN_B
@@ -53,8 +57,8 @@ PERCENT = 100.0
 OTHERS_GAP_PCT = 25.0
 # The pairs of an A/B by default, the most pairs that an A/B runs for each pair that it needs, and the order of the two
 # programs in four runs, which cancels a drift of the host (the A/B).
-AB_PAIRS = 5
-AB_RUN_FACTOR = 2
+AB_PAIRS = bench_record.ROUNDS
+AB_RUN_FACTOR = bench_record.ROUND_FACTOR
 AB_ORDER = ("A", "B", "B", "A")
 
 
@@ -74,7 +78,9 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
     found: list[str] = []
     for label, record in (("A", first), ("B", second)):
         if not record.is_valid:
-            found.append(f"the run {label} ({record.run}) is not valid: {'; '.join(record.reasons)}")
+            found.append(
+                f"the run {label} ({record.run}) is not valid: {'; '.join((*record.reasons, *record.drop_lines()))}"
+            )
     if first.target != second.target:
         found.append(f"the runs are of two targets, {first.target} and {second.target}")
     if first.host != second.host:
@@ -132,64 +138,94 @@ def compare_main(first: str, second: str) -> int:
 # ── The A/B ────────────────────────────────────────────────────────────────
 
 
+Pair = tuple[bench_record.RunRecord, bench_record.RunRecord]
+ReportPair = tuple[dict[str, float | str], dict[str, float | str]]
+
+
 @dataclass(frozen=True, slots=True)
 class AbResult:
-    """The runs of an A/B: the valid pairs of records (A, B), and each dropped record."""
+    """The runs of an A/B: each pair of records (A, B) that it ran, in the order of the runs."""
 
-    pairs: tuple[tuple[bench_record.RunRecord, bench_record.RunRecord], ...]
-    dropped: tuple[bench_record.RunRecord, ...]
+    pairs: tuple[Pair, ...]
+
+    def names(self) -> list[str]:
+        """Return the name of each report of the usable runs, in the order of their first run."""
+        return bench_record.report_names([record for pair in self.pairs for record in pair])
+
+    def clean_pairs(self, name: str) -> list[ReportPair]:
+        """Return the reports of a name of each pair whose two copies are clean (the A/B)."""
+        kept: list[ReportPair] = []
+        for first, second in self.pairs:
+            before, after = first.clean_report(name), second.clean_report(name)
+            if before is not None and after is not None:
+                kept.append((before, after))
+        return kept
+
+    def is_done(self, pairs: int) -> bool:
+        """True when the runs gave a report, and each report has `pairs` clean pairs."""
+        names = self.names()
+        return bool(names) and all(len(self.clean_pairs(name)) >= pairs for name in names)
 
 
 def ab_runs(
     run_one: Callable[[str], bench_record.RunRecord], pairs: int, say: Callable[[str], None] = print
 ) -> AbResult:
-    """Run the programs A and B in the order of AB_ORDER until `pairs` valid pairs, or a limit of runs (the A/B).
+    """Run the programs A and B in the order of AB_ORDER until each report has `pairs` clean pairs (the A/B).
 
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
-    counts only when its two runs are valid.  A run that is not valid is dropped with its reasons, and its pair runs
-    again.  The limit is pairs * AB_RUN_FACTOR pairs.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
+    counts for a report when the two copies of the report are clean (RunRecord.clean_report of
+    assay.loop.bench_record).  A run that does not count and each drop of a report are said with their reasons.  The
+    runs stop at pairs * AB_RUN_FACTOR pairs, or at a run that is final (is_final of assay.loop.bench_record).
+    Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
-    valid: list[tuple[bench_record.RunRecord, bench_record.RunRecord]] = []
-    dropped: list[bench_record.RunRecord] = []
-    step = 0
-    while len(valid) < pairs and step < 2 * pairs * AB_RUN_FACTOR:
+    ran: list[Pair] = []
+    while len(ran) < pairs * AB_RUN_FACTOR:
+        step = 2 * len(ran)
         order = AB_ORDER[step % len(AB_ORDER) : step % len(AB_ORDER) + 2]
-        step += 2
-        records = {label: run_one(label) for label in order}
-        bad = [record for record in records.values() if not record.is_valid]
-        for record in bad:
-            say(f"{VOICE}: the run {record.run} is dropped: {'; '.join(record.reasons)}")
-        if bad:
-            dropped += bad
-            continue
-        valid.append((records["A"], records["B"]))
-    return AbResult(tuple(valid), tuple(dropped))
+        records: dict[str, bench_record.RunRecord] = {}
+        final: bench_record.RunRecord | None = None
+        for label in order:
+            records[label] = run_one(label)
+            if bench_record.is_final(records[label]):
+                final = records[label]
+                break
+        if final is not None:
+            say(f"{VOICE}: the A/B stops at {final.run}: a run more does not change its exit, its pin or its reports")
+            break
+        for record in records.values():
+            if not record.is_usable:
+                say(f"{VOICE}: the run {record.run} does not count: {'; '.join(record.reasons)}")
+            for line in record.drop_lines():
+                say(f"{VOICE}: in the run {record.run}, {line}")
+        ran.append((records["A"], records["B"]))
+        if AbResult(tuple(ran)).is_done(pairs):
+            break
+    return AbResult(tuple(ran))
 
 
 def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
     """Return the exit and the lines of the verdict of an A/B (the A/B).
 
-    The verdict refuses fewer than `pairs` valid pairs.  For each report it gives the median p50 of A and of B, the
-    change of the medians, and the range of the change of each pair.  It decides only when each pair changes in one
-    direction.
+    The verdict refuses an A/B with no report, and an A/B in which a report has fewer than `pairs` clean pairs, and
+    the refusal names each such report.  For each report it gives the median p50 of A and of B over its clean pairs,
+    the change of the medians, and the range of the change of each pair.  It decides only when each pair changes in
+    one direction.
     """
-    if len(result.pairs) < pairs:
+    names = result.names()
+    if not names:
+        return 1, [f"{VOICE}: REFUSED, the A/B ran {len(result.pairs)} pairs and gave no report: run it again"]
+    short = {name: len(result.clean_pairs(name)) for name in names if len(result.clean_pairs(name)) < pairs}
+    if short:
+        named = ", ".join(f"{name} ({count} of {pairs} clean pairs)" for name, count in short.items())
         refusal = (
-            f"{VOICE}: REFUSED, the A/B has {len(result.pairs)} valid pairs of the {pairs} that it needs, and it "
-            f"dropped {len(result.dropped)} runs: run it again on a quiet host"
+            f"{VOICE}: REFUSED, {len(short)} of {len(names)} reports fell short after {len(result.pairs)} pairs of at "
+            f"most {pairs * AB_RUN_FACTOR}: {named}.  Run the A/B again on a quiet host"
         )
         return 1, [refusal]
-    lines = [f"{VOICE}: the A/B has {len(result.pairs)} valid pairs, and it dropped {len(result.dropped)} runs"]
-    named = ", ".join(f"{first.run} and {second.run}" for first, second in result.pairs)
-    for name in sorted(result.pairs[0][0].report_map()):
-        kept = [
-            (first.report_map()[name], second.report_map()[name])
-            for first, second in result.pairs
-            if name in first.report_map() and name in second.report_map()
-        ]
+    lines = [f"{VOICE}: each of the {len(names)} reports has {pairs} clean pairs after {len(result.pairs)} pairs"]
+    for name in sorted(names):
+        kept = result.clean_pairs(name)
         changes = [change_pct(number(before, "p50"), number(after, "p50")) for before, after in kept]
-        if not changes:
-            continue
         median_a = statistics.median(number(before, "p50") for before, _ in kept)
         median_b = statistics.median(number(after, "p50") for _, after in kept)
         if all(change > 0 for change in changes):
@@ -199,24 +235,25 @@ def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
         else:
             verdict = "no decision: the pairs change in both directions"
         lines.append(
-            f"{VOICE}: {name}: median p50 {median_a:.1f} (A) and {median_b:.1f} (B) ns, "
+            f"{VOICE}: {name}: median p50 {median_a:.1f} (A) and {median_b:.1f} (B) ns over {len(kept)} clean pairs, "
             f"{change_pct(median_a, median_b):+.2f} %, pairs from {min(changes):+.2f} to {max(changes):+.2f} %: "
             f"{verdict}"
         )
-    lines.append(f"{VOICE}: the records of the valid pairs (A and B): {named}")
+    named = ", ".join(f"{first.run} and {second.run}" for first, second in result.pairs)
+    lines.append(f"{VOICE}: the records of the pairs (A and B): {named}")
     lines.append(shares_line(result))
     return 0, lines
 
 
 def shares_line(result: AbResult) -> str:
-    """Return the line of the range of the shares of the other processes of the host over the runs of the valid pairs."""
-    shares = [record.others_pct for pair in result.pairs for record in pair]
+    """Return the line of the range of the shares of the other processes of the host over the usable runs."""
+    shares = [record.others_pct for pair in result.pairs for record in pair if record.is_usable]
     known = [share for share in shares if share is not None]
     unknown = len(shares) - len(known)
     missing = f", and not known for {unknown} runs" if unknown else ""
     if not known:
-        return f"{VOICE}: the share of the other processes of the host is not known for the runs of the valid pairs"
+        return f"{VOICE}: the share of the other processes of the host is not known for the usable runs"
     return (
-        f"{VOICE}: the other processes used from {min(known):.1f} to {max(known):.1f} % of the host in the runs of "
-        f"the valid pairs{missing}"
+        f"{VOICE}: the other processes used from {min(known):.1f} to {max(known):.1f} % of the host in the usable "
+        f"runs{missing}"
     )

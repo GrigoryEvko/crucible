@@ -50,21 +50,45 @@ def record_of(name: str, reasons: tuple[str, ...] = ()) -> bench_record.RunRecor
 
 
 def judgment_cases(expect: testing.Expect) -> None:
-    """Hold the judgment: each reason in its sequence, and no reason for a valid run."""
+    """Hold the judgment: each reason in its sequence, each drop, and no reason for a valid run."""
     clean = (report(),)
     is_clean = bench_record.judgment_of(0, clean, {224: 0.0}, 2.0) == bench_record.Judgment(())
     expect("a quiet pinned run with exit 0 and no steal is valid", is_clean)
     paused = (report(paused=1, pause_ns=2_400_000),)
-    every = bench_record.judgment_of(3, paused, {224: 40.0, 226: 0.0}, 50.0, False).reasons
+    judged = bench_record.judgment_of(3, paused, {224: 40.0, 226: 0.0}, 50.0, False)
+    every = judged.reasons
     expect(
-        f"a run with each defect gives each reason in the sequence of the judgment: {every}",
-        len(every) == 5
+        f"a run with each defect gives each reason in the sequence of the judgment, and drops the paused report: "
+        f"{every} {judged.drops}",
+        len(every) == 4
         and every[0] == "the bench stopped with the status 3"
         and "no pin" in every[1]
         and "other processes used 50.0 %" in every[2]
         and "the cores lost 40 ms to steal (cpu224 40 ms)" in every[3]
-        and "2.40 ms to a pause" in every[4],
+        and judged.drops == {"push": bench_record.DROP_PAUSE}
+        and "2.40 ms to a pause" in judged.skip_reasons(paused)[-1],
     )
+    read = report(steal_cores=2)
+    unseen = bench_record.judgment_of(0, (read,), {224: 10.0}, 2.0)
+    unseen_note = "the cores lost 10 ms to steal (cpu224 10 ms) outside the sampled loops of the reports, so no sample"
+    expect(
+        f"steal of a run whose reports read their own steal, and that no report saw, is a note: {unseen}",
+        unseen.reasons == () and unseen.drops == {} and unseen.notes == (f"{unseen_note} holds it",),
+    )
+    seen = bench_record.judgment_of(0, (report(steal_cores=2, steal_ticks=1, stolen_cores=1), read), {224: 10.0}, 2.0)
+    expect(
+        f"a report whose sampled loop saw a tick is dropped, and the steal of the run is no note then: {seen}",
+        seen.reasons == () and seen.drops == {"push": bench_record.DROP_STEAL} and seen.notes == (),
+    )
+    parked = bench_record.judgment_of(0, (report(steal_cores=1, parked_threads=2),), {224: 0.0}, 2.0)
+    expect(
+        f"a report whose other threads park gives a note that only the ticks judge their cores: {parked.notes}",
+        parked.reasons == ()
+        and parked.notes
+        == ("the report push has 2 threads that park, so only the steal ticks of 10 ms judge their cores",),
+    )
+    both = bench_record.judgment_of(0, (report(steal_ticks=1, steal_cores=1, stolen_cores=1, paused=1),), None, 2.0)
+    expect("a report with steal and a pause is dropped for the steal", both.drops == {"push": bench_record.DROP_STEAL})
     expect(
         "a run past its time limit, a tail that does not read and a host with no busy time each give their reason",
         bench_record.judgment_of(None, "the tail does not read", None, None).reasons
@@ -73,10 +97,10 @@ def judgment_cases(expect: testing.Expect) -> None:
     fenced = bench_record.judgment_of(0, paused, {224: 40.0}, 50.0, is_fenced=True)
     quiet_fenced = bench_record.judgment_of(0, clean, {224: 0.0}, 50.0, is_fenced=True)
     expect(
-        f"on fenced cores a busy host is a note and not a reason, and steal and a pause stay reasons: {fenced}",
-        len(fenced.reasons) == 2
+        f"on fenced cores a busy host is a note and not a reason, steal stays a reason, and a pause a drop: {fenced}",
+        len(fenced.reasons) == 1
         and "steal" in fenced.reasons[0]
-        and "pause" in fenced.reasons[1]
+        and fenced.drops == {"push": bench_record.DROP_PAUSE}
         and fenced.notes
         == ("other processes used 50.0 % of the host, more than 10 %, outside the fenced cores of the run",)
         and quiet_fenced.reasons == ()
@@ -95,6 +119,21 @@ def record_cases(expect: testing.Expect) -> None:
             "a record reads back from its name and from its path as it was written, and keeps its validity",
             read == record and bench_record.read_record(str(path)) == record and not read.is_valid,
         )
+        dropped = replace(record_of("20261211T140204-bench_a-3fab"), drops={"push": bench_record.DROP_PAUSE})
+        bench_record.written(dropped, folder)
+        read_dropped = bench_record.read_record(dropped.run, folder)
+        expect(
+            "a record with a drop reads back with it, and it is usable and not valid",
+            read_dropped == dropped and read_dropped.is_usable and not read_dropped.is_valid,
+        )
+        earlier = folder / "earlier.json"
+        old_form = {key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items() if key != "drops"}
+        earlier.write_text(json.dumps(old_form), encoding="utf-8")
+        expect(
+            "a record written before the drops reads with no drop",
+            bench_record.read_record(str(earlier)).drops == {},
+        )
+        earlier.unlink()
         old = folder / "old.json"
         old.write_text("{}", encoding="utf-8")
         now = path.stat().st_mtime
@@ -127,21 +166,139 @@ def run_cases(expect: testing.Expect) -> None:
         )
         read = bench_record.read_record(found.run, records)
         expect(
-            f"a run writes its record with the exit, the reports and the reasons of no pin and of the pause, and "
-            f"prints the text before the JSON tail only: {found.reasons}",
+            f"a run writes its record with the exit, the reports, the reason of no pin and the drop of the pause, and "
+            f"prints the text before the JSON tail only: {found.reasons} {found.drops}",
             read == found
             and found.exit == 0
             and [item["name"] for item in found.reports] == ["push"]
             and any("no pin" in reason for reason in found.reasons)
-            and any("3.00 ms to a pause" in reason for reason in found.reasons)
+            and found.drops == {"push": bench_record.DROP_PAUSE}
+            and "3.00 ms to a pause" in found.drop_lines()[0]
             and found.program_sha256 == bench_record.program_hash(program)
             and "a line of the bench" in printed
             and bench_reader.MARKER not in printed
             and f"the run is recorded as {found.run} (NOT VALID" in printed,
         )
-        expect("a record with no reason is valid", replace(found, reasons=()).is_valid)
+        expect(
+            "a record with no reason and no drop is valid",
+            replace(found, reasons=(), drops={}).is_valid and not replace(found, reasons=()).is_valid,
+        )
+
+
+def round_of(
+    name: str,
+    p50: float,
+    drops: dict[str, str] | None = None,
+    exit_status: int | None = 0,
+    reasons: tuple[str, ...] = (),
+) -> bench_record.RunRecord:
+    """Return a planted record of one round with the reports push and pop, the clean copies of a bare-metal host."""
+    reports = tuple(
+        {**REPORT, "name": label, "p50": p50 + offset, "p99": p50 * 2, "max": p50 * 3, "steal_cores": 2}
+        for label, offset in (("push", 0.0), ("pop", 1.0))
+    )
+    return replace(record_of(name, reasons), reports=reports, drops=drops or {}, exit=exit_status)
+
+
+def rounds_cases(expect: testing.Expect) -> None:
+    """Hold the rounds: the stop at the clean copies, at the limit and at a final round, the record and the verdict."""
+    planted = iter(
+        [
+            round_of("r1", 10.0),
+            round_of("r2", 12.0, {"pop": bench_record.DROP_STEAL}),
+            round_of("r3", 11.0, reasons=("other processes used 50.0 % of the host, more than 10 %",)),
+            round_of("r4", 13.0),
+            round_of("r5", 9.0, {"push": bench_record.DROP_PAUSE}),
+            round_of("r6", 14.0),
+        ]
+    )
+    said: list[str] = []
+    records = bench_record.run_rounds(lambda: next(planted), 3, said.append)
+    record = bench_record.rounds_record(records, 3, "bench_a", 1794835123.0)
+    rows = {row.name: row for row in record.rows}
+    expect(
+        f"the rounds stop when each report has its clean copies, and each drop and each round that does not count is "
+        f"said: {[item.run for item in records]} {said}",
+        [item.run for item in records] == ["r1", "r2", "r3", "r4", "r5"]
+        and any("the round r3 does not count" in line for line in said)
+        and any("in the round r2, the report pop is dropped: its cores lost 0 ticks" in line for line in said)
+        and any("in the round r5, the report push is dropped: it lost" in line for line in said),
+    )
+    expect(
+        f"each report has its copies, the rounds that it needed and its drops by kind: {rows}",
+        (rows["push"].copies, rows["push"].rounds, rows["push"].drops) == (3, 4, {"pause": 1, "round": 1})
+        and (rows["pop"].copies, rows["pop"].rounds, rows["pop"].drops) == (3, 5, {"round": 1, "steal": 1}),
+    )
+    expect(
+        f"a report gives the median of its p50 with its quartiles, the median of its p99 and its largest max: "
+        f"{rows['push']}",
+        (rows["push"].p50, rows["push"].p50_q1, rows["push"].p50_q3) == (12.0, 11.0, 12.5)
+        and rows["push"].p99 == 24.0
+        and rows["push"].max == 39.0,
+    )
+    status, lines = bench_record.rounds_lines(record)
+    expect(f"rounds whose reports have their copies give the verdict of each report: {lines}", status == 0)
+
+    short = iter([round_of(f"s{count}", 10.0, {"pop": bench_record.DROP_STEAL}) for count in range(1, 20)])
+    records = bench_record.run_rounds(lambda: next(short), 2, said.append)
+    status, lines = bench_record.rounds_lines(bench_record.rounds_record(records, 2, "bench_a", 1794835123.0))
+    expect(
+        f"rounds stop at their limit, and the refusal names the report that fell short: {len(records)} {lines[0]}",
+        len(records) == 2 * bench_record.ROUND_FACTOR
+        and status == 1
+        and lines[0]
+        == "loop bench: REFUSED, 1 of 2 reports fell short after 6 rounds of at most 6: pop (0 of 2 clean copies, "
+        "dropped: steal 6)",
+    )
+    final = iter([round_of("f1", 10.0, exit_status=3), round_of("f2", 10.0)])
+    records = bench_record.run_rounds(lambda: next(final), 2, said.append)
+    expect(
+        "the rounds stop at a round with an exit other than 0",
+        [item.run for item in records] == ["f1"] and "the rounds stop at f1" in said[-1],
+    )
+    status, lines = bench_record.rounds_lines(bench_record.rounds_record((), 2, "bench_a", 1794835123.0))
+    expect(f"rounds with no report give no report of record and no refusal: {lines}", status == 0 and len(lines) == 1)
+    with tempfile.TemporaryDirectory(prefix="bench-rounds-") as work_text:
+        path = bench_record.written_rounds(record, Path(work_text))
+        expect(
+            "a record of rounds reads back from its path as it was written",
+            bench_record.read_rounds(str(path)) == record,
+        )
+
+
+# The verdict of five rounds on a bare-metal host: each core reads its steal, no tick and no pause, so each round is
+# clean, the rounds end at the fifth, and the only note is the resolution of the judgment.
+BARE_METAL_LINES = [
+    "loop bench: each of the 2 reports has 5 clean copies after 5 rounds",
+    "loop bench: push: p50 10.2 ns (q1 10.1, q3 10.3), p99 20.4 ns, max 31.2 ns, 5 clean copies, 5 rounds needed",
+    "loop bench: pop: p50 11.2 ns (q1 11.1, q3 11.3), p99 20.4 ns, max 31.2 ns, 5 clean copies, 5 rounds needed",
+    (
+        "loop bench: note: the steal column of /proc/stat counts in ticks of 10 ms, so a sampled loop that lost less "
+        "than one tick to steal reads as clean.  The pause check judges the measuring thread and each spinning thread "
+        "at 1 ms"
+    ),
+]
+
+
+def bare_metal_cases(expect: testing.Expect) -> None:
+    """Hold the golden verdict of the rounds of a bare-metal host, which judges each round by the same rules."""
+    planted = iter(
+        round_of(f"b{count}", p50) for count, p50 in enumerate((10.0, 10.1, 10.2, 10.3, 10.4, 10.5), start=1)
+    )
+    records = bench_record.run_rounds(lambda: next(planted), bench_record.ROUNDS, print)
+    status, lines = bench_record.rounds_lines(
+        bench_record.rounds_record(records, bench_record.ROUNDS, "bench_a", 1794835123.0)
+    )
+    expect(
+        f"the rounds of a bare-metal host end at {bench_record.ROUNDS} rounds with the golden verdict: {lines}",
+        len(records) == bench_record.ROUNDS and status == 0 and lines == BARE_METAL_LINES,
+    )
 
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (judgment_cases, record_cases, run_cases))
+    return testing.run(
+        __name__.removeprefix("assay."),
+        argv,
+        (judgment_cases, record_cases, run_cases, rounds_cases, bare_metal_cases),
+    )

@@ -16,24 +16,40 @@ Steps for each bench
        (the cores of a run).  When the host reserves no CPU, it uses the core
        of CRUCIBLE_BENCH_CORE, or no pin when that variable is not set.  It
        then warns that the results are noisy.
-    5. It prints the steal time of each core during the run, and it marks a
-       run with steal time as not valid (the steal time).
-    6. It writes the record of the run, with the judgment of the run and
-       each reason why it is not valid (the record).
+    5. It prints the steal time of each core during the run (the steal
+       time).
+    6. It writes the record of the run, with the judgment of the run, each
+       reason why it does not count and each report that it drops (the
+       record).
+    7. It runs the bench again on the same claim until each report has the
+       clean copies that it needs, and it writes the record of the rounds
+       (the record).
 
 Record
     The bench gets JSON_VARIABLE of assay.readers.bench, so a bench of the
     harness prints its reports as a JSON tail.  The command prints the
     output before that tail when the bench ends.  It judges the run with
-    judgment_of() of assay.loop.bench_record: an exit other than 0, a tail
-    that does not read, no pin, a busy host, steal time on a core, or a
-    pause over the bound of the harness.  The evidence runner judges its
-    runs with the same function.  A run on the cores of a partition or of
-    the isolated CPUs is fenced, and a busy host is then a note and not a
+    judgment_of() of assay.loop.bench_record.  The reasons of a run are an
+    exit other than 0, a tail that does not read, no pin, a busy host, and
+    steal time on a core that the reports do not judge.  A report whose
+    sampled loop lost a tick to steal, or a pause over the bound of the
+    harness, is dropped from the run.  The evidence runner judges its runs
+    with the same function.  A run on the cores of a partition or of the
+    isolated CPUs is fenced, and a busy host is then a note and not a
     reason.  The command writes the record of the run
-    (assay.loop.bench_record) and prints its name, with "valid" or "NOT
-    VALID", each reason and each note.  A form --command writes the record
-    of the target "command".
+    (assay.loop.bench_record) and prints its name, with "valid", "usable"
+    or "NOT VALID", each reason and each note.  A form --command writes the
+    record of the target "command", and it runs one time.
+
+    Each report of record needs ROUNDS clean copies of
+    assay.loop.bench_record, or the count of --rounds.  The command runs the
+    bench in rounds on its claim until each report has them, for at most
+    ROUND_FACTOR rounds for each copy (run_rounds() of
+    assay.loop.bench_record).  It then writes the record of the rounds and
+    prints its verdict: for each report the median of its p50 with the
+    first and the third quartile, the median of its p99, its largest max,
+    the rounds that it needed and its drops.  A report with fewer copies
+    makes the verdict a refusal that names it, and the exit is 1.
 
     The form --command runs one command on a claim of cores in place of the
     benches: the same locks, the same slice and the same steal check, with no
@@ -130,13 +146,17 @@ Steal time
     which the hypervisor ran other work while the core had work, in ticks of
     the clock of the kernel.  The command reads it for each core of the claim
     before and after each run, and it prints the steal time in milliseconds
-    after the output of the bench.  A run with steal time above zero on one
-    of its cores is not valid, and the line says so.  A report with a
-    variation above 5 % is valid, and it asks for a second run (the run of
+    after the output of the bench.  The harness reads the same column for
+    each core of the claim at the start and at the end of the sampled loop
+    of each report, and a report whose loop lost a tick is dropped.  The
+    steal time of the run is then a note.  A run of a program whose reports
+    read no steal, with steal time above zero on one of its cores, is not
+    valid, and the line says so.  A report with a variation above 5 % is
+    valid, and it asks for a second run (the run of
     assay.loop.evidence.measurement).  A run with no pin prints no steal time.  A
     tick is 10 ms, so a pause of a few milliseconds reads as no steal.  The
-    harness measures such a pause in nanoseconds for each run of a bench, and
-    it marks a run with a pause over its bound (the pause check of
+    harness measures such a pause in nanoseconds for each report, and it
+    marks a report with a pause over its bound (the pause check of
     bench/bench_harness.h).
 
     Each run adds one line to the record STEAL_RECORD in CORE_LOCK_DIR for
@@ -166,7 +186,9 @@ Environment
     CRUCIBLE_BENCH_SLICE   The slice of the partition when the host has more than one
 
 Usage
-    loop bench [--no-build] [--cores N] [TARGET]... [-- ARG...]   build and run each TARGET, or the default set
+    loop bench [--no-build] [--cores N] [--rounds N] [TARGET]... [-- ARG...]
+                                                                    build and run each TARGET, or the default set, in
+                                                                    rounds until each report has N clean copies
     loop bench --cores N --command -- WORD...                       run one command on a claim of N cores
     loop bench --list                                               print the bench targets of the build directory
     loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
@@ -179,10 +201,12 @@ Usage
     Each ARG after -- goes to each bench.  The default set is the hot-path
     latency set: bench_trace_ring, bench_swiss_table, bench_philox and
     bench_pool_allocator.  With no --cores, each bench gets the count of its
-    definition CORES_DEFINE, and a command gets one core.
+    definition CORES_DEFINE, and a command gets one core.  With no --rounds,
+    each report needs ROUNDS clean copies.  An A/B needs N clean pairs of
+    each report, ROUNDS by default.
 
-Exit 0 when each bench passed, or the exit status of the first bench that failed.  Exit 1 when a step failed, and 2 on
-a usage error or a failed self-test.
+Exit 0 when each bench passed, or the exit status of the first bench that failed.  Exit 1 when a step failed or the
+rounds of a bench refused a report, and 2 on a usage error or a failed self-test.
 """
 
 from __future__ import annotations
@@ -294,7 +318,8 @@ class Request:
     """The command line: whether to build, whether to list, the targets and the arguments of each bench.
 
     cores is the count of --cores, or None for the count of each bench.  command holds the words of the form
-    --command, and it is empty for the form of the targets.
+    --command, and it is empty for the form of the targets.  rounds is the count of the clean copies that each report
+    of a bench needs, ROUNDS of assay.loop.bench_record or the count of --rounds (the record).
     """
 
     should_build: bool
@@ -303,6 +328,7 @@ class Request:
     bench_args: tuple[str, ...]
     cores: CoreCount | None = None
     command: tuple[str, ...] = ()
+    rounds: int = bench_record.ROUNDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,10 +425,12 @@ def parse(argv: list[str]) -> Request:
     """Read the command line.
 
     Raises:
-        BenchError: If an option is unknown, if --cores has no count, or if --command has a target or no word
+        BenchError: If an option is unknown, if --cores or --rounds has no count, or if --command has a target, no
+            word or --rounds
     """
     should_build, should_list, is_command = True, False, False
     cores: CoreCount | None = None
+    rounds: int | None = None
     targets: list[str] = []
     bench_args: tuple[str, ...] = ()
     words = iter(enumerate(argv))
@@ -419,14 +447,29 @@ def parse(argv: list[str]) -> Request:
         elif word == "--cores":
             _, count = next(words, (index, ""))
             cores = parse_core_count(count)
+        elif word == "--rounds":
+            _, count = next(words, (index, ""))
+            if not count.isdigit() or int(count) < 1:
+                raise BenchError(f"the count of --rounds {count!r} is not a decimal number of at least one")
+            rounds = int(count)
         elif word.startswith("-"):
             raise BenchError(f"unknown option: {word}")
         else:
             targets.append(word)
     if not is_command:
-        return Request(should_build, should_list, tuple(targets) or DEFAULT_TARGETS, bench_args, cores)
-    if targets or not bench_args:
-        raise BenchError("--command takes no target, and it runs the words after --: loop bench --command -- WORD...")
+        return Request(
+            should_build,
+            should_list,
+            tuple(targets) or DEFAULT_TARGETS,
+            bench_args,
+            cores,
+            rounds=rounds or bench_record.ROUNDS,
+        )
+    if targets or not bench_args or rounds is not None:
+        raise BenchError(
+            "--command takes no target and no --rounds, and it runs the words after -- one time: loop bench --command "
+            "-- WORD..."
+        )
     return Request(False, should_list, (), (), cores, bench_args)
 
 
@@ -1074,11 +1117,13 @@ def claimed(
 
 
 def steal_verdict(
-    cores: tuple[int, ...], before: dict[int, int | None], after: dict[int, int | None]
+    cores: tuple[int, ...], before: dict[int, int | None], after: dict[int, int | None], has_readings: bool = False
 ) -> tuple[str, bool]:
     """Return the line of the steal time of one run and True when the run is valid by it (the steal time).
 
-    A run with no pin, or cores with no line in the statistics, give a line that says so and True.
+    A run with no pin, or cores with no line in the statistics, give a line that says so and True.  When the reports
+    read the steal of their own sampled loops (has_readings), the steal of the run judges no report, and the line
+    says so with True (the judgment of assay.loop.bench_record).
     """
     if not cores:
         return "steal time: not measured, the bench ran with no pin", True
@@ -1088,6 +1133,10 @@ def steal_verdict(
     lost = {core: stolen_ms for core, stolen_ms in sorted(stolen.items()) if stolen_ms > 0}
     if lost:
         listed = ", ".join(f"cpu{core} {stolen_ms:.0f} ms" for core, stolen_ms in lost.items())
+        if has_readings:
+            return (
+                f"steal time during the run: {listed}.  Each report is judged by the steal of its own sampled loop"
+            ), True
         return (
             f"steal time during the run: {listed}.  The hypervisor ran other work on the host cores, so each result "
             "of the run is NOT VALID"
@@ -1181,15 +1230,45 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             warn(refusal)
             continue
         words = (str(binary), *request.bench_args)
+        placed = tuple(caps.wrapped(words)) if is_launched else words
         with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
             announce(where)
-            log(f"run  {target}   (cpu {where.listed()})")
-            record = run_placed(tuple(caps.wrapped(words)) if is_launched else words, where, target, binary, root)
-        status = record.exit if record.exit is not None else 1
+
+            def run_round(
+                where: Placement = where, target: str = target, binary: Path = binary, placed: tuple[str, ...] = placed
+            ) -> bench_record.RunRecord:
+                """Run the bench one time on the claim, as one round, and give the record of the round."""
+                log(f"run  {target}   (cpu {where.listed()})")
+                return run_placed(placed, where, target, binary, root)
+
+            records = bench_record.run_rounds(run_round, request.rounds, warn)
+        status = rounds_status(records, target, request.rounds)
         if status != 0:
             return status
         print()
     return 0
+
+
+def rounds_status(
+    records: tuple[bench_record.RunRecord, ...], target: str, needed: int, folder: Path | None = None
+) -> int:
+    """Write the record of the rounds of one bench, print its verdict, and return its exit (the record).
+
+    The exit is the exit of the last round when it is not 0, 1 for a refusal of the rounds, and else 0.
+    """
+    last = records[-1].exit if records else 1
+    record = bench_record.rounds_record(records, needed, target, time.time())
+    status, lines = bench_record.rounds_lines(record)
+    for line in lines:
+        (log if status == 0 else warn)(line)
+    try:
+        path = bench_record.written_rounds(record, folder)
+        log(f"the rounds are recorded as {record.run} ({path})")
+    except bench_record.RecordError as problem:
+        warn(f"the record of the rounds is not written: {problem}")
+    if last != 0:
+        return last if last is not None else 1
+    return status
 
 
 def read_model(build_dir: Path) -> cmake_reader.CodeModel:
@@ -1368,7 +1447,8 @@ def run_placed(
         found = bench_reader.reports(text)
     except bench_reader.BenchError as problem:
         found = str(problem)
-    line, is_valid = steal_verdict(where.cores, before, after)
+    has_readings = isinstance(found, tuple) and any(report.steal_cores > 0 for report in found)
+    line, is_valid = steal_verdict(where.cores, before, after, has_readings)
     if is_valid:
         log(line)
     else:
@@ -1394,6 +1474,7 @@ def run_placed(
         reasons,
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
         judgment.notes,
+        judgment.drops,
     )
     try:
         bench_record.written(record, records)
@@ -1403,6 +1484,9 @@ def run_placed(
     noted = f"; note: {'; '.join(judgment.notes)}" if judgment.notes else ""
     if record.is_valid:
         log(f"the run is recorded as {record.run} (valid{noted})")
+    elif record.is_usable:
+        dropped = ", ".join(sorted(record.drops))
+        warn(f"the run is recorded as {record.run} (usable, with the reports {dropped} dropped{noted})")
     else:
         warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)}{noted})")
     return record
@@ -1623,7 +1707,36 @@ def self_test() -> int:
         and parse(["--cores", "2", "--command", "--", "python3", "-V"])
         == Request(False, False, (), (), CoreCount(2), ("python3", "-V")),
     )
-    for words in (["--cores"], ["--cores", "x"], ["--cores", "0"], ["--command"], ["--command", "bench_arena"]):
+    planted_report: dict[str, float | str] = {"name": "push", "p50": 10.0, "p99": 12.0, "max": 20.0}
+    planted_round = bench_record.RunRecord(
+        "r1", "bench_a", "/tree", "abc", "def", "host", (224,), {}, 1.0, 0, (planted_report,), ()
+    )
+    with tempfile.TemporaryDirectory(prefix="loop-bench-rounds-") as rounds_work:
+        folder = Path(rounds_work)
+        complete = rounds_status((planted_round, dataclasses.replace(planted_round, run="r2")), "bench_a", 2, folder)
+        short = rounds_status((planted_round,), "bench_a", 2, folder)
+        failed = rounds_status((dataclasses.replace(planted_round, exit=3),), "bench_a", 2, folder)
+        expect(
+            "the rounds give 0 when each report has its copies, 1 for a report that fell short, and the exit of a "
+            "round that failed, and each writes its record",
+            (complete, short, failed) == (0, 1, 3) and len(list(folder.glob("*.json"))) == 3,
+        )
+    expect(
+        "--rounds gives the clean copies of each report, and with no --rounds each report needs ROUNDS",
+        parse(["--rounds", "3", "bench_arena"]).rounds == 3
+        and parse(["bench_arena"]).rounds == bench_record.ROUNDS
+        and parse(["--command", "--", "python3", "-V"]).rounds == bench_record.ROUNDS,
+    )
+    for words in (
+        ["--cores"],
+        ["--cores", "x"],
+        ["--cores", "0"],
+        ["--command"],
+        ["--command", "bench_arena"],
+        ["--rounds"],
+        ["--rounds", "0", "bench_arena"],
+        ["--rounds", "2", "--command", "--", "python3", "-V"],
+    ):
         try:
             parse(words)
             expect(f"the command line {words} is refused", False)
@@ -1868,6 +1981,12 @@ def self_test() -> int:
         expect(
             "a run with steal time on one core of two is not valid, and its line names that core",
             not is_valid and "NOT VALID" in line and "cpu226" in line and "cpu224" not in line,
+        )
+        line, is_valid = steal_verdict((224,), {224: 8}, {224: 11}, has_readings=True)
+        expect(
+            "a run whose reports read the steal of their sampled loops is valid by the steal of the run, and its line "
+            "says that the reports judge it",
+            is_valid and "cpu224 30 ms" in line and "steal of its own sampled loop" in line,
         )
         expect("a run with no pin is valid, with no steal time", steal_verdict((), {}, {})[1])
         record = locks / STEAL_RECORD
