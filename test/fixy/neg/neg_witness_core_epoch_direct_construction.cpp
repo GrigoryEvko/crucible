@@ -24,7 +24,11 @@ template <class T> T&& rvalue() noexcept;
 
 // The owner of the one arena of the member tag that the expression names.
 struct owner {
-    struct [[= ::foundation::brand::arena_member_brand{}]] arena final {};
+    struct [[= ::foundation::brand::arena_member_brand{}]] arena final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{64};
+        }
+    };
     ::foundation::core::BumpArena<arena> member =
         ::foundation::core::mint_bump_arena<arena>(::foundation::core::ByteCount{64});
 };

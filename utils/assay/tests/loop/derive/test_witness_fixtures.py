@@ -81,9 +81,11 @@ def text_cases(expect: testing.Expect) -> None:
     ).witnesses[0]
     member_text = writer.render(member)
     expect(
-        "a fixture whose expression names the member tag declares its owner with one member arena, and no family tag",
+        "a fixture whose expression names the member tag declares its owner with one member arena and the budget of "
+        "the epochs of the tag, and no family tag",
         "struct owner {" in member_text
         and "::foundation::core::BumpArena<arena> member" in member_text
+        and "static consteval ::foundation::core::ByteCount epoch_budget() noexcept" in member_text
         and "arena_family_brand" not in member_text,
     )
     manifest = writer.manifest_text((witness,))
