@@ -69,6 +69,17 @@ inline constexpr os::NumaNodeId kNodeZero{core::Index<os::kMaxNumaNodes>{core::S
 
 [[nodiscard]] alloc::ChunkOwner owner_of_test() noexcept { return alloc::owner_entry_of(alloc::HeapId{3}); }
 
+// The one purger of the sources of the test.  Each test holds its source
+// alone, and one thread of a test purges it, so the purger makes the proof
+// of the one purger at each purge (the purge of foundation/alloc/Window.h).
+class TestPurger final {
+public:
+    [[nodiscard]] static alloc::PurgeCensus purge(alloc::ChunkSource& source) noexcept {
+        alloc::ChunkPurgeWriter<TestPurger> const writer{};
+        return source.purge_dirty_generation(writer);
+    }
+};
+
 // The bytes of an owned chunk, through the test door of the source.
 [[nodiscard]] ::fixy::View<std::uint8_t> bytes_of(TestRunnerCtx const& test, alloc::ChunkSource& source,
                                                   alloc::OwnedChunk chunk) noexcept {
@@ -100,9 +111,9 @@ void young_chunk_waits_one_generation(TestRunnerCtx const& test) {
     write_first_byte(test, source, owned);
     CRUCIBLE_TEST_ASSERT(test, read_first_byte(test, source, owned) == kMark);
     source.release_chunk(owned, kNodeZero).expect("a new chunk holds no slab");
-    alloc::PurgeCensus const first = source.purge_dirty_generation();
+    alloc::PurgeCensus const first = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, first.purged_chunks.raw() == 0 && is_in_state_dirty(source, owned));
-    alloc::PurgeCensus const second = source.purge_dirty_generation();
+    alloc::PurgeCensus const second = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, second.purged_chunks.raw() == 1 && second.runs.raw() == 1);
     CRUCIBLE_TEST_ASSERT(test, second.refused_runs.raw() == 0 && is_in_state_purged(source, owned));
     alloc::OwnedChunk const taken =
@@ -126,8 +137,8 @@ void adjacent_chunks_go_back_in_one_run(TestRunnerCtx const& test) {
     source.release_chunk(four, kNodeZero).expect("a new chunk holds no slab");
     source.release_chunk(one, kNodeZero).expect("a new chunk holds no slab");
     source.release_chunk(two, kNodeZero).expect("a new chunk holds no slab");
-    static_cast<void>(source.purge_dirty_generation());
-    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    static_cast<void>(TestPurger::purge(source));
+    alloc::PurgeCensus const census = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 4 && census.runs.raw() == 2);
     pass(test, "  adjacent_chunks_go_back_in_one_run: PASSED\n");
 }
@@ -150,8 +161,8 @@ void runs_at_each_end_of_an_extent(TestRunnerCtx const& test) {
     source.release_chunk(next_extent, kNodeZero).expect("a new chunk holds no slab");
     source.release_chunk(chunk_after_start, kNodeZero).expect("a new chunk holds no slab");
     source.release_chunk(at_end, kNodeZero).expect("a new chunk holds no slab");
-    static_cast<void>(source.purge_dirty_generation());
-    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    static_cast<void>(TestPurger::purge(source));
+    alloc::PurgeCensus const census = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 5 && census.runs.raw() == 3);
     CRUCIBLE_TEST_ASSERT(test, census.refused_runs.raw() == 0 && is_in_state_purged(source, at_end));
     CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, chunk_of_start) && is_in_state_purged(source, next_extent));
@@ -163,8 +174,8 @@ void node_with_many_chunks_purges_each(TestRunnerCtx const& test) {
     for (std::uint32_t index = 0; index < kManyChunks; ++index) {
         source.release_chunk(start_next_chunk(source, alloc::HeapId{3}), kNodeZero).expect("a new chunk holds no slab");
     }
-    static_cast<void>(source.purge_dirty_generation());
-    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    static_cast<void>(TestPurger::purge(source));
+    alloc::PurgeCensus const census = TestPurger::purge(source);
     // The stack gives the newest chunk first, so each batch of 64 holds 64
     // adjacent chunks and the last one holds 8: four runs.
     CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == kManyChunks && census.runs.raw() == 4);
@@ -182,16 +193,16 @@ void refused_decommit_keeps_the_chunks_dirty(TestRunnerCtx const& test) {
     alloc::OwnedChunk const second = start_next_chunk(source, alloc::HeapId{3});
     source.release_chunk(first, kNodeZero).expect("a new chunk holds no slab");
     source.release_chunk(second, kNodeZero).expect("a new chunk holds no slab");
-    static_cast<void>(source.purge_dirty_generation());
+    static_cast<void>(TestPurger::purge(source));
     ::fixy::pages::refuse_decommits(test, source);
-    alloc::PurgeCensus const refused = source.purge_dirty_generation();
+    alloc::PurgeCensus const refused = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, refused.purged_chunks.raw() == 0 && refused.runs.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, refused.refused_runs.raw() == 1 && refused.refused_chunks.raw() == 2);
     CRUCIBLE_TEST_ASSERT(test, is_in_state_dirty(source, first) && is_in_state_dirty(source, second));
     // The refused chunks went back onto the current generation, which the
     // flip of that purge made the older one, so the next purge takes them.
     ::fixy::pages::admit_decommits(test, source);
-    alloc::PurgeCensus const admitted = source.purge_dirty_generation();
+    alloc::PurgeCensus const admitted = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, admitted.purged_chunks.raw() == 2 && admitted.refused_runs.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, first) && is_in_state_purged(source, second));
     pass(test, "  refused_decommit_keeps_the_chunks_dirty: PASSED\n");
@@ -233,7 +244,7 @@ struct Purger {
     void operator()() const noexcept {
         alloc::ChunkSource& source = *shared_source;
         for (std::uint32_t purge = 0; purge < kPurges; ++purge) {
-            static_cast<void>(source.purge_dirty_generation());
+            static_cast<void>(TestPurger::purge(source));
         }
     }
 };

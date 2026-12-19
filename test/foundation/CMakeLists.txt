@@ -3961,6 +3961,14 @@ foundation_neg_compile_test(neg_alloc_window_table_writer_outside_its_owner
 foundation_neg_compile_test(neg_alloc_window_publish_with_no_writer
   "no matching function for call to .publish_host_window\\(foundation::alloc::WindowRecord, foundation::alloc::WindowTable&\\)."
   "neg_alloc_window_publish_with_no_writer\\.cpp:[0-9]+:[0-9]+: error:")
+# Each purge of a chunk source takes the proof of its one purger, and only the
+# owner of the purger makes one.
+foundation_neg_compile_test(neg_alloc_purge_writer_outside_its_owner
+  "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = .anonymous.::PurgeOwner. Role = foundation::alloc::ChunkSourcePurge.. is private within this context"
+  "neg_alloc_purge_writer_outside_its_owner\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_purge_with_no_writer
+  "no matching function for call to .foundation::alloc::ChunkSource::purge_dirty_generation\\(\\)."
+  "neg_alloc_purge_with_no_writer\\.cpp:[0-9]+:[0-9]+: error:")
 # A span source takes only the registry that reserve_span_registry makes, so
 # no source holds a reservation of more records than a link names.
 foundation_neg_compile_test(neg_alloc_span_source_over_a_plain_reservation

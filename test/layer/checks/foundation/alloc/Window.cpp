@@ -47,6 +47,18 @@ static_assert(!std::is_copy_constructible_v<WindowTableWriter<SampleTableOwner>>
 static_assert(!std::is_move_constructible_v<WindowTableWriter<SampleTableOwner>>);
 static_assert(!std::is_default_constructible_v<WindowTableWriter<SampleTableOwner>>);
 
+// The purger of a source: the purge takes the proof of the one purger, and
+// a source with no proof does not purge.  The fixtures
+// neg_alloc_purge_with_no_writer and neg_alloc_purge_writer_outside_its_owner
+// refuse a purge with no proof and a proof outside its owner.
+struct SamplePurgeOwner final {};
+static_assert(!std::is_copy_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>);
+static_assert(!std::is_move_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>);
+static_assert(!std::is_default_constructible_v<ChunkPurgeWriter<SamplePurgeOwner>>);
+template <class S>
+concept PurgesWithNoWriter = requires(S& source) { source.purge_dirty_generation(); };
+static_assert(!PurgesWithNoWriter<ChunkSource>);
+
 // The diagnostic gives its text only to a caller that holds it.
 template <class D>
 concept ReadsTheText = requires(D&& diagnostic) { static_cast<D&&>(diagnostic).text(); };

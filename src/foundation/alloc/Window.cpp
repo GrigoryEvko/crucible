@@ -486,10 +486,11 @@ bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_
     return count == kPurgeBatch;
 }
 
-PurgeCensus ChunkSource::purge_dirty_generation() noexcept {
+PurgeCensus ChunkSource::purge_dirty_generation_() noexcept {
     if (purging_.exchange_acq_rel(1) != 0) {
-        core::fatal("foundation: two purges ran on one chunk source at one time: the purger of the background "
-                    "thread is the one caller of purge_dirty_generation");
+        core::fatal("foundation: two purges ran on one chunk source at one time.  The owner of the writer of the "
+                    "purge must keep one purger of the source, such as with the singleton claim of the purger of "
+                    "fixy/os/ChunkPurger.h");
     }
     std::uint32_t const epoch = dirty_epoch_.load_acquire();
     NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older = dirty_generation_(epoch + 1);

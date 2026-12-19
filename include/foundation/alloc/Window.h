@@ -50,7 +50,10 @@
 //                                    a dirty or purged chunk of the node, or
 //                                    of the first other node that holds one,
 //                                    as an OwnedChunk of a new life, or none
-//   source.purge_dirty_generation()  gives the pages of the older dirty
+//   ChunkPurgeWriter<Owner>          the proof of the one purger of a source
+//                                    that Owner holds (the purge)
+//   source.purge_dirty_generation(writer)
+//                                    gives the pages of the older dirty
 //                                    generation back to the kernel, and
 //                                    flips the epoch (the purge)
 //   WindowTableWriter<Owner>         the proof of the one writer of a window
@@ -187,7 +190,8 @@
 //   adjacent chunks goes back with one madvise.  The guard chunk of each
 //   extent is never dirty, so a run lies inside one extent, and the part of
 //   the range of that extent costs no call.  A purged chunk stays poisoned
-//   for AddressSanitizer until its take.
+//   for AddressSanitizer until its take.  Each purge takes a ChunkPurgeWriter,
+//   the proof of the one purger of the source that only its owner makes.
 //
 // The thread that reserves a Window owns the reservations: the init of the
 // root, or a test.  The door issues each call through the page source of
@@ -199,6 +203,7 @@
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Orphans.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
@@ -245,16 +250,6 @@ enum class ChunkRelease : std::uint8_t {
 // The most dirty chunks of one node that one batch of a purge holds (the
 // purge).
 inline constexpr std::size_t kPurgeBatch = 64;
-
-// The counts of one generation of a purge (the purge): the chunks that went
-// purged, the decommits that gave their pages back, and the decommits that
-// the kernel refused with the chunks that they kept dirty.
-struct PurgeCensus final {
-    ::foundation::core::ElementCount purged_chunks{std::size_t{0}};
-    ::foundation::core::ElementCount runs{std::size_t{0}};
-    ::foundation::core::ElementCount refused_runs{std::size_t{0}};
-    ::foundation::core::ElementCount refused_chunks{std::size_t{0}};
-};
 
 // The largest count of the characters of the text of a WindowDiagnostic.
 inline constexpr std::size_t kWindowDiagnosticBytes = 384;
@@ -498,12 +493,15 @@ public:
     //   A purge changes only which pages are resident and which address a
     // later take gives.  It changes no value that a caller reads: a dirty
     // chunk holds no live block, and its take gives a new life in each case.
-    // One purge runs at a time: the purger of the background thread is the
-    // one caller, and a second purge at the same time ends the process.
-    // Complexity: O(chunks of the older generation * kPurgeBatch) moves of
-    // the batches, one madvise for each run, and O(kMaxNumaNodes) pops of
-    // empty stacks.
-    [[nodiscard]] PurgeCensus purge_dirty_generation() noexcept;
+    // One purge runs at a time: the writer proves the one purger of the
+    // source.  A second purge at the same time still ends the process, as a
+    // check of the owner that made the proof.  Complexity: O(chunks of the
+    // older generation * kPurgeBatch) moves of the batches, one madvise for
+    // each run, and O(kMaxNumaNodes) pops of empty stacks.
+    template <class Owner>
+    [[nodiscard]] PurgeCensus purge_dirty_generation(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
+        return purge_dirty_generation_();
+    }
 
 private:
     friend class ChunkSourceTestingDoor;
@@ -524,6 +522,9 @@ private:
     // range yet.
     [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
     bytes_of_chunk_(OwnedChunk chunk) noexcept;
+
+    // The body of purge_dirty_generation (the purge).
+    [[nodiscard]] PurgeCensus purge_dirty_generation_() noexcept;
 
     // The dirty generation of the parity of the epoch (the purge).
     [[nodiscard]] NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& dirty_generation_(std::uint32_t epoch) noexcept;
