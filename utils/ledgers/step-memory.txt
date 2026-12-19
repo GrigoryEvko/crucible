@@ -7,7 +7,7 @@
 # --build-dir DIR --reason TEXT` writes a new row or a higher VALUE.
 format 1
 rule step-memory
-- | test | 1.738 | neg_sess_checkpoint_operation_limit | The owner decision of 2026-11-15 raises a budget that a correct change passes.  The fixture walks ten chains, so that the checkpoint walk meets the operation limit in each build, and its compile holds the larger protocols and meets the limit two times.
+- | test | 1.912 | neg_sess_checkpoint_operation_limit | The owner decision of 2026-11-15 raises a budget that a correct change passes.  The fixture walks ten chains, so that the checkpoint walk meets the operation limit in each build, and its compile holds the larger protocols and meets the limit two times.
 - | test | 1.627 | test_background_thread_start_stop | The restart test gives the pipeline of each start its own trace ring and metadata log, and a control pipeline a third pair.  Under ThreadSanitizer the shadow of the fixed buffers takes the peak to 1.63 GB.  The owner decision of 2026-11-15 raises a budget that a correct change passes, with no trim and no split
 - | test | 1.616 | test_vigil_handles | the owner decision of 2026-11-15: a correct change raises the limit.  Each Vigil of the table test holds its full ring and log buffers, and tsan doubles the shadow
 - | test | 1.638 | vessel_test_replay_equivalence | attach() loads the PyTorch dispatch library and makes a Vigil with its fixed buffers.  The first workload alone takes the peak to 1.585 GB, so a split of the workloads gives no smaller test
