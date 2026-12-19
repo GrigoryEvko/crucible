@@ -1,0 +1,100 @@
+// The test door of a refused decommit (fixy/os/DecommitRefusal.h).
+//
+//   - While a test refuses the decommits of a reservation, a decommit gives
+//     the refusal einval, and the range keeps its bytes.  After admit, the
+//     decommit gives MADV_DONTNEED, and the range reads zero.
+//   - The state lives in the one reservation: a second reservation decommits
+//     while the first refuses, and a move gives the state to the target.
+
+#include <fixy/os/DecommitRefusal.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace os = ::foundation::os;
+namespace pages = ::fixy::pages;
+
+using ::fixy::ByteCount;
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+
+constexpr std::size_t kRangeBytes = std::size_t{1} << 20;
+constexpr std::uint8_t kMark = 0x5a;
+
+[[nodiscard]] os::Reservation reserve_or_end() noexcept {
+    return os::reserve(ByteCount{kRangeBytes}, os::ReserveAlignment::page)
+        .expect("the host gives a reservation of 1 MiB");
+}
+
+[[nodiscard]] os::CommittedRange commit_whole(os::Reservation& reservation) noexcept {
+    return reservation.commit(reservation.whole()).expect("the host commits the pages of a reservation");
+}
+
+// Writes the mark into the first byte of the range.
+void write_mark(os::Reservation& reservation, os::CommittedRange const& range) noexcept {
+    *reservation.bytes_of(range).get(0).expect("a committed range holds its first byte") = kMark;
+}
+
+[[nodiscard]] std::uint8_t first_byte(os::Reservation& reservation, os::CommittedRange const& range) noexcept {
+    return *reservation.bytes_of(range).get(0).expect("a committed range holds its first byte");
+}
+
+// True when the decommit gave the refusal of the error.
+[[nodiscard]] bool gives_refusal(::fixy::Result<os::PurgeKind, os::DecommitRefusal> const& released,
+                                 os::Errno error) noexcept {
+    return released.match([](os::PurgeKind) noexcept { return false; },
+                          [error](os::DecommitRefusal refusal) noexcept { return refusal.error == error; });
+}
+
+[[nodiscard]] bool gives_dont_need(::fixy::Result<os::PurgeKind, os::DecommitRefusal> const& released) noexcept {
+    return released.is_ok_and([](os::PurgeKind const& ran) noexcept { return ran == os::PurgeKind::dont_need; });
+}
+
+void refused_decommit_keeps_the_bytes(TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end();
+    os::CommittedRange const committed = commit_whole(reservation);
+    write_mark(reservation, committed);
+    pages::refuse_decommits(test, reservation);
+    CRUCIBLE_TEST_ASSERT(test,
+                         gives_refusal(reservation.decommit(committed, os::PurgeKind::dont_need), os::Errno::einval));
+    CRUCIBLE_TEST_ASSERT(test, first_byte(reservation, committed) == kMark);
+    pages::admit_decommits(test, reservation);
+    CRUCIBLE_TEST_ASSERT(test, gives_dont_need(reservation.decommit(committed, os::PurgeKind::dont_need)));
+    CRUCIBLE_TEST_ASSERT(test, first_byte(reservation, committed) == 0);
+    pass(test, "  refused_decommit_keeps_the_bytes: PASSED\n");
+}
+
+void refusal_lives_in_one_reservation(TestRunnerCtx const& test) {
+    os::Reservation refusing = reserve_or_end();
+    os::Reservation other = reserve_or_end();
+    os::CommittedRange const other_range = commit_whole(other);
+    write_mark(other, other_range);
+    pages::refuse_decommits(test, refusing);
+    CRUCIBLE_TEST_ASSERT(test, gives_dont_need(other.decommit(other_range, os::PurgeKind::dont_need)));
+    CRUCIBLE_TEST_ASSERT(test, first_byte(other, other_range) == 0);
+    os::Reservation moved{std::move(refusing)};
+    os::CommittedRange const moved_range = commit_whole(moved);
+    CRUCIBLE_TEST_ASSERT(test, gives_refusal(moved.decommit(moved_range, os::PurgeKind::lazy_free), os::Errno::einval));
+    pages::admit_decommits(test, moved);
+    pass(test, "  refusal_lives_in_one_reservation: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    refused_decommit_keeps_the_bytes(test);
+    refusal_lives_in_one_reservation(test);
+    pass(test, "test_os_decommit_refusal: PASSED\n");
+    return 0;
+}

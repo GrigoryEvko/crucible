@@ -285,6 +285,10 @@ core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange co
     using Decommitted = core::Result<PurgeKind, DecommitRefusal>;
     std::uint8_t* const first = first_of_(range);
     std::size_t const bytes = range.size().raw();
+    // A test refuses each decommit of this reservation, with no call.
+    if (decommit_admission_ == DecommitAdmission::refused_by_test) [[unlikely]] {
+        return Decommitted{core::err(DecommitRefusal{Errno::einval})};
+    }
     if (kind == PurgeKind::lazy_free) {
         if (unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseFree)).is_ok()) {
             return PurgeKind::lazy_free;

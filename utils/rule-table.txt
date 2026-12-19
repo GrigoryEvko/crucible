@@ -520,6 +520,7 @@ home owner foundation::core::RowMismatchTextDoor include/foundation/diag/RowMism
 home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verbs.h | the door of a SurfaceVerdict to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of the verdict only to SurfaceVerdict
 home owner fixy::PageBackingKeyDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a band of huge pages: PageBackingKey befriends it, and its one definition makes the key only for admit_huge_span, which admits a span when the census of its own range holds each unit huge
 home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
+home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
 home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the door of the span source to the reservation of a booked span: BookedSpan befriends it, and its one definition gives the reservation only to the feed of the span source, which moves an admitted span into a record
@@ -735,6 +736,10 @@ witness <foundation/os/Directory.h> private | foundation::os::EntryList | founda
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
 witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foundation::os::StatedCensusDoor{}
+# The key of a refused decommit comes only from the test door of
+# fixy/os/DecommitRefusal.h.
+witness <foundation/os/PageSource.h> private | foundation::os::DecommitRefusalKey | foundation::os::DecommitRefusalKey{}
+witness <fixy/os/DecommitRefusal.h> deleted | foundation::os::DecommitRefusalDoor | foundation::os::DecommitRefusalDoor{}
 # The key of a booking comes only from the door of fixy/concurrent/HugePageBroker.h.
 witness <foundation/os/PageSource.h> private | foundation::os::BookingKey | foundation::os::BookingKey{}
 witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::os::BookingDoor | foundation::os::BookingDoor{}

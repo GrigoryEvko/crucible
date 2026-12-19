@@ -499,6 +499,34 @@ public:
 [[nodiscard]] core::Option<SpanCensus> state_census(StatedCensusKey key, CommittedRange const& range,
                                                     SpanUnitSet huge) noexcept;
 
+// The door of a test to a refused decommit (the fallbacks).  Its one
+// definition is in fixy/os/DecommitRefusal.h, which the home row of
+// utils/rule-table.txt names.  It makes the key only for a context that owns
+// Test.
+class DecommitRefusalDoor;
+
+// The key of refuse_decommits and admit_decommits of a reservation.  The
+// constructors are private, and the one friend is the door of a test above.
+// The copy is private too, so a key that a caller keeps in a variable passes
+// to no call.
+class [[nodiscard]] DecommitRefusalKey final {
+    friend class DecommitRefusalDoor;
+
+    constexpr DecommitRefusalKey() noexcept {}
+    constexpr DecommitRefusalKey(DecommitRefusalKey const&) noexcept {}
+
+public:
+    DecommitRefusalKey& operator=(DecommitRefusalKey const&) =
+        delete("a key of a refused decommit serves one call: make the key in the call of the door");
+};
+
+// Whether the decommits of a reservation reach the kernel, or a test refuses
+// each of them with no call (the fallbacks).
+enum class DecommitAdmission : std::uint8_t {
+    admitted,
+    refused_by_test,
+};
+
 // The owner of one range of address space (the reservation).
 class [[nodiscard]] Reservation final {
 public:
@@ -508,7 +536,8 @@ public:
           bytes_{other.bytes_},
           page_bytes_{other.page_bytes_},
           alignment_{other.alignment_},
-          access_{other.access_} {
+          access_{other.access_},
+          decommit_admission_{other.decommit_admission_} {
         other.first_ = nullptr;
         other.bytes_ = 0;
     }
@@ -569,9 +598,23 @@ public:
 
     // Gives the frames of the range back to the kernel, and gives the kind
     // that ran, or the refusal of the kernel (the fallbacks).  The kind
-    // dont_need_locked asks for dont_need.
+    // dont_need_locked asks for dont_need.  While a test refuses the
+    // decommits of this reservation, each one gives the refusal einval with
+    // no call, and the range keeps its frames and its bytes.
     [[nodiscard]] core::Result<PurgeKind, DecommitRefusal> decommit(CommittedRange const& range,
                                                                     PurgeKind kind) noexcept;
+
+    // Makes each later decommit of this reservation give the refusal einval
+    // with no call, until admit_decommits (the fallbacks).  Only a test calls
+    // it, with the key that the door of a test makes, so the path of a refused
+    // decommit runs on a host whose kernel refuses none.  The state lives in
+    // this reservation, and a move gives it to the target.
+    void refuse_decommits(DecommitRefusalKey /*key*/) noexcept {
+        decommit_admission_ = DecommitAdmission::refused_by_test;
+    }
+
+    // Lets the decommits of this reservation reach the kernel again.
+    void admit_decommits(DecommitRefusalKey /*key*/) noexcept { decommit_admission_ = DecommitAdmission::admitted; }
 
     // Places the pages of the range, and gives the placement that the range
     // got (the fallbacks).  The unknown placement issues no call.
@@ -675,6 +718,7 @@ private:
     std::size_t page_bytes_ = 0;
     ReserveAlignment alignment_ = ReserveAlignment::page;
     ReserveAccess access_ = ReserveAccess::none;
+    DecommitAdmission decommit_admission_ = DecommitAdmission::admitted;
 };
 
 // Reserves bytes of address space at the alignment (the reservation).
