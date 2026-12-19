@@ -7,6 +7,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
 namespace {
@@ -108,8 +109,29 @@ int main() {
         // No specific count is asserted, because the kernel need not have
         // logged a switch yet. The check is that the call links and yields
         // a u64.
-        const uint64_t cs = hub.context_switches();
+        const uint64_t cs = hub.preemptions();
         static_assert(std::is_same_v<decltype(cs), const uint64_t>);
+
+        // Each sleep of the loading thread is a voluntary switch, so the
+        // count of its preemptions rises by fewer than the sleeps.  A count
+        // of each switch of the process rose by one for each sleep at least.
+        constexpr std::uint64_t kSleeps = 64;
+        const ::fixy::TestRunnerCtx sleep_ctx{::foundation::effects::testing::test()};
+        const auto sleeper = ::fixy::time::mint_bounded_sleep<1000000>(sleep_ctx);
+        const uint64_t before_sleeps = hub.preemptions();
+        for (std::uint64_t sleep = 0; sleep < kSleeps; ++sleep) {
+            if (sleeper.sleep_for(1000000).is_err()) {
+                ::fixy::report(::fixy::Sink::Err, "perf::SchedSwitch: a sleep of the test failed\n");
+                return 1;
+            }
+        }
+        const uint64_t slept_preemptions = hub.preemptions() - before_sleeps;
+        if (slept_preemptions >= kSleeps) {
+            ::fixy::report(::fixy::Sink::Err,
+                           "perf::SchedSwitch::preemptions() counted {} switches over {} voluntary sleeps\n",
+                           slept_preemptions, kSleeps);
+            return 1;
+        }
 
         // The view spans the whole ring, not just the written prefix.
         // Readers pick out valid slots from timeline_write_index() and ts_ns.
@@ -136,7 +158,7 @@ int main() {
         (void)write_idx;
 
         crucible::perf::SchedSwitch moved_into = std::move(hub);
-        const uint64_t cs_after = hub.context_switches();
+        const uint64_t cs_after = hub.preemptions();
         const uint64_t write_idx_after = hub.timeline_write_index();
         const auto view_after = hub.timeline_view();
         const auto attached_after = hub.attached_programs();
@@ -144,7 +166,7 @@ int main() {
 
         if (cs_after != 0u) {
             ::fixy::report(::fixy::Sink::Err,
-                           "perf::SchedSwitch::context_switches() on moved-from "
+                           "perf::SchedSwitch::preemptions() on moved-from "
                            "— expected 0, got {}\n",
                            cs_after);
             return 1;

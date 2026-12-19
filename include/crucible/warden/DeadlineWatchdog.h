@@ -12,17 +12,20 @@
 // The observation degrades rather than fails: an absent or partially
 // loaded telemetry source yields InsufficientData.
 //
-// Why a context-switch count stands in for a deadline miss. Under the
+// Why a count of preemptions stands in for a deadline miss. Under the
 // deadline class a thread is preempted when its runtime budget is
 // exhausted, when a higher-priority task arrives, or when it yields.
 // The hot dispatcher issues no syscalls and does no I/O, so it never
 // yields, and no other real-time task shares its control group. Every
-// preempt of it is therefore a miss, which makes the context-switch
-// count a tight upper bound on the real miss count, and it needs
+// preempt of it is therefore a miss, which makes the count of its
+// preemptions a tight upper bound on the real miss count, and it needs
 // neither signal plumbing nor parsing of per-task kernel state. The
-// same argument holds for the first-in-first-out class. Under the
-// time-shared class preemption is ordinary rather than anomalous, and
-// the watchdog belongs disabled.
+// count is the involuntary switches of the dispatcher thread only
+// (SchedSwitch::preemptions of crucible/perf/SchedSwitch.h): a park of
+// a stage of the pipeline, or a switch of another thread of the
+// process, is no miss of the dispatcher. The same argument holds for
+// the first-in-first-out class. Under the time-shared class preemption
+// is ordinary rather than anomalous, and the watchdog belongs disabled.
 //
 // One thread only. observe() and reset() mutate the window without
 // atomics, so a caller with more than one thread serializes outside.
@@ -144,7 +147,7 @@ public:
         // to load it.  That is an absence of signal, not evidence of
         // health.  The count comes after the read of the clock, which the
         // caller made.
-        CRUCIBLE_LET_ELSE(count, read_context_switches_(), WatchdogVerdict::InsufficientData);
+        CRUCIBLE_LET_ELSE(count, read_preemptions_(), WatchdogVerdict::InsufficientData);
 
         // A failed read gives no reading, and it counts as no signal.
         CRUCIBLE_LET_ELSE(
@@ -240,16 +243,17 @@ public:
 
 private:
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    // The count of the context switches of the source, or none for a
-    // watchdog with no source and for a source with no counter.  The read
-    // frame of the Box of the source gives the count as a value.
-    [[nodiscard]] ::fixy::Option<uint64_t> read_context_switches_() const noexcept {
+    // The count of the preemptions of the dispatcher thread of the source,
+    // or none for a watchdog with no source and for a source with no
+    // counter.  The read frame of the Box of the source gives the count as
+    // a value.
+    [[nodiscard]] ::fixy::Option<uint64_t> read_preemptions_() const noexcept {
         return senses_.match(
             [](::fixy::Box<::crucible::perf::Senses> const& senses) noexcept {
                 return ::foundation::core::with_view(senses, [](::crucible::perf::Senses const& source) noexcept {
                     return source.sched_switch().map(
                         [](::fixy::Ref<::crucible::perf::SchedSwitch const> sched) noexcept {
-                            return sched->context_switches();
+                            return sched->preemptions();
                         });
                 });
             },

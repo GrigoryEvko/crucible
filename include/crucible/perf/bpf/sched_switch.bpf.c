@@ -59,6 +59,20 @@ struct {
 } sched_timeline SEC(".maps");
 
 /*
+ * The state that the tracepoint gives for an outgoing task that a preemption
+ * takes off the CPU: TASK_REPORT_MAX of the kernel.  A task that stays
+ * runnable with no preemption, such as one that yields, gives 0, and a task
+ * that waits gives one bit of its sleep state (__trace_sched_switch_state of
+ * include/trace/events/sched.h).
+ */
+#define SCHED_SWITCH_PREEMPTED 0x100L
+
+/* True when the outgoing task can still run: the switch is involuntary. */
+static __always_inline bool is_involuntary_switch(long prev_state) {
+    return prev_state == 0 || prev_state == SCHED_SWITCH_PREEMPTED;
+}
+
+/*
  * The tracepoint fires in the context of the outgoing task, so
  * bpf_get_current_pid_tgid() returns that task's identity and is_target()
  * therefore tests the outgoing side.
@@ -70,9 +84,8 @@ int handle_sched_switch(struct trace_event_raw_sched_switch* ctx) {
     __u32 next_pid = ctx->next_pid;
 
     if (is_target()) {
-        /* prev_state is deliberately not consulted. A non-zero value means the
-         * task sleeps voluntarily and a zero value means it is runnable and
-         * preempted, and both count as time off the CPU. */
+        /* The off-CPU time does not consult prev_state: a sleep and a
+         * preemption both count as time off the CPU. */
         bpf_map_update_elem(&switch_start, &prev_pid, &ts, BPF_ANY);
 
         __s32 sid = bpf_get_stackid(ctx, &stacks, BPF_F_USER_STACK | BPF_F_FAST_STACK_CMP);
@@ -80,9 +93,15 @@ int handle_sched_switch(struct trace_event_raw_sched_switch* ctx) {
             bpf_map_update_elem(&switch_stack, &prev_pid, &sid, BPF_ANY);
         }
 
-        __u32 zero = 0;
-        __u64* cnt = bpf_map_lookup_elem(&cs_count, &zero);
-        if (cnt) __sync_fetch_and_add(cnt, 1);
+        /* cs_count counts the preemptions of the registered threads, the
+         * dispatcher: each involuntary switch of a thread of our_tids.  A
+         * park, a sleep or a wait of a thread is voluntary, and a switch of
+         * another thread of the process is no miss of the dispatcher. */
+        if (is_involuntary_switch(ctx->prev_state) && bpf_map_lookup_elem(&our_tids, &prev_pid)) {
+            __u32 zero = 0;
+            __u64* cnt = bpf_map_lookup_elem(&cs_count, &zero);
+            if (cnt) __sync_fetch_and_add(cnt, 1);
+        }
     }
 
     __u8* is_ours = bpf_map_lookup_elem(&our_tids, &next_pid);

@@ -909,7 +909,7 @@ int main() {
     // runtime observation, DeadlineWatchdog) will eventually use.
     //
     // Snapshots all 7 facades, runs a workload that should nudge every
-    // metric (CPU spin → ctx_switches via timer interrupts; getpid loop
+    // metric (CPU spin → preemptions of the loading thread; getpid loop
     // → total_syscalls; short spin gate → contention-shaped CPU pressure),
     // snapshots again, and prints `post - pre` deltas.
     //
@@ -1015,7 +1015,7 @@ int main() {
     }
     if (cov.sched_switch_attached) {
         const auto d = ss_post - ss_pre;
-        bench::print("  SchedSwitch.delta:     ctx_switches={}  timeline_events={}\n", std::uint64_t{d.ctx_switches},
+        bench::print("  SchedSwitch.delta:     preemptions={}  timeline_events={}\n", std::uint64_t{d.preemptions},
                      std::uint64_t{d.timeline_index});
     }
     if (cov.pmu_sample_attached) {

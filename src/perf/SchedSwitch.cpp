@@ -29,12 +29,12 @@ SchedSwitch::~SchedSwitch() = default;
                                   "missing sched_switch tracepoint)"},
         .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("sched_timeline"),
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("cs_count"),
-        .counter_fallback = "context_switches() returns 0",
+        .counter_fallback = "preemptions() returns 0",
     };
     return detail::load_ring<SchedSwitch>(ctx, spec);
 }
 
-uint64_t SchedSwitch::context_switches() const noexcept { return detail::ring_count(state_); }
+uint64_t SchedSwitch::preemptions() const noexcept { return detail::ring_count(state_); }
 
 ::fixy::mmap::SharedView<const TimelineSchedEvent> SchedSwitch::timeline_view(this SchedSwitch const& self
                                                                               CRUCIBLE_LIFETIMEBOUND) noexcept {
@@ -55,7 +55,7 @@ uint64_t SchedSwitch::timeline_dropped() const noexcept { return detail::ring_dr
 
 SchedSwitch::Snapshot SchedSwitch::snapshot() const noexcept {
     return Snapshot{
-        .ctx_switches = context_switches(),
+        .preemptions = preemptions(),
         .timeline_index = timeline_write_index(),
     };
 }

@@ -51,12 +51,12 @@ public:
     // subtraction never underflows.  The saturation below guards
     // against a caller that swapped the two snapshots.
     struct Snapshot {
-        uint64_t ctx_switches = 0;
+        uint64_t preemptions = 0;
         uint64_t timeline_index = 0;
 
         [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
             return Snapshot{
-                .ctx_switches = ::fixy::saturating_sub(ctx_switches, older.ctx_switches),
+                .preemptions = ::fixy::saturating_sub(preemptions, older.preemptions),
                 .timeline_index = ::fixy::saturating_sub(timeline_index, older.timeline_index),
             };
         }
@@ -64,11 +64,13 @@ public:
 
     [[nodiscard]] Snapshot snapshot() const noexcept;
 
-    // Counts only this process, from the load onward.  Reading it
-    // costs a map-lookup syscall: the counter lives in a one-element
-    // array map, and the kernel-side program does not declare that
-    // map mmap-able.
-    [[nodiscard]] uint64_t context_switches() const noexcept;
+    // The preemptions of the loading thread from the load onward: each
+    // switch that takes it off the CPU while it can still run.  A park, a
+    // sleep or a wait of the thread is voluntary and does not count, and
+    // no other thread of the process counts.  Reading it costs a map-lookup
+    // syscall: the counter lives in a one-element array map, and the
+    // kernel-side program does not declare that map mmap-able.
+    [[nodiscard]] uint64_t preemptions() const noexcept;
 
     // Only the loading thread is registered with the kernel-side
     // program, so off-CPU events on the other threads of this process

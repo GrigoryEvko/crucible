@@ -340,7 +340,7 @@ struct RingSpec {
     ForeignName timeline_map{};
     ForeignName counter_map{};
     // What a caller sees when the counter map is missing, such as
-    // "context_switches() returns 0".
+    // "preemptions() returns 0".
     ::fixy::TextView counter_fallback{};
 };
 
