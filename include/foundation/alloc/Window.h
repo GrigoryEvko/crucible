@@ -115,10 +115,15 @@
 //   a commit changes is an atomic word of the ChunkSource, and no step takes a
 //   lock.  A claim moves the claim index past the next chunk that is not a
 //   guard with one compare-and-swap, so each chunk has one claim, and a claim
-//   past the last chunk gives none.  An extent commits with one mprotect and
-//   then sets its bit with fetch_or.  A record table commits its section
-//   from the front that it reads up to the end of a step, and then raises the
-//   front with fetch_max.  Two threads can commit one range at the same
+//   past the last chunk gives none.  An extent commits with one mprotect.
+//   The first thread whose fetch_or sets the claim bit of the extent keeps
+//   the CommittedRange of that commit in the slot of the extent, and then
+//   sets the committed bit with fetch_or, so the bit says that the slot holds
+//   the range.  A thread that loses the claim commits and keeps nothing.  A
+//   later door of the source makes a part of the range of a committed extent
+//   with Reservation::part_of, which issues no call.  A record table commits
+//   its section from the front that it reads up to the end of a step, and
+//   then raises the front with fetch_max.  Two threads can commit one range at the same
 //   time: the kernel gives it the same access two times, and the mappings
 //   stay merged.  Each bit and each front rises only after its commit, with
 //   release, and a reader reads it with acquire, so each byte below a front
@@ -294,7 +299,8 @@ private:
 // no pointer and no borrow of a caller, and each member keeps each page of
 // the window and each record until the end of the source:
 //   claim_chunk              moves the claim index, one word
-//   commit_extent_of         gives pages read and write access
+//   commit_extent_of         gives pages read and write access, and keeps
+//                            the range of one extent in its slot
 //   start_chunk              gives pages read and write access, builds the
 //                            record of one chunk, and writes one entry of
 //                            the chunk map.  It moves and ends nothing, so a
@@ -347,12 +353,16 @@ public:
         return ::foundation::core::ElementCount{std::size_t{next_chunk_.load_acquire()}};
     }
 
-    // True when the extent of the chunk is committed.  One acquire load.
+    // True when the extent of the chunk is committed and its slot holds its
+    // range.  One acquire load.
     [[nodiscard]] bool is_extent_committed(ChunkIndex chunk) const noexcept;
 
     // Commits the extent of the chunk, less its guard chunk, when it is not
-    // committed (the commits).  The chunk is not a guard chunk.  The error is
-    // the refusal of the kernel, such as enomem under strict overcommit.
+    // committed (the commits).  The thread that claims the extent keeps the
+    // range in the slot of the extent and then sets its committed bit, and a
+    // thread that loses the claim commits and keeps nothing (the chunk
+    // source).  The chunk is not a guard chunk.  The error is the refusal of
+    // the kernel, such as enomem under strict overcommit.
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     commit_extent_of(ChunkIndex chunk) noexcept;
 
@@ -429,9 +439,26 @@ private:
     // The new life of a dirty chunk that a stack gave, for the owner.
     [[nodiscard]] OwnedChunk restart_dirty_chunk_(ChunkBuilt chunk, ChunkOwner owner) noexcept;
 
+    // The committed range of the extent of the chunk, when the committed bit
+    // of the extent is set, or none (the chunk source).  Complexity: one
+    // acquire load.
+    [[nodiscard]] ::foundation::core::Option<::foundation::os::CommittedRange>
+    committed_extent_of_(ChunkIndex chunk) const noexcept;
+
     Window window_;
-    // One bit for each extent of a window of 1 TiB.
+    // One bit for each extent of a window of 1 TiB: the extent is committed,
+    // and its slot holds its range.
     ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> committed_extents_{};
+    // One bit for each extent: a thread claimed the write of its slot.
+    ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> claimed_extents_{};
+    // The CommittedRange of each extent, which the commit of the extent gave.
+    // One writer: the thread whose fetch_or set the claim bit of the extent.
+    // It writes the slot before the fetch_or of the committed bit, with
+    // release, and a reader reads the slot only after it read the committed
+    // bit with acquire.  So no read meets the write, and each read sees the
+    // whole range.  About 40 KiB for the 1024 extents of a window of 1 TiB.
+    ::foundation::core::FixedArray<::foundation::core::Option<::foundation::os::CommittedRange>, kMostExtents>
+        extent_ranges_{};
     // The chunk records and the slab records of the region of the window.
     RecordTable<ChunkMeta, ChunkRecordTag> const chunk_records_;
     RecordTable<SlabMeta, SlabRecordTag> const slab_records_;

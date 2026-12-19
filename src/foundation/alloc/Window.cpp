@@ -237,17 +237,35 @@ core::Result<core::Unit, os::Errno> ChunkSource::commit_extent_of(ChunkIndex chu
     CRUCIBLE_FATAL_INVARIANT(!is_guard_chunk(chunk));
     if (is_extent_committed(chunk)) return core::Unit{};
     ExtentIndex const extent = extent_of(chunk);
-    CRUCIBLE_TRY(committed, commit_part(window_.window_, start_at(core::ByteCount{extent.raw() << kExtentShift}),
-                                        core::ByteCount{kExtentBytes - kChunkBytes}));
-    static_cast<void>(committed);
-    // Each word of the extent map is an Atomic, so the heaps of two threads
+    os::ReservedRange const range =
+        window_.window_
+            .range(start_at(core::ByteCount{extent.raw() << kExtentShift}), core::ByteCount{kExtentBytes - kChunkBytes})
+            .expect("an extent less its guard chunk lies inside the window");
+    CRUCIBLE_TRY(committed, window_.window_.commit(range));
+    // Each word of the extent maps is an Atomic, so the heaps of two threads
     // set their bits in one word at the same time.  The element door writes
     // no state of the array itself.
     std::uint64_t const bit = extent_bit_of(extent);
+    bool is_writer = false;
+    claimed_extents_.with_element(extent_word_of(extent),
+                                  [bit, &is_writer](core::Atomic<std::uint64_t>& word) noexcept {
+                                      is_writer = (word.fetch_or_acq_rel(bit) & bit) == 0;
+                                  });
+    // A thread that lost the claim committed the same range, and the writer
+    // sets the committed bit after its slot.
+    if (!is_writer) return core::Unit{};
+    extent_ranges_.set(extent, core::Option<os::CommittedRange>::some(committed));
     committed_extents_.with_element(extent_word_of(extent), [bit](core::Atomic<std::uint64_t>& word) noexcept {
         static_cast<void>(word.fetch_or_acq_rel(bit));
     });
     return core::Unit{};
+}
+
+core::Option<os::CommittedRange> ChunkSource::committed_extent_of_(ChunkIndex chunk) const noexcept {
+    if (!is_extent_committed(chunk)) return core::none;
+    return extent_ranges_.at(extent_of(chunk))
+        .match([](os::CommittedRange const& range) noexcept { return core::Option<os::CommittedRange>::some(range); },
+               []() noexcept { return core::Option<os::CommittedRange>{core::none}; });
 }
 
 core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept {
