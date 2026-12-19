@@ -71,6 +71,9 @@
 //     apply_pool_join_cost gives the facts with kPoolJoinBytes.
 
 #include <fixy/handle/Once.h>
+#include <fixy/os/Environment.h>
+#include <fixy/os/HostProfile.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Topology.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -241,6 +244,22 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::To
 // as a read before the load does.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<HostFacts> host_facts_cell{};
 
+// The profile of the host, which the load reads one time after the topology
+// from the directory of the host profiles of the user, under the identity of
+// the host (load_user_host_profile of fixy/os/HostProfile.h).  A missing,
+// stale, old or malformed file gives the defaults of the facts.  A profile
+// changes only the placement of the threads and the timing of their waits,
+// and never a bit of a result, so a wrong file can cost speed but no result.
+// The cell is one object for the process, as the cell of the topology is.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::HostProfile> host_profile_cell{};
+
+// The SMT declaration of each host, which the trust of a profile with no
+// measure of the SMT level takes (trust_of of fixy/os/HostProfile.h).  This
+// constant is the one source of the declaration.  The hypervisor door of
+// fixy/os gives the declaration of a guest: a guest with no hint of dedicated
+// CPUs declares its pairs unconfirmed, and bare metal declares them trusted.
+inline constexpr ::fixy::topology::SmtDeclaration host_smt_declaration = ::fixy::topology::SmtDeclaration::trusted;
+
 // The facts of a topology.  Complexity: linear in the L3 groups.
 [[nodiscard]] inline HostFacts host_facts_of(::fixy::topology::Topology const& topo) noexcept {
     return HostFacts{
@@ -319,7 +338,30 @@ public:
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
         static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
             ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology); }));
+        static_cast<void>(parallelism_rule_detail::host_profile_cell.get_or_init(ctx, [&ctx, &topology]() noexcept {
+            return ::fixy::topology::load_user_host_profile(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
+                *::fixy::env::switches());
+        }));
         return topology;
+    }
+
+    // The trust in each level of the topology of the host: the trust of the
+    // profile that a load keeps, with the SMT declaration of the host for a
+    // level that the profile did not measure, or the declaration alone before
+    // the end of the load.  The trust changes the placement of the threads
+    // and never a result, so the read takes no tag, as count_threads does.
+    // One acquire load.
+    [[nodiscard]] static ::fixy::topology::LevelTrust host_trust() noexcept {
+        return parallelism_rule_detail::host_profile_cell.get().match(
+            [](auto profile) noexcept {
+                return ::fixy::topology::trust_of(*profile, parallelism_rule_detail::host_smt_declaration);
+            },
+            []() noexcept {
+                return ::fixy::topology::LevelTrust::of_declaration(parallelism_rule_detail::host_smt_declaration);
+            });
     }
 
     // True after the end of a load of the host facts.  A load on another

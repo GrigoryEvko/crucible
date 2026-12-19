@@ -665,4 +665,59 @@ LevelConfidence group_confidence_of(HostProfile const& profile) noexcept {
     return has_inside ? LevelConfidence::measured : LevelConfidence::declared;
 }
 
+Option<ProfileDirectory> host_profile_directory_of(::fixy::env::Switches const& switches) noexcept {
+    // A base of at most kDirectoryPathBytes characters and a tail of at most
+    // 31 characters fit kPathBytes, so no append fails.
+    auto const under = [](::fixy::env::DirectoryPath const& base, TextView tail) noexcept {
+        TextView kept = base.c_text().view();
+        while (kept.size() > 0 && base_core::ends_with(kept, "/")) {
+            kept = kept.prefix_up_to(kept.size() - 1);
+        }
+        ProfileDirectory directory{};
+        directory.append(kept).expect("a directory of the environment fits a path");
+        directory.append(tail).expect("a directory of the environment fits a path");
+        return Option<ProfileDirectory>::some(directory);
+    };
+    return switches.cache_home.match(
+        [&under](::fixy::env::DirectoryPath const& base) noexcept {
+            return under(base, TextView{"/crucible/host-profiles"});
+        },
+        [&switches, &under]() noexcept {
+            return switches.home.match(
+                [&under](::fixy::env::DirectoryPath const& base) noexcept {
+                    return under(base, TextView{"/.cache/crucible/host-profiles"});
+                },
+                []() noexcept -> Option<ProfileDirectory> { return base_core::none; });
+        });
+}
+
+FixedText<64> read_kernel_release(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block) noexcept {
+    FixedText<64> text{};
+    if (::foundation::os::read_file(io, block, "/proc/sys/kernel/osrelease", text).is_err()) {
+        text.append(TextView{"unknown"}).expect("a word fits 64 characters");
+    }
+    return text;
+}
+
+HostProfile load_user_host_profile(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                                   Alloc alloc, Topology const& topology,
+                                   ::fixy::env::Switches const& switches) noexcept {
+    FixedText<64> const kernel = read_kernel_release(io, block);
+    HostIdentity const identity = host_identity_of(topology, kernel.view());
+    return host_profile_directory_of(switches).match(
+        [&io, &block, &alloc, &topology, &identity](ProfileDirectory directory) noexcept {
+            FixedText<32> const name = profile_file_name(identity);
+            directory.append(TextView{"/"}).expect("a directory and a name fit a path");
+            directory.append(name.view()).expect("a directory and a name fit a path");
+            return ::foundation::os::mint_absolute_path_text(directory).match(
+                [&io, &block, &alloc, &topology, &identity](auto path) noexcept {
+                    return load_host_profile(io, block, alloc, path.c_text(), topology, identity);
+                },
+                [&alloc, &topology, &identity](::foundation::os::Errno) noexcept {
+                    return HostProfile::defaults_of(alloc, topology, identity);
+                });
+        },
+        [&alloc, &topology, &identity]() noexcept { return HostProfile::defaults_of(alloc, topology, identity); });
+}
+
 }  // namespace fixy::topology

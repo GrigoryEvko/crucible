@@ -78,7 +78,9 @@
 //   profile, so the load gives the defaults and never misreads a file.
 
 #include <fixy/Core.h>
+#include <fixy/os/Environment.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/Path.h>
 #include <fixy/os/Topology.h>
 #include <foundation/core/Grow.h>
 #include <foundation/effects/Effect.h>
@@ -317,5 +319,30 @@ format_host_profile(::foundation::effects::cap::Alloc alloc, HostProfile const& 
 // The name of the file of the profile of an identity: "host-" and the 16 hex
 // digits of a fold of the identity, and ".profile".
 [[nodiscard]] FixedText<32> profile_file_name(HostIdentity const& identity) noexcept;
+
+// The path of the directory of the host profiles of a user.
+using ProfileDirectory = ::foundation::os::PathText<kPathBytes>;
+
+// The directory of the host profiles of the user in the switches of the
+// environment: crucible/host-profiles under XDG_CACHE_HOME, else under
+// HOME/.cache, else no directory when the switches hold neither path.  The
+// base loses its trailing slashes, so "/" gives "/crucible/host-profiles".
+// Complexity: linear in the paths.
+[[nodiscard]] Option<ProfileDirectory> host_profile_directory_of(::fixy::env::Switches const& switches) noexcept;
+
+// The release of the running kernel, as /proc/sys/kernel/osrelease gives it,
+// or "unknown" when the file cannot be read.  One read of the file.
+[[nodiscard]] FixedText<64> read_kernel_release(::foundation::effects::cap::IO io,
+                                                ::foundation::effects::cap::Block block) noexcept;
+
+// The profile of the host of the topology in the directory of the user
+// (host_profile_directory_of): the file of the identity of the facts and of
+// the running kernel.  A missing, stale, old or malformed file, and switches
+// with no directory, give the defaults of the facts, and never a part of a
+// file.  Complexity: two reads of a file and the parse of one.
+[[nodiscard]] HostProfile load_user_host_profile(::foundation::effects::cap::IO io,
+                                                 ::foundation::effects::cap::Block block,
+                                                 ::foundation::effects::cap::Alloc alloc, Topology const& topology,
+                                                 ::fixy::env::Switches const& switches) noexcept;
 
 }  // namespace fixy::topology

@@ -2,10 +2,13 @@
 // planted tree, the round trip of a measured profile through its text, the
 // refusal of a text of another identity, of version 1 or of a cut text, the
 // load of a kept file, the identity of a host, which moves with each fact,
-// the trust of a profile, and the L3 group level of a matrix.
+// the trust of a profile, the L3 group level of a matrix, and the directory
+// and the load of the profile of a user.  Each file lives in a temporary
+// tree, and no case reads the cache of the machine.
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Environment.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/Topology.h>
 #include <foundation/os/PathText.h>
@@ -223,6 +226,74 @@ void test_group_level_of_the_matrix() {
     ::fixy::check::pass(kTest, "  the L3 group level of a matrix is measured, contradicted or cannot tell\n");
 }
 
+// True when the switches give the directory text, or no directory for an
+// empty text.
+[[nodiscard]] bool gives_directory(::fixy::env::Switches const& switches, ::fixy::TextView text) {
+    return host_profile_directory_of(switches).match(
+        [text](ProfileDirectory directory) noexcept { return directory.c_text().view() == text; },
+        [text]() noexcept { return text.size() == 0; });
+}
+
+// The directory of the profiles is under XDG_CACHE_HOME, else under
+// HOME/.cache, else absent, and a trailing slash of the base drops.
+void test_directory_of_the_profiles() {
+    ::fixy::env::Switches switches{};
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, ""));
+    switches.home = ::fixy::env::check_directory_path("/home/user/");
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/home/user/.cache/crucible/host-profiles"));
+    switches.cache_home = ::fixy::env::check_directory_path("/var/cache/user");
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/var/cache/user/crucible/host-profiles"));
+    switches.cache_home = ::fixy::env::check_directory_path("/");
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/crucible/host-profiles"));
+    ::fixy::check::pass(kTest, "  the profiles live under XDG_CACHE_HOME, else under HOME/.cache\n");
+}
+
+// The load of the profile of the user reads the file of the identity of the
+// running kernel in the directory of the switches, here a temporary tree.  A
+// file of version 1 and switches with no directory give the defaults.
+void test_load_of_the_user_profile() {
+    ShapeTree const tree{};
+    plant_two_nodes(tree, "32768K");
+    Topology const topo = probe(tree);
+    ::fixy::FixedText<64> const kernel = read_kernel_release(kTest.cap().io, kTest.cap().block);
+    HostIdentity const identity = host_identity_of(topo, kernel.view());
+    HostProfile const profile = measured_profile(identity);
+    ::foundation::core::HeapText const text =
+        format_host_profile(kTest.cap().alloc, profile).expect("a profile of two groups fits its capacity");
+    ::fixy::FixedText<32> const name = profile_file_name(identity);
+    PlantText relative{};
+    relative.append(::fixy::TextView{"cache/crucible/host-profiles/"}).expect("a planted path fits 128 characters");
+    relative.append(name.view()).expect("a planted path fits 128 characters");
+    tree.write(relative.view(), text.view().prefix_up_to(text.view().size() - 1));
+
+    ::foundation::os::PathText<::fixy::kPathBytes> cache{};
+    cache.append(tree.root()).expect("the root fits a path");
+    cache.append(::fixy::TextView{"/cache"}).expect("the path fits");
+    ::fixy::env::Switches switches{};
+    switches.cache_home = ::fixy::env::check_directory_path(cache.c_text().view());
+    HostProfile const loaded =
+        load_user_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, topo, switches);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.origin() == ProfileOrigin::Measured && is_same_profile(loaded, profile));
+    CRUCIBLE_TEST_ASSERT(kTest, trust_of(loaded, SmtDeclaration::trusted).confidence(TopologyLevel::sibling)
+                                    == LevelConfidence::contradicted);
+
+    ::fixy::env::Switches const no_directory{};
+    HostProfile const bare =
+        load_user_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, topo, no_directory);
+    CRUCIBLE_TEST_ASSERT(kTest, bare.origin() == ProfileOrigin::Defaults && bare.trust().is_none());
+
+    ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
+        ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
+    old->append(::fixy::TextView{"crucible-host-profile 1"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 2"}.size()))
+        .expect("a profile of two groups fits its capacity");
+    tree.write(relative.view(), old->view().prefix_up_to(old->view().size() - 1));
+    HostProfile const refused =
+        load_user_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, topo, switches);
+    CRUCIBLE_TEST_ASSERT(kTest, refused.origin() == ProfileOrigin::Defaults && refused.trust().is_none());
+    ::fixy::check::pass(kTest, "  the profile of the user loads from its directory, and an old file gives defaults\n");
+}
+
 // The identity moves with each fact and with the kernel, and the same facts
 // give the same identity.
 void test_identity_moves_with_the_facts() {
@@ -254,6 +325,8 @@ int main() {
     test_identity_moves_with_the_facts();
     test_trust_of_a_profile();
     test_group_level_of_the_matrix();
+    test_directory_of_the_profiles();
+    test_load_of_the_user_profile();
     ::fixy::check::pass(kTest, "test_host_profile: ALL PASSED\n");
     return 0;
 }

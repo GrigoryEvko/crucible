@@ -6947,12 +6947,25 @@ target_compile_definitions(test_topology PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCI
 # core, the present CPUs and the pages.
 fixy_test(test_topology_shapes)
 # The calibrated profile of a host: the defaults of the facts, the round trip
-# of a profile through its text, the refusal of a stale or cut text, the load
-# of a kept file, and the identity that moves with each fact.
+# of a profile through its text, the refusal of a stale, old or cut text, the
+# load of a kept file, the identity that moves with each fact, the trust of a
+# profile, the L3 group level of a matrix, and the directory and the load of
+# the profile of a user.
 fixy_test(test_host_profile)
 # The trust of the machine model in each level of the topology: one CPU of
 # each core for a trusted SMT level, and each CPU for one that is not.
 fixy_test(test_machine_model)
+# The trust of the host in the cell of the rule: the declaration before the
+# load, and the measure of the kept profile of the user after it.  The setup
+# test makes the directory of the profiles under the cache directory that
+# the test takes as its XDG_CACHE_HOME, in the directory of the test.
+fixy_test(test_host_trust)
+crucible_script_test(NAME test_host_trust_setup
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/host_trust_cache/crucible/host-profiles
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(test_host_trust_setup PROPERTIES LABELS "fixy" FIXTURES_SETUP host_trust_cache)
+set_tests_properties(test_host_trust PROPERTIES FIXTURES_REQUIRED host_trust_cache
+  ENVIRONMENT_MODIFICATION "XDG_CACHE_HOME=set:${CMAKE_CURRENT_BINARY_DIR}/host_trust_cache")
 
 # Topology::probe_tree reads a sysfs tree under another root, and only a
 # context that owns the Test capability reaches it.
