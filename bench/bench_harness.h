@@ -1244,12 +1244,19 @@ template <class Fn>
 //     too, so its loss tells nothing, and the JSON counts it apart.
 //   - The steal column of /proc/stat for each core of the claim, the cores of
 //     CRUCIBLE_BENCH_CORE_ORDER.  The JSON gives the sum of the ticks, and the
-//     cores with a reading and with steal.  loop bench drops a report with a
-//     tick.  A tick is 10 ms, so a shorter preemption of the core of a thread
-//     that parks stays as noise in the tail of the report.
-// The two reads stand at the start and at the end of the sampled loop, beside
-// the other reads of procfs of the check, and not at the ends of each window
-// (the windows).
+//     cores with a reading and with steal.  A tick is 10 ms, so a shorter
+//     preemption of the core of a thread that parks stays as noise in the
+//     tail of the report.
+//   - The steal clock of the host for each core of the claim, in ns
+//     (crucible/perf/StealClock.h), when it loaded.  It judges the steal of
+//     the Run in place of the ticks (StealSource), because the guest adds to
+//     the ticks of a core that idled the steal of the idle span at the first
+//     tick of the next run.  A Run that no window judges is stolen when one
+//     core lost more than kWindowLostBoundNs (Pause::has_steal).
+// The reads of the ticks stand at the start and at the end of the sampled
+// loop, beside the other reads of procfs of the check, and not at the ends of
+// each window (the windows).  The steal clock reads no file, so it is also read
+// at the ends of the windows of a Run whose threads can park.
 //
 // The run time of a thread is not the first number of its schedstat.  The
 // kernel moves that number only at a tick or at a switch.  A thread that
@@ -1270,6 +1277,14 @@ inline constexpr std::uint64_t kPauseBoundNs = 1000000;
 // a wait longer than the wake of an idle vCPU, and shorter than a slice of the
 // scheduler.
 inline constexpr std::uint64_t kWaitBoundNs = 100000;
+
+// The most time that a judged thread or core can lose in one window that
+// stays clean (the judgment of each window).  An isolated core loses a few
+// microseconds to an interrupt, and a host that runs other work on the host
+// core takes milliseconds.  A Run that no window judges takes the same bound
+// for the steal of each core of the claim by the steal clock, over its whole
+// sampled loop (Pause::has_steal).
+inline constexpr std::uint64_t kWindowLostBoundNs = 100000;
 
 // The threads whose run delay one reading holds, at most.  The other threads
 // of a larger process are not read.
@@ -1350,10 +1365,36 @@ struct CoreSteal {
     std::uint64_t ticks = 0;
 };
 
+// The steal clock of one core of the claim at one reading: the nanoseconds
+// that the host gave the vCPU of the core to other work, from the steal_time
+// record that a KVM host shares (crucible/perf/StealClock.h).  is_whole is
+// false when the read of the core failed: the host wrote the record in each
+// try, or the read failed as a whole.  A core with a read that is not whole
+// has no known steal.
+struct ClockSteal {
+    std::uint32_t cpu = 0;
+    bool is_whole = false;
+    ::fixy::FixedArray<std::uint8_t, 3> pad_after_flag{};
+    std::uint64_t ns = 0;
+};
+
+// The source of the steal of a Run (the pause check): the steal clock of the
+// host in nanoseconds, the ticks of /proc/stat in 10 ms, or none for a Run
+// whose claim names no core.  The clock judges when it loaded, because the
+// guest adds to the ticks only at a tick or at the exit of an idle span.  So
+// the ticks of a core that idled give the steal of the idle span to the first
+// tick of the next run, and the clock does not.
+enum class StealSource : std::uint8_t {
+    None,
+    Ticks,
+    Clock,
+};
+
 // What the pause check reads at the start and at the end of a sampled loop:
 // the clocks and the switches of the measuring thread, its run delay, the run
-// delay of each thread of the process, and the steal ticks of each core of the
-// claim.  basis is NotMeasured when a read of the measuring thread failed.
+// delay of each thread of the process, and the steal ticks and the steal clock
+// of each core of the claim.  basis is NotMeasured when a read of the measuring
+// thread failed.  clock_steal is empty when the steal clock did not load.
 struct PauseReading {
     PauseBasis basis = PauseBasis::NotMeasured;
     std::uint64_t wall_ns = 0;
@@ -1362,6 +1403,23 @@ struct PauseReading {
     ThreadDelay own{};
     ::fixy::FixedList<ThreadDelay, kPauseThreads> others{};
     ::fixy::FixedList<CoreSteal, kStealCores> steal{};
+    ::fixy::FixedList<ClockSteal, kStealCores> clock_steal{};
+};
+
+// The steal of the cores of the claim that a test plants in place of the
+// steal clock (Run::steal_for_test).  The plant gives `cores` cores, 0 to
+// cores - 1, so a Run under ctest, whose claim names no core, has a claim.
+// Each core loses stolen_ns in the window stolen_window, and the read of core
+// 0 at the end of the window torn_window is not whole.  kNoPlantedWindow names
+// no window.  A plant is a value and no borrow, so a frame body that captures a
+// Run by reference still stores no borrow.
+inline constexpr std::uint32_t kNoPlantedWindow = UINT32_MAX;
+struct PlantedSteal {
+    std::uint32_t cores = 1;
+    std::uint32_t stolen_window = kNoPlantedWindow;
+    std::uint64_t stolen_ns = 0;
+    std::uint32_t torn_window = kNoPlantedWindow;
+    std::uint32_t pad_after_window = 0;
 };
 
 // The counts of the voluntary switches that a test plants in the two readings
@@ -1419,6 +1477,18 @@ struct Pause {
     std::uint32_t steal_cores = 0;
     std::uint32_t stolen_cores = 0;
     std::uint64_t steal_ticks = 0;
+    // The steal of the cores of the claim by the steal clock: the cores whose
+    // reads at both ends were whole, the cores of them with steal in the
+    // window, the cores with a read that was not whole at either end, the sum
+    // of the steal and its largest part on one core, in nanoseconds.
+    // steal_source names the source that judges the steal of the Run.
+    StealSource steal_source = StealSource::None;
+    ::fixy::FixedArray<std::uint8_t, 3> pad_after_source{};
+    std::uint32_t clock_cores = 0;
+    std::uint32_t clock_stolen_cores = 0;
+    std::uint32_t clock_unknown_cores = 0;
+    std::uint64_t clock_steal_ns = 0;
+    std::uint64_t clock_steal_max_ns = 0;
 
     // The pause of the measuring thread by its basis: its lost time, its run
     // delay when it slept, or zero when the check did not read.
@@ -1445,8 +1515,18 @@ struct Pause {
         return is_own_paused || is_run_delay_paused(other) || spin_paused_threads > 0;
     }
 
-    // True when a core of the claim lost a tick to steal in the window.
-    [[nodiscard]] constexpr bool has_steal() const noexcept { return steal_ticks > 0; }
+    // True when a core of the claim lost steal in the window, for a Run that
+    // no window judges.  By the steal clock: a core lost more than
+    // kWindowLostBoundNs, the bound of one clean window, or a core has no
+    // known steal.  A quiet core reads 0, so a quiet Run passes, and the bound
+    // does not grow with the length of the Run.  By the ticks: a core lost a
+    // tick.
+    [[nodiscard]] constexpr bool has_steal() const noexcept {
+        if (steal_source == StealSource::Clock) {
+            return clock_steal_max_ns > kWindowLostBoundNs || clock_unknown_cores > 0;
+        }
+        return steal_ticks > 0;
+    }
 };
 
 namespace side {
@@ -1539,6 +1619,38 @@ constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<Co
     }
 }
 
+// The steal of the cores of the claim by the steal clock between two readings
+// (the pause check), into pause: the cores that both readings hold with a read
+// that is whole at both ends, their steal, its largest part on one core, and
+// the cores whose read was not whole at either end.  The source of the steal
+// is the clock when either reading holds the clock, then the ticks when a core
+// has ticks at both ends, and else none.  Complexity: O(n * m) in the cores of
+// the two readings.
+constexpr void count_clock_steal(::fixy::View<ClockSteal const> before, ::fixy::View<ClockSteal const> after,
+                                 Pause& pause) noexcept {
+    pause.steal_source = before.size() > 0 || after.size() > 0 ? StealSource::Clock
+                       : pause.steal_cores > 0                 ? StealSource::Ticks
+                                                               : StealSource::None;
+    for (ClockSteal const& late : after) {
+        bool is_found = false;
+        for (ClockSteal const& early : before) {
+            if (early.cpu != late.cpu) continue;
+            is_found = true;
+            if (!early.is_whole || !late.is_whole) {
+                pause.clock_unknown_cores += 1;
+                continue;
+            }
+            const std::uint64_t ns =
+                grown(::fixy::side_as<side::ReadingBefore>(early.ns), ::fixy::side_as<side::ReadingAfter>(late.ns));
+            pause.clock_cores += 1;
+            pause.clock_stolen_cores += ns > 0 ? 1U : 0U;
+            pause.clock_steal_ns = ::fixy::saturating_add(pause.clock_steal_ns, ns);
+            pause.clock_steal_max_ns = ns > pause.clock_steal_max_ns ? ns : pause.clock_steal_max_ns;
+        }
+        if (!is_found) pause.clock_unknown_cores += 1;
+    }
+}
+
 // True when a thread spun between two readings: it was on a CPU or ready for
 // one at the first reading and made no voluntary switch until the second, so
 // it slept at no time in the window (the pause check).
@@ -1558,8 +1670,8 @@ constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<Co
 // The wall clock of each thread stands beside the read of its CPU clock, so
 // the order of the reads of the threads and of the measuring thread changes
 // no loss.  A loss over spin_bound_ns() of the window of the thread makes the
-// window paused.  The steal of the cores of the claim comes from
-// count_steal(), also when a reading of the measuring thread failed.
+// window paused.  The steal of the cores of the claim comes from count_steal()
+// and count_clock_steal(), also when a reading of the measuring thread failed.
 // Complexity: O(n * m) in the threads of the two readings, at most
 // kPauseThreads each, and in their cores, at most kStealCores each.
 [[nodiscard]] constexpr Pause pause_between(::fixy::Side<side::ReadingBefore, PauseReading> const& before_side,
@@ -1568,6 +1680,7 @@ constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<Co
     PauseReading const& after = after_side.value();
     Pause pause{};
     count_steal(before.steal.view(), after.steal.view(), pause);
+    count_clock_steal(before.clock_steal.view(), after.clock_steal.view(), pause);
     if (before.basis == PauseBasis::NotMeasured || after.basis == PauseBasis::NotMeasured) return pause;
     pause.wall_ns =
         grown(::fixy::side_as<side::ReadingBefore>(before.wall_ns), ::fixy::side_as<side::ReadingAfter>(after.wall_ns));
@@ -1876,13 +1989,15 @@ using ProcFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
 // each reading reads for the steal of the cores of the claim: the cores of
 // CRUCIBLE_BENCH_CORE_ORDER, which loop bench sets.  A run with no such
 // variable, as under ctest, reads no steal.  gap is the wait that a test
-// plants in each reading, or none.
+// plants in each reading, or none.  steal_plant is the steal that a test plants
+// in place of the steal clock, or none.
 struct PauseFiles {
     ProcFile status{};
     ProcFile schedstat{};
     ProcFile stat{};
     CoreOrder cores{};
     ::fixy::Option<PlantedGap> gap{};
+    ::fixy::Option<PlantedSteal> steal_plant{};
 };
 
 // Opens the file of procfs at the absolute path for a read, under the root
@@ -1960,6 +2075,82 @@ inline void read_core_steals(PauseFiles const& files, ::fixy::FixedList<CoreStea
     }
 }
 
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+// The aggregate of the BPF facades of the harness, defined below.
+[[nodiscard]] inline ::fixy::Ref<::crucible::perf::Senses const> senses_instance() noexcept;
+#endif
+
+// The phase of a read of the steal clock: the count of the ends of windows
+// before the read.  The first reading and the start of the first window read
+// at phase 0, the end of window k at phase k + 1, and the second reading at
+// kAfterLastWindow.  Only a planted steal reads the phase.
+inline constexpr std::uint32_t kAfterLastWindow = UINT32_MAX;
+
+// The steal of each core of a plant at one phase (PlantedSteal): stolen_ns
+// after the end of the window stolen_window, and a read that is not whole
+// for core 0 at the end of the window torn_window.
+inline void read_planted_steals(PlantedSteal const& plant, std::uint32_t phase,
+                                ::fixy::FixedList<ClockSteal, kStealCores>& steal) noexcept {
+    bool const is_stolen =
+        plant.stolen_window != kNoPlantedWindow && (phase == kAfterLastWindow || phase > plant.stolen_window);
+    for (std::uint32_t core = 0; core < plant.cores; ++core) {
+        bool const is_torn = core == 0 && plant.torn_window != kNoPlantedWindow && phase != kAfterLastWindow
+                          && phase == plant.torn_window + 1;
+        ClockSteal const read{.cpu = core, .is_whole = !is_torn, .ns = is_stolen && !is_torn ? plant.stolen_ns : 0};
+        if (steal.append(read).is_err()) return;
+    }
+}
+
+// True when the steal clock judges the cores of a claim: a test planted the
+// steal, or the claim names a core and the clock loaded (the pause check).
+[[nodiscard]] inline bool has_steal_clock(PauseFiles const& files) noexcept {
+    if (files.steal_plant.is_some()) return true;
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+    return files.cores.size() > 0 && senses_instance()->steal_clock().is_some();
+#else
+    return false;
+#endif
+}
+
+// The steal clock of each core of the claim, at most kStealCores of them, into
+// steal (the pause check): one bpf system call of about 1.6 us for 16 cores,
+// and no file of procfs.  A read that fails as a whole gives each core a read
+// that is not whole.  A claim with no core, a build with no BPF and a clock
+// that did not load give no entry, and the source of the steal is then the
+// ticks.  A planted steal takes the place of the clock.  Complexity: linear in
+// the cores of the claim.
+inline void read_clock_steals(PauseFiles const& files, std::uint32_t phase,
+                              ::fixy::FixedList<ClockSteal, kStealCores>& steal) noexcept {
+    for (PlantedSteal const& plant : files.steal_plant) {
+        read_planted_steals(plant, phase, steal);
+        return;
+    }
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+    if (files.cores.size() == 0) return;
+    std::size_t const count = files.cores.size() < kStealCores ? files.cores.size() : kStealCores;
+    ::fixy::View<::fixy::CpuIndex const> const cores =
+        files.cores.view().window(0, count).expect("the count is at most the size of the claim");
+    for (::fixy::Ref<::crucible::perf::StealClock const> const clock : senses_instance()->steal_clock()) {
+        ::fixy::Result<::crucible::perf::StealReading, ::crucible::perf::StealReadError> const clock_read =
+            clock->read(cores, ::foundation::effects::testing::test().nondet);
+        clock_read.match(
+            [&steal](::crucible::perf::StealReading const& reading) noexcept {
+                for (::crucible::perf::CoreSteal const& core : reading) {
+                    ClockSteal const read{.cpu = core.cpu.raw(),
+                                          .is_whole = core.steal().is_ok(),
+                                          .ns = core.steal().ok().value_or(std::uint64_t{0})};
+                    if (steal.append(read).is_err()) return;
+                }
+            },
+            [&steal, cores](::crucible::perf::StealReadError) noexcept {
+                for (::fixy::CpuIndex const cpu : cores) {
+                    if (steal.append(ClockSteal{.cpu = cpu.raw()}).is_err()) return;
+                }
+            });
+    }
+#endif
+}
+
 // The texts of the two files of the measuring thread at one reading.
 struct OwnTexts {
     ::fixy::FixedText<4096> status{};
@@ -2022,6 +2213,7 @@ inline void wait_planted_gap(::fixy::Option<PlantedGap> const& gap) noexcept {
 read_pause_before(PauseFiles const& files) noexcept {
     PauseReading reading{};
     read_core_steals(files, reading.steal);
+    read_clock_steals(files, 0, reading.clock_steal);
     read_thread_delays(reading.others);
     WindowClock const clock = read_window_clock();
     wait_planted_gap(files.gap);
@@ -2046,6 +2238,7 @@ read_pause_after(PauseFiles const& files) noexcept {
     WindowClock const clock = read_window_clock();
     read_thread_delays(reading.others);
     read_core_steals(files, reading.steal);
+    read_clock_steals(files, kAfterLastWindow, reading.clock_steal);
     if (is_read) fill_own_pause(texts, clock, reading);
     return ::fixy::side_as<side::ReadingAfter>(std::move(reading));
 }
@@ -2210,15 +2403,18 @@ private:
 // for the lifetime of the bench binary.  First call loads + attaches;
 // subsequent calls are a simple pointer return.  load_subset() is
 // used so the harness pays the same per-event cost as before (only
-// the two facades the harness actually consumes: SenseHub + SchedSwitch);
-// callers that want richer telemetry (PmuSample / LockContention /
-// SyscallLatency) can construct their own Senses with a wider mask.
+// the three facades the harness actually consumes: SenseHub, SchedSwitch
+// and the steal clock); callers that want richer telemetry (PmuSample /
+// LockContention / SyscallLatency) can construct their own Senses with a
+// wider mask.
 //
 // Per-facade availability is queried via Senses accessors:
 //   senses_instance()->sense_hub()    — 96-counter mmap snapshot
 //   senses_instance()->sched_switch() — per-tenant off-CPU timeline
-// Either may return none if that facade failed to attach (missing
-// CAP_BPF, kernel.unprivileged_bpf_disabled=2, kernel too old);
+//   senses_instance()->steal_clock()  — the steal of the host, in ns
+// Each may return none if that facade failed to attach (missing
+// CAP_BPF, kernel.unprivileged_bpf_disabled=2, kernel too old, or for
+// the steal clock a host that is no KVM guest with steal time);
 // senses_instance() gives a Ref, which is never null (Senses is a value).
 // A build with no BPF has no senses, and no code of its arm reads them.
 
@@ -2227,7 +2423,7 @@ namespace detail {
 
 [[nodiscard]] inline ::fixy::Ref<::crucible::perf::Senses const> senses_instance() noexcept {
     // Senses::load_subset(startup load context, mask) loads only the
-    // masked facades, which are sense_hub and sched_switch.  The bench
+    // masked facades, which are sense_hub, sched_switch and steal_clock.  The bench
     // takes the startup load context from the test door.  Hot-path code
     // holds no init context, so it cannot make the argument, and the
     // call chain of Senses::load_subset() never reaches a hot frame.
@@ -2237,6 +2433,7 @@ namespace detail {
         ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, ::crucible::perf::SensesMask{
                                                                          .sense_hub = true,
                                                                          .sched_switch = true,
+                                                                         .steal_clock = true,
                                                                      });
     return ::fixy::erase_brand(::fixy::to(slot));
 }
@@ -2573,17 +2770,31 @@ struct CI {
 //   kCleanWindowsNeeded clean windows, or each window of a loop of fewer
 //   windows (clean_windows_needed), and then it holds the percentiles of the
 //   samples of its clean windows beside the percentiles of all its samples.
-//   The windows judge only a report whose measuring thread made no sleep and
-//   whose other threads each spun.  A thread that slept lost the time of its
-//   sleep, so each other report keeps the judgment of the whole loop, with the
-//   steal ticks of the cores of the claim.
+//   The lost time judges only a report whose measuring thread made no sleep
+//   and whose other threads each spun (WindowRule::Spin).  A thread that slept
+//   lost the time of its sleep, so its lost time tells nothing.
+//
+//   A report with a thread that parks, or whose measuring thread slept, is
+//   judged by the steal clock of each core of the claim (WindowRule::Park,
+//   crucible/perf/StealClock.h).  At each end of a window the measuring
+//   thread reads the clock of the cores of the claim: one bpf system call of
+//   about 1.6 us for 16 cores, between two samples.  A window is clean when no
+//   core lost more than kWindowLostBoundNs of steal in it and in the next
+//   window, because the host writes the steal of a vCPU at its next entry.  A
+//   window with a read of a core that is not whole has no known steal, and it
+//   is not clean.  The loop reads the clock only when the clock loaded, the
+//   claim names a core, and the process had another thread at the first
+//   reading.  With no clock, such a report keeps the judgment of the whole
+//   loop, with the steal ticks of the cores of the claim, and its line says
+//   why.
 //
 // The steal ticks of the cores of the claim are read only at the start and
 // at the end of the sampled loop.  A read of /proc/stat at each end of a
 // window could sleep, for the reason above.  It would also pull about 22 KB
 // of text into the cache of the measuring core between two windows, which
 // would change the cache state of the next window, a bias that no counter
-// shows.
+// shows.  The steal clock reads no file, so its read can stand at each end of
+// a window.
 //
 // The fields of a report before the windows keep their meaning: each
 // percentile is over all the samples of the run.  The report adds the count
@@ -2601,14 +2812,11 @@ inline constexpr std::size_t kMaxWindows = 256;
 inline constexpr std::uint64_t kWindowNs = 2000000;
 inline constexpr std::size_t kMinWindowSamples = 13;
 
-// The most time that a judged thread can lose in one window that stays
-// clean, and the clean windows that a report needs for the percentiles of its
-// clean windows (the judgment of each window).  An isolated core loses a few
-// microseconds to an interrupt, and a host that runs other work on the host
-// core takes milliseconds.  The claim of utils/assay/loop/bench_record.py
-// reads kCleanWindowsNeeded (CLEAN_WINDOWS), and its self-test refuses two
-// counts that differ.
-inline constexpr std::uint64_t kWindowLostBoundNs = 100000;
+// The clean windows that a report needs for the percentiles of its clean
+// windows (the judgment of each window).  A window is clean when each judged
+// thread or core lost at most kWindowLostBoundNs in it (the pause check).  The
+// claim of utils/assay/loop/bench_record.py reads kCleanWindowsNeeded
+// (CLEAN_WINDOWS), and its self-test refuses two counts that differ.
 inline constexpr std::size_t kCleanWindowsNeeded = 32;
 
 // The clean windows that a loop of `windows` windows needs (the judgment of
@@ -2684,6 +2892,48 @@ struct WindowLosses {
     return true;
 }
 
+// The steal of a window whose steal is not known: a read of a core of the
+// claim at either end of the window was not whole (the judgment of each
+// window).  It is more than each bound, so the window is not clean.
+inline constexpr std::uint64_t kStealNotKnown = UINT64_MAX;
+
+// The largest steal of a core of the claim in one window, between the steal
+// clock at its start and at its end, or kStealNotKnown when a read of a core
+// at either end was not whole, or when the two ends do not hold the same
+// cores in the same order (the judgment of each window).  Complexity: linear
+// in the cores.
+[[nodiscard]] constexpr std::uint64_t largest_steal_between(::fixy::View<ClockSteal const> start,
+                                                            ::fixy::View<ClockSteal const> end) noexcept {
+    if (start.size() != end.size() || start.size() == 0) return kStealNotKnown;
+    std::uint64_t largest = 0;
+    for (std::size_t place = 0; place < end.size(); ++place) {
+        ClockSteal const& early = *start.get(place).expect("the test above found the core");
+        ClockSteal const& late = *end.get(place).expect("the test above found the core");
+        if (early.cpu != late.cpu || !early.is_whole || !late.is_whole) return kStealNotKnown;
+        std::uint64_t const ns = late.ns > early.ns ? late.ns - early.ns : 0;
+        largest = ns > largest ? ns : largest;
+    }
+    return largest;
+}
+
+// True when a window of a report with parked threads is clean (the judgment
+// of each window): no core of the claim lost more than kWindowLostBoundNs to
+// steal in it and in the window after it, and each of the two has a known
+// steal.  The host writes the steal of a vCPU at its next entry, so the steal
+// of a vCPU that the host held at the end of a window lands in the next
+// window.  A window past the end of the steal is not clean.  steal_ns holds
+// the largest steal of a core in each window.
+[[nodiscard]] constexpr bool is_clean_steal_window(::fixy::View<std::uint64_t const> steal_ns,
+                                                   std::size_t window) noexcept {
+    std::size_t const windows = steal_ns.size();
+    if (window >= windows) return false;
+    std::size_t const last = window + 1 < windows ? window + 1 : window;
+    for (std::size_t seen = window; seen <= last; ++seen) {
+        if (*steal_ns.get(seen).expect("the test above found the window") > kWindowLostBoundNs) return false;
+    }
+    return true;
+}
+
 // The count of the clean windows of a sampled loop (the judgment of each
 // window).  Complexity: linear in the windows times the threads.
 [[nodiscard]] constexpr std::size_t clean_windows_of(WindowLosses const& losses) noexcept {
@@ -2692,6 +2942,41 @@ struct WindowLosses {
         clean += is_clean_window(losses, window) ? std::size_t{1} : std::size_t{0};
     }
     return clean;
+}
+
+// The rule that judged the windows of a report (the judgment of each window):
+// none, the lost time of each spinning thread, or the steal clock of each core
+// of the claim for a report with parked threads.
+enum class WindowRule : std::uint8_t {
+    None,
+    Spin,
+    Park,
+};
+
+// The text of a window rule in the JSON of a report.
+[[nodiscard]] constexpr ::fixy::TextView window_rule_text(WindowRule rule) noexcept {
+    switch (rule) {
+        case WindowRule::Spin:
+            return "spin";
+        case WindowRule::Park:
+            return "park";
+        case WindowRule::None:
+        default:
+            return "none";
+    }
+}
+
+// The text of a source of steal in the JSON of a report.
+[[nodiscard]] constexpr ::fixy::TextView steal_source_text(StealSource source) noexcept {
+    switch (source) {
+        case StealSource::Clock:
+            return "clock";
+        case StealSource::Ticks:
+            return "ticks";
+        case StealSource::None:
+        default:
+            return "none";
+    }
 }
 
 // The values of the windows of one run, summed up (the windows).  The values
@@ -3033,22 +3318,30 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     std::size_t paused_windows = 0;
 
     // The judgment of each window.  is_window_judged is true when the windows
-    // judged each thread of the run: the measuring thread made no sleep, and
-    // each other thread spun.  window_count counts the windows, clean_windows
-    // the clean ones, judged_threads the other threads that the windows
-    // judged, and window_ns is the planned length of a window.  clean_pct holds
-    // the percentiles of the samples of the clean windows when the report has
-    // the clean windows that it needs (clean_windows_needed), and else no
-    // sample.
+    // judged the run, and window_rule names the rule.  Spin: the measuring
+    // thread made no sleep, each other thread spun, and the lost time of each
+    // judged thread judges each window.  Park: a thread parked or the
+    // measuring thread slept, the steal clock loaded, and the steal of each
+    // core of the claim judges each window (is_clean_steal_window).
+    // window_count counts the windows, clean_windows the clean ones,
+    // judged_threads the other threads that the windows judged, and window_ns
+    // is the planned length of a window.  clean_pct holds the percentiles of
+    // the samples of the clean windows when the report has the clean windows
+    // that it needs (clean_windows_needed), and else no sample.
     // window_lost_ns holds the loss of the measuring thread in each window,
-    // then the loss of each judged thread in each window.
+    // then the loss of each judged thread in each window.  window_steal_ns
+    // holds the largest steal of a core in each window of the rule park, and
+    // steal_unknown_windows counts its windows whose steal is not known.
     bool is_window_judged = false;
+    WindowRule window_rule = WindowRule::None;
     std::size_t window_count = 0;
     std::size_t clean_windows = 0;
     std::size_t judged_threads = 0;
+    std::size_t steal_unknown_windows = 0;
     std::uint64_t window_ns = 0;
     Percentiles clean_pct{};
     ::fixy::HeapArray<std::uint64_t> window_lost_ns{};
+    ::fixy::HeapArray<std::uint64_t> window_steal_ns{};
 
     // True when the windows judged the report and it has the clean windows
     // that its percentiles of the clean windows need.
@@ -3173,13 +3466,26 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
             ::fixy::report(Sink::Out, "  [NOT VALID: {} cycle a call, below {}]", Fixed<2>{p50_cycles},
                            Fixed<2>{kCycleFloor});
         }
-        if (pause.has_steal()) {
+        if (pause.steal_source == StealSource::Clock) {
+            if (pause.clock_steal_max_ns > kWindowLostBoundNs) {
+                ::fixy::report(Sink::Out, "  [steal {} us on {} of {} cores, {} us at most on one core]",
+                               pause.clock_steal_ns / 1000, pause.clock_stolen_cores, pause.clock_cores,
+                               pause.clock_steal_max_ns / 1000);
+            }
+            if (pause.clock_unknown_cores > 0) {
+                ::fixy::report(Sink::Out, "  [the steal of {} cores is not known]", pause.clock_unknown_cores);
+            }
+        } else if (pause.has_steal()) {
             ::fixy::report(Sink::Out, "  [steal {} ticks on {} of {} cores]", pause.steal_ticks, pause.stolen_cores,
                            pause.steal_cores);
         }
         ::fixy::report(Sink::Out, "\n");
         if (pause.is_over_bound()) print_pause_();
-        if (is_window_judged) print_clean_windows_();
+        if (is_window_judged) {
+            print_clean_windows_();
+        } else {
+            print_unjudged_steal_();
+        }
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         // One-line sensory summary. When BPF is attached and every
@@ -3228,13 +3534,22 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
                        pause.spinning_threads, pause.parked_threads, pause.spin_paused_threads);
         ::fixy::report(Sink::Out,
+                       ",\"steal_source\":\"{}\",\"clock_steal_cores\":{},\"clock_stolen_cores\":{},"
+                       "\"clock_unknown_cores\":{},\"clock_steal_ns\":{},\"clock_steal_max_ns\":{},\"stolen\":{}",
+                       steal_source_text(pause.steal_source), pause.clock_cores, pause.clock_stolen_cores,
+                       pause.clock_unknown_cores, pause.clock_steal_ns, pause.clock_steal_max_ns,
+                       pause.has_steal() ? 1 : 0);
+        ::fixy::report(Sink::Out,
                        ",\"window_judged\":{},\"window_count\":{},\"clean_windows\":{},\"clean_windows_needed\":{},"
                        "\"judged_threads\":{},\"window_ns\":{},\"clean_samples\":{},\"clean_p50\":{},\"clean_p99\":{},"
                        "\"clean_max\":{}",
                        is_window_judged ? 1 : 0, window_count, clean_windows, clean_windows_needed(window_count),
                        judged_threads, window_ns, clean_pct.n, Fixed<3>{clean_pct.p50}, Fixed<3>{clean_pct.p99},
                        Fixed<3>{clean_pct.max});
+        ::fixy::report(Sink::Out, ",\"window_rule\":\"{}\",\"steal_unknown_windows\":{}", window_rule_text(window_rule),
+                       steal_unknown_windows);
         print_window_losses_json_();
+        print_window_steal_json_();
         // The text of the host profile needs no escape (detail::host_profile_text).
         const detail::HostProfileText host_profile = detail::host_profile_text();
         ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\"", host_profile.view());
@@ -3278,8 +3593,18 @@ private:
     // the clean windows that it needs (clean_windows_needed).
     void print_clean_windows_() const noexcept {
         using ::fixy::Sink;
-        ::fixy::report(Sink::Out, "     └─ [clean windows {} of {}, {} us each, {} judged threads]", clean_windows,
-                       window_count, window_ns / 1000, judged_threads);
+        if (window_rule == WindowRule::Park) {
+            ::fixy::report(Sink::Out, "     └─ [clean windows {} of {}, {} us each, by the steal of {} cores",
+                           clean_windows, window_count, window_ns / 1000,
+                           pause.clock_cores + pause.clock_unknown_cores);
+            if (steal_unknown_windows > 0) {
+                ::fixy::report(Sink::Out, ", the steal of {} windows not known", steal_unknown_windows);
+            }
+            ::fixy::report(Sink::Out, "]");
+        } else {
+            ::fixy::report(Sink::Out, "     └─ [clean windows {} of {}, {} us each, {} judged threads]", clean_windows,
+                           window_count, window_ns / 1000, judged_threads);
+        }
         if (has_clean_windows()) {
             const detail::NsText p50_text = detail::ns_text(clean_pct.p50);
             const detail::NsText p99_text = detail::ns_text(clean_pct.p99);
@@ -3290,6 +3615,44 @@ private:
             ::fixy::report(Sink::Out, " fewer than {}, so the report has no percentiles of clean windows\n",
                            clean_windows_needed(window_count));
         }
+    }
+
+    // Prints why no window judged a report whose threads park, on a line of
+    // its own after the row, to standard output (the judgment of each
+    // window).  The steal ticks of the whole loop then judge the report.  A
+    // report whose threads each spun, and a Run whose claim names no core,
+    // print no line.
+    void print_unjudged_steal_() const noexcept {
+        using ::fixy::Sink;
+        bool const is_parked = pause.parked_threads > 0 || pause.basis == PauseBasis::RunDelay;
+        if (!is_parked || pause.steal_source == StealSource::None) return;
+        ::fixy::TextView const reason =
+            pause.steal_source == StealSource::Ticks
+                ? ::fixy::TextView{"the steal clock of BPF did not load (set CRUCIBLE_PERF_VERBOSE=1 for the reason "
+                                   "of libbpf), so the ticks of 10 ms of the whole loop judge its cores"}
+                : ::fixy::TextView{"the loop read the steal clock at no end of a window, because the process had no "
+                                   "other thread at its start, so the steal of the whole loop judges its cores"};
+        ::fixy::report(Sink::Out, "     └─ [the steal of each window is not known: {}]\n", reason);
+    }
+
+    // Writes the largest steal of a core of the claim in each window of the
+    // rule park, as a JSON array of microseconds, window_steal_us (the
+    // judgment of each window).  A window whose steal is not known prints as
+    // -1.  A report of another rule writes an empty array.
+    void print_window_steal_json_() const noexcept {
+        using ::fixy::Sink;
+        ::fixy::report(Sink::Out, ",\"window_steal_us\":[");
+        std::size_t index = 0;
+        for (std::uint64_t const steal : window_steal_ns.view()) {
+            if (index > 0) ::fixy::report(Sink::Out, ",");
+            if (steal == kStealNotKnown) {
+                ::fixy::report(Sink::Out, "-1");
+            } else {
+                ::fixy::report(Sink::Out, "{}", steal / 1000);
+            }
+            ++index;
+        }
+        ::fixy::report(Sink::Out, "]");
     }
 
     // Writes the loss of the measuring thread in each window, and the largest
@@ -3845,6 +4208,18 @@ public:
         return *this;
     }
 
+    // A door for a test of the judgment of the steal clock.  Each read of the
+    // steal clock of the Run reads the planted steal in place of the clock of
+    // the host (PlantedSteal), so a Run under ctest, with no claim and no BPF,
+    // has a claim of planted cores whose steal falls in a known window.  A Run
+    // with no plant reads the clock of the host.
+    [[nodiscard("builder chain result is discarded — did you forget .measure(...)?")]]
+    Run& steal_for_test(::fixy::TestRunnerCtx const& test, PlantedSteal steal) noexcept {
+        static_cast<void>(test);
+        planted_steal_ = ::fixy::some(steal);
+        return *this;
+    }
+
     // Cap the Run's total wall time. `ms=0` disables the cap (fall
     // back to the raw samples_ × batch iteration count). Default
     // budget is 10 seconds per Run — enough for stable p99.9 on any
@@ -3981,7 +4356,7 @@ public:
             ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{S}, 0.0);
         size_t filled = 0;
 
-        SampleWindow window = start_window_(pinned_cpu, planted_gap_);
+        SampleWindow window = start_window_(pinned_cpu, planted_gap_, planted_steal_);
         // The windows share the samples and the time that the cap leaves
         // after the warmup (the windows).
         const std::uint64_t used_ns = window.start_ns - start_all_ns;
@@ -4110,6 +4485,17 @@ private:
         ::fixy::FixedList<detail::WatchedThread, kPauseThreads> watched{};
         ::fixy::HeapArray<std::uint64_t> watched_lost_ns{};
         std::uint64_t window_ns = 0;
+        // The steal clock of the cores of the claim at the end of the last
+        // window, and the largest steal of a core in each window, or
+        // kStealNotKnown (the judgment of each window).  The loop reads the
+        // clock at each end of a window only when reads_clock is true: the
+        // clock judges the claim (has_steal_clock), and the process had another
+        // thread at the first reading, which can park.  A Run of one thread then
+        // makes no read of the clock in its loop, and each read costs one bpf
+        // system call between two samples.
+        bool reads_clock = false;
+        ::fixy::FixedList<ClockSteal, kStealCores> clock_steal_last{};
+        ::fixy::FixedList<std::uint64_t, kMaxWindows> steal_ns{};
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         ::fixy::Option<::fixy::Ref<::crucible::perf::SenseHub const>> hub{};
         // SchedSwitch — see detail::senses_instance() docblock for cost
@@ -4141,7 +4527,8 @@ private:
     }
 
     [[nodiscard, gnu::noinline]] static SampleWindow start_window_(::fixy::Option<::fixy::CpuIndex> pinned_cpu,
-                                                                   ::fixy::Option<PlantedGap> const& gap) {
+                                                                   ::fixy::Option<PlantedGap> const& gap,
+                                                                   ::fixy::Option<PlantedSteal> const& steal) {
         SampleWindow window{};
         window.freq_start = detail::read_cpu_freq_hz(pinned_cpu);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
@@ -4155,6 +4542,7 @@ private:
 #endif
         window.pause_files = detail::open_pause_files();
         window.pause_files.gap = gap;
+        window.pause_files.steal_plant = steal;
         window.pause_before = detail::read_pause_before(window.pause_files);
         // The watched threads and the room of their losses come before the
         // clocks of the start, so the loop makes no allocation.
@@ -4162,6 +4550,11 @@ private:
         window.watched_lost_ns =
             ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
                                     ::fixy::ElementCount{kPauseThreads * kMaxWindows}, std::uint64_t{0});
+        // The first reading holds the measuring thread among the threads of
+        // the process, so another thread makes two of them.
+        window.reads_clock =
+            detail::has_steal_clock(window.pause_files) && window.pause_before.value().others.size() > 1;
+        if (window.reads_clock) detail::read_clock_steals(window.pause_files, 0, window.clock_steal_last);
         window.clock_last = detail::read_window_clock();
         window.start_ns = detail::read_monotonic_ns();
         return window;
@@ -4216,6 +4609,15 @@ private:
             window.watched.set(place, watched);
             window.watched_lost_ns.set(::fixy::strict_add(::fixy::strict_mul(place.raw(), kMaxWindows), closed), lost);
         }
+        // The steal of the cores of the claim in the window that ends here:
+        // one read of the steal clock (the judgment of each window).
+        if (window.reads_clock) {
+            ::fixy::FixedList<ClockSteal, kStealCores> now{};
+            detail::read_clock_steals(window.pause_files, ::fixy::saturating_narrow<std::uint32_t>(closed + 1), now);
+            static_cast<void>(
+                window.steal_ns.append(largest_steal_between(window.clock_steal_last.view(), now.view())));
+            window.clock_steal_last = now;
+        }
     }
 
     // The judgment of each window, into the report (the judgment of each
@@ -4236,7 +4638,11 @@ private:
         ::fixy::FixedList<std::size_t, kPauseThreads> spun{};
         detail::spun_watched(window.pause_before.value(), after, window.watched.view(), spun);
         r.judged_threads = spun.size();
-        r.is_window_judged = r.pause.basis == PauseBasis::LostTime && r.pause.parked_threads == 0;
+        bool const is_spin_rule = r.pause.basis == PauseBasis::LostTime && r.pause.parked_threads == 0;
+        bool const is_park_rule = !is_spin_rule && window.reads_clock && window.steal_ns.size() == count
+                               && r.pause.steal_source == StealSource::Clock;
+        r.window_rule = is_spin_rule ? WindowRule::Spin : is_park_rule ? WindowRule::Park : WindowRule::None;
+        r.is_window_judged = r.window_rule != WindowRule::None;
         const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
         r.window_lost_ns = ::fixy::mint_heap_array(
             alloc, ::fixy::ElementCount{::fixy::strict_mul(count, ::fixy::strict_add(std::size_t{1}, spun.size()))},
@@ -4264,13 +4670,38 @@ private:
                                              .expect("the losses hold each judged thread"),
             .threads = spun.size(),
         };
-        r.clean_windows = clean_windows_of(losses);
+        // The rule park keeps the steal of each window in the report, and the
+        // windows whose steal is not known.
+        if (is_park_rule) {
+            r.window_steal_ns = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, std::uint64_t{0});
+            std::size_t slot = 0;
+            for (std::uint64_t const steal : window.steal_ns) {
+                r.window_steal_ns.set(slot, steal);
+                r.steal_unknown_windows += steal == kStealNotKnown ? std::size_t{1} : std::size_t{0};
+                ++slot;
+            }
+        }
+        // The clean flag of each window by the rule of the report.
+        ::fixy::FixedList<bool, kMaxWindows> is_clean{};
+        const ::fixy::View<const std::uint64_t> steal_view{r.window_steal_ns.view()};
+        for (std::size_t window_index = 0; window_index < count; ++window_index) {
+            bool const is_window_clean =
+                is_park_rule ? is_clean_steal_window(steal_view, window_index) : is_clean_window(losses, window_index);
+            static_cast<void>(is_clean.append(is_window_clean));
+            r.clean_windows += is_window_clean ? std::size_t{1} : std::size_t{0};
+        }
+        auto const is_clean_at = [&is_clean](std::size_t window_index) noexcept {
+            for (auto const flag : is_clean.view().get(window_index)) {
+                return bool{*flag};
+            }
+            return false;
+        };
         if (!r.has_clean_windows()) return;
         std::size_t clean_samples = 0;
         std::size_t begin = 0;
         std::size_t index = 0;
         for (std::size_t const end : window.ends) {
-            if (is_clean_window(losses, index) && end > begin) clean_samples += end - begin;
+            if (is_clean_at(index) && end > begin) clean_samples += end - begin;
             begin = end;
             ++index;
         }
@@ -4280,7 +4711,7 @@ private:
         begin = 0;
         index = 0;
         for (std::size_t const end : window.ends) {
-            if (is_clean_window(losses, index)) {
+            if (is_clean_at(index)) {
                 for (std::size_t sample = begin; sample < end; ++sample) {
                     clean.set(filled, *loop_order.get(sample).expect("a window holds samples of the loop"));
                     ++filled;
@@ -4494,6 +4925,10 @@ private:
     // The wait that a test plants in the two readings of the pause check
     // (pause_gap_for_test), or none.
     ::fixy::Option<PlantedGap> planted_gap_{};
+
+    // The steal that a test plants in place of the steal clock
+    // (steal_for_test), or none.
+    ::fixy::Option<PlantedSteal> planted_steal_{};
 
     // CRUCIBLE_BENCH_HARDENING=production|cloud_vm|dev_quiet|none —
     // applies the named profile to every Run that doesn't call
@@ -4802,16 +5237,17 @@ private:
     const auto cov = senses->coverage();
     if (hub.is_some()) {
         // Show both the SenseHub-internal tracepoint count and the
-        // Senses-aggregator coverage, so a 0/2 attached banner is
+        // Senses-aggregator coverage, so a 0/3 attached banner is
         // distinguishable from a partial sense_hub-only attach.
         ::fixy::report(Sink::Out,
-                       "  BPF senses: harness subset loaded (SenseHub={} tracepoints, {}/2 harness facades; full "
-                       "suite is reported by bench_perf_loader)\n",
+                       "  BPF senses: harness subset loaded (SenseHub={} tracepoints, {}/3 harness facades, steal "
+                       "clock {}; full suite is reported by bench_perf_loader)\n",
                        std::move(hub).expect("the test above found the hub")->attached_programs().value(),
-                       cov.attached_count());
+                       cov.attached_count(),
+                       cov.steal_clock_attached ? ::fixy::TextView{"loaded"} : ::fixy::TextView{"not loaded"});
     } else if (cov.attached_count() > 0) {
         ::fixy::report(Sink::Out,
-                       "  BPF senses: harness subset partial, {}/2 facades attached (sense_hub failed; set "
+                       "  BPF senses: harness subset partial, {}/3 facades attached (sense_hub failed; set "
                        "CRUCIBLE_PERF_VERBOSE=1 for libbpf logs)\n",
                        cov.attached_count());
     } else {

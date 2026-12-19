@@ -2124,6 +2124,147 @@ void test_planted_gap_stays_out_of_the_run_delay() {
                    pause.own.arrivals);
 }
 
+// A planted reading with the steal clock of one more core.
+[[nodiscard]] bench::PauseReading with_clock(bench::PauseReading reading, bench::ClockSteal const& core) {
+    static_cast<void>(reading.clock_steal.append(core));
+    return reading;
+}
+
+// The steal clock judges a Run that no window judges, by the largest steal of
+// one core over its sampled loop against the bound of one clean window
+// (Pause::has_steal).  The ticks of the same core grew by 2, as the ticks of a
+// core that idled before the loop grow at its first tick, and the clock still
+// passes a core that lost 50 us.  A core that lost 150 us, a core whose read
+// was not whole, and a core that one reading lacks each make the Run stolen.
+// With no clock, the ticks judge, and with neither the Run has no source.
+void test_steal_clock_judges_a_run_with_no_windows() {
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
+    const bench::PauseReading ticked = with_steal(quiet, {.cpu = 224, .ticks = 40});
+    const bench::PauseReading later = with_steal(quiet, {.cpu = 224, .ticks = 42});
+    const auto pause_of = [&ticked, &later](bench::ClockSteal const& early, bench::ClockSteal const& late) {
+        return planted_pause(::fixy::side_as<ReadingBefore>(with_clock(ticked, early)),
+                             ::fixy::side_as<ReadingAfter>(with_clock(later, late)));
+    };
+    const bench::Pause near =
+        pause_of({.cpu = 224, .is_whole = true, .ns = 1000}, {.cpu = 224, .is_whole = true, .ns = 1000 + 50000});
+    CHECK(near.steal_source == bench::StealSource::Clock && near.steal_ticks == 2u);
+    CHECK(near.clock_cores == 1u && near.clock_stolen_cores == 1u && near.clock_steal_max_ns == 50000u);
+    CHECK(!near.has_steal());
+    const bench::Pause stolen =
+        pause_of({.cpu = 224, .is_whole = true, .ns = 1000}, {.cpu = 224, .is_whole = true, .ns = 1000 + 150000});
+    CHECK(stolen.clock_steal_ns == 150000u && stolen.has_steal());
+    const bench::Pause torn =
+        pause_of({.cpu = 224, .is_whole = true, .ns = 1000}, {.cpu = 224, .is_whole = false, .ns = 0});
+    CHECK(torn.clock_unknown_cores == 1u && torn.clock_cores == 0u && torn.has_steal());
+    const bench::Pause lacking =
+        pause_of({.cpu = 224, .is_whole = true, .ns = 1000}, {.cpu = 226, .is_whole = true, .ns = 1000});
+    CHECK(lacking.clock_unknown_cores == 1u && lacking.has_steal());
+    const bench::Pause by_ticks =
+        planted_pause(::fixy::side_as<ReadingBefore>(ticked), ::fixy::side_as<ReadingAfter>(later));
+    CHECK(by_ticks.steal_source == bench::StealSource::Ticks && by_ticks.has_steal());
+    const bench::Pause unsourced =
+        planted_pause(::fixy::side_as<ReadingBefore>(quiet), ::fixy::side_as<ReadingAfter>(quiet));
+    CHECK(unsourced.steal_source == bench::StealSource::None && !unsourced.has_steal());
+}
+
+// The steal of a window is the largest steal of one core of the claim between
+// the clock at its start and at its end, and it is not known when a read of a
+// core was not whole or the two ends hold other cores.  A window of a report
+// with parked threads is clean when it and the window after it each lost at
+// most the bound, so a steal in window 3 makes the windows 2 and 3 not clean.
+void test_steal_windows_judge_the_window_and_the_next() {
+    const ::fixy::FixedArray<bench::ClockSteal, 2> start{bench::ClockSteal{.cpu = 0, .is_whole = true, .ns = 10},
+                                                         bench::ClockSteal{.cpu = 1, .is_whole = true, .ns = 20}};
+    const ::fixy::FixedArray<bench::ClockSteal, 2> end{bench::ClockSteal{.cpu = 0, .is_whole = true, .ns = 40},
+                                                       bench::ClockSteal{.cpu = 1, .is_whole = true, .ns = 520}};
+    CHECK(bench::largest_steal_between(start.view(), end.view()) == 500u);
+    const ::fixy::FixedArray<bench::ClockSteal, 2> torn{bench::ClockSteal{.cpu = 0, .is_whole = false},
+                                                        bench::ClockSteal{.cpu = 1, .is_whole = true, .ns = 520}};
+    CHECK(bench::largest_steal_between(start.view(), torn.view()) == bench::kStealNotKnown);
+    const ::fixy::FixedArray<bench::ClockSteal, 1> fewer{bench::ClockSteal{.cpu = 0, .is_whole = true, .ns = 40}};
+    CHECK(bench::largest_steal_between(start.view(), fewer.view()) == bench::kStealNotKnown);
+
+    const ::fixy::FixedArray<std::uint64_t, 6> steal{0, 0, 0, 500000, 0, bench::kStealNotKnown};
+    CHECK(bench::is_clean_steal_window(steal.view(), 0) && bench::is_clean_steal_window(steal.view(), 1));
+    CHECK(!bench::is_clean_steal_window(steal.view(), 2) && !bench::is_clean_steal_window(steal.view(), 3));
+    CHECK(!bench::is_clean_steal_window(steal.view(), 4) && !bench::is_clean_steal_window(steal.view(), 5));
+    CHECK(!bench::is_clean_steal_window(steal.view(), 6));
+    const ::fixy::FixedArray<std::uint64_t, 2> bound{bench::kWindowLostBoundNs, bench::kWindowLostBoundNs + 1};
+    CHECK(!bench::is_clean_steal_window(bound.view(), 0) && !bench::is_clean_steal_window(bound.view(), 1));
+    const ::fixy::FixedArray<std::uint64_t, 1> at_bound{bench::kWindowLostBoundNs};
+    CHECK(bench::is_clean_steal_window(at_bound.view(), 0));
+}
+
+// The report of one Run with a thread that parks, and the steal that the test
+// plants in place of the steal clock (Run::steal_for_test), or no plant.  The
+// parked thread naps until the Run ends, so the first reading holds it and the
+// loop reads the steal at each end of a window.
+[[nodiscard]] bench::Report measure_parked(::fixy::Option<bench::PlantedSteal> plant) {
+    namespace eff = ::foundation::effects;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+    constexpr std::uint64_t kNapNs = 50000;
+    ::fixy::Atomic<bool> is_measured{false};
+    auto parked = [&is_measured]() noexcept {
+        const ::fixy::InitLoadCtx startup{eff::testing::init()};
+        const auto nap = ::fixy::time::mint_bounded_sleep<kNapNs>(startup);
+        while (!is_measured.load_acquire()) {
+            static_cast<void>(nap.sleep_for(kNapNs));
+        }
+    };
+    auto measure = [&is_measured, plant]() noexcept {
+        bench::Run run = bench::Run("parked steal").samples(400).warmup(1).batch(1).max_wall_ms(200);
+        for (bench::PlantedSteal const& steal : plant) {
+            static_cast<void>(run.steal_for_test(kTest, steal));
+        }
+        bench::Report report = run.measure([]() noexcept {});
+        is_measured.store_release(true);
+        return report;
+    };
+    auto values = ::fixy::thread::run_beside(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                             std::move(parked), measure)
+                      .expect("the thread door starts the parked thread");
+    auto [parked_end, report] = std::move(values);
+    return std::move(report);
+}
+
+// The steal clock judges each window of a report whose thread parks
+// (WindowRule::Park).  A planted steal of 500 us on two cores in window 3
+// makes the windows 2 and 3 not clean, and each other window clean.  The
+// steal of the whole loop is over the bound of one window, but the windows
+// decide.  A planted read of core 0 that is not whole at the end of window 1
+// leaves the windows 1 and 2 with no known steal, so the windows 0, 1 and 2
+// are not clean.  With no plant, a Run under ctest has no claim and no clock,
+// so no window judges the report, as before the clock.
+void test_planted_steal_judges_parked_windows() {
+    constexpr std::uint64_t kStolenNs = 500000;
+    bench::Report const stolen =
+        measure_parked(::fixy::some(bench::PlantedSteal{.cores = 2, .stolen_window = 3, .stolen_ns = kStolenNs}));
+    if (stolen.pause.basis == bench::PauseBasis::NotMeasured) return;
+    CHECK(stolen.pause.parked_threads >= 1u);
+    CHECK(stolen.pause.steal_source == bench::StealSource::Clock && stolen.pause.clock_cores == 2u);
+    CHECK(stolen.pause.clock_steal_max_ns == kStolenNs && stolen.pause.has_steal());
+    CHECK(stolen.window_rule == bench::WindowRule::Park && stolen.is_window_judged);
+    CHECK(stolen.window_count >= bench::kWindows && stolen.window_steal_ns.size() == stolen.window_count);
+    CHECK(*stolen.window_steal_ns.view().get(3).expect("the report has window 3") == kStolenNs);
+    CHECK(*stolen.window_steal_ns.view().get(2).expect("the report has window 2") == 0u);
+    CHECK(stolen.clean_windows + 2 == stolen.window_count && stolen.steal_unknown_windows == 0u);
+
+    bench::Report const torn = measure_parked(::fixy::some(bench::PlantedSteal{.cores = 2, .torn_window = 1}));
+    if (torn.pause.basis == bench::PauseBasis::NotMeasured) return;
+    CHECK(torn.window_rule == bench::WindowRule::Park && torn.steal_unknown_windows == 2u);
+    CHECK(*torn.window_steal_ns.view().get(1).expect("the report has window 1") == bench::kStealNotKnown);
+    CHECK(torn.clean_windows + 3 == torn.window_count);
+
+    bench::Report const unplanted = measure_parked(::fixy::none);
+    CHECK(unplanted.pause.parked_threads >= 1u);
+    CHECK(unplanted.window_rule == bench::WindowRule::None && !unplanted.is_window_judged);
+    ::fixy::report(::fixy::Sink::Err,
+                   "test_bench_harness: the planted steal of {} us in window 3 left {} of {} windows clean\n",
+                   kStolenNs / 1000, stolen.clean_windows, stolen.window_count);
+}
+
 }  // namespace
 
 int main() {
@@ -2164,6 +2305,9 @@ int main() {
     test_planted_sleep_is_judged_by_run_delay();
     test_run_delay_fits_the_wall_window_under_load();
     test_planted_gap_stays_out_of_the_run_delay();
+    test_steal_clock_judges_a_run_with_no_windows();
+    test_steal_windows_judge_the_window_and_the_next();
+    test_planted_steal_judges_parked_windows();
     test_processor_of_stat();
     test_environment_values();
     test_texts_of_reports();
