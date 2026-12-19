@@ -875,11 +875,13 @@ private:
     // of no CPU when the start read no CPU or another claim held the CPU.
     ::fixy::concurrent::CpuSetClaim producer_claim_ = ::fixy::concurrent::CpuSetClaim::none();
 
-    // True when the pipeline has a CPU of its own for each stage, beside the
-    // producer, so an idle stage spins for SPIN_BUDGET before it parks.  When
-    // it is false, a stage can share a CPU with another thread, and an idle
-    // stage parks with no spin.  The pipeline thread writes it before it
-    // starts the stage threads, and each stage thread reads it.
+    // True when the pipeline has a reserved core of the process for each
+    // stage, beside the producer (has_reserved_core_for_each_stage of
+    // fixy/concurrent/Pipeline.h), so an idle stage spins for SPIN_BUDGET
+    // before it parks.  When it is false, a stage can share a CPU with another
+    // thread or another process, and an idle stage parks with no spin.  The
+    // pipeline thread writes it before it starts the stage threads, and each
+    // stage thread reads it.
     ::fixy::Atomic<bool> can_stages_spin_{false};
 
     // The tail of the ring at the construction: the count of the ops that

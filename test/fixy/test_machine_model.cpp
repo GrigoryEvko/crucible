@@ -1,6 +1,7 @@
 // The trust of fixy/os/MachineModel.h on a planted host with SMT: a trusted
 // SMT level gives one CPU of each core, an SMT level that is not trusted
 // makes each CPU a core of its own, and each new measure moves the level.
+// Then the reservation of a process and the L3 group of a CPU.
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
@@ -122,6 +123,33 @@ void test_drift_of_the_sibling_level() {
     ::fixy::check::pass(kTest, "  a contradicted SMT level that holds again is measured, then stable\n");
 }
 
+// The reservation of a process: the isolated and nohz_full CPUs of its
+// affinity, else an affinity narrower than the host, else no CPU.
+void test_reserved_cpus_of_an_affinity() {
+    ShapeTree const shared_tree{};
+    Topology const shared = probe_smt_host(shared_tree);
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("0-7")).is_empty());
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("0-11")).is_empty());
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("1-3,5")) == mask("1-3,5"));
+    ShapeTree const kept_tree{};
+    kept_tree.write("devices/system/cpu/isolated", "6");
+    kept_tree.write("devices/system/cpu/nohz_full", "3");
+    Topology const kept = probe_smt_host(kept_tree);
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-7")) == mask("3,6"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-5")) == mask("3"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-2")) == mask("0-2"));
+    ::fixy::check::pass(kTest, "  a process reserves its isolated CPUs, else a mask narrower than the host\n");
+}
+
+// The L3 group of a CPU, and the CPU alone for a CPU in no L3 group.
+void test_l3_group_of_a_cpu() {
+    ShapeTree const tree{};
+    Topology const topo = probe_smt_host(tree);
+    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{5}) == mask("0-7"));
+    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{9}) == mask("9"));
+    ::fixy::check::pass(kTest, "  a CPU belongs to its L3 group, and a CPU outside each group to itself\n");
+}
+
 }  // namespace
 
 int main() {
@@ -130,6 +158,8 @@ int main() {
     test_trusted_cores_follow_the_sibling_level();
     test_measure_covers_only_its_cores();
     test_drift_of_the_sibling_level();
+    test_reserved_cpus_of_an_affinity();
+    test_l3_group_of_a_cpu();
     ::fixy::check::pass(kTest, "test_machine_model: ALL PASSED\n");
     return 0;
 }

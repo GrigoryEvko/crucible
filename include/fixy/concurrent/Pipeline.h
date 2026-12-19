@@ -711,16 +711,72 @@ stage_mask_avoiding(::foundation::algebra::lattices::AffinityMask const& allowed
     return kept;
 }
 
-// True when the mask of a run, with no CPU of avoided, holds a CPU for each
-// of Count stages.  When it does not, a stage of the run can be left unpinned
-// on a CPU that another thread uses, so the stages of such a run park with no
-// spin.  Another run can claim a CPU of the mask at the same time, so the
-// answer is a bound of the host, not a promise.
+// The pin of one stage of a threaded run: the mask that its thread takes, or
+// no value for a stage that runs on the mask of the caller.
+using StagePin = ::foundation::core::Option<::foundation::algebra::lattices::AffinityMask>;
+
+// The claim of the CPUs of the stages of one run, and the pin of each stage
+// (the placement of the stages).  affinity is the mask of the caller, and
+// avoided holds the CPUs of the threads that feed the run.
+//   With a reservation (reserved_cpus_of of fixy/os/MachineModel.h) that
+//   holds a CPU beside avoided, the candidates are one CPU of each free
+//   trusted core of the reserved CPUs, and each stage pins to its one claimed
+//   CPU.  No thread of another process runs on a reserved CPU, so the stage
+//   keeps it.
+//   With no reservation, the candidates come from the mask of the caller, and
+//   each stage takes the mask of the L3 group of its claimed CPU, cut to that
+//   mask.  The processes of one host then share the CPUs of a group through
+//   the scheduler, and no two of them pin their stages to the same CPUs.
+// The claim holds the CPUs of the stages in the table of the process in each
+// case, so the pools of the process keep off them.  Complexity: the claim of
+// claim_stage_cpus, and one walk of the L3 groups for each stage.
 template <std::size_t Count>
-[[nodiscard]] constexpr bool
-holds_cpu_for_each_stage(::foundation::algebra::lattices::AffinityMask const& allowed,
-                         ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
-    return stage_mask_avoiding(allowed, avoided).popcount() >= Count;
+[[nodiscard]] ::foundation::core::Record<StageCpuClaim<Count>, ::foundation::core::FixedArray<StagePin, Count>>
+place_stages(CpuClaims& claims, ::fixy::topology::Topology const& host, ::fixy::topology::HostTrust const& trust,
+             ::foundation::algebra::lattices::AffinityMask const& affinity,
+             ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    using ::foundation::algebra::lattices::AffinityMask;
+    AffinityMask const allowed = stage_mask_avoiding(affinity, avoided);
+    AffinityMask const reserved = AffinityLattice::meet(::fixy::topology::reserved_cpus_of(host, affinity), allowed);
+    bool const is_reserved = !reserved.is_empty();
+    AffinityMask const busy = AffinityLattice::join(avoided, claims.claimed());
+    StageCpuClaim<Count> claim = claim_stage_cpus<Count>(
+        claims, ::fixy::topology::one_cpu_of_each_trusted_core(host, trust, is_reserved ? reserved : allowed, busy),
+        host.cache_clusters(), avoided);
+    ::foundation::core::FixedArray<StagePin, Count> pins{};
+    for (::foundation::core::Index<Count> const stage : ::foundation::core::IndexRange<Count>{}) {
+        for (::fixy::CpuIndex const cpu : claim.cpu_of(stage)) {
+            AffinityMask const group = AffinityLattice::meet(::fixy::topology::l3_group_of(host, cpu), allowed);
+            pins.set(stage,
+                     StagePin::some(is_reserved ? ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(group)
+                                                : group));
+        }
+    }
+    return ::foundation::core::Record{std::move(claim), pins};
+}
+
+// True when the reserved CPUs of the affinity of a run, with no CPU of
+// avoided and no claimed CPU, hold a free trusted core for each of Count
+// stages (the placement of the stages).  Only then does each stage of the run
+// keep a CPU of its own, so only then do the stages spin before they park.
+// A stage of a host that each process shares, or of a reservation with too
+// few cores, shares its CPUs, and a spin there takes the time of another
+// thread.  Another run can claim a CPU at the same time, so the answer is a
+// bound of the host, not a promise.  Complexity: linear in the CPUs of the
+// mask, times the siblings of a CPU.
+template <std::size_t Count>
+[[nodiscard]] bool reserves_core_for_each_stage(CpuClaims const& claims, ::fixy::topology::Topology const& host,
+                                                ::fixy::topology::HostTrust const& trust,
+                                                ::foundation::algebra::lattices::AffinityMask const& affinity,
+                                                ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    ::foundation::algebra::lattices::AffinityMask const reserved = AffinityLattice::meet(
+        ::fixy::topology::reserved_cpus_of(host, affinity), stage_mask_avoiding(affinity, avoided));
+    return ::fixy::topology::one_cpu_of_each_trusted_core(host, trust, reserved,
+                                                          AffinityLattice::join(avoided, claims.claimed()))
+               .popcount()
+        >= Count;
 }
 
 namespace detail {
@@ -752,22 +808,22 @@ template <class Ctx>
 // can repin a running thread, and a stage minted under the foreground context
 // runs its worker unpinned rather than under a context it does not hold.  No
 // background context is built from nothing here, because that is a forgery.
-// A stage with no CPU does nothing, and a refused pin is tolerated.  The pin
-// runs one time at the start of a stage thread, so the function is cold.
+// A stage with no pin does nothing, and a refused pin is tolerated.  The pin
+// is one CPU or the mask of an L3 group (place_stages).  It runs one time at
+// the start of a stage thread, so the function is cold.
 template <class Ctx>
-CRUCIBLE_COLD void pin_current_pipeline_thread_(Ctx const& ctx,
-                                                ::foundation::core::Option<::fixy::CpuIndex> cpu) noexcept {
+CRUCIBLE_COLD void pin_current_pipeline_thread_(Ctx const& ctx, StagePin const& pin) noexcept {
     if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<Ctx>) {
-        for (::fixy::CpuIndex const claimed : cpu) {
-            static_cast<void>(::fixy::sched::apply_affinity_to_cpu(
+        for (::foundation::algebra::lattices::AffinityMask const& mask : pin) {
+            static_cast<void>(::fixy::sched::apply_affinity_to_mask(
                 ctx,
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>(),
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, pipeline_syscall_atoms>(),
-                claimed));
+                mask));
         }
     } else {
         (void)ctx;
-        (void)cpu;
+        (void)pin;
     }
 }
 
@@ -872,13 +928,23 @@ public:
     }
 
     // True when a threaded run on the caller, with no stage on a CPU of
-    // avoided, has a CPU for each stage (holds_cpu_for_each_stage).  The
-    // caller asks before the run, on the thread that starts the run.
+    // avoided, has a reserved core for each stage (reserves_core_for_each_stage
+    // on the topology that the load of the host facts keeps), so its stages
+    // can spin.  Before the load no reservation is known, and the answer is
+    // false.  The caller asks before the run, on the thread that starts the
+    // run.
     template <class Ctx>
         requires CtxStartsStageThreads<Ctx>
     [[nodiscard]] static bool
-    has_cpu_for_each_stage(Ctx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
-        return holds_cpu_for_each_stage<arity>(caller_affinity_(ctx), avoided);
+    has_reserved_core_for_each_stage(Ctx const& ctx,
+                                     ::foundation::algebra::lattices::AffinityMask const& avoided) noexcept {
+        ::foundation::algebra::lattices::AffinityMask const affinity = caller_affinity_(ctx);
+        return ParallelismRule::with_host_topology(
+            [&affinity, &avoided](::fixy::topology::Topology const& host) noexcept {
+                return reserves_core_for_each_stage<arity>(*process_cpu_claims(), host, ParallelismRule::host_trust(),
+                                                           affinity, avoided);
+            },
+            []() noexcept { return false; });
     }
 
 private:
@@ -904,13 +970,13 @@ private:
     }
 
     // The frame of one threaded stage: the stage in the Record of the runner,
-    // the context of the run, and the CPU that the stage takes, or none for a
-    // stage that runs unpinned.
+    // the context of the run, and the pin of the stage, or none for a stage
+    // that runs unpinned (place_stages).
     template <class Stage, class Ctx>
     struct stage_frame_ {
         Stage* stage = nullptr;
         Ctx const* ctx = nullptr;
-        ::foundation::core::Option<::fixy::CpuIndex> cpu{};
+        StagePin pin{};
     };
 
     // Runs on the thread of one stage.  The thread moves the stage out of
@@ -929,58 +995,54 @@ private:
         Stage stage = std::move(*source.stage);
         if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<typename Stage::ctx_type>) {
             pin_current_pipeline_thread_(
-                ::foundation::effects::detail::mint_thread_context_<stage_thread<Stage>>(*source.ctx), source.cpu);
+                ::foundation::effects::detail::mint_thread_context_<stage_thread<Stage>>(*source.ctx), source.pin);
         }
         std::move(stage).run(*source.ctx);
     }
 
-    // The CPUs come from the mask of the caller at each run, with no CPU of
-    // avoided, and each stage claims its CPU in the table of the process
-    // (fixy/concurrent/StageCpus.h).  Two runs at the same time then pin no
-    // two stages to one CPU, no stage pins to a CPU of avoided, and a mask
-    // that the caller sets after the first run still applies.  With the
-    // topology of the host, the candidates are one CPU of each core that holds
-    // no CPU of avoided and no claimed CPU, by the trust of the host
-    // (one_cpu_of_each_trusted_core of fixy/os/MachineModel.h, and
-    // ParallelismRule::host_trust).  So no two stages, and no stage and a
-    // thread of avoided, a pool worker or a spin thread, spin on the two SMT
-    // siblings of one core.  A trust that holds no SMT level counts each CPU
-    // as its own core.  The cluster of each CPU of avoided comes first, so
-    // the stages share the last-level cache of the thread that feeds them, such
-    // as the foreground thread, where that cluster has room.  The run gives its
-    // CPUs back after the join.  The threads start and join in
-    // src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
-    // stages wait on each other, so the run gives the error of a stage thread
-    // that did not start, and then no stage ran.  The CPUs go back in each
-    // case.
+    // The placement of the stages comes from the mask of the caller at each
+    // run, with no CPU of avoided, on the topology that the load of the host
+    // facts keeps (place_stages).  Each stage claims its CPU in the table of
+    // the process (fixy/concurrent/StageCpus.h), so two runs at the same time
+    // claim no CPU two times, no stage takes a CPU of avoided, and a mask that
+    // the caller sets after the first run still applies.  A stage pins to one
+    // CPU only on a reserved CPU of the process, and else it takes the mask of
+    // the L3 group of its CPU, so the stages of two processes never pile onto
+    // the same CPUs.  The candidates are one CPU of each free core by the
+    // trust of the host (one_cpu_of_each_trusted_core of
+    // fixy/os/MachineModel.h, and ParallelismRule::host_trust), and the
+    // cluster of each CPU of avoided comes first, so the stages share the
+    // last-level cache of the thread that feeds them, such as the foreground
+    // thread, where that cluster has room.  Before the load no reservation is
+    // known, so no stage pins.  The run gives its CPUs back after the join.
+    // The threads start and join in src/fixy/os/ThreadTasks.cpp, the door of
+    // fixy/os/ThreadTasks.h.  The stages wait on each other, so the run gives
+    // the error of a stage thread that did not start, and then no stage ran.
+    // The CPUs go back in each case.
     template <class Ctx, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_threaded_(Ctx const& ctx, thread_names_type const& names,
                   ::foundation::algebra::lattices::AffinityMask const& avoided,
                   std::index_sequence<Is...>) && noexcept {
-        // The cache clusters come from the topology that the load of the host
-        // facts keeps.  Before the load no cluster orders the CPUs, and the
-        // stages take the CPUs of the mask in their order.
-        ::foundation::algebra::lattices::AffinityMask const allowed =
-            stage_mask_avoiding(caller_affinity_(ctx), avoided);
-        StageCpuClaim<sizeof...(Is)> affinity_cpus = ParallelismRule::with_host_topology(
-            [&allowed, &avoided](::fixy::topology::Topology const& host) noexcept {
-                ::foundation::algebra::lattices::AffinityMask const busy =
-                    ::foundation::algebra::lattices::AffinityLattice::join(avoided, process_cpu_claims()->claimed());
-                return claim_stage_cpus<sizeof...(Is)>(
-                    *process_cpu_claims(),
-                    ::fixy::topology::one_cpu_of_each_trusted_core(host, ParallelismRule::host_trust(), allowed, busy),
-                    host.cache_clusters(), avoided);
+        using Placement = ::foundation::core::Record<StageCpuClaim<sizeof...(Is)>,
+                                                     ::foundation::core::FixedArray<StagePin, sizeof...(Is)>>;
+        ::foundation::algebra::lattices::AffinityMask const affinity = caller_affinity_(ctx);
+        Placement placement = ParallelismRule::with_host_topology(
+            [&affinity, &avoided](::fixy::topology::Topology const& host) noexcept -> Placement {
+                return place_stages<sizeof...(Is)>(*process_cpu_claims(), host, ParallelismRule::host_trust(), affinity,
+                                                   avoided);
             },
-            [&allowed, &avoided]() noexcept {
-                return claim_stage_cpus<sizeof...(Is)>(
-                    *process_cpu_claims(), allowed,
-                    ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{}, avoided);
+            [&avoided]() noexcept -> Placement {
+                return Placement{claim_stage_cpus<sizeof...(Is)>(
+                                     *process_cpu_claims(), ::foundation::algebra::lattices::AffinityMask{},
+                                     ::foundation::core::View<::foundation::algebra::lattices::AffinityMask const>{},
+                                     avoided),
+                                 ::foundation::core::FixedArray<StagePin, sizeof...(Is)>{}};
             });
+        auto& [affinity_cpus, pins] = placement;
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
-        ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{
-            stage_frame_<Stages, Ctx>{&stages_.at(::foundation::core::index<Is>()), &ctx,
-                                      affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};
+        ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{stage_frame_<Stages, Ctx>{
+            &stages_.at(::foundation::core::index<Is>()), &ctx, pins.at(::foundation::core::index<Is>())}...};
         // Each task holds the name of its stage, which lives in the frame of
         // the caller until the join.
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
@@ -1055,7 +1117,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
-    using runner_type::has_cpu_for_each_stage;
+    using runner_type::has_reserved_core_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;
@@ -1145,7 +1207,7 @@ public:
     using runner_type::aggregate_working_set_known;
     using runner_type::arity;
     using runner_type::dispatch_kind;
-    using runner_type::has_cpu_for_each_stage;
+    using runner_type::has_reserved_core_for_each_stage;
     using typename runner_type::thread_names_type;
     using runner_type::inline_safe;
     using runner_type::stage;

@@ -1542,9 +1542,12 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
                 && marked.channels[4].capacity == Pipeline::GraphPublishChannel::channel_capacity;
         }());
 
-        // No stage pins to the CPU of the producer.  The answer of the spin
-        // goes out before the stage threads start, so each stage reads it.
-        can_stages_spin_.store_release(decltype(pipeline)::has_cpu_for_each_stage(ctx, producer_cpus_));
+        // No stage pins to the CPU of the producer.  The stages spin only on
+        // reserved cores of the process, one for each stage, because a stage
+        // on a CPU that other processes share would spin on their time.  The
+        // answer of the spin goes out before the stage threads start, so each
+        // stage reads it.
+        can_stages_spin_.store_release(decltype(pipeline)::has_reserved_core_for_each_stage(ctx, producer_cpus_));
 
         // The pipeline is the background of the process, and it has no other
         // arm, so a stage thread that did not start ends the process here.

@@ -3,13 +3,18 @@
 //
 // The plans read a planted sysfs tree of eight CPUs in two cache clusters,
 // cpu0 to cpu3 and cpu4 to cpu7, and each plan claims in a table of its own.
-// The threaded test runs on the host and claims in the table of the process.
+// The threaded tests run on the host, after the load of its host facts, and
+// claim in the table of the process: one on a reserved mask, where each stage
+// pins to one CPU, and one on the whole host, where each stage takes the mask
+// of its L3 group.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/StageCpus.h>
 #include <fixy/os/Futex.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Topology.h>
@@ -216,7 +221,8 @@ struct PinProducer {
 };
 
 // The count of the stage bodies that started, and the mask of the thread of
-// each one after its pin.  A stage with a CPU has a mask of one CPU.  A stage
+// each one after its pin.  A stage pinned to a reserved CPU has a mask of one
+// CPU, and a stage on a shared host has the mask of its L3 group.  A stage
 // with no CPU keeps the mask of the caller.
 Atomic<std::uint32_t> stage_arrivals{0};
 ::fixy::futex::FutexWord stage_gate{0};
@@ -257,29 +263,57 @@ struct PipelineRun {
     }
 };
 
-// Two runs of twelve stages at the same time.  The cache clusters of a host
-// can hold fewer than twenty-four CPUs each, so a plan that reads only one
-// cluster pins two stages to one CPU.  No two pinned stages share a CPU, and
-// each CPU is free again after the two runs.
-// A stage with no CPU keeps the mask of the caller, so a mask of one CPU
-// cannot tell a pinned stage from an unpinned one.  The pair check then does
-// not run.
-[[nodiscard]] int two_threaded_runs_share_no_pinned_cpu() noexcept {
+// Runs two pipelines of twelve stages at the same time on the mask of the
+// calling thread, which the two threads of the runs take.
+void run_two_pipelines() noexcept {
     const ::fixy::BgDrainCtx bg{eff::testing::bg()};
-    AffinityMask const caller =
-        ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
-            .expect("the test reads its own affinity mask");
+    stage_arrivals.store_release(0);
+    stage_gate.store_release(0);
     PipelineRun first{};
     PipelineRun second{};
     ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(first), std::move(second))
         .expect("the test starts the two threads that run the two pipelines");
+}
+
+// The topology that the load of the host facts keeps, which the placement of
+// the stages reads.
+[[nodiscard]] ::fixy::topology::Topology const& host_topology() noexcept {
+    const ::fixy::InitLoadCtx startup{eff::testing::init()};
+    return *cc::ParallelismRule::load_host_topology(startup);
+}
+
+// Two runs of twelve stages at the same time on a reserved mask: the mask of
+// the caller with its last CPU cut, which is narrower than the host.  Each
+// stage pins to one CPU of its own.  The cache clusters of a host can hold
+// fewer than twenty-four CPUs each, so a plan that reads only one cluster
+// pins two stages to one CPU.  No two pinned stages share a CPU, and each CPU
+// is free again after the two runs.  A mask with fewer free cores than the
+// stages leaves some stages unpinned, and the count check then does not run.
+[[nodiscard]] int two_reserved_runs_share_no_pinned_cpu() noexcept {
+    const ::fixy::BgDrainCtx bg{eff::testing::bg()};
+    AffinityMask const caller =
+        ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("the test reads its own affinity mask");
+    if (caller.popcount() < 3) return 0;
+    ::fixy::topology::Topology const& host = host_topology();
+    AffinityMask last{};
+    for (::fixy::CpuIndex const cpu : caller) {
+        last = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
+    }
+    AffinityMask const reserved = AffinityLattice::difference(caller, last);
+    ::fixy::sched::PriorAffinity prior =
+        ::fixy::sched::apply_affinity_to_mask(
+            bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, reserved)
+            .expect("the test narrows its own affinity mask");
+    run_two_pipelines();
+    std::move(prior).restore().expect("the test restores its own affinity mask");
 
     int failures = 0;
     std::size_t pinned = 0;
-    bool const can_tell_pins_apart = caller.popcount() >= 2;
     for (Index<kStagesOfTwoRuns> const left : FixedArray<AffinityMask, kStagesOfTwoRuns>::indices()) {
         AffinityMask const& left_mask = stage_masks.at(left);
-        if (!can_tell_pins_apart || left_mask.popcount() != 1) continue;
+        if (left_mask.popcount() != 1) continue;
         ++pinned;
         for (Index<kStagesOfTwoRuns> const right : FixedArray<AffinityMask, kStagesOfTwoRuns>::indices()) {
             if (right.raw() <= left.raw() || !(stage_masks.at(right) == left_mask)) continue;
@@ -288,9 +322,12 @@ struct PipelineRun {
             ++failures;
         }
     }
-    if (caller.popcount() >= kStagesOfTwoRuns && pinned != kStagesOfTwoRuns) {
-        ::fixy::report(::fixy::Sink::Err, "the mask has {} CPUs, but only {} of {} stages got a CPU\n",
-                       caller.popcount(), pinned, kStagesOfTwoRuns);
+    std::size_t const cores = ::fixy::topology::one_cpu_of_each_trusted_core(host, cc::ParallelismRule::host_trust(),
+                                                                             reserved, AffinityMask{})
+                                  .popcount();
+    if (cores >= kStagesOfTwoRuns && pinned != kStagesOfTwoRuns) {
+        ::fixy::report(::fixy::Sink::Err, "the reserved mask has {} free cores, but only {} of {} stages got a CPU\n",
+                       cores, pinned, kStagesOfTwoRuns);
         ++failures;
     }
     for (std::uint32_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
@@ -298,6 +335,35 @@ struct PipelineRun {
         ::fixy::report(::fixy::Sink::Err, "CPU {} stays claimed after the two runs\n", cpu);
         ++failures;
         break;
+    }
+    return failures == 0 ? 0 : 1;
+}
+
+// Two runs of twelve stages at the same time on the whole host, which each
+// process shares: each stage takes the mask of the L3 group of its CPU, cut
+// to the mask of the caller, and not one CPU.  So the stages of two processes
+// do not pile onto the same CPUs.  A caller whose mask is narrower than the
+// host holds a reservation, and the case then does not run.
+[[nodiscard]] int shared_runs_take_the_masks_of_their_groups() noexcept {
+    const ::fixy::BgDrainCtx bg{eff::testing::bg()};
+    AffinityMask const caller =
+        ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("the test reads its own affinity mask");
+    ::fixy::topology::Topology const& host = host_topology();
+    if (!(AffinityLattice::meet(caller, host.online_cpus()) == host.online_cpus())) return 0;
+    if (!::fixy::topology::reserved_cpus_of(host, caller).is_empty()) return 0;
+    run_two_pipelines();
+    int failures = 0;
+    for (Index<kStagesOfTwoRuns> const stage : FixedArray<AffinityMask, kStagesOfTwoRuns>::indices()) {
+        AffinityMask const& mask = stage_masks.at(stage);
+        bool is_group = false;
+        for (AffinityMask const& group : host.l3_groups()) {
+            is_group = is_group || mask == AffinityLattice::meet(group, caller);
+        }
+        if (is_group) continue;
+        ::fixy::report(::fixy::Sink::Err, "stage {} of a run on the shared host has a mask of {} CPUs, no L3 group\n",
+                       stage.raw(), mask.popcount());
+        ++failures;
     }
     return failures == 0 ? 0 : 1;
 }
@@ -339,7 +405,8 @@ int main() {
     failures += two_live_runs_share_no_cpu();
     failures += one_stage_gives_its_cpu_back();
     failures += the_mask_orders_the_clusters();
-    failures += two_threaded_runs_share_no_pinned_cpu();
+    failures += two_reserved_runs_share_no_pinned_cpu();
+    failures += shared_runs_take_the_masks_of_their_groups();
     failures += unpinnable_stages_hold_no_claim();
     return failures == 0 ? 0 : 1;
 }

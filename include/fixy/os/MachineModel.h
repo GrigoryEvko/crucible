@@ -17,6 +17,10 @@
 //                                    placement may treat as one core
 //   one_cpu_of_each_trusted_core(topology, host, allowed, busy)
 //                                    one CPU of each core that the trust holds
+//   reserved_cpus_of(topology, affinity)
+//                                    the CPUs that the deployment keeps for
+//                                    the process, where a pin to one CPU holds
+//   l3_group_of(topology, cpu)       the CPUs of the L3 group of a CPU
 //
 // Coverage
 //   A calibration measures the CPUs that it can run on, such as the cores of
@@ -234,6 +238,33 @@ private:
                                                       CpuIndex cpu) noexcept {
     if (!trust.trust_of_core(topology, cpu).is_trusted(TopologyLevel::sibling)) return AffinityMask{};
     return topology.siblings_of(cpu);
+}
+
+// The CPUs that the deployment reserves for the process in its affinity (the
+// reservation): the isolated and the nohz_full CPUs of the affinity, else the
+// whole affinity when it is narrower than the online CPUs of the host, such as
+// a cpuset or a claim of the process, else no CPU.  A thread pinned to a
+// reserved CPU keeps that CPU, because no other process runs there.  A host
+// that each process shares reserves no CPU, so a pin of each process to one
+// CPU would put the threads of each process on the same CPUs.  Complexity:
+// linear in the words of a mask.
+[[nodiscard]] inline AffinityMask reserved_cpus_of(Topology const& topology, AffinityMask const& affinity) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    AffinityMask const online = AffinityLattice::meet(affinity, topology.online_cpus());
+    AffinityMask const kept_off =
+        AffinityLattice::meet(online, AffinityLattice::join(topology.isolated_cpus(), topology.nohz_full_cpus()));
+    if (!kept_off.is_empty()) return kept_off;
+    if (online != topology.online_cpus()) return online;
+    return AffinityMask{};
+}
+
+// The CPUs of the L3 group of the CPU of the topology, or the CPU alone for a
+// CPU in no L3 group.  Complexity: linear in the L3 groups.
+[[nodiscard]] inline AffinityMask l3_group_of(Topology const& topology, CpuIndex cpu) noexcept {
+    for (AffinityMask const& group : topology.l3_groups()) {
+        if (group.holds(cpu)) return group;
+    }
+    return ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
 }
 
 // One CPU of each free core of the allowed CPUs: one_cpu_of_each_free_core
