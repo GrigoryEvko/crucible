@@ -21,11 +21,15 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Side.h>
+#include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
+#include <foundation/os/WaitBudget.h>
+#include <foundation/os/WaitEngine.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -209,14 +213,25 @@ namespace {
         .expect("a window holds at most 1 TiB of extents");
 }
 
-// The word of the map of the committed extents that holds the bit of an
-// extent, and the bit in that word.  The map holds kExtentMapWords words of
-// 64 bits, so each part of an extent index is in range by its type.
-[[nodiscard]] core::Index<kExtentMapWords> extent_word_of(ExtentIndex extent) noexcept {
-    return core::Index<kExtentMapWords>::mask(extent.raw() / 64);
+// Arms the fork epoch of foundation/os/Fork.h before the first claim that a
+// child must take over, so each later fork raises the epoch of its child
+// (the claim of an extent and the fork rule of the dirty chunks).  A refused
+// arm ends the process with the error.  Complexity: one load after the first
+// arm.
+void arm_fork_epoch_of_source() noexcept {
+    os::arm_fork_epoch().match([](core::Unit) noexcept {},
+                               [](os::Errno error) noexcept {
+                                   core::fatal("foundation: the C library refused the fork handlers of a chunk source "
+                                               "of the allocator, with {}, so a fork in the middle of a claim could "
+                                               "leave a child that waits for the claim for ever",
+                                               core::enum_name_text(error));
+                               });
 }
-[[nodiscard]] std::uint64_t extent_bit_of(ExtentIndex extent) noexcept {
-    return std::uint64_t{1} << (extent.raw() % 64);
+
+// The claim mark of this process (the claim of an extent): the fork epoch,
+// folded to 31 bits, plus one, which is neither free nor committed.
+[[nodiscard]] std::uint32_t extent_claim_mark() noexcept {
+    return core::wrapping_narrow<std::uint32_t>(os::current_fork_epoch().raw() & 0x7FFFFFFFU) + 1U;
 }
 
 // The first byte of a chunk of the window, for the poison doors of the
@@ -230,38 +245,84 @@ namespace {
 
 bool ChunkSource::is_extent_committed(ChunkIndex chunk) const noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < window_.record_.chunk_count());
-    ExtentIndex const extent = extent_of(chunk);
-    return (committed_extents_.at(extent_word_of(extent)).load_acquire() & extent_bit_of(extent)) != 0;
+    return extent_states_.at(extent_of(chunk)).load_acquire() == kExtentCommitted;
 }
 
 core::Result<core::Unit, os::Errno> ChunkSource::commit_extent_of(ChunkIndex chunk) noexcept {
     CRUCIBLE_FATAL_INVARIANT(chunk.raw() < window_.record_.chunk_count());
     CRUCIBLE_FATAL_INVARIANT(!is_guard_chunk(chunk));
     if (is_extent_committed(chunk)) return core::Unit{};
+    arm_fork_epoch_of_source();
     ExtentIndex const extent = extent_of(chunk);
+    std::uint32_t const mark = extent_claim_mark();
+    for (;;) {
+        std::uint32_t const seen = extent_states_.at(extent).load_acquire();
+        if (seen == kExtentCommitted) return core::Unit{};
+        if (seen == mark) {
+            wait_for_extent_(extent, mark);
+            continue;
+        }
+        // A free word, or the mark of a parent that a fork stopped, which no
+        // thread of this process ends: the claim takes the word.  The element
+        // door writes no state of the array itself.
+        bool is_claimed = false;
+        extent_states_.with_element(extent, [seen, mark, &is_claimed](core::Atomic<std::uint32_t>& word) noexcept {
+            is_claimed = word.cas_acq_rel(seen, mark).is_ok();
+        });
+        if (is_claimed) return commit_claimed_extent_(extent);
+    }
+}
+
+core::Result<core::Unit, os::Errno> ChunkSource::commit_claimed_extent_(ExtentIndex extent) noexcept {
     os::ReservedRange const range =
         window_.window_
             .range(start_at(core::ByteCount{extent.raw() << kExtentShift}), core::ByteCount{kExtentBytes - kChunkBytes})
             .expect("an extent less its guard chunk lies inside the window");
-    CRUCIBLE_TRY(committed, window_.window_.commit(range));
-    // Each word of the extent maps is an Atomic, so the heaps of two threads
-    // set their bits in one word at the same time.  The element door writes
-    // no state of the array itself.
-    std::uint64_t const bit = extent_bit_of(extent);
-    bool is_writer = false;
-    claimed_extents_.with_element(extent_word_of(extent),
-                                  [bit, &is_writer](core::Atomic<std::uint64_t>& word) noexcept {
-                                      is_writer = (word.fetch_or_acq_rel(bit) & bit) == 0;
-                                  });
-    // A thread that lost the claim committed the same range, and the writer
-    // sets the committed bit after its slot.
-    if (!is_writer) return core::Unit{};
-    extent_ranges_.set(extent, core::Option<os::CommittedRange>::some(committed));
-    committed_extents_.with_element(extent_word_of(extent), [bit](core::Atomic<std::uint64_t>& word) noexcept {
-        static_cast<void>(word.fetch_or_acq_rel(bit));
-    });
+    core::Result<os::CommittedRange, os::Errno> committed = window_.window_.commit(range);
+    if (committed.is_err()) {
+        // The claim goes back, so each loser wakes and one of them claims the
+        // extent again, and a later commit tries again.
+        end_extent_claim_(extent, kExtentFree);
+        return core::err(committed.err().value_or(os::Errno::enomem));
+    }
+    extent_ranges_.set(extent, core::Option<os::CommittedRange>::some(
+                                   std::move(committed).expect("the test above found the committed range")));
+    end_extent_claim_(extent, kExtentCommitted);
     return core::Unit{};
 }
+
+void ChunkSource::wait_for_extent_(ExtentIndex extent, std::uint32_t mark) const noexcept {
+    core::Atomic<std::uint32_t> const& word = extent_states_.at(extent);
+    // The wait holds once the word leaves the mark: the winner stored
+    // committed, or gave the claim back.
+    auto has_left_mark = [&word, mark]() noexcept { return word.load_acquire() != mark; };
+    // One futex wait on the word while it holds the mark.  A wake can be
+    // spurious, and the engine reads the predicate after each park.
+    auto park_on_word = [&word, mark]() noexcept {
+        os::wait_word_while(word, mark);
+        return os::ParkOutcome::woke;
+    };
+    // The base holds no measured budget of the process yet, so the loser
+    // knows no fact and parks at once (WaitBudget::zero() of
+    // foundation/os/WaitBudget.h).  The park never gives up.
+    os::WaitOutcome const outcome = os::WaitEngine::spin_then_park(os::WaitBudget::zero(), has_left_mark, park_on_word);
+    CRUCIBLE_FATAL_INVARIANT(outcome == os::WaitOutcome::held);
+}
+
+void ChunkSource::end_extent_claim_(ExtentIndex extent, std::uint32_t state) noexcept {
+    extent_states_.with_element(extent,
+                                [state](core::Atomic<std::uint32_t>& word) noexcept { word.store_release(state); });
+    os::wake_word_waiters(extent_states_.at(extent));
+}
+
+void ChunkSource::mark_extent_claimed_(ChunkIndex chunk) noexcept {
+    arm_fork_epoch_of_source();
+    std::uint32_t const mark = extent_claim_mark();
+    extent_states_.with_element(extent_of(chunk),
+                                [mark](core::Atomic<std::uint32_t>& word) noexcept { word.store_release(mark); });
+}
+
+void ChunkSource::free_extent_claim_(ChunkIndex chunk) noexcept { end_extent_claim_(extent_of(chunk), kExtentFree); }
 
 core::Option<os::CommittedRange> ChunkSource::committed_extent_of_(ChunkIndex chunk) const noexcept {
     if (!is_extent_committed(chunk)) return core::none;
@@ -520,7 +581,9 @@ PurgeStep ChunkSource::purge_step_() noexcept {
     // A word of this process is a second step at the same time.  A word of
     // another fork epoch is a step of a parent that the fork stopped, which
     // no thread of this process ends, so this step takes its place (the fork
-    // rule of the dirty chunks).
+    // rule of the dirty chunks).  The arm comes before the first mark, so each
+    // fork raises the epoch of its child.
+    arm_fork_epoch_of_source();
     std::uint64_t const mark = purge_mark_();
     if (purging_.exchange_acq_rel(mark) == mark) {
         core::fatal("foundation: two purges ran on one chunk source at one time.  The owner of the writer of the "

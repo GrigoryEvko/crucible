@@ -3876,6 +3876,11 @@ crucible_test_reads_emulator(test_alloc_chunk_map)
 # each chunk has one claim.  The tsan preset runs it with no suppression.
 foundation_test(test_alloc_chunk_source)
 target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
+# The claim of an extent of foundation/alloc/Window.h: a commit that finds the
+# claim of its own process waits until the winner ends it, and a child of a
+# fork takes the claim over the mark of its parent.
+foundation_test(test_alloc_extent_claim)
+target_link_libraries(test_alloc_extent_claim PRIVATE fixy)
 # The word waits of foundation/os/WakeWord.h: a wait on another value returns,
 # and a wake ends the wait of each waiter of a word.
 foundation_test(test_os_word_wait)

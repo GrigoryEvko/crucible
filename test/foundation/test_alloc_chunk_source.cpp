@@ -8,7 +8,8 @@
 //     no chunk stays free.
 //   - The entry of each chunk names one of the eight threads, and the record
 //     of the chunk names the same owner, with the state owned.
-//   - The bit of each extent is set, so no commit of an extent lost its bit.
+//   - The word of each extent reads committed, so no commit of an extent
+//     lost its claim.  The losers of each claim wait for the winner.
 //   - A guard chunk has no owner, and a claim after the last chunk gives none.
 //   - One thread claims the chunks of a second window in the order of their
 //     index, with the guard of each extent skipped.

@@ -22,9 +22,9 @@ static_assert(!std::is_move_assignable_v<Window>);
 static_assert(!std::is_copy_constructible_v<ChunkSource> && !std::is_move_constructible_v<ChunkSource>);
 static_assert(std::is_constructible_v<ChunkSource, Window&&> && !std::is_constructible_v<ChunkSource, Window const&>);
 
-// The map of the committed extents holds one bit for each extent of a window
-// of 1 TiB, and the number of an extent is an index below that count.
-static_assert(kMostExtents == 1024 && kExtentMapWords == 16);
+// The source holds one state word for each extent of a window of 1 TiB, and
+// the number of an extent is an index below that count.
+static_assert(kMostExtents == 1024);
 static_assert(std::is_same_v<ExtentIndex, ::foundation::core::Index<kMostExtents>>);
 
 // The writers of an entry: no caller writes the map through a Window, and

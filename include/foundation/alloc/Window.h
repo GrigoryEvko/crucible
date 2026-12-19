@@ -123,18 +123,18 @@
 //   lock.  A claim moves the claim index past the next chunk that is not a
 //   guard with one compare-and-swap, so each chunk has one claim, and a claim
 //   past the last chunk gives none.  An extent commits with one mprotect.
-//   The first thread whose fetch_or sets the claim bit of the extent keeps
-//   the CommittedRange of that commit in the slot of the extent, and then
-//   sets the committed bit with fetch_or, so the bit says that the slot holds
-//   the range.  A thread that loses the claim commits and keeps nothing.  A
-//   later door of the source makes a part of the range of a committed extent
-//   with Reservation::part_of, which issues no call.  A record table commits
-//   its section from the front that it reads up to the end of a step, and
-//   then raises the front with fetch_max.  Two threads can commit one range at the same
-//   time: the kernel gives it the same access two times, and the mappings
-//   stay merged.  Each bit and each front rises only after its commit, with
-//   release, and a reader reads it with acquire, so each byte below a front
-//   that a thread reads is committed.  The dirty stacks give a chunk back
+//   The word of the extent names its state (the claim of an extent below):
+//   the one thread whose compare-and-swap claims the word commits, keeps the
+//   CommittedRange of that commit in the slot of the extent, and then stores
+//   committed, so the word says that the slot holds the range.  A later door
+//   of the source makes a part of the range of a committed extent with
+//   Reservation::part_of, which issues no call.  A record table commits its
+//   section from the front that it reads up to the end of a step, and then
+//   raises the front with fetch_max.  Two threads can commit one range of a
+//   section at the same time: the kernel gives it the same access two times,
+//   and the mappings stay merged.  Each word and each front rises only after
+//   its commit, with release, and a reader reads it with acquire, so each
+//   byte below a front that a thread reads is committed.  The dirty stacks give a chunk back
 //   to a node, and a later claim takes it before the claim index (the dirty
 //   chunks).
 //
@@ -145,6 +145,27 @@
 //   source, and no door gives the window out, so one window has one set of
 //   words.  A second set of words would give one chunk two claims, and two
 //   heaps would write it.
+//
+// Claim of an extent
+//   The word of an extent holds kExtentFree, kExtentCommitted, or the claim
+//   mark of the process of its winner: the fork epoch of the process,
+//   folded to 31 bits, plus one (foundation/os/Fork.h).  A thread that finds
+//   the word free claims it with a compare-and-swap and commits.  A loser
+//   finds the mark of its own process: it commits nothing, and it waits
+//   through WaitEngine::spin_then_park of foundation/os/WaitEngine.h until
+//   the word leaves the mark.  Its park is wait_word_while of
+//   foundation/os/WakeWord.h on the word.  The base holds no measured budget
+//   of the process yet, so the loser takes WaitBudget::zero(), the budget of
+//   a waiter that knows no fact, and parks at once.  So a winner that the
+//   scheduler holds costs the losers a wait, and not a second mprotect of
+//   1 GiB each.  The winner stores committed, or
+//   gives the claim back as free when the kernel refuses the commit, and
+//   wakes each loser.  A loser that finds the word free claims it again.
+//     A fork in the middle of a claim leaves the mark of the parent in the
+//   child, where no thread ends it.  The child reads a mark of another epoch,
+//   so its first commit of the extent claims the word over that mark.  The
+//   source arms the fork epoch before its first claim, so each fork raises
+//   the epoch of its child.  Two processes 2^31 forks apart share a mark.
 //
 // Writers of an entry
 //   One thread writes the entry of a chunk in the chunk map (the map read of
@@ -233,9 +254,11 @@ namespace foundation::alloc {
 // The extents of a window of 1 TiB, the largest window of the ladder.
 inline constexpr std::size_t kMostExtents = (std::size_t{1} << 40) >> kExtentShift;
 
-// The words of the map of the committed extents of a window: one bit for
-// each extent of a window of 1 TiB.
-inline constexpr std::size_t kExtentMapWords = kMostExtents / 64;
+// The states of the word of an extent (the claim of an extent): free, or
+// committed.  Each other value is the claim of a thread, the claim mark of
+// its process.
+inline constexpr std::uint32_t kExtentFree = 0;
+inline constexpr std::uint32_t kExtentCommitted = 0xFFFFFFFFU;
 
 // The number of an extent of a window, below kMostExtents.
 using ExtentIndex = ::foundation::core::Index<kMostExtents>;
@@ -414,11 +437,17 @@ public:
     [[nodiscard]] bool is_extent_committed(ChunkIndex chunk) const noexcept;
 
     // Commits the extent of the chunk, less its guard chunk, when it is not
-    // committed (the commits).  The thread that claims the extent keeps the
-    // range in the slot of the extent and then sets its committed bit, and a
-    // thread that loses the claim commits and keeps nothing (the chunk
-    // source).  The chunk is not a guard chunk.  The error is the refusal of
-    // the kernel, such as enomem under strict overcommit.
+    // committed (the commits and the claim of an extent).  One thread claims
+    // the word of the extent and commits.  It keeps the range in the slot of
+    // the extent, stores committed into the word, and wakes each loser.  A
+    // loser of the claim commits nothing: it waits through the wait engine
+    // of foundation/os/WaitEngine.h, with a park on the word, until the
+    // winner ends its claim.  A winner whose commit the kernel refuses gives
+    // the claim back and wakes each loser, and one of them claims the extent
+    // again.  The chunk is not a guard chunk.  The error is the refusal of
+    // the kernel, such as enomem under strict overcommit.  Complexity: one
+    // acquire load for a committed extent, else one mprotect of the extent
+    // for the winner, and a futex wait for a loser.
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     commit_extent_of(ChunkIndex chunk) noexcept;
 
@@ -560,6 +589,26 @@ private:
     // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
     void mark_purge_running_() noexcept { purging_.store_release(purge_mark_()); }
 
+    // The claim of a committed extent (the claim of an extent): the commit of
+    // the winner, the store of committed or free, and the wake of the losers.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    commit_claimed_extent_(ExtentIndex extent) noexcept;
+
+    // The wait of a loser while the word of the extent holds the mark,
+    // through the wait engine with a park on the word.
+    void wait_for_extent_(ExtentIndex extent, std::uint32_t mark) const noexcept;
+
+    // Stores the state into the word of the extent with release, and wakes
+    // each thread that waits on the word.
+    void end_extent_claim_(ExtentIndex extent, std::uint32_t state) noexcept;
+
+    // Stores the claim mark of this process into the word of the extent of
+    // the chunk, as a winner that commits, or stores free and wakes each
+    // waiter, for the test doors of the claim of an extent
+    // (ChunkSourceTestingDoor).
+    void mark_extent_claimed_(ChunkIndex chunk) noexcept;
+    void free_extent_claim_(ChunkIndex chunk) noexcept;
+
     // How one batch of a purge ended (the purge).
     enum class BatchEnd : std::uint8_t {
         // The pop found the older generation of the node empty.
@@ -612,17 +661,16 @@ private:
     committed_extent_of_(ChunkIndex chunk) const noexcept;
 
     Window window_;
-    // One bit for each extent of a window of 1 TiB: the extent is committed,
-    // and its slot holds its range.
-    ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> committed_extents_{};
-    // One bit for each extent: a thread claimed the write of its slot.
-    ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, kExtentMapWords> claimed_extents_{};
+    // The word of each extent of a window of 1 TiB (the claim of an extent):
+    // kExtentFree, the claim mark of the process of the thread that commits
+    // the extent, or kExtentCommitted once its slot holds its range.  4 KiB.
+    ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint32_t>, kMostExtents> extent_states_{};
     // The CommittedRange of each extent, which the commit of the extent gave.
-    // One writer: the thread whose fetch_or set the claim bit of the extent.
-    // It writes the slot before the fetch_or of the committed bit, with
-    // release, and a reader reads the slot only after it read the committed
-    // bit with acquire.  So no read meets the write, and each read sees the
-    // whole range.  About 40 KiB for the 1024 extents of a window of 1 TiB.
+    // One writer: the thread whose claim took the word of the extent.  It
+    // writes the slot before its release store of committed, and a reader
+    // reads the slot only after it read committed with acquire.  So no read
+    // meets the write, and each read sees the whole range.  About 40 KiB for
+    // the 1024 extents of a window of 1 TiB.
     ::foundation::core::FixedArray<::foundation::core::Option<::foundation::os::CommittedRange>, kMostExtents>
         extent_ranges_{};
     // The chunk records and the slab records of the region of the window.

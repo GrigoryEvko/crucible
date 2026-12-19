@@ -14,6 +14,11 @@
 //   mark_purge_running(ctx, source)
 //                    stores the word of a step of a purge of this process,
 //                    as a step that a fork stops leaves it in the child
+//   mark_extent_claimed(ctx, source, chunk)
+//                    stores the claim mark of this process into the word of
+//                    the extent of the chunk, as a winner that commits
+//   free_extent_claim(ctx, source, chunk)
+//                    gives that claim back as free, and wakes each waiter
 //
 // The purge of a chunk source keeps a chunk dirty when the kernel refuses
 // the decommit of its run, and it leaves the pages of a purged chunk reading
@@ -62,11 +67,21 @@ template <class Ctx>
     requires CtxRefusesDecommits<Ctx>
 void mark_purge_running(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
 
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void mark_extent_claimed(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+                         ::foundation::alloc::ChunkIndex chunk) noexcept;
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void free_extent_claim(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+                       ::foundation::alloc::ChunkIndex chunk) noexcept;
+
 }  // namespace fixy::pages
 
 // The one definition of the test door of a chunk source.  The home row of
 // utils/rule-table.txt names this header as its one home.  Its members are
-// private, and its four friends are the doors of a test below.  No object of
+// private, and its six friends are the doors of a test below.  No object of
 // the class exists.
 class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<ChunkSourceTestingDoor> {
     template <class Ctx>
@@ -83,6 +98,14 @@ class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<C
     template <class Ctx>
         requires ::fixy::pages::CtxRefusesDecommits<Ctx>
     friend void fixy::pages::mark_purge_running(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend void fixy::pages::mark_extent_claimed(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+                                                 ::foundation::alloc::ChunkIndex chunk) noexcept;
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend void fixy::pages::free_extent_claim(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+                                               ::foundation::alloc::ChunkIndex chunk) noexcept;
 
     [[nodiscard]] static ::foundation::os::Reservation& window_of_(ChunkSource& source) noexcept {
         return source.window_reservation_();
@@ -92,6 +115,10 @@ class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<C
         return source.bytes_of_chunk_(chunk);
     }
     static void mark_purge_running_(ChunkSource& source) noexcept { source.mark_purge_running_(); }
+    static void mark_extent_claimed_(ChunkSource& source, ChunkIndex chunk) noexcept {
+        source.mark_extent_claimed_(chunk);
+    }
+    static void free_extent_claim_(ChunkSource& source, ChunkIndex chunk) noexcept { source.free_extent_claim_(chunk); }
 };
 
 namespace fixy::pages {
@@ -120,6 +147,20 @@ template <class Ctx>
     requires CtxRefusesDecommits<Ctx>
 void mark_purge_running(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source) noexcept {
     ::foundation::alloc::ChunkSourceTestingDoor::mark_purge_running_(source);
+}
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void mark_extent_claimed(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source,
+                         ::foundation::alloc::ChunkIndex chunk) noexcept {
+    ::foundation::alloc::ChunkSourceTestingDoor::mark_extent_claimed_(source, chunk);
+}
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void free_extent_claim(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source,
+                       ::foundation::alloc::ChunkIndex chunk) noexcept {
+    ::foundation::alloc::ChunkSourceTestingDoor::free_extent_claim_(source, chunk);
 }
 
 }  // namespace fixy::pages
