@@ -84,8 +84,8 @@ reason src/foundation/ | The slices 4.5 and 4.8 of section 13.1 of the plan misc
 reason test/ | The units harness, tests and fixtures of section 14.1 of the plan misc/01_10_2026_quarantine.md move test/ onto the types of the base
 reason test/fuzz/ | The unit fuzz of section 14.1 of the plan misc/01_10_2026_quarantine.md moves test/fuzz/ onto the types of the base, and the entry of libFuzzer keeps a region
 reason vessel/ | The unit vessel of section 14.1 of the plan misc/01_10_2026_quarantine.md moves vessel/ onto the types of the base, and the ABI of PyTorch stays behind regions
-@build/ | opted-out | 34 | ABI[bpf-object-open] | -
-@build/ | region | 34 | ABI[bpf-object-open] | -
+@build/ | opted-out | 35 | ABI[bpf-object-open] | -
+@build/ | region | 35 | ABI[bpf-object-open] | -
 bench/ | opted-out | 13 | ABI[bench-calls-entries] | the row of crucible_dispatch_op_ex in bench_dispatch creates a Vigil and calls the C entry of crucible_mode.py with the records and the scalar arrays of a C caller, as ctypes does
 bench/ | opted-out | 12 | ABI[core-math-library] | the reference rows of bench_fp_elementary: the pinned CORE-MATH (utils/pins.txt) is a C library, and its door unit declares and calls its six functions
 bench/ | opted-out | 9 | ABI[pinned-official-blake3] | The bench measures the keyed hash of the base against the pinned official BLAKE3.  The reference is a C library with assembly, so its door takes raw pointers and a hasher of C, and the rows of the bench give the bytes of each row to that door
@@ -316,10 +316,14 @@ src/foundation/ | base-std-entity | 7 | - | -
 src/foundation/ | base-std-object | 4 | - | -
 src/foundation/ | replace-pending:<csignal> | 1 | - | -
 src/foundation/os/ | base-std-entity | 28 | - | -
+src/perf/ | opted-out | 3 | ABI[bpf-test-run-context] | libbpf gives the program of the steal clock as a raw pointer of C, and its test run takes the context as a pointer and a size
 src/perf/ | opted-out | 3 | ABI[libbpf-attaches-program] | libbpf takes the raw descriptor of a perf event, and the link that it gives owns the descriptor and closes it
 src/perf/ | opted-out | 2 | ABI[libbpf-program-object] | -
+src/perf/ | opted-out | 3 | ABI[libbpf-steal-program] | libbpf gives the program of the steal clock as a raw pointer of C, and its test run takes the context as a pointer and a size
+src/perf/ | region | 1 | ABI[bpf-test-run-context] | libbpf gives the program of the steal clock as a raw pointer of C, and its test run takes the context as a pointer and a size
 src/perf/ | region | 1 | ABI[libbpf-attaches-program] | libbpf takes the raw descriptor of a perf event, and the link that it gives owns the descriptor and closes it
 src/perf/ | region | 1 | ABI[libbpf-program-object] | -
+src/perf/ | region | 1 | ABI[libbpf-steal-program] | libbpf gives the program of the steal clock as a raw pointer of C, and its test run takes the context as a pointer and a size
 test/ | c-array-object | 48 | - | -
 test/ | c-library-call | 87 | - | -
 test/ | c-library-object | 7 | - | -
