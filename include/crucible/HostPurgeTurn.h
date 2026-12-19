@@ -1,0 +1,56 @@
+#pragma once
+
+// The turns of the purge of the host of the publish stage of the background
+// thread (fixy/os/ChunkPurger.h).
+//
+//   HostPurgeTurn turn{ctx}         the turns of one publish stage, with the
+//                                   reader of CLOCK_MONOTONIC of its thread
+//   turn.take(ctx)                  one bounded step of the purge when it is
+//                                   due, and the time to the next step
+//   turn.take_before_park(ctx)      one turn, and the deadline of the park
+//                                   that follows it
+//
+// The publish stage of one pipeline of the process holds the purger.  The
+// stage of another pipeline mints it again at each turn, so it takes the
+// purger when the stage that held it ends.  The class is no template, and its
+// bodies are in a unit of their own (src/BackgroundThreadPurge.cpp), so the
+// pipeline unit src/BackgroundThread.cpp holds none of their code.
+
+#include <crucible/BackgroundThread.h>
+
+#include <fixy/Core.h>
+#include <fixy/os/ChunkPurger.h>
+#include <fixy/os/ClockSource.h>
+#include <fixy/os/Futex.h>
+#include <fixy/os/Time.h>
+#include <foundation/os/PageSource.h>
+
+namespace crucible::detail {
+
+// The turns of the purge of the host of one publish stage.  The thread of
+// the stage owns it: the reader of the clock stays on that thread.
+class HostPurgeTurn final {
+public:
+    explicit HostPurgeTurn(MakeRegionCtx const& ctx) noexcept;
+
+    HostPurgeTurn(HostPurgeTurn const&) = delete("a turn holds the reader of the clock of its stage");
+    HostPurgeTurn& operator=(HostPurgeTurn const&) = delete("a turn holds the reader of the clock of its stage");
+    ~HostPurgeTurn() = default;
+
+    // One turn: one bounded step of the purge when it is due, and the time to
+    // the next step.  The turn takes the Box of the purger out of its slot for
+    // the step and puts it back.  A stage with no purger, and a failed read of
+    // the clock, purge nothing and wait one decay time.  Complexity: one read
+    // of the clock and one bounded step of the purge of the host.
+    [[nodiscard]] ::foundation::os::Nanoseconds take(MakeRegionCtx const& ctx) noexcept;
+
+    // One turn, and the deadline of the park that follows it: the time of the
+    // next step, or none when a read of the clock fails.
+    [[nodiscard]] ::fixy::Option<::fixy::futex::Deadline> take_before_park(MakeRegionCtx const& ctx) noexcept;
+
+private:
+    ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>> purger_{};
+    ::fixy::time::ClockReader<::fixy::ClockSource_v::Monotonic> const clock_;
+};
+
+}  // namespace crucible::detail

@@ -10,6 +10,10 @@
 //   RootTesting::wipe_canary(test)  writes the wiped word into the canary of
 //                                   a ready root, as a child of a fork with
 //                                   no hook reads it
+//   RootTesting::release_host_chunks(test, count)
+//                                   puts count dirty chunks into the host
+//                                   source, each a run of its own, for a test
+//                                   of the purge of the host
 //
 // Wiped canary
 //   A child of a fork of the C library repairs at once, in the child hook of
@@ -33,9 +37,16 @@
 // foundation/effects.
 
 #include <foundation/NoObject.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/Window.h>
+#include <foundation/core/Index.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Fork.h>
+#include <foundation/os/NumaNode.h>
+
+#include <cstdint>
 
 namespace foundation::heap {
 
@@ -61,6 +72,29 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
         CRUCIBLE_PRE(alloc_root_.is_ready());
         __builtin_bit_cast(::foundation::core::Atomic<CanaryWord>*, alloc_root_.canary_address_)
             ->store_release(CanaryWord::wiped);
+    }
+
+    // The pairs of chunks of the host source, the first of each released
+    // dirty onto node 0 (the dirty chunks of the host).
+    static void release_host_chunks_(std::uint32_t count) noexcept {
+        ensure_root();
+        ChunkSource& source = *alloc_root_.host_source_.get();
+        ChunkOwner const owner = claim_calling_heap_().self();
+        ::foundation::os::NumaNodeId const node_zero{
+            ::foundation::core::Index<::foundation::os::kMaxNumaNodes>{::foundation::core::StaticIndex<0>{}}};
+        for (std::uint32_t index = 0; index < count; ++index) {
+            OwnedChunk const released = start_host_chunk_(source, owner);
+            static_cast<void>(start_host_chunk_(source, owner));
+            source.release_chunk(released, node_zero).expect("a new chunk of the host holds no slab");
+        }
+    }
+
+    // A fresh chunk of the host source for the owner.
+    [[nodiscard]] static OwnedChunk start_host_chunk_(ChunkSource& source, ChunkOwner owner) noexcept {
+        ClaimedChunk claim = source.claim_chunk().expect("the host window holds a chunk for the test");
+        source.commit_extent_of(claim.chunk()).expect("the kernel commits the extent of the chunk of the test");
+        return source.start_chunk(static_cast<ClaimedChunk&&>(claim), owner)
+            .expect("the kernel commits the record of the chunk of the test");
     }
 };
 
@@ -88,6 +122,18 @@ public:
     static void wipe_canary(::foundation::effects::Test const& test) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RootTestingDoor::wipe_canary_();
+    }
+
+    // Starts count pairs of fresh chunks of the host source for the heap of
+    // the calling thread, and releases the first chunk of each pair dirty
+    // onto node 0 (the dirty chunks of the host).  So the host holds count
+    // more dirty chunks, each a run of its own, for a test of the steps of
+    // the purge of the host.  No heap knows the second chunk of a pair, so it
+    // stays owned for the life of the test process.  Complexity: 2 * count
+    // starts of a chunk.
+    static void release_host_chunks(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RootTestingDoor::release_host_chunks_(count);
     }
 };
 

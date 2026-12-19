@@ -12,6 +12,9 @@
 //                    its step, or no value
 //   purger.trim(ctx) purges both dirty generations at once, and gives the
 //                    sum of the censuses of its steps
+//   purger.time_to_next_step(now)
+//                    the time from now to the next step that purge takes,
+//                    for a caller that parks until then
 //
 // Decay
 //   The host source reads no clock.  It keeps the dirty chunks of each node
@@ -54,12 +57,16 @@
 //   A purge issues madvise(MADV_DONTNEED), so purge and trim take a context
 //   that admits that call.  The mint also allocates the Box, so its context
 //   also owns Alloc.  The publish stage of the background thread
-//   (src/BackgroundThread.cpp) holds the purger of the process.
+//   (src/BackgroundThread.cpp) holds the purger of the process.  It takes a
+//   step after each message and before each park, and it parks until the
+//   time of the next step, so an idle process returns its pages too.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  It issues no
 // system call itself: the root of foundation/alloc/Root.h issues the madvise
 // of each run through the page source.  It reads only the light header
 // foundation/alloc/Purge.h of the allocator, and no header of the heap.
+// src/fixy/os/ChunkPurger.cpp holds the bodies of the period and the steps,
+// so each caller shares one body.
 
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/ClockSource.h>
@@ -152,19 +159,16 @@ public:
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
     purge(Ctx const& /*ctx*/, MonotonicReading const& now) noexcept {
-        using Stepped = ::foundation::core::Option<::foundation::alloc::PurgeStep>;
-        if (period_start_.is_none()) {
-            period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
-            return Stepped{};
-        }
-        if (last_progress_ == ::foundation::alloc::PurgeProgress::flipped && !is_due_(now)) return Stepped{};
-        ::foundation::alloc::PurgeStep const step = ::foundation::alloc::HostChunkPurgeDoor::purge_();
-        last_progress_ = step.progress;
-        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) {
-            period_start_ = ::foundation::core::Option<MonotonicReading>::some(now);
-        }
-        return Stepped::some(step);
+        return purge_at_(now);
     }
+
+    // The time from now to the next step that purge takes (decay): zero
+    // before the first call, which starts the period, while a generation is
+    // carried, and when the decay time passed.  Else the rest of the decay
+    // time.  A reading before the start of the period gives the whole decay
+    // time.  A caller parks until then, such as the publish stage of the
+    // background thread.  Complexity: one compare.
+    [[nodiscard]] ::foundation::os::Nanoseconds time_to_next_step(MonotonicReading const& now) const noexcept;
 
     // Takes steps of the purge of the host source until two flips, and gives
     // the sum of their censuses (decay).  A carried generation ends at the
@@ -173,15 +177,7 @@ public:
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim(Ctx const& /*ctx*/) noexcept {
-        ::foundation::alloc::PurgeCensus total{};
-        std::uint32_t flips = 0;
-        while (flips < 2) {
-            ::foundation::alloc::PurgeStep const step = ::foundation::alloc::HostChunkPurgeDoor::purge_();
-            total = ::foundation::alloc::add_census(total, step.census);
-            if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
-        }
-        last_progress_ = ::foundation::alloc::PurgeProgress::flipped;
-        return total;
+        return trim_();
     }
 
 private:
@@ -194,19 +190,14 @@ private:
                     ::foundation::os::Nanoseconds decay) noexcept
         : claim_{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim)}, decay_{decay} {}
 
+    // The bodies of purge and trim, which take no context
+    // (src/fixy/os/ChunkPurger.cpp), so each caller shares one body.
+    [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
+    purge_at_(MonotonicReading const& now) noexcept;
+    [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
+
     // True when the decay time passed from the start of the period to now.
-    // The arm reads a copy of the decay, so it reaches no writer of the start
-    // of the period.
-    [[nodiscard]] bool is_due_(MonotonicReading const& now) const noexcept {
-        ::foundation::os::Nanoseconds const decay = decay_;
-        return period_start_.match(
-            [decay, &now](MonotonicReading const& start) noexcept {
-                return now.elapsed_since(start).match(
-                    [decay](::foundation::os::Nanoseconds elapsed) noexcept { return elapsed >= decay; },
-                    []() noexcept { return false; });
-            },
-            []() noexcept { return false; });
-    }
+    [[nodiscard]] bool is_due_(MonotonicReading const& now) const noexcept;
 
     // The claim of the one purger of the host, which the end of the purger
     // frees.

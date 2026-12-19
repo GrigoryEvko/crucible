@@ -1,8 +1,9 @@
 // The bodies of the cold and background members of crucible/BackgroundThread.h:
 // the start and the stop of the pipeline thread, the thread body, the
 // channels and the four pipeline stages.  The trace graph build is in
-// src/BackgroundThreadTraceBuild.cpp, and the memory plan is in
-// src/BackgroundThreadMemoryPlan.cpp.
+// src/BackgroundThreadTraceBuild.cpp, the memory plan is in
+// src/BackgroundThreadMemoryPlan.cpp, and the turns of the purge of the host
+// are in src/BackgroundThreadPurge.cpp.
 //
 // Only this translation unit instantiates the pipeline: run_pipeline_ holds
 // the body of run_in_row, over fixy::BgLoadCtx, the one context that admits
@@ -11,6 +12,7 @@
 #include <crucible/BackgroundThread.h>
 
 #include <crucible/CKernel.h>
+#include <crucible/HostPurgeTurn.h>
 #include <crucible/SchemaTable.h>
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
@@ -22,8 +24,6 @@
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageNet.h>
-#include <fixy/os/ChunkPurger.h>
-#include <fixy/os/ClockSource.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/SpinBudget.h>
@@ -1326,28 +1326,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
     detail::bg_pipeline::StageIdle idle{owner.can_stages_spin_.load_acquire()};
-    // The purger of the host source of the allocator (fixy/os/ChunkPurger.h).
-    // The publish stage of one pipeline of the process holds it, and the
-    // stage of another pipeline gets no value and purges nothing.  The reader
-    // of CLOCK_MONOTONIC gives the time of its decay.
-    ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>> purger =
-        ::fixy::pages::mint_host_chunk_purger(ctx, ::fixy::pages::kHostChunkDecay);
-    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
-    // The purge of the dirty chunks of the host after a batch, when its decay
-    // time passed.  The frame door writes the purger in place.  A failed read
-    // of the clock purges nothing.
-    const auto purge_dirty_chunks = [&ctx, &purger, &clock]() noexcept {
-        purger.with_mut(
-            [&ctx, &clock](auto held) noexcept {
-                clock.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx))
-                    .match(
-                        [&ctx, &held](::fixy::pages::MonotonicReading now) noexcept {
-                            static_cast<void>((*held)->purge(ctx, now));
-                        },
-                        [](::foundation::os::Errno) noexcept {});
-            },
-            [] noexcept {});
-    };
+    // The turns of the purge of the host (crucible/HostPurgeTurn.h).
+    detail::HostPurgeTurn purge{ctx};
 
     const auto publish_message = [&owner, &idle, &ctx](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
@@ -1432,9 +1412,27 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         step = std::move(received).match(publish_message, park_or_end);
         // Each message ends a batch of the publish stage.
         detail::bg_pipeline::post_open_envelopes(ctx);
-        if (step == StageStep::Next) purge_dirty_chunks();
-        if (step == StageStep::Park && !idle.spins(ctx))
-            static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in));
+        if (step == StageStep::Next) static_cast<void>(purge.take(ctx));
+        if (step == StageStep::Park && !idle.spins(ctx)) {
+            // The park ends at the next step of the purge, so an idle process
+            // returns its dirty chunks too, and a carried generation takes its
+            // next step at once.  The stage parks with a deadline also while
+            // the host holds no dirty chunk.  A park with no deadline would
+            // need a wake when the first chunk turns dirty, a futex wake on a
+            // path of a free, which can run on the record thread, whose one
+            // system call is the drain wake.  One timeout in each 10 s of idle
+            // time costs less.  A failed read of the clock parks with no
+            // deadline, and the next message wakes the stage.  The stage parks
+            // with the end of its input in hand, so the park stays outside an
+            // arm, which holds no linear value.
+            ::fixy::Option<::fixy::futex::Deadline> deadline = purge.take_before_park(ctx);
+            if (deadline.is_some()) {
+                static_cast<void>(owner.publish_park_.park_unless_until(
+                    ctx, std::move(deadline).expect("the test above found a deadline"), has_work, in));
+            } else {
+                static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in));
+            }
+        }
     }
     // The sink takes each value at its first push.
     const bool is_taken = out.try_push(BgPipelineDone{});

@@ -506,6 +506,7 @@ add_library(fixy STATIC
   src/fixy/concurrent/StageCpus.cpp
   src/fixy/os/Args.cpp
   src/fixy/os/Cgroup.cpp
+  src/fixy/os/ChunkPurger.cpp
   src/fixy/os/CpuPinned.cpp
   src/fixy/os/ExitHooks.cpp
   src/fixy/os/Fd.cpp
@@ -876,6 +877,7 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 add_library(crucible_vigil STATIC
   src/BackgroundThread.cpp
   src/BackgroundThreadMemoryPlan.cpp
+  src/BackgroundThreadPurge.cpp
   src/BackgroundThreadTraceBuild.cpp
   src/HeldRegions.cpp
   src/TraceGraph.cpp
