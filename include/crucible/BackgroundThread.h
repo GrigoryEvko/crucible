@@ -51,6 +51,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/WaitBudget.h>
 #include <foundation/reflect/Mix.h>
 
 namespace crucible {
@@ -884,6 +885,17 @@ private:
     // stage thread reads it.
     ::fixy::Atomic<bool> can_stages_spin_{false};
 
+    // The budget of the spin of the drain stage that a test fixed
+    // (Stopped::fix_drain_budget), or none: the drain then takes the budget
+    // of the record path (drain_budget_of of src/BackgroundThread.cpp).  The
+    // owner writes it while no pipeline runs, and the drain stage reads it at
+    // its start, after the start of its thread.
+    ::fixy::Option<::foundation::os::WaitBudget> drain_budget_{};
+
+    // The parks of the drain stage that a record ended (drain_record_wakes).
+    // The drain stage is the one writer.
+    ::fixy::AtomicMonotonic<uint64_t> drain_record_wakes_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
     // The tail of the ring at the construction: the count of the ops that
     // the ring gave to an earlier consumer, such as an earlier
     // BackgroundThread.  total_processed counts only the ops of this object,
@@ -1650,6 +1662,16 @@ public:
     // load of total_processed orders each write of the pipeline before it.
     [[nodiscard]] uint64_t count_processed_ring_ops() const noexcept {
         return ring_base_ + total_processed.load_acquire();
+    }
+
+    // The parks of the drain stage that a record ended.  Each one cost the
+    // record that found the drain parked one futex wake on the record path
+    // (TraceRing::commit_columns_), so the count over the ops of the ring is
+    // the count of the wakes of the record path for each op, the measure of
+    // the weight of the spin of the drain.  The count depends on the schedule
+    // of the threads, so the read takes the bare tag of Nondet.
+    [[nodiscard]] uint64_t drain_record_wakes(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return drain_record_wakes_.get();
     }
 
     // The reset.  When compiled replay diverges, the producer requests a
@@ -2944,6 +2966,17 @@ public:
         requires is_trace_build_body_v<Body>
     std::invoke_result_t<Body&, TraceBuildState&> with_trace_build_state(Body&& body) & noexcept {
         return held_().with_trace_build_state_(static_cast<Body&&>(body));
+    }
+
+    // Fixes the budget of the spin of the drain stage for a test, before a
+    // start: the test of the wakes of the record path gives the drain a spin
+    // that outlasts each gap of its producer.  The door takes a context that
+    // owns Test, so no product code shortens or lengthens the spin of the
+    // drain.  Each later start keeps the budget.
+    template <class Ctx>
+        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+    void fix_drain_budget(Ctx const& /*ctx*/, ::foundation::os::WaitBudget budget) & noexcept {
+        held_().drain_budget_ = ::fixy::some(budget);
     }
 
     // Runs the pipeline on the thread of the caller (run_in_row_).  The context

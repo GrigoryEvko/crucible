@@ -142,6 +142,9 @@ public:
     [[nodiscard]] ::fixy::Stale<uint32_t> size() const noexcept {
         return ring_.with_owner([](TraceRing const& ring) noexcept { return ring.size(); });
     }
+    [[nodiscard]] uint32_t consumer_sleeps() const noexcept {
+        return ring_.with_owner([](TraceRing const& ring) noexcept { return ring.consumer_sleeps(); });
+    }
 
 private:
     friend class TraceRig;
@@ -623,6 +626,7 @@ public:
 
     [[nodiscard]] uint64_t ring_total_produced() const noexcept { return ring_.total_produced(); }
     [[nodiscard]] ::fixy::Stale<uint32_t> ring_size() const noexcept { return ring_.size(); }
+    [[nodiscard]] uint32_t ring_consumer_sleeps() const noexcept { return ring_.consumer_sleeps(); }
     [[nodiscard]] MetaIndex log_total_produced() const noexcept { return log_.total_produced(); }
     [[nodiscard]] MetaIndex log_total_released() const noexcept { return log_.total_released(); }
     [[nodiscard]] ::fixy::Stale<uint32_t> log_size() const noexcept { return log_.size(); }

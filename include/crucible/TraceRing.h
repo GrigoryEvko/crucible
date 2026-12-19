@@ -715,9 +715,21 @@ public:
             ctx, [&ring, own_tail, &stop]() noexcept { return ring.head_.get() != own_tail || stop(); });
     }
 
+    // True when the ring holds a published entry that the consumer did not
+    // take: the test of the spin of the consumer before its park.  The read
+    // of the head acquires, as the test of park_consumer does.
+    [[nodiscard]] static bool has_published_entry(Consumer const& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return consumer.owner_->head_.get() != consumer.state_.own_tail.get();
+    }
+
     // Wakes a parked consumer for a cause that the caller stored first, such
     // as a stop, from any thread.
     void wake_consumer() const noexcept { park_.wake(); }
+
+    // The parks of the consumer that passed their test and waited, for a test
+    // that records an op only after the consumer sleeps (count_sleeps of
+    // fixy/concurrent/ParkWord.h).
+    [[nodiscard]] uint32_t consumer_sleeps() const noexcept { return park_.count_sleeps(); }
 
     // The seed of the word of the parked consumer, for a second parked word of
     // the owner of the ring (fixy/concurrent/ParkWord.h, the seed).
@@ -919,7 +931,13 @@ private:
         ring.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), producer.state_.own_head,
                                                     ::fixy::WideStep<1>::one());
         // The light side of the parked consumer: one load of its word after
-        // the publish, and the cold wake only when the consumer parks.
+        // the publish, and the cold wake only when the consumer parks.  The
+        // wake is the one system call of the record path.  Only the first
+        // record after the drain parks pays it, with one futex wake, and no
+        // other record does.  The drain spins kRecordPathWakeWeight wake
+        // costs before it parks (src/BackgroundThread.cpp), so a stream of
+        // ops that come some microseconds apart finds the drain awake, and
+        // the drain counts the wakes of the records (drain_record_wakes).
         ring.park_.notify();
     }
 

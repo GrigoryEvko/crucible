@@ -957,6 +957,13 @@ public:
     [[nodiscard]] uint64_t ring_drops() const noexcept {
         return ring_.with_owner([](TraceRing const& ring) noexcept { return ring.drops(); });
     }
+    // The futex wakes that the record path paid: the parks of the drain that
+    // a record ended (BackgroundThread::drain_record_wakes).  Over
+    // ring_total_produced, the count gives the wakes of the record path for
+    // each op.  The read takes the bare tag of Nondet.
+    [[nodiscard]] uint64_t drain_record_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return bg_.shared().drain_record_wakes(nondet);
+    }
     // The capacity of the metadata log, and the counts of its refusals and of
     // its provisioner (MetaLog).
     struct MetaLogFigures {

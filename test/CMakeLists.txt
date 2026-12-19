@@ -336,6 +336,9 @@ crucible_test(test_vigil_detector_snapshot)
 crucible_test(test_background_thread_refused_ops)
 crucible_test(test_background_thread_refused_works)
 crucible_test(test_background_thread_start_stop)
+# A steady loop of records wakes no drain, and a record after a park of the
+# drain pays one wake, which the drain counts.
+crucible_test(test_background_thread_record_wakes)
 # The checks of the handles of a BackgroundThread hold under the ignore
 # semantic, where a CRUCIBLE_PRE is only an assumption.
 crucible_test(test_background_thread_handles)
@@ -2543,6 +2546,11 @@ crucible_neg_compile_test(neg_queued_region_copied
 crucible_neg_compile_test(neg_background_thread_start_takes_no_sides
   "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::start\\("
   "candidate expects 2 arguments, 3 provided")
+# Only a context that owns Test fixes the budget of the spin of the drain, so
+# no product code shortens or lengthens it.
+crucible_neg_compile_test(neg_background_thread_drain_budget_without_test
+  "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::fix_drain_budget\\(fixy::InitLoadCtx"
+  "requires +CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>")
 # The columns of a trace batch hold the one key of their frames.  A body of the
 # fill door that reaches the batch does not compile, so no body opens a second
 # fill of the columns.
