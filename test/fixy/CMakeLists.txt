@@ -8111,6 +8111,16 @@ fixy_neg_compile_test(neg_os_grant_keys_call_twice
 fixy_neg_compile_test(neg_os_grant_keys_subset_outside
   "no matching function for call to .*subset<fixy::atom::syscall::SyscallId::write>"
   "holds_call_v<")
+# A key names its call.  The primitive key of one call comes from no grant key
+# of another call, and a door that takes the key of one call takes no key of
+# another.  So a helper issues the call of the key that it takes, whatever its
+# name.
+fixy_neg_compile_test(neg_os_primitive_key_of_another_call
+  "conversion from .SyscallKey<foundation::os::Syscall::munlock>. to non-scalar type .SyscallKey<foundation::os::Syscall::mlock>. requested"
+  "neg_os_primitive_key_of_another_call\\.cpp:[0-9]+:[0-9]+: error:")
+fixy_neg_compile_test(neg_os_page_door_key_of_another_call
+  "no matching function for call to .lock_pages\\("
+  "cannot convert .unlock. \\(type .const fixy::GrantKey<fixy::atom::syscall::SyscallId::munlock>.\\) to type .fixy::GrantKey<fixy::atom::syscall::SyscallId::mlock>.")
 
 # ── Every scheduling door reads one gate ─────────────────────────────
 #

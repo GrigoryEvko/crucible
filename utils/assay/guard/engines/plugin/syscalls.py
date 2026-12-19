@@ -50,8 +50,6 @@ Grants
       `not-granted`   a system call of the code that the alias does not grant,
                       such as the key of a second grant set
       `not-issued`    a grant of the alias that the code does not issue
-      `wrong-helper`  a call of syscall() or of the primitive with a different
-                      call in a helper NAME_sys
       `unread-grant`  an alias, an enumeration, a grant set or a call set
                       that the unit cannot read
       `compared`      the line of each unit that compared the two sets.  It
@@ -122,7 +120,6 @@ UNREAD_KIND = KINDS.kind(RULE, "unread-grant")
 GRANT_MESSAGES = {
     "not-granted": "the code issues a system call that the grant alias does not grant",
     "not-issued": "the grant alias grants a system call that the code does not issue",
-    "wrong-helper": "a helper NAME_sys calls syscall() with the number of a different system call",
     UNREAD_KIND: "the unit cannot read the grant alias, its enumeration, its grants or its calls",
 }
 # The kinds that no ledger row admits (assay.guard.engines.meta.runner, the refused kinds).

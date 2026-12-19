@@ -287,8 +287,8 @@ that the axis does not apply to the row.
 | `mint_file_copy` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_framed_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_frozen_map` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
-| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 8 |
-| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 8 |
+| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 10 |
+| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 10 |
 | `mint_grant_keys` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_immutable_memory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_io_uring_ring` | `include/fixy/os/Io.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |

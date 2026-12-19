@@ -1032,27 +1032,6 @@ void check_denied_call(const std::string& name, const std::string& shape, locati
     }
 }
 
-// A finding of the kind wrong-helper for a call of the primitive at LOCATION
-// in the body of FUNCTION, when FUNCTION is a helper NAME_sys and the call
-// does not name the enumerator NAME (the claims).  A grant reads the system
-// call of a helper from its name, so a call of a different system call, or of
-// an argument that names no enumerator, hides a call from the grant.
-void check_helper_call(const std::string& name, const std::string& shape, location_t location, tree function) {
-    constexpr std::string_view kHelperSuffix = "_sys";
-    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_NAME(function) == NULL_TREE) {
-        return;
-    }
-    std::string_view const helper = IDENTIFIER_POINTER(DECL_NAME(function));
-    if (helper.size() <= kHelperSuffix.size() || helper.substr(helper.size() - kHelperSuffix.size()) != kHelperSuffix
-        || (!name.empty() && helper.substr(0, helper.size() - kHelperSuffix.size()) == name)) {
-        return;
-    }
-    Place place = owned_place(location);
-    if (place.file != nullptr) {
-        add_finding(Kind::grant_wrong_helper, nullptr, place, holder_text(function, location) + ": " + shape);
-    }
-}
-
 // One call: each system call of a syscall row that it makes (the claims), the
 // owner rows of the system call of syscall(), and the owner rows of each name
 // of a call that a pattern does not resolve.
@@ -1112,7 +1091,6 @@ void check_owned_call(tree call, location_t location, tree function) {
         if (!name.empty()) {
             check_owner_rows(name, shape, location, function);
         }
-        check_helper_call(name, shape, location, function);
     }
     Place place = owned_place(location);
     if (place.file != nullptr && is_claim_file(place.file->relative)) {

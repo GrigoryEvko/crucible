@@ -5,12 +5,13 @@
 # the check file of foundation/os/Syscall.h refuses an enumerator of the
 # primitive of the base with the name of a deny row, and its probe enumeration
 # shows the refusal.  The call outside the door directory is the kind
-# outside-door.  Three helpers NAME_sys
-# issue the primitive.  The helper of a different system call and the helper
-# of an argument that names no enumerator are the kind wrong-helper.  Two
-# helpers take the call from a key: the read evaluates an immediate
-# invocation, and a constexpr function that is not immediate gives the read
-# no constant, so its helper is the kind wrong-helper.  The empty class Key
+# outside-door.  Three helpers NAME_sys issue the primitive: one with its own
+# call, one with another call, and one with an argument that names no
+# enumerator, whose call has the shape raw_syscall(?).  The name of a helper
+# is no fact of a rule, so each one is only a raw system call.  Two helpers
+# take the call from a key: the read evaluates an immediate invocation, and
+# a constexpr function that is not immediate gives the read no constant, so
+# its call has the shape raw_syscall(?) too.  The empty class Key
 # of the base is the kind unrostered-witness.  A keyed helper takes a
 # SyscallKey, as foundation/os/Syscall.h gives it, and the read names its
 # call from the type of the key.  The forwarder of a key names no call in its
@@ -23,13 +24,10 @@ finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:16:63 | planted::wri
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:18:66 | planted::start_thread(long int): raw_syscall(clone3)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:23:63 | planted::write_sys(long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:25:64 | planted::clone3_sys(long int): raw_syscall(write)
-finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:25:64 | planted::clone3_sys(long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:27:75 | planted::chosen_sys(planted::Call, long int): raw_syscall(?)
-finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:27:75 | planted::chosen_sys(planted::Call, long int): raw_syscall(?)
 finding sentinel witness-roster unrostered-witness include/fixy/os/Raw.h:33:8 | planted::Key
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:45:85 | planted::write_sys(planted::Key<planted::Call::write>, long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:47:87 | planted::clone3_sys(planted::Key<planted::Call::clone3>, long int): raw_syscall(?)
-finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:47:87 | planted::clone3_sys(planted::Key<planted::Call::clone3>, long int): raw_syscall(?)
 finding sentinel syscalls outside-door src/use.cpp:7:45 | planted::outside(long int): planted::raw_syscall
 finding sentinel syscalls raw-syscall src/use.cpp:7:45 | planted::outside(long int): raw_syscall(write)
 finding sentinel witness-roster unrostered-witness include/fixy/os/Raw.h:57:8 | foundation::os::SyscallKey

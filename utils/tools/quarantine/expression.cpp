@@ -318,17 +318,13 @@
 //         of a library header
 //       * a call of syscall() with the number of the macro SYS_NAME, or a call
 //         of the function of a primitive row whose first argument is the
-//         enumerator NAME, also in a helper NAME2_sys of the grant file.  In
-//         such a helper, a number that is not SYS_NAME2 and an enumerator
-//         that is not NAME2 are the finding wrong-helper
+//         enumerator NAME
 //       * a call of a function of a door file, which stands for the system
 //         call of each grant key GrantKey<NAME> among the types of its
 //         parameters (fixy/os/GrantKey.h).  A door issues only the calls of
 //         its keys, and the grant file makes each key from its alias, so the
 //         plugin reads no body of a door.  A key whose call a template
-//         parameter gives names no call.  The plugin keeps the facts of the
-//         body of each function of a door file that is not a template at
-//         PLUGIN_PRE_GENERICIZE for the finding wrong-helper
+//         parameter gives names no call
 //     At the end of the parse the unit compares that set with the enumerators
 //     that the type of the alias names.  A system call that one set does not
 //     hold is the finding not-granted or not-issued, and the line compared
@@ -2283,13 +2279,12 @@ struct NamedFunction {
 
 // One call of syscall() or of the raw system call primitive: the number of
 // syscall() when its first argument is a constant, the enumerator of the
-// primitive, the place, and the helper NAME_sys that holds it, or "".
+// primitive, and the place.
 struct SyscallCall {
     bool has_number = false;
     long long number = 0;
     std::string enumerator;  // the enumerator of a call of the primitive, or ""
     location_t location = UNKNOWN_LOCATION;
-    std::string helper;
 };
 
 // The facts of the code of one body: the functions that it names, its calls
@@ -2301,19 +2296,14 @@ struct BodyFacts {
     std::vector<std::pair<tree, location_t>> doors;
 };
 
-// The facts of a grant file in this unit, and of each function of a door
-// file that is not a template, by its DECL_UID.  A function of a door file is
-// a decl of a namespace or a class: the bindings of its scope keep it, or the
-// body of the function that declares the class keeps it, to the end of the
-// parse.  Each reader of the facts runs in the parse (the collections of
-// plugin.h).
+// The facts of a grant file in this unit.  Each reader of the facts runs in
+// the parse (the collections of plugin.h).
 struct GrantUnit {
     bool is_seen = false;  // the unit walked a body or expanded a macro body of the grant file
     BodyFacts facts;
 };
 
 std::unordered_map<const GrantRow*, GrantUnit> grant_units;
-std::unordered_map<unsigned, BodyFacts> door_facts;
 
 // The grant row of the door file that holds FUNCTION, or null.
 const GrantRow* door_row_of(tree function) {
@@ -2321,18 +2311,8 @@ const GrantRow* door_row_of(tree function) {
     return file != nullptr ? classify_file(file).grant_door : nullptr;
 }
 
-// The name of the helper NAME_sys that FUNCTION is, or "".
-std::string helper_name_of(tree function) {
-    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_NAME(function) == NULL_TREE) {
-        return {};
-    }
-    std::string name = IDENTIFIER_POINTER(DECL_NAME(function));
-    return name.size() > 4 && name.compare(name.size() - 4, 4, "_sys") == 0 ? name : std::string{};
-}
-
 struct FactsWalk {
     BodyFacts* facts = nullptr;
-    std::string helper;
     location_t last = UNKNOWN_LOCATION;
     hash_set<tree>* visited = nullptr;
 };
@@ -2396,7 +2376,6 @@ tree collect_body_facts(tree* node_pointer, int* walk_subtrees, void* data) {
                     call.has_number = syscall_number_of(node, call.number);
                 }
                 call.location = EXPR_HAS_LOCATION(node) ? EXPR_LOCATION(node) : walk.last;
-                call.helper = walk.helper;
                 walk.facts->syscalls.push_back(std::move(call));
             }
             return NULL_TREE;
@@ -2406,16 +2385,15 @@ tree collect_body_facts(tree* node_pointer, int* walk_subtrees, void* data) {
     }
 }
 
-// The facts of the body BODY of the function FUNCTION, or of an initializer
-// when FUNCTION is null.  Complexity: O(nodes of the body).
-void collect_facts(tree* body, tree function, location_t location, BodyFacts& facts) {
+// The facts of the body or the initializer BODY.  Complexity: O(nodes of the
+// body).
+void collect_facts(tree* body, location_t location, BodyFacts& facts) {
     if (body == nullptr || *body == NULL_TREE) {
         return;
     }
     hash_set<tree> visited;
     FactsWalk walk;
     walk.facts = &facts;
-    walk.helper = helper_name_of(function);
     walk.last = location;
     walk.visited = &visited;
     cp_walk_tree(body, collect_body_facts, &walk, &visited);
@@ -2449,9 +2427,8 @@ const GrantRow* grant_row_at(location_t location) {
 // The facts of an expression NODE of a body outside a grant file, when a macro
 // body of a grant file spells it at LOCATION (the grants).  The grant file
 // issues such a call in each file that expands its macro, and the unit reads
-// the grant file, also when it walks no body of the grant file.  A macro body
-// is in no helper NAME_sys.  A location that no macro expansion gives costs
-// one test.
+// the grant file, also when it walks no body of the grant file.  A location
+// that no macro expansion gives costs one test.
 void collect_macro_facts(tree node, location_t location) {
     if (!linemap_location_from_macro_expansion_p(line_table, location)) {
         return;
@@ -3329,7 +3306,7 @@ void walk_root_of(tree* root, location_t location, bool is_pattern, tree functio
     walk.grant = grant;
     walk_expression(root, walk);
     if (grant != nullptr) {
-        collect_facts(root, function, location, grant_units[grant].facts);
+        collect_facts(root, location, grant_units[grant].facts);
     }
 }
 
@@ -3518,62 +3495,33 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
             issued.emplace_back(name, location);
         }
     };
-    // The system call of a call of syscall() or of the primitive, and its
-    // spelling in a finding, or "" for a number that no macro SYS_NAME has and
-    // for an argument that names no enumerator.
-    auto call_name = [&](const SyscallCall& call, std::string& shape) -> std::string {
+    // The system call of a call of syscall() or of the primitive, or "" for a
+    // number that no macro SYS_NAME has and for an argument that names no
+    // enumerator.
+    auto call_name = [&](const SyscallCall& call) -> std::string {
         if (!call.enumerator.empty()) {
-            shape = "Syscall::" + call.enumerator;
             return call.enumerator;
         }
         auto named = call.has_number ? numbers.find(call.number) : numbers.end();
-        if (named == numbers.end()) {
-            return {};
-        }
-        shape = "SYS_" + named->second;
-        return named->second;
-    };
-    // A finding of the kind wrong-helper for the call CALL of syscall() in the
-    // helper NAME_sys when it issues a system call that is not NAME, at a
-    // place of a file that IS_FILE_OF_ROW admits.  The owner rules give the
-    // finding of a call of the primitive in each unit (owner.cpp, the claims).
-    auto check_helper = [&](const SyscallCall& call, auto is_file_of_row) {
-        std::string shape;
-        std::string name = call_name(call, shape);
-        if (!call.enumerator.empty() || name.empty() || call.helper.empty() || call.helper == name + "_sys") {
-            return;
-        }
-        Place place = place_of(call.location, Scope::quarantine);
-        if (place.file != nullptr && is_file_of_row(*place.file)) {
-            add_finding(Kind::grant_wrong_helper, nullptr, place, call.helper + ": " + shape);
-        }
+        return named != numbers.end() ? named->second : std::string{};
     };
     // The calls of the code of the grant file itself: a function of the C
-    // library, syscall() and the primitive, also in a helper NAME_sys of the
-    // grant file.
+    // library, syscall() and the primitive.
     for (const NamedFunction& named : unit.facts.named) {
         if (named.is_library && catalog.count(named.name) != 0) {
             issue(named.name, named.location);
         }
     }
     for (const SyscallCall& call : unit.facts.syscalls) {
-        std::string shape;
-        std::string name = call_name(call, shape);
+        std::string name = call_name(call);
         if (catalog.count(name) != 0) {
             issue(name, call.location);
         }
-        check_helper(call, [&](const FileEntry& file) { return file.grant == &row || file.grant_door == &row; });
     }
     // Each call of a function of a door file from the grant file issues the
     // system call of each grant key among the types of its parameters.
     for (const auto& [door, location] : unit.facts.doors) {
         for_each_key_call(door, enumeration, [&](const std::string& name) { issue(name, location); });
-    }
-    // The wrong helpers of each function of a door file of the row.
-    for (const auto& [uid, facts] : door_facts) {
-        for (const SyscallCall& call : facts.syscalls) {
-            check_helper(call, [&](const FileEntry& file) { return file.grant_door == &row; });
-        }
     }
     if (granted.empty() || issued.empty()) {
         add_finding(Kind::grant_unread, nullptr, alias_place, granted.empty() ? "no grant" : "no call");
@@ -3739,8 +3687,7 @@ void walk_root(tree* root, location_t location, bool is_pattern) {
 
 // The signature, and the body when IS_PATTERN or when the plugin reads it
 // from PLUGIN_PRE_GENERICIZE.  The body of a static initializer has places in
-// each file, so it gets no location gate.  A function of a door file that is
-// not a template keeps the facts of its body (the grants).
+// each file, so it gets no location gate.
 void walk_body(tree function, bool is_pattern) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || state.walked.count(function) != 0) {
         return;
@@ -3754,10 +3701,6 @@ void walk_body(tree function, bool is_pattern) {
     }
     location_t location = DECL_SOURCE_LOCATION(function);
     Place place = place_of(location, Scope::quarantine);
-    if (!is_pattern && place.file != nullptr && place.file->grant_door != nullptr
-        && DECL_SAVED_TREE(function) != NULL_TREE) {
-        collect_facts(&DECL_SAVED_TREE(function), function, location, door_facts[DECL_UID(function)]);
-    }
     if (!is_worth_a_walk_at(place, location)) {
         return;
     }
