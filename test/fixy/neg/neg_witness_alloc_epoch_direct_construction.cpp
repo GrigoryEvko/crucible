@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// foundation::core::Epoch<foundation::core::EpochOf<forge::owner::arena>> in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// foundation::core::Epoch<foundation::core::EpochOf<forge::owner::arena>> attests to a fact that it cannot see.  The expression below is
+// foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "no matching function for call".
 //
@@ -10,7 +10,7 @@
 // parentheses.  The source spells it with braces, so the text of the fixture
 // cannot match it.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +35,6 @@ struct owner {
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::Epoch<foundation::core::EpochOf<forge::owner::arena>>{};
+    [[maybe_unused]] auto forged = foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>>{};
     return 0;
 }

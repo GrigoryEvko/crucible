@@ -3,7 +3,7 @@
 // refuses a type that holds a linear value (CanMakeInArena).
 
 #include <foundation/Linear.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -24,13 +24,13 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
 int main() {
     Owner owner{};
-    using ScratchEpoch = ::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>;
+    using ScratchEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>;
     return owner.scratch.with_epoch([](ScratchEpoch& epoch) noexcept -> int {
         auto const end = epoch.make<End>(::foundation::effects::testing::test().alloc, End{7});
         return end->handle;

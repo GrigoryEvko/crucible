@@ -1,13 +1,13 @@
 // An epoch arena has no public constructor: only mint_epoch_arena builds it,
 // and it takes a member tag only.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 
 #include <cstddef>
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch{
+    ::foundation::alloc::EpochArena<Scratch> scratch{
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096}};
 };
 

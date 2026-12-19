@@ -6082,7 +6082,7 @@ bool carries_brand_mark(tree type, tree name) {
 }
 
 // True when TYPE is an epoch brand: a class with the annotation epoch_brand,
-// the class template EpochOf of include/foundation/core/BumpArena.h.
+// the class template EpochOf of include/foundation/alloc/EpochArena.h.
 bool is_epoch_brand(tree type) { return carries_brand_mark(type, linear_names.epoch_brand); }
 
 // True when the class TYPE states a borrow of include/foundation/Transfer.h,

@@ -82,6 +82,21 @@
       "constructor": "(?<!~)\\bEnvelopeKey\\("
     },
     {
+      "name": "neg_witness_alloc_epoch_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bEpoch\\("
+    },
+    {
+      "name": "neg_witness_alloc_epocharena_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEpochArena\\("
+    },
+    {
+      "name": "neg_witness_alloc_epochcoredoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bEpochCoreDoor\\("
+    },
+    {
       "name": "neg_witness_alloc_heapinboxconsumer_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bHeapInboxConsumer\\("
@@ -1000,16 +1015,6 @@
       "name": "neg_witness_core_detail_zipstage_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bZipStage\\("
-    },
-    {
-      "name": "neg_witness_core_epoch_direct_construction",
-      "reason": "no matching function for call",
-      "constructor": "(?<!~)\\bEpoch\\("
-    },
-    {
-      "name": "neg_witness_core_epocharena_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bEpochArena\\("
     },
     {
       "name": "neg_witness_core_erasedaddress_direct_construction",
@@ -3032,12 +3037,16 @@
       "header": "foundation/core/BumpArena.h"
     },
     {
-      "type": "foundation::core::EpochArena<forge::owner::arena>",
-      "header": "foundation/core/BumpArena.h"
+      "type": "foundation::alloc::EpochArena<forge::owner::arena>",
+      "header": "foundation/alloc/EpochArena.h"
     },
     {
-      "type": "foundation::core::Epoch<foundation::core::EpochOf<forge::owner::arena>>",
-      "header": "foundation/core/BumpArena.h"
+      "type": "foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>>",
+      "header": "foundation/alloc/EpochArena.h"
+    },
+    {
+      "type": "foundation::alloc::EpochCoreDoor",
+      "header": "foundation/alloc/EpochArena.h"
     },
     {
       "type": "foundation::alloc::Layout",

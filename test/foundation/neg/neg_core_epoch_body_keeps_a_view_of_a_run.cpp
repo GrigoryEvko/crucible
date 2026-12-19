@@ -7,7 +7,7 @@
 // (StoresNoEpochBorrowOutside of foundation/core/CaptureStore.h) refuses the
 // body at compile time.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -15,7 +15,7 @@
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
@@ -23,7 +23,7 @@ int main() {
     Owner owner{};
     ::foundation::core::View<std::uint64_t const> kept{};
     owner.scratch.with_epoch(
-        [&kept](::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [&kept](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
             auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5);
             kept = run.view();
         });

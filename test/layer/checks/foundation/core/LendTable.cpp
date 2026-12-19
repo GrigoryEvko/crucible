@@ -137,6 +137,7 @@
 #include <foundation/Brand.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/alloc/SpanCache.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
@@ -208,7 +209,7 @@ using Seated = Seat<int>;
 using Segments = SegmentList<int>;
 using Live = LiveList<int, ::foundation::SoleWriterProof<LogWriter, AppendRole>>;
 using Arena = BumpArena<Family>;
-using Epochs = EpochArena<Member>;
+using Epochs = ::foundation::alloc::EpochArena<Member>;
 using Unique = UniqueValue<int>;
 using Bits = HeapBitSet<BitTag>;
 using Boxed = Box<int>;

@@ -3,6 +3,7 @@
 #include <foundation/core/DoorGates.h>
 
 #include <foundation/Brand.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
@@ -272,14 +273,16 @@ static_assert(StoringTwinBody<KeepsPointerScope, Scope> && !LinearTwinBody<Keeps
 static_assert(!LinearTwinBody<CountsScope, Scope> && !StoringTwinBody<CountsScope, Scope>);
 static_assert(!LinearTwinBody<BrokenFrameCall, Scope> && !StoringTwinBody<BrokenFrameCall, Scope>);
 
-// The linear twin of with_epoch (foundation/core/BumpArena.h) states LinearBody
-// and then the call with the Epoch.  It binds to a body that holds a token and
-// takes the Epoch, and it reads no call of a body that holds no linear value.
+// The linear twin of with_epoch (foundation/alloc/EpochArena.h) states
+// LinearBody and then the call with the Epoch.  It binds to a body that holds a
+// token and takes the Epoch, and it reads no call of a body that holds no
+// linear value.
 struct EpochOwner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
-    EpochArena<Member> arena = mint_epoch_arena<Member>(Quantity<unit::Byte, std::size_t>{4096});
+    ::foundation::alloc::EpochArena<Member> arena =
+        ::foundation::alloc::mint_epoch_arena<Member>(Quantity<unit::Byte, std::size_t>{4096});
 };
-using OwnerEpoch = Epoch<EpochOf<EpochOwner::Member>>;
+using OwnerEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<EpochOwner::Member>>;
 struct PlainEpochBody {
     void operator()(OwnerEpoch& epoch) const noexcept;
 };

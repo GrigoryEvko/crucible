@@ -11,13 +11,13 @@
 #include <foundation/Brand.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Branded.h>
-#include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
@@ -123,7 +123,7 @@ using FixedText = fc::FixedText<8>;
 using AlignedBytes = ::foundation::AlignedBytes;
 using GrowText = fc::GrowText;
 using Arena = fc::BumpArena<Family>;
-using Epochs = fc::EpochArena<Member>;
+using Epochs = ::foundation::alloc::EpochArena<Member>;
 using Bits = fc::HeapBitSet<BitTag>;
 using Holed = fc::Hole<8, 8>;
 using Table = ::foundation::SwissTableBuffer<void*>;

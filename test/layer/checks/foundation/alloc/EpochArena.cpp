@@ -1,0 +1,314 @@
+// The compile-time checks of foundation/alloc/EpochArena.h.
+
+#include <foundation/alloc/EpochArena.h>
+
+#include <foundation/core/DataAddress.h>
+#include <foundation/core/Verbs.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <meta>
+#include <type_traits>
+#include <utility>
+
+namespace foundation::alloc::epoch_arena_checks {
+
+using Bytes = core::Quantity<core::unit::Byte, std::size_t>;
+
+struct Plain {
+    std::uint64_t key = 0;
+    std::uint32_t count = 0;
+    std::uint32_t flags = 0;
+};
+
+// A linear class.  A make that holds one by value binds to the deleted twin
+// of build_array, and an epoch makes no object that holds one.
+struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] LinearEnd {
+    std::uint64_t handle = 0;
+    constexpr explicit LinearEnd(std::uint64_t value) noexcept : handle{value} {}
+    constexpr LinearEnd(LinearEnd&&) noexcept = default;
+    constexpr LinearEnd& operator=(LinearEnd&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    LinearEnd(LinearEnd const&) = delete("a linear end of the check does not copy");
+    LinearEnd& operator=(LinearEnd const&) = delete("a linear end of the check does not copy");
+};
+struct HoldsLinearEnd {
+    LinearEnd end{1};
+    int count = 0;
+};
+
+// The tags of the checks: a member tag nested in its owner, and a family tag.
+struct Owner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+    EpochArena<Member> arena = mint_epoch_arena<Member>(Bytes{4096});
+};
+struct[[= ::foundation::brand::arena_family_brand{}]] Family final {};
+using Member = Owner::Member;
+using MemberEpoch = Epoch<EpochOf<Member>>;
+
+static_assert(EpochBrand<EpochOf<Member>> && !EpochBrand<Member> && !EpochBrand<Family>);
+
+// An epoch arena is the core of a BumpArena and nothing more, and an epoch
+// is one pointer to that core.
+static_assert(sizeof(EpochArena<Member>) == sizeof(core::detail::BumpArenaCore));
+static_assert(sizeof(MemberEpoch) == sizeof(void*));
+
+// An epoch arena has no public constructor and does not move, and an epoch
+// does not move.
+static_assert(!std::is_constructible_v<EpochArena<Member>, Bytes>);
+static_assert(!std::is_move_constructible_v<EpochArena<Member>>);
+static_assert(!std::is_move_constructible_v<MemberEpoch>);
+
+// The doors of an epoch give a Ref or a run of the epoch brand, and refuse a
+// temporary epoch.  An epoch arena has no door of its own: only its epoch
+// gives bytes.
+template <class Arena>
+concept MakesInt = requires { std::declval<Arena>().template make<int>(std::declval<core::Alloc>(), 5); };
+template <class Arena>
+concept FillsInts = requires { std::declval<Arena>().array(std::declval<core::Alloc>(), std::size_t{4}, 0); };
+static_assert(!MakesInt<EpochArena<Member>&> && !FillsInts<EpochArena<Member>&>);
+static_assert(MakesInt<MemberEpoch&> && !MakesInt<MemberEpoch&&>);
+static_assert(FillsInts<MemberEpoch&> && !FillsInts<MemberEpoch&&>);
+static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().make<int>(std::declval<core::Alloc>(), 5)),
+                             core::Ref<int, EpochOf<Member>>>);
+static_assert(
+    std::is_same_v<decltype(std::declval<MemberEpoch&>().array(std::declval<core::Alloc>(), std::size_t{4}, 0)),
+                   core::ArenaRun<int, EpochOf<Member>>>);
+
+// make takes no type that holds a linear value, and build_array takes no make
+// that holds one, because the arena ends no object.
+template <class Arena, class T>
+concept MakesHeld =
+    requires { std::declval<Arena>().template make<T>(std::declval<core::Alloc>(), std::declval<T>()); };
+template <class Arena, class Make, class Count = core::ElementCount>
+concept BuildsPlains = requires {
+    std::declval<Arena>().template build_array<Plain>(std::declval<core::Alloc>(), std::declval<Count>(),
+                                                      std::declval<Make>());
+};
+using MakesPlain = decltype([](core::RunStart) noexcept { return Plain{}; });
+using HoldsEnd = decltype([held = LinearEnd{1}](core::RunStart) noexcept {
+    return Plain{.key = held.handle, .count = 0, .flags = 0};
+});
+static_assert(MakesHeld<MemberEpoch&, Plain>);
+static_assert(!MakesHeld<MemberEpoch&, LinearEnd> && !MakesHeld<MemberEpoch&, HoldsLinearEnd>);
+static_assert(BuildsPlains<MemberEpoch&, MakesPlain> && !BuildsPlains<MemberEpoch&&, MakesPlain>);
+static_assert(!BuildsPlains<MemberEpoch&, MakesPlain, std::size_t> && !BuildsPlains<MemberEpoch&, HoldsEnd>);
+static_assert(!BuildsPlains<EpochArena<Member>&, MakesPlain>);
+static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().build_array<Plain>(
+                                 std::declval<core::Alloc>(), core::ElementCount{2}, std::declval<MakesPlain>())),
+                             core::ArenaRun<Plain, EpochOf<Member>>>);
+
+// An object of an epoch keeps only borrows of that epoch, also when the member
+// tag of its arena states a tag.  An arena of a family keeps no borrow of an
+// epoch.
+using EpochRef = core::Ref<int, EpochOf<Member>>;
+struct StatingOwner {
+    struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Family>{}]] Tag final {};
+    EpochArena<Tag> arena = mint_epoch_arena<Tag>(Bytes{4096});
+};
+static_assert(core::ArenaKeeps<EpochRef, EpochOf<Member>> && !core::ArenaKeeps<EpochRef, Family>);
+static_assert(!core::ArenaKeeps<EpochRef, Member> && !core::ArenaKeeps<EpochRef, EpochOf<StatingOwner::Tag>>);
+static_assert(!core::ArenaKeeps<core::Ref<int, Family>, EpochOf<Member>>);
+static_assert(!core::ArenaKeeps<core::ArenaRun<int, Member>, EpochOf<Member>>);
+static_assert(core::ArenaKeeps<core::Ref<int, Family>, StatingOwner::Tag>
+              && !core::ArenaKeeps<core::Ref<int, Family>, EpochOf<StatingOwner::Tag>>);
+
+// An epoch keeps no borrow of the arena of a scope.
+[[nodiscard]] consteval bool keeps_no_scope_brand_in_an_epoch() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return !core::ArenaKeeps<core::Ref<int, Scope>, EpochOf<Member>>;
+}
+static_assert(keeps_no_scope_brand_in_an_epoch());
+
+// A statement of a tag admits no epoch brand, and an epoch brand is no arena
+// tag.
+struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<EpochOf<Member>>{}]]
+    StatesAnEpoch final {};
+static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch> && core::ArenaKeeps<core::Ref<int, StatesAnEpoch>, StatesAnEpoch>);
+static_assert(!core::detail::is_arena_tag_(^^EpochOf<Member>));
+
+// Each door of an epoch takes a type that it can keep, and no other one.  A
+// BumpArena keeps no borrow of an epoch.
+template <class Arena, class T>
+concept FillsHeld =
+    requires { std::declval<Arena>().array(std::declval<core::Alloc>(), 2, std::declval<T const&>()); };
+template <class Arena, class T, class Make>
+concept BuildsHeld = requires {
+    std::declval<Arena>().template build_array<T>(std::declval<core::Alloc>(), core::ElementCount{2},
+                                                  std::declval<Make>());
+};
+struct HoldsView {
+    core::View<int const> view{};
+};
+struct MakesView {
+    [[nodiscard]] core::View<int const> operator()(core::RunStart) const noexcept { return {}; }
+};
+struct MakesFamilyRun {
+    [[nodiscard]] core::ArenaRun<int, Family> operator()(core::RunStart) const noexcept { return {}; }
+};
+using EpochRun = core::ArenaRun<int, EpochOf<Member>>;
+struct MakesEpochRun {
+    [[nodiscard]] EpochRun operator()(core::RunStart) const noexcept { return {}; }
+};
+static_assert(MakesHeld<MemberEpoch&, EpochRef> && !MakesHeld<MemberEpoch&, core::Ref<int, Family>>);
+static_assert(!MakesHeld<MemberEpoch&, HoldsView> && !MakesHeld<core::BumpArena<Family>&, EpochRef>);
+static_assert(FillsHeld<MemberEpoch&, EpochRef> && !FillsHeld<MemberEpoch&, core::Ref<int, Family>>);
+static_assert(!FillsHeld<MemberEpoch&, HoldsView>);
+static_assert(BuildsHeld<MemberEpoch&, EpochRun, MakesEpochRun>);
+static_assert(!BuildsHeld<MemberEpoch&, core::ArenaRun<int, Family>, MakesFamilyRun>);
+static_assert(!BuildsHeld<MemberEpoch&, core::View<int const>, MakesView>);
+
+// erase_brand refuses an epoch brand, so a Ref of an epoch keeps its brand.
+static_assert(!core::ErasableBrand<EpochOf<Member>>);
+
+// The gate of an epoch: a body with no capture, a capture by value and a
+// capture by a const reference of the owner pass.  A capture by a reference
+// that is not const of the owner reaches the arena, and a capture by such a
+// reference of an Option of a Ref of the epoch can keep a value of it.
+using KeptRef = core::Option<core::Ref<int, EpochOf<Member>>>;
+inline constexpr auto silent_body = [](MemberEpoch& /*epoch*/) noexcept { return 3; };
+static_assert(EpochBody<decltype(silent_body) const&, Member>);
+using ConstOwnerBody = decltype([](Owner const& owner) noexcept {
+    return [&owner](MemberEpoch&) noexcept { return owner.arena.retained_bytes(); };
+}(std::declval<Owner const&>()));
+static_assert(EpochCaptures<ConstOwnerBody, Member>);
+using OwnerBody = decltype([](Owner& owner) noexcept {
+    return [&owner](MemberEpoch&) noexcept { return owner.arena.retained_bytes(); };
+}(std::declval<Owner&>()));
+static_assert(!EpochCaptures<OwnerBody, Member>);
+using KeepingBody = decltype([](KeptRef& kept, core::Alloc alloc) noexcept {
+    return [&kept, alloc](MemberEpoch& epoch) noexcept { kept = core::some(epoch.make<int>(alloc, 1)); };
+}(std::declval<KeptRef&>(), std::declval<core::Alloc>()));
+static_assert(!EpochCaptures<KeepingBody, Member>);
+
+// An Address holds no borrow and names no brand, so a capture by a reference
+// that is not const of an Option of an Address passes.  A body writes the
+// address of a value of the epoch there, and the caller compares it after the
+// epoch with no read of the bytes.
+using AddressBody = decltype([](core::Option<core::Address>& seen) noexcept {
+    return [&seen](MemberEpoch&) noexcept { seen = core::none; };
+}(std::declval<core::Option<core::Address>&>()));
+static_assert(EpochCaptures<AddressBody, Member>);
+
+// C++ const is shallow: a const Ref of the owner and a const reference to a
+// Ref of an Option still reach a place that is not const.
+using ConstRefOwnerBody = decltype([](core::Ref<Owner, Family> const owner) noexcept {
+    return [owner](MemberEpoch&) noexcept { return owner->arena.retained_bytes(); };
+}(std::declval<core::Ref<Owner, Family>>()));
+static_assert(!EpochCaptures<ConstRefOwnerBody, Member>);
+using ConstRefKeepingBody = decltype([](core::Ref<KeptRef, Family> const& kept, core::Alloc alloc) noexcept {
+    return [&kept, alloc](MemberEpoch& epoch) noexcept { *kept = core::some(epoch.make<int>(alloc, 1)); };
+}(std::declval<core::Ref<KeptRef, Family> const&>(), std::declval<core::Alloc>()));
+static_assert(!EpochCaptures<ConstRefKeepingBody, Member>);
+// A const reference to a place that can hold the epoch brand is no writer of
+// it.  A mutable member of that place is one.  A body that holds such a place
+// by value is refused too, because the body itself outlives the epoch.
+using ConstKeptBody = decltype([](KeptRef const& kept) noexcept {
+    return [&kept](MemberEpoch&) noexcept { return kept.is_some(); };
+}(std::declval<KeptRef const&>()));
+static_assert(EpochCaptures<ConstKeptBody, Member>);
+struct MutableKept {
+    using brand_type = EpochOf<Member>;
+    mutable KeptRef kept{};
+};
+using MutableKeptBody = decltype([](MutableKept const& holder) noexcept {
+    return [&holder](MemberEpoch&) noexcept { return holder.kept.is_some(); };
+}(std::declval<MutableKept const&>()));
+static_assert(!EpochCaptures<MutableKeptBody, Member>);
+using ValueKeptBody = decltype([](KeptRef kept) noexcept {
+    return [kept](MemberEpoch&) noexcept { return kept.is_some(); };
+}(std::declval<KeptRef>()));
+static_assert(!EpochCaptures<ValueKeptBody, Member>);
+
+// The result of an epoch holds no borrow and names no epoch brand.
+using RefResult = decltype(std::declval<MemberEpoch&>().make<int>(std::declval<core::Alloc>(), 1));
+static_assert(!EpochResult<RefResult, Member> && !EpochResult<core::ArenaRun<int, EpochOf<Member>>, Member>);
+static_assert(EpochResult<int, Member> && EpochResult<void, Member>);
+
+// The store gate of an epoch: a capture by a reference that is not const of a
+// View can keep a View of a run of the epoch, so the gate refuses it, and the
+// body is no EpochBody.  A borrow whose owner is an arena tag holds no borrow
+// of the epoch, so a capture of a place that holds a family Ref or a family
+// run passes, as ArenaKeeps reads it.  A capture by value passes.
+using KeptView = core::Option<core::View<int const>>;
+using ViewKeepingBody = decltype([](KeptView& kept) noexcept {
+    return [&kept](MemberEpoch&) noexcept { kept = core::none; };
+}(std::declval<KeptView&>()));
+static_assert(EpochCaptures<ViewKeepingBody, Member> && !core::StoresNoEpochBorrowOutside<ViewKeepingBody>);
+static_assert(!EpochBody<ViewKeepingBody, Member>);
+struct HoldsFamilyBorrows {
+    core::Option<core::Ref<int, Family>> one{};
+    core::ArenaRun<int const, Family> run{};
+};
+using FamilyKeepingBody = decltype([](HoldsFamilyBorrows& kept) noexcept {
+    return [&kept](MemberEpoch&) noexcept { kept.one = core::none; };
+}(std::declval<HoldsFamilyBorrows&>()));
+static_assert(core::StoresNoEpochBorrowOutside<FamilyKeepingBody> && !core::StoresNoBorrowOutside<FamilyKeepingBody>);
+static_assert(EpochBody<FamilyKeepingBody, Member>);
+using ViewValueBody = decltype([](core::View<int const> seen) noexcept {
+    return [seen](MemberEpoch&) noexcept { return seen.size(); };
+}(std::declval<core::View<int const>>()));
+static_assert(EpochBody<ViewValueBody, Member>);
+// A family Ref of a place that holds a View still reaches the View.
+struct HoldsSeenView {
+    core::View<int const> seen{};
+};
+using ViewBehindFamilyRefBody = decltype([](core::Ref<HoldsSeenView, Family> kept) noexcept {
+    return [kept](MemberEpoch&) noexcept { return kept->seen.size(); };
+}(std::declval<core::Ref<HoldsSeenView, Family>>()));
+static_assert(!core::StoresNoEpochBorrowOutside<ViewBehindFamilyRefBody>);
+
+// An owner of an arena tag is no object of an arena, so a door gives it a fresh
+// brand.
+static_assert(core::detail::brand_statement_v<EpochArena<Member>> == core::detail::BrandStatement::of_owner);
+static_assert(core::detail::brand_statement_v<MemberEpoch> == core::detail::BrandStatement::of_owner);
+template <class Object, class Tag>
+constexpr bool has_brand_of_tag =
+    std::is_same_v<decltype(core::to(std::declval<Object&>())), core::Ref<Object, Tag>>;
+static_assert(!has_brand_of_tag<EpochArena<Member>, Member> && !has_brand_of_tag<MemberEpoch, EpochOf<Member>>);
+
+// The closed surface of an epoch arena.
+inline constexpr core::TextView epoch_arena_names{"EpochArena with_epoch retained_bytes set_retained_limit "
+                                                  "retained_limit default_retained_bytes_limit max_blocks "
+                                                  "block_alignment brand_type"};
+CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
+
+// The doors of an epoch.  An epoch states keeps_own_borrows{}, so the store
+// check of a frame body reads no member of it.  That holds because each door
+// that stores an object, make, array, build_array and write_array, runs
+// ArenaKeeps (the pins MakesHeld, FillsHeld and BuildsHeld above, and the
+// requires clause of write_array) and no door writes a member of the
+// epoch.  The closed surface pins that list of doors.  The control: a class
+// with the same doors is a closed surface of its list, and with one more door
+// it is not.  The epoch takes no door of ArenaBuilds, which only a BumpArena
+// takes.
+inline constexpr core::TextView epoch_names{"Epoch make array build_array write_array brand_type"};
+CRUCIBLE_CLOSED_SURFACE(epoch_names, MemberEpoch);
+static_assert(core::detail::type_parts_v<MemberEpoch>.keeps_own_borrows);
+template <class Arena, class Brand>
+concept TakesArenaBuilds = requires { typename core::ArenaBuilds<Arena, Brand>; };
+static_assert(!TakesArenaBuilds<MemberEpoch, EpochOf<Member>> && !TakesArenaBuilds<EpochArena<Member>, Member>);
+template <class Brand, bool HasStore>
+struct EpochShape {
+    using brand_type = Brand;
+    template <class T>
+    void make(T const& /*value*/) noexcept {}
+    template <class T>
+    void array(T const& /*value*/) noexcept {}
+    template <class T>
+    void build_array(T const& /*value*/) noexcept {}
+    void keep(core::Ref<int, Brand> /*borrow*/) noexcept
+        requires HasStore
+    {}
+};
+inline constexpr core::TextView epoch_shape_names{"EpochShape make array build_array brand_type"};
+static_assert(core::closed_surface<EpochShape<EpochOf<Member>, false>>(epoch_shape_names).is_closed());
+static_assert(!core::closed_surface<EpochShape<EpochOf<Member>, true>>(epoch_shape_names).is_closed());
+
+// The door of the epochs to the core of an arena has no object, so only its
+// two friends reach the core through it.
+static_assert(!std::is_default_constructible_v<EpochCoreDoor>);
+
+}  // namespace foundation::alloc::epoch_arena_checks

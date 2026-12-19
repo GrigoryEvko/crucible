@@ -4,19 +4,19 @@
 // build.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 #include <cstddef>
 
 struct Other {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
 struct Holder {
-    ::foundation::core::EpochArena<Other::Scratch> scratch = ::foundation::core::mint_epoch_arena<Other::Scratch>(
+    ::foundation::alloc::EpochArena<Other::Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Other::Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 

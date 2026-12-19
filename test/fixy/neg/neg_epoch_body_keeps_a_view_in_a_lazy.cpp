@@ -9,7 +9,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/handle/Once.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
@@ -18,7 +18,7 @@
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
@@ -29,7 +29,7 @@ int main() {
     Owner owner{};
     ::fixy::handle::Lazy<Words> kept{};
     owner.scratch.with_epoch(
-        [&kept, &spin](::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [&kept, &spin](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
             auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5);
             static_cast<void>(kept.get_or_init(spin, [&run]() noexcept { return Words{run.view()}; }));
         });

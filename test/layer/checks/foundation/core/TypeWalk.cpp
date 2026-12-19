@@ -4,6 +4,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
@@ -27,6 +28,8 @@
 namespace foundation::core {
 
 namespace detail::type_walk_checks {
+
+using ::foundation::alloc::EpochOf;
 
 struct Needle {
     int value = 0;

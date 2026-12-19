@@ -146,6 +146,7 @@ foundation/MemberOrder.cpp | unmeasured | unknown
 foundation/Platform.cpp | unmeasured | ::, unknown
 foundation/Transfer.cpp | 5.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/algebra/net/Reflect.cpp | 2.6 | unknown
+foundation/alloc/EpochArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/Metadata.cpp | unmeasured | unknown
 foundation/alloc/RecordLease.cpp | unmeasured | unknown
 foundation/core/ArenaFrame.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

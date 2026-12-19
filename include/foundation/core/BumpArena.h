@@ -24,12 +24,6 @@
 //                                      fill, that writer copies through an
 //                                      ArenaWriteLease<T>, each one time, as
 //                                      an ArenaRun<T, Brand>
-//   mint_epoch_arena<Tag>(block_size)  an EpochArena<Tag> of a member tag
-//   arena.with_epoch(body)             calls body with the Epoch of a new
-//                                      epoch, and then ends each byte that the
-//                                      epoch gave out
-//   epoch.make<T>(...), epoch.array(...), epoch.build_array<T>(...)
-//                                      as above, with the brand EpochOf<Tag>
 //   retained_bytes()                   the bytes of each block of the arena
 //   arena.position_of(object)          the ArenaPosition of an object that the
 //                                      arena made, or no value for an object
@@ -130,46 +124,10 @@
 //   apart.
 //
 // Epochs
-//   An EpochArena<Tag> of a member tag has no make, no array and no
-//   build_array.  It gives them only in with_epoch(body), through the Epoch<EpochOf<Tag>> that the
-//   body takes by reference.  So the arena holds no byte when an epoch opens,
-//   and the epoch covers each byte that the arena gives out during the body.
-//   After the body, each of those bytes dies, and the arena keeps its blocks
-//   for the next epoch.  A loop that runs an epoch in each turn thus takes no
-//   block in its steady state.  An arena that holds more than its retained
-//   limit at the end gives back each block but the first.  The limit is
-//   default_retained_bytes_limit until set_retained_limit sets a different
-//   one.  The brand EpochOf<Tag> is the same for each epoch of the tag, so a
-//   callee in a source file takes Epoch<EpochOf<Tag>>& with a concrete type.
-//   The door refuses at compile time:
-//     - a result of the body that holds a borrow or names the epoch brand
-//     - a capture that reaches a place that is not const and whose type can
-//       hold the epoch brand, by value, through a reference, a pointer or a
-//       borrow such as a Ref
-//     - a capture that reaches the arena in a place that is not const,
-//       because a body that reaches the arena could open a second epoch.  A
-//       const arena opens no epoch, because with_epoch is a door of an arena
-//       that is not const
-//     - a capture that reaches a borrow slot in a place that the caller can
-//       read after the epoch, such as a View that a body could keep
-//       (StoresNoEpochBorrowOutside of foundation/core/CaptureStore.h).  A
-//       borrow of the base whose owner is an arena tag holds no borrow of
-//       the epoch, and neither does a stated address, so the gate reads them
-//       as ArenaKeeps reads them, with the same readers of
-//       foundation/core/TypeParts.h
-//   C++ const is shallow: a const place makes const only the parts that it
-//   holds by value.  The target of a pointer, a reference or a borrow keeps
-//   its own const, so a const pointer to an owner still reaches its arena.
-//   The walk of the captures gives no answer for a class whose members it
-//   cannot read, and for a capture that reaches more types than the bound of
-//   the walk engine (foundation/core/TypeWalk.h): it stops the build there.
-//   An array of a class behind a reference or a pointer is a refusal, with no
-//   read of its element.  The rule brand-escape refuses the epoch brand in an
-//   object of static or thread storage duration, and in a member of a class
-//   that does not state it as its brand_type (a carrier of the epoch).  So a
-//   body reaches no arena and no value of an epoch through a static object.
-//   A plain View that view() of an ArenaRun gives carries no brand, so the
-//   store gate above keeps it inside the epoch.
+//   The epoch arenas of foundation/alloc/EpochArena.h hold the core of this
+//   header, detail::BumpArenaCore, and give its bytes only in epochs.  Their
+//   one door to the private members of the core is EpochCoreDoor of that
+//   header.
 //
 //   With AddressSanitizer, a new block and the end of an epoch poison each
 //   block, and each allocation unpoisons only the bytes that it gives
@@ -211,6 +169,16 @@
 #include <meta>
 #include <new>
 #include <type_traits>
+
+namespace foundation::alloc {
+
+// The door of the epoch arenas to the private members of the core of an
+// arena.  The class has no definition here.  Its one definition is in
+// foundation/alloc/EpochArena.h, which the home row of utils/rule-table.txt
+// names.
+class EpochCoreDoor;
+
+}  // namespace foundation::alloc
 
 namespace foundation::core {
 
@@ -284,39 +252,13 @@ concept ArenaBrand = NamedArenaTag<Brand>
 template <ArenaBrand Brand>
 class BumpArena;
 
-template <ArenaMemberTag Tag>
-class EpochArena;
-
-// The brand of the bytes of the epochs of an EpochArena<Tag> (epochs above).
-// The annotation epoch_brand marks it for the rule brand-escape.
-template <ArenaMemberTag Tag>
-struct[[= ::foundation::brand::epoch_brand{}]] EpochOf final {};
-
-namespace detail {
-
-template <class Brand>
-struct epoch_tag_of {};
-
-template <class Tag>
-struct epoch_tag_of<EpochOf<Tag>> {
-    using type = Tag;
-};
-
-}  // namespace detail
-
-// An epoch brand: EpochOf<Tag> of a member tag.
-template <class Brand>
-concept EpochBrand = requires { typename detail::epoch_tag_of<Brand>::type; };
-
-template <EpochBrand Brand>
-class Epoch;
-
-// The class of an arena of the brand that builds objects: the BumpArena of an
-// arena brand, or the Epoch of an epoch brand.
+// The class of an arena of the brand that builds objects through the doors
+// of ArenaBuilds: the BumpArena of an arena brand.  An Epoch of
+// foundation/alloc/EpochArena.h has doors of its own.
 template <class Arena, class Brand>
-concept ArenaOfBrand = std::same_as<Arena, BumpArena<Brand>> || std::same_as<Arena, Epoch<Brand>>;
+concept ArenaOfBrand = std::same_as<Arena, BumpArena<Brand>>;
 
-// The doors make, array and build_array of the two arena classes (the
+// The doors make, array, build_array and write_array of a BumpArena (the
 // definition below).
 template <class Arena, class Brand>
     requires ArenaOfBrand<Arena, Brand>
@@ -348,7 +290,8 @@ concept CanBuildArenaArray = ViewElement<T> && !std::is_const_v<T> && std::is_tr
 
 // The door of a BumpArena and an Epoch to the door of a Ref (the doors of the
 // owners above foundation/core/Ref.h), and to the build key of each object.  Its
-// members are private, and the two and their core are its friends.  The
+// members are private, and BumpArena, the core and the door of the epochs
+// (EpochCoreDoor of foundation/alloc/EpochArena.h) are its friends.  The
 // invariant: make() lends the object that the arguments built in new bytes of the
 // arena, with the brand of the arena or of the epoch, and it builds one key for
 // the one object that it builds.  An Epoch lends the core of its arena to itself
@@ -357,8 +300,7 @@ concept CanBuildArenaArray = ViewElement<T> && !std::is_const_v<T> && std::is_tr
 class ArenaRefDoor final : ::foundation::NoObject<ArenaRefDoor> {
     template <ArenaBrand Brand>
     friend class BumpArena;
-    template <EpochBrand Brand>
-    friend class Epoch;
+    friend class ::foundation::alloc::EpochCoreDoor;
     friend class detail::BumpArenaCore;
 
     // The build key of one T in an arena of the tag.
@@ -380,7 +322,7 @@ class ArenaRefDoor final : ::foundation::NoObject<ArenaRefDoor> {
 // window gives a part of a run, each with the same brand.  So a field that
 // holds a run of the brand takes only bytes of an arena of the brand.  view()
 // gives the View of an lvalue run for a read in place.  That View carries no
-// brand (epochs above).
+// brand (the epochs of foundation/alloc/EpochArena.h).
 //
 // A const run gives its elements only as const, as a Link does.  A run of
 // elements that are not const copies only from a run that is not const.  A
@@ -681,8 +623,9 @@ namespace detail {
 }
 
 // The state of an arena of each brand and its cold bodies.  Only BumpArena,
-// EpochArena, Epoch and the doors of ArenaBuilds reach it.  The arena owns its
-// blocks, and no door stores a pointer or a borrow that a caller gives.
+// the doors of ArenaBuilds and the door of the epoch arenas (EpochCoreDoor of
+// foundation/alloc/EpochArena.h) reach it.  The arena owns its blocks, and no
+// door stores a pointer or a borrow that a caller gives.
 class BumpArenaCore final {
 public:
     // The bytes of blocks that an epoch arena keeps when an epoch ends, until
@@ -715,10 +658,7 @@ public:
 private:
     template <ArenaBrand Brand>
     friend class ::foundation::core::BumpArena;
-    template <ArenaMemberTag Tag>
-    friend class ::foundation::core::EpochArena;
-    template <EpochBrand Brand>
-    friend class ::foundation::core::Epoch;
+    friend class ::foundation::alloc::EpochCoreDoor;
     template <class Arena, class Brand>
         requires ArenaOfBrand<Arena, Brand>
     friend class ::foundation::core::ArenaBuilds;
@@ -866,18 +806,13 @@ private:
     std::size_t block_bytes_[max_blocks]{};
 };
 
-// The one builder of an arena: mint_bump_arena, with_bump_arena, mint_box of
-// a BumpArena and mint_epoch_arena call it.  The arena is a prvalue, so the
-// caller builds it in place by guaranteed elision.
+// The one builder of a BumpArena: mint_bump_arena, with_bump_arena and
+// mint_box of a BumpArena call it.  The arena is a prvalue, so the caller
+// builds it in place by guaranteed elision.
 struct BumpArenaDoor final : ::foundation::NoObject<BumpArenaDoor> {
     template <ArenaBrand Brand>
     [[nodiscard]] static BumpArena<Brand> open(ArenaBlockSize block_size) noexcept {
         return BumpArena<Brand>{block_size};
-    }
-
-    template <ArenaMemberTag Tag>
-    [[nodiscard]] static EpochArena<Tag> open_epoch(ArenaBlockSize block_size) noexcept {
-        return EpochArena<Tag>{block_size};
     }
 };
 
@@ -915,11 +850,11 @@ private:
     "a temporary arena gives back its blocks at the end of the statement, and an epoch lives in the frame of " \
     "with_epoch: take the arena or the epoch by reference"
 
-// The doors make, array and build_array of a BumpArena and of an Epoch, with
-// their twins, in one definition.  Arena is the class of the doors, and it
-// derives from this class, befriends it and lends it its core through
-// lend_core_().  ArenaOfBrand admits only the two classes, so no other class
-// gets the doors.  Each door takes the arena by a parameter that
+// The doors make, array, build_array and write_array of a BumpArena, with
+// their twins.  Arena is the class of the doors, and it derives from this
+// class, befriends it and lends it its core through lend_core_().
+// ArenaOfBrand admits only BumpArena, so no other class gets the doors.  Each
+// door takes the arena by a parameter that
 // CRUCIBLE_LIFETIMEBOUND marks, so the rule view-escape refuses a return of a
 // Ref or a run of a local arena, and a temporary arena binds to the deleted
 // twin of the door.  The class has no member, so it takes no byte of the arena.
@@ -1115,183 +1050,12 @@ private:
     Identity identity_;
 };
 
-// The epoch of an EpochArena (epochs above): the one door of make, array and
-// build_array of the arena while the body of with_epoch runs.  The three doors
-// come from ArenaBuilds.  It cannot copy or move, and only with_epoch builds it,
-// in its own frame.  Each of the three doors runs ArenaKeeps, and no door
-// writes a member of the epoch, so the epoch states keeps_own_borrows{}
-// (foundation/core/TypeParts.h).  The check file pins the list of its doors.
-template <EpochBrand Brand>
-class[[= ::foundation::brand::branded_arena{}]][[= keeps_own_borrows{}]] Epoch final
-    : public ArenaBuilds<Epoch<Brand>, Brand> {
-public:
-    using brand_type = Brand;
-
-    Epoch(Epoch const&) = delete("an epoch lives in the frame of with_epoch, and the body takes it by reference");
-    Epoch& operator=(Epoch const&) = delete("an epoch names one epoch of one arena");
-    Epoch(Epoch&&) = delete("an epoch lives in the frame of with_epoch, and the body takes it by reference");
-    Epoch& operator=(Epoch&&) = delete("an epoch names one epoch of one arena");
-    ~Epoch() = default;
-
-private:
-    template <ArenaMemberTag Tag>
-    friend class EpochArena;
-    friend class ArenaBuilds<Epoch, Brand>;
-
-    explicit Epoch(detail::BumpArenaCore& core) noexcept : core_{ArenaRefDoor::lend_<Brand>(core)} {}
-
-    // The core of the arena of the epoch, for the doors of ArenaBuilds.
-    [[nodiscard]] CRUCIBLE_INLINE detail::BumpArenaCore& lend_core_() noexcept { return *core_; }
-
-    Ref<detail::BumpArenaCore, Brand> core_;
-};
-
-// The result of the body of an epoch: void, or a value that holds no borrow,
-// names no epoch brand of the tag and states none (epochs above).
-template <class Given, class Tag>
-concept EpochResult = std::is_void_v<Given>
-                   || (HoldsNoBorrow<Given> && !detail::names_brand(^^Given, ^^EpochOf<Tag>)
-                       && !detail::states_brand_(std::meta::dealias(^^std::remove_cvref_t<Given>), ^^EpochOf<Tag>));
-
-// The captures of the body of an epoch of the tag: no capture reaches a place
-// that is not const of a type that can hold the epoch brand, and no capture
-// reaches the arena in a place that is not const (epochs above).  The gate is
-// HoldsNoWriterOf of foundation/core/TypeWalk.h, with the arena as the holder
-// and the epoch brand as the brand.  The body itself is a place, so a body
-// that holds a Ref of the epoch by value is refused too.  One walk asks the
-// two targets, and the unit keeps the answer of each capture type.
-template <class Body, class Tag>
-concept EpochCaptures = HoldsNoWriterOf<std::remove_cvref_t<Body>, EpochArena<Tag>, EpochOf<Tag>>;
-
-// The call of the body of an epoch of the tag: a call with the Epoch by
-// reference and no throw, of a callable that holds no linear value by value.
-template <class Body, class Tag>
-concept EpochCall =
-    std::is_nothrow_invocable_v<Body&&, Epoch<EpochOf<Tag>>&> && ::foundation::linear::HoldsNoLinearValue<Body>;
-
-// The body of an epoch of the tag.  It stores no borrow of the bytes of the
-// epoch outside the epoch (StoresNoEpochBorrowOutside of
-// foundation/core/CaptureStore.h), so a View of a run of the epoch that a
-// captured place keeps is a refusal.
-template <class Body, class Tag>
-concept EpochBody =
-    EpochCall<Body, Tag> && EpochCaptures<Body, Tag>
-    && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag> && StoresNoEpochBorrowOutside<Body>;
-
-// An arena of a member tag whose bytes live in epochs (epochs above).  It
-// cannot copy or move.  Only the door builds it.
-template <ArenaMemberTag Tag>
-class[[= owns_its_storage{}]][[= ::foundation::brand::branded_arena{}]] EpochArena final {
-public:
-    using brand_type = Tag;
-
-    // The bytes of blocks that the arena keeps when an epoch ends, until
-    // set_retained_limit sets a different limit.
-    static constexpr std::size_t default_retained_bytes_limit = detail::BumpArenaCore::default_retained_bytes_limit;
-
-    // The count of blocks that one arena can hold, and the alignment of each.
-    static constexpr std::uint32_t max_blocks = detail::BumpArenaCore::max_blocks;
-    static constexpr std::size_t block_alignment = detail::BumpArenaCore::block_alignment;
-
-    EpochArena(EpochArena const&) = delete("an EpochArena owns its blocks alone: a copy would free them two times");
-    EpochArena& operator=(EpochArena const&) = delete("an EpochArena owns its blocks alone: a copy would free them two "
-                                                      "times");
-    EpochArena(EpochArena&&) = delete("an epoch names its arena: build a new arena instead");
-    EpochArena& operator=(EpochArena&&) = delete("an epoch names its arena: build a new arena instead");
-    ~EpochArena() = default;
-
-    // Calls body with the Epoch of a new epoch, and gives its result.  After
-    // the body, each byte that the epoch gave out dies.  The arena holds no
-    // byte here, because only an epoch gives bytes and each epoch ends them.
-    // No second epoch of the arena is open, because the gate refuses a body
-    // that reaches the arena and the rule brand-escape refuses a static that
-    // reaches it.  So the door checks neither at run time.
-    template <class Body>
-        requires EpochBody<Body, Tag>
-    std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> with_epoch(Body&& body) & noexcept {
-        Epoch<EpochOf<Tag>> epoch{core_};
-        if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
-            core_.end_epoch_();
-        } else {
-            std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> result =
-                ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
-            core_.end_epoch_();
-            return result;
-        }
-    }
-
-    // A body whose result holds a borrow or names the epoch brand binds to
-    // this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && (!EpochResult<std::invoke_result_t<Body &&, Epoch<EpochOf<Tag>>&>, Tag>)
-    void with_epoch(Body&&) & = delete(
-        "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each "
-        "byte that the epoch gave out: give a value with no reference and no address, or write a value that owns "
-        "its storage to a variable that the body captures");
-
-    // A body whose captures can keep a value of the epoch or reach the arena
-    // binds to this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag>
-                  && (!EpochCaptures<Body, Tag>)
-    void with_epoch(Body&&) & =
-        delete("the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena "
-               "through a path that is not const: capture each value that the body needs, by value or by a const "
-               "reference, and not the owner of the arena");
-
-    // A body that can store a borrow of the bytes of the epoch in a place that
-    // it captures binds to this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag>
-                  && EpochCaptures<Body, Tag> && (!StoresNoEpochBorrowOutside<Body>)
-    void with_epoch(Body&&) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-
-    // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-    // The test of the linear value comes before the call, so the twin reads
-    // no call of a body that holds none.
-    template <class Body>
-        requires LinearBody<Body> && std::is_invocable_v<Body&&, Epoch<EpochOf<Tag>>&>
-    void with_epoch(Body&&) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-
-    template <class Body>
-    void with_epoch(Body&&) && = delete("a temporary arena gives back its blocks at the end of the statement");
-
-    // The bytes of each block that the arena holds, also the blocks that it
-    // keeps for the next epoch.
-    [[nodiscard]] std::size_t retained_bytes() const noexcept { return core_.retained_bytes_; }
-
-    // The bytes of blocks that the arena keeps when an epoch ends.  The end
-    // of each later epoch reads the limit.  A limit of zero keeps only the
-    // first block.
-    void set_retained_limit(Quantity<unit::Byte, std::size_t> limit) & noexcept { core_.retained_limit_ = limit.raw(); }
-
-    [[nodiscard]] Quantity<unit::Byte, std::size_t> retained_limit() const noexcept {
-        return Quantity<unit::Byte, std::size_t>{core_.retained_limit_};
-    }
-
-private:
-    friend struct detail::BumpArenaDoor;
-
-    explicit EpochArena(ArenaBlockSize block_size) noexcept : core_{block_size} {}
-
-    detail::BumpArenaCore core_;
-};
-
 // The arena of a named arena tag, built in place by guaranteed elision, so a
 // member or a local of the type takes it with no move.
 template <class Tag, class... Refused>
     requires NamedArenaTag<Tag> && (sizeof...(Refused) == 0)
 [[nodiscard]] BumpArena<Tag> mint_bump_arena(ArenaBlockSize block_size) noexcept {
     return detail::BumpArenaDoor::open<Tag>(block_size);
-}
-
-// The epoch arena of a member tag, built in place by guaranteed elision.
-template <class Tag, class... Refused>
-    requires ArenaMemberTag<Tag> && (sizeof...(Refused) == 0)
-[[nodiscard]] EpochArena<Tag> mint_epoch_arena(ArenaBlockSize block_size) noexcept {
-    return detail::BumpArenaDoor::open_epoch<Tag>(block_size);
 }
 
 // The arena type of a Box of a named arena tag.

@@ -5,9 +5,9 @@
 // No code can move the arenas and the source, but the Box ends them.  A list whose
 // elements are bytes has raw blocks too.
 #include <foundation/Brand.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/BumpArena.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 
@@ -40,7 +40,7 @@ struct BumpHolder {
 };
 
 struct EpochHolder {
-    fc::Box<fc::EpochArena<Scratch::Arena>> owner;
+    fc::Box<::foundation::alloc::EpochArena<Scratch::Arena>> owner;
     int count = 0;
 };
 

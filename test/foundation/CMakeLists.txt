@@ -4606,7 +4606,7 @@ foundation_neg_compile_test(neg_core_bump_arena_make_linear_holder
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::Holder\\}; Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 foundation_neg_compile_test(neg_core_epoch_make_linear_token
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 # An object of an arena lives until the arena or the epoch ends, so it holds no
 # borrow of a different owner: a View, a reference to a scalar, an erased Ref, a
@@ -4635,10 +4635,10 @@ foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<First>; Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_family
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_run_of_a_member_tag
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_make_marked_borrow
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::OwnRef<int, Family>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
@@ -4650,13 +4650,13 @@ foundation_neg_compile_test(neg_core_bump_arena_build_array_of_erased_refs
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_scope
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_array_of_views
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::array\\(this Arena&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::array\\(this foundation::alloc::Epoch<Brand>&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >; Brand = foundation::core::EpochOf<Owner::Scratch>.*\\]."
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # A class that states an arena tag gives a Ref of the tag for each object, so only
 # an arena of the tag builds one.  The doors refuse each other class that states the
@@ -4775,28 +4775,28 @@ foundation_neg_compile_test(neg_core_for_each_field_private_address
 # the arena and no writer of a type that can hold the epoch brand, and the
 # arena gives no make outside an epoch.
 foundation_neg_compile_test(neg_core_bump_arena_epoch_gives_ref
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each byte")
 foundation_neg_compile_test(neg_core_bump_arena_epoch_gives_view
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each byte")
 foundation_neg_compile_test(neg_core_bump_arena_epoch_gives_holder
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each byte")
 foundation_neg_compile_test(neg_core_epoch_arena_capture_owner
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena")
 foundation_neg_compile_test(neg_core_epoch_arena_public_constructor
-  "foundation::core::EpochArena<Tag>::EpochArena\\(foundation::core::ArenaBlockSize\\) \\[with Tag = Owner::Scratch\\]. is private within this context"
-  "BumpArena\\.h:[0-9]+:[0-9]+: note: declared private here")
+  "foundation::alloc::EpochArena<Tag>::EpochArena\\(foundation::core::ArenaBlockSize\\) \\[with Tag = Owner::Scratch\\]. is private within this context"
+  "EpochArena\\.h:[0-9]+:[0-9]+: note: declared private here")
 foundation_neg_compile_test(neg_core_epoch_handle_from_arena
-  "no matching function for call to .foundation::core::Epoch<foundation::core::EpochOf<Owner::Scratch> >::Epoch\\(<brace-enclosed initializer list>\\)."
+  "no matching function for call to .foundation::alloc::Epoch<foundation::alloc::EpochOf<Owner::Scratch> >::Epoch\\(<brace-enclosed initializer list>\\)."
   "neg_core_epoch_handle_from_arena\\.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_epoch_arena_capture_const_ref
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena")
 foundation_neg_compile_test(neg_core_epoch_arena_capture_kept_ref
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena")
 # The gate of the captures cannot read a class that is not empty and that shows
 # no base and no member.  It gives no answer for such a class: the walk engine
@@ -4805,15 +4805,15 @@ foundation_neg_compile_test(neg_core_epoch_arena_capture_kept_ref
 foundation_neg_compile_test(neg_core_epoch_arena_capture_unread_class
   "static assertion failed: the walk of a gate reaches a class that it cannot read"
   "static assertion failed: unshown_capture::Unshown"
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &")
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &")
 # A View carries no brand, so the gate of the captures admits a capture of a
 # View by reference.  The store gate of the epoch refuses a body that can keep
 # a View of a run of the epoch in it.
 foundation_neg_compile_test(neg_core_epoch_body_keeps_a_view_of_a_run
-  "use of deleted function .void foundation::core::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
+  "use of deleted function .void foundation::alloc::EpochArena<Tag>::with_epoch\\(Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_epoch_arena_make_outside_epoch
-  "class foundation::core::EpochArena<Owner::Scratch>. has no member named .make."
+  "class foundation::alloc::EpochArena<Owner::Scratch>. has no member named .make."
   "neg_core_epoch_arena_make_outside_epoch\\.cpp:[0-9]+:[0-9]+: error")
 
 # Runs that share a table of counts.  A write of a View of a different count

@@ -4,7 +4,7 @@
 // type argument, and stops the build.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 template <class Arena>
@@ -14,7 +14,7 @@ struct Wrapper {
 
 struct Holder {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    Wrapper<::foundation::core::EpochArena<Scratch>> scratch;
+    Wrapper<::foundation::alloc::EpochArena<Scratch>> scratch;
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

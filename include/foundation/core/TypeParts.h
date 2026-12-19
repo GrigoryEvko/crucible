@@ -61,10 +61,11 @@ namespace foundation::core {
 
 // The mark of a handle of the base whose doors store an object only through the
 // gate ArenaKeeps of foundation/core/BumpArena.h, such as the Epoch of an
-// EpochArena.  An object that such a door stores holds borrows only of the
-// brand of the handle, and no door of the handle stores a borrow in a member of
-// it.  So a body of a frame that captures the handle by a reference that is not
-// const stores no borrow of the frame into it, and the store check of
+// EpochArena of foundation/alloc/EpochArena.h.  An object that such a door
+// stores holds borrows only of the brand of the handle, and no door of the
+// handle stores a borrow in a member of it.  So a body of a frame that
+// captures the handle by a reference that is not const stores no borrow of the
+// frame into it, and the store check of
 // foundation/core/CaptureStore.h reads the handle as no borrow slot and reads no
 // member of it.  The check trusts the mark only in a class of the base, and the
 // check file of each marked class pins its doors.
@@ -1437,7 +1438,7 @@ consteval unsigned char read_held_brands_() {
 template <std::meta::info Member>
 consteval bool refuse_epoch_member_() {
     static_assert(Member == std::meta::info{},
-                  "brand: a member of this class holds an epoch brand (EpochOf of foundation/core/BumpArena.h), and "
+                  "brand: a member of this class holds an epoch brand (EpochOf of foundation/alloc/EpochArena.h), and "
                   "the class does not name that brand as its member brand_type.  The end of an epoch ends each byte of "
                   "the brand, so the member would outlive them: keep the value inside the body of with_epoch, or state "
                   "using brand_type = the brand in the class or a public base.  The next message names the member");

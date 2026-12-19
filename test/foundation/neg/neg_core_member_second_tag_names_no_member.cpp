@@ -3,7 +3,7 @@
 // build at the second tag.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 #include <cstddef>
@@ -11,7 +11,7 @@
 struct Holder {
     struct[[= ::foundation::brand::arena_member_brand{}]] Named final {};
     struct[[= ::foundation::brand::arena_member_brand{}]] Spare final {};
-    ::foundation::core::EpochArena<Named> named = ::foundation::core::mint_epoch_arena<Named>(
+    ::foundation::alloc::EpochArena<Named> named = ::foundation::alloc::mint_epoch_arena<Named>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 

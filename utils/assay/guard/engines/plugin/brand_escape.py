@@ -44,7 +44,7 @@ Scope brands
 Arena brands
     A member arena tag (arena_member_brand of include/foundation/Brand.h) names
     the one arena that a class holds as a member, and an epoch brand
-    (epoch_brand, EpochOf<Tag> of include/foundation/core/BumpArena.h) names
+    (epoch_brand, EpochOf<Tag> of include/foundation/alloc/EpochArena.h) names
     the bytes of one epoch (linear.cpp, the arena brands).  The three kinds:
       arena-member              a member tag that does not name exactly one
                                 member of the class that nests it, and a local

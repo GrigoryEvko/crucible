@@ -3,14 +3,14 @@
 // Through it, the body could open a second epoch of the same arena.  The gate
 // of with_epoch refuses the capture at compile time.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
@@ -18,7 +18,7 @@ int main() {
     Owner owner{};
     auto const owner_ref = ::foundation::core::to(owner);
     return owner.scratch.with_epoch(
-        [owner_ref](::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [owner_ref](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
             static_cast<void>(owner_ref);
             return *epoch.make<int>(::foundation::effects::testing::test().alloc, 5);
         });

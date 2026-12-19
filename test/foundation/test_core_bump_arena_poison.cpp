@@ -13,7 +13,7 @@
 // a probe of raw memory, in an opt-out region.  The run-time check of the
 // poison covers such a route, which no type can see.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Ref.h>
@@ -29,7 +29,7 @@ namespace {
 struct Scratch {
     struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
 
-    ::foundation::core::EpochArena<Arena> arena = ::foundation::core::mint_epoch_arena<Arena>(
+    ::foundation::alloc::EpochArena<Arena> arena = ::foundation::alloc::mint_epoch_arena<Arena>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
@@ -40,7 +40,7 @@ int main() {
 
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[address-value-epoch]: the address of a value of an epoch leaves the epoch as a number")
     std::uintptr_t const address = scratch.arena.with_epoch(
-        [](::foundation::core::Epoch<::foundation::core::EpochOf<Scratch::Arena>>& epoch) noexcept {
+        [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Scratch::Arena>>& epoch) noexcept {
             auto const value =
                 epoch.make<std::uint64_t>(::foundation::effects::testing::test().alloc, std::uint64_t{0x5EED});
             return __builtin_bit_cast(std::uintptr_t, __builtin_addressof(*value));

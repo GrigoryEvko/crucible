@@ -3,7 +3,7 @@
 // the epoch reads ended bytes.  The gate of with_epoch refuses the capture at
 // compile time.
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Effect.h>
 
@@ -11,15 +11,15 @@
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
 int main() {
     Owner owner{};
-    ::foundation::core::Option<::foundation::core::Ref<int, ::foundation::core::EpochOf<Owner::Scratch>>> kept{};
+    ::foundation::core::Option<::foundation::core::Ref<int, ::foundation::alloc::EpochOf<Owner::Scratch>>> kept{};
     owner.scratch.with_epoch(
-        [&kept](::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [&kept](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
             kept = ::foundation::core::some(epoch.make<int>(::foundation::effects::testing::test().alloc, 5));
         });
     return kept.is_some() ? 1 : 0;

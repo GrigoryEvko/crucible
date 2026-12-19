@@ -4,7 +4,7 @@
 // the statement admits nothing in an epoch (objects of an arena of
 // foundation/core/BumpArena.h).
 
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -18,9 +18,9 @@ struct Other {
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Other::Values>{}]]
         Scratch final {};
-    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(Bytes{4096});
+    ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(Bytes{4096});
 };
-using ScratchEpoch = ::foundation::core::Epoch<::foundation::core::EpochOf<Owner::Scratch>>;
+using ScratchEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>;
 
 namespace {
 struct Holder {

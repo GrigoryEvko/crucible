@@ -192,7 +192,8 @@ public:
 }  // namespace detail
 
 // The door of an arena and of an epoch (foundation/core/BumpArena.h), which
-// builds the key of each build.
+// builds the key of each build.  The epochs of foundation/alloc/EpochArena.h
+// reach it through their door to the core of an arena.
 class ArenaRefDoor;
 
 // The key of the build of one object of type T in an arena of the tag: a named
@@ -247,7 +248,7 @@ namespace detail {
 }
 
 // True when brand is the brand of an arena: a member tag, a family tag or an
-// epoch brand of foundation/core/BumpArena.h, each of which carries its mark of
+// epoch brand of foundation/alloc/EpochArena.h, each of which carries its mark of
 // foundation/Brand.h.  A Ref of an arena keeps the brand of its arena, so a
 // store of the Ref names its arena, and no erased Ref of an arena exists.
 [[nodiscard]] consteval bool names_arena_brand_(std::meta::info brand) {

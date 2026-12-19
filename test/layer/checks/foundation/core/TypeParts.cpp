@@ -3,6 +3,7 @@
 #include <foundation/core/TypeParts.h>
 
 #include <foundation/Brand.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/BumpArena.h>
@@ -468,12 +469,12 @@ struct Holding {
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
     struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
-    core::EpochArena<Scratch> scratch =
-        core::mint_epoch_arena<Scratch>(core::Quantity<core::unit::Byte, std::size_t>{4096});
+    ::foundation::alloc::EpochArena<Scratch> scratch =
+        ::foundation::alloc::mint_epoch_arena<Scratch>(core::Quantity<core::unit::Byte, std::size_t>{4096});
     core::BumpArena<Bump> bump = core::mint_bump_arena<Bump>(core::Quantity<core::unit::Byte, std::size_t>{4096});
 };
 
-using ScratchEpoch = core::EpochOf<Owner::Scratch>;
+using ScratchEpoch = ::foundation::alloc::EpochOf<Owner::Scratch>;
 
 // A carrier of the epoch brand holds the brand in its members, also through a
 // public base.
@@ -489,7 +490,7 @@ struct DerivedCarrier : Carrier {
 // object holds, so it takes no member tag.
 struct ViewerBrand {};
 struct Viewer {
-    core::Option<core::Ref<Holding<core::EpochArena<Owner::Scratch>>, ViewerBrand>> scratch{};
+    core::Option<core::Ref<Holding<::foundation::alloc::EpochArena<Owner::Scratch>>, ViewerBrand>> scratch{};
 };
 
 // Each read of the kept parts below runs the member check of its class.  A
@@ -506,9 +507,9 @@ static_assert(held_brands_v<ScratchEpoch> == bit_of_(HeldBrand::epoch));
 static_assert(held_brands_v<Stamp<ScratchEpoch>> == bit_of_(HeldBrand::epoch));
 static_assert(held_brands_v<Carrier> == bit_of_(HeldBrand::epoch));
 static_assert(held_brands_v<DerivedCarrier> == bit_of_(HeldBrand::epoch));
-static_assert(held_brands_v<core::EpochArena<Owner::Scratch>> == bit_of_(HeldBrand::member_arena));
+static_assert(held_brands_v<::foundation::alloc::EpochArena<Owner::Scratch>> == bit_of_(HeldBrand::member_arena));
 static_assert(held_brands_v<Holding<Holding<core::BumpArena<Owner::Bump>>>> == bit_of_(HeldBrand::member_arena));
-static_assert(held_brands_v<core::Ref<Holding<core::EpochArena<Owner::Scratch>>, ViewerBrand>> == 0);
+static_assert(held_brands_v<core::Ref<Holding<::foundation::alloc::EpochArena<Owner::Scratch>>, ViewerBrand>> == 0);
 static_assert(held_brands_v<Stamp<CRUCIBLE_SCOPE_BRAND>> == bit_of_(HeldBrand::scope));
 static_assert(held_brands_v<Stamp<CRUCIBLE_FRESH_BRAND>> == bit_of_(HeldBrand::fresh));
 static_assert(held_brands_v<Owner> == 0);

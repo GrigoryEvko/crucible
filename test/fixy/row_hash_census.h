@@ -71,6 +71,7 @@
 #include <foundation/core/FlagBits.h>
 #include <fixy/Elementwise.h>
 #include <fixy/Reductions.h>
+#include <fixy/EpochArena.h>
 #include <fixy/EpochVersioned.h>
 #include <fixy/Fn.h>
 #include <fixy/fp/Canonicalize.h>
@@ -511,7 +512,10 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::foundation::os::side, "the role of the offset of a range of the page source: an empty tag that a Side "
                                "names at compile time, and no value"},
     {^^::foundation::alloc, "the layout of an allocation: a count of bytes and an alignment that the allocation door "
-                            "takes, words of a request that carry no grade"},
+                            "takes, words of a request that carry no grade.  Also the epoch arenas: an arena holds "
+                            "storage and makes no claim about the objects in it, an epoch lives in the frame of "
+                            "with_epoch and holds a borrow of the arena, and the brand of the epochs is an empty "
+                            "tag that holds nothing"},
     {^^::foundation::alloc::side, "the roles of the bases and the lengths of a window record: empty tags that a Side "
                                   "names at compile time, and no value"},
     {^^::foundation::heap, "the typed testing door of the allocator: the scope of the heap of a thread and its "
@@ -1215,20 +1219,15 @@ inline constexpr StatedZero kZeros[] = {
      "nothing"},
     {^^::foundation::core::BumpArena,
      "the blocks of an arena: it holds storage and makes no claim about the objects in it"},
-    {^^::foundation::core::EpochArena,
-     "the blocks of an epoch arena: it holds storage and makes no claim about the objects in it"},
-    {^^::foundation::core::Epoch,
-     "the handle of one epoch of an arena: it lives in the frame of with_epoch and holds a borrow of the arena"},
     {^^::foundation::core::ArenaBuilds,
-     "the base of the doors make, array and build_array of an arena and an epoch: it holds no member, and it is never "
-     "a value in a signature"},
+     "the base of the doors make, array, build_array and write_array of a BumpArena: it holds no member, and it is "
+     "never a value in a signature"},
     {^^::foundation::core::ArenaRun, "a run of elements of an arena: a borrow, as a View is"},
     {^^::foundation::core::ArenaPosition,
      "the position of one object in its arena: an identity, a block and an offset, and never a value in a kernel "
      "signature"},
     {^^::foundation::core::ArenaBlockSize,
      "the size of the blocks of an arena: a count of bytes above zero, and never a value in a kernel signature"},
-    {^^::foundation::core::EpochOf, "the brand of the epochs of an arena: an empty tag that holds nothing"},
     {^^::foundation::core::ArenaBuildKey,
      "the key of the build of one object of an arena: it lives for one constructor, and never a value in a kernel "
      "signature"},

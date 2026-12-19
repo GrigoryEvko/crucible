@@ -3,7 +3,7 @@
 // (foundation/core/TypeParts.h) stops the build at the second member.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 #include <cstddef>
@@ -12,7 +12,7 @@ struct Holder {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
     ::foundation::core::BumpArena<Scratch> bump = ::foundation::core::mint_bump_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
-    ::foundation::core::EpochArena<Scratch> epochs = ::foundation::core::mint_epoch_arena<Scratch>(
+    ::foundation::alloc::EpochArena<Scratch> epochs = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 

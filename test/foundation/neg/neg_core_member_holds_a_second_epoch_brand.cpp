@@ -3,7 +3,7 @@
 // parts of the class (foundation/core/TypeParts.h) stops the build.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 struct[[= ::foundation::brand::arena_member_brand{}]] First final {};
@@ -15,9 +15,9 @@ struct Stamp {
 };
 
 struct Holder {
-    using brand_type = ::foundation::core::EpochOf<First>;
-    Stamp<::foundation::core::EpochOf<First>> first{};
-    ::foundation::core::Option<Stamp<::foundation::core::EpochOf<Second>>> second{};
+    using brand_type = ::foundation::alloc::EpochOf<First>;
+    Stamp<::foundation::alloc::EpochOf<First>> first{};
+    ::foundation::core::Option<Stamp<::foundation::alloc::EpochOf<Second>>> second{};
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

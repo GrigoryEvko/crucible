@@ -5,7 +5,7 @@
 // (foundation/core/TypeParts.h) reads each depth, and stops the build.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 template <class Value>
@@ -15,7 +15,7 @@ struct Wrapper {
 
 struct Holder {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    Wrapper<Wrapper<::foundation::core::EpochArena<Scratch>>> scratch;
+    Wrapper<Wrapper<::foundation::alloc::EpochArena<Scratch>>> scratch;
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

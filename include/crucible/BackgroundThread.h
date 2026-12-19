@@ -22,6 +22,7 @@
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/EpochArena.h>
 #include <fixy/Mutation.h>
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
@@ -63,7 +64,7 @@ namespace crucible {
 class PlanScratch {
 public:
     struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
-    using Epoch = ::foundation::core::Epoch<::fixy::EpochOf<Arena>>;
+    using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
     explicit PlanScratch(::fixy::ArenaBlockSize block_size) noexcept
         : arena{::fixy::mint_epoch_arena<Arena>(block_size)} {}
     ::fixy::EpochArena<Arena> arena;

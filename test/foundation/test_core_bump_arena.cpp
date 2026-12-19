@@ -1,10 +1,12 @@
-// Tests of foundation/core/BumpArena.h: the allocations, the brands and the
-// epochs.  The model of the arrays of an epoch runs as a property of
-// fixy/check/Property.h, which shrinks a failure to few small arrays.
+// Tests of foundation/core/BumpArena.h and foundation/alloc/EpochArena.h: the
+// allocations, the brands and the epochs.  The model of the arrays of an epoch
+// runs as a property of fixy/check/Property.h, which shrinks a failure to few
+// small arrays.
 
 #include <foundation/core/BumpArena.h>
 
 #include <foundation/Platform.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Link.h>
@@ -35,11 +37,11 @@ using ::foundation::core::Address;
 using ::foundation::core::address_of;
 using ::foundation::core::ArenaRun;
 using ::foundation::core::ArenaWriteLease;
+using ::foundation::alloc::Epoch;
+using ::foundation::alloc::EpochArena;
+using ::foundation::alloc::EpochOf;
 using ::foundation::core::BumpArena;
-using ::foundation::core::Epoch;
-using ::foundation::core::EpochArena;
 using ::foundation::core::ElementCount;
-using ::foundation::core::EpochOf;
 using ::foundation::core::Ref;
 using ::foundation::core::RunStart;
 using ::foundation::core::View;
@@ -67,7 +69,7 @@ struct Scratch {
     struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
 
     explicit Scratch(::foundation::core::ArenaBlockSize block) noexcept
-        : arena{::foundation::core::mint_epoch_arena<Arena>(block)} {}
+        : arena{::foundation::alloc::mint_epoch_arena<Arena>(block)} {}
 
     EpochArena<Arena> arena;
 };

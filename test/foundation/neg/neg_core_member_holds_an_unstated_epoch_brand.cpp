@@ -4,7 +4,7 @@
 // of the class (foundation/core/TypeParts.h) stops the build.
 
 #include <foundation/Brand.h>
-#include <foundation/core/BumpArena.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Choice.h>
 
 struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
@@ -15,7 +15,7 @@ struct Stamp {
 };
 
 struct Holder {
-    Stamp<::foundation::core::EpochOf<Scratch>> stamp{};
+    Stamp<::foundation::alloc::EpochOf<Scratch>> stamp{};
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

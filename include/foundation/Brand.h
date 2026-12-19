@@ -229,14 +229,15 @@ template <class Other>
 struct outlived_by {};
 
 // The mark of an owner class with a member tag among its type arguments, such
-// as BumpArena and EpochArena of foundation/core/BumpArena.h, whose first
-// argument is the brand, and SlotMap of foundation/core/SlotMap.h, whose third
+// as BumpArena of foundation/core/BumpArena.h and EpochArena of
+// foundation/alloc/EpochArena.h, whose first argument is the brand, and
+// SlotMap of foundation/core/SlotMap.h, whose third
 // argument is the brand.  The rule brand-escape reads it, with
 // arena_member_brand on the argument at any position.
 struct branded_arena {};
 
-// The mark of an epoch brand: EpochOf<Tag> of foundation/core/BumpArena.h, the
-// brand of the bytes of one epoch of an epoch arena.  The end of an epoch
+// The mark of an epoch brand: EpochOf<Tag> of foundation/alloc/EpochArena.h,
+// the brand of the bytes of one epoch of an epoch arena.  The end of an epoch
 // ends those bytes.  The rule brand-escape refuses an epoch brand in an object
 // of static or thread storage duration, and in a member of a class that does
 // not state the brand as its brand_type.

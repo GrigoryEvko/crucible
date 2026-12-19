@@ -3,6 +3,7 @@
 #include <foundation/core/CaptureStore.h>
 
 #include <foundation/Brand.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
@@ -263,11 +264,11 @@ static_assert(!is_refused<CapturesMarkedOwnerOfTheBase>());
 // member by member below.
 struct EpochOwner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-    EpochArena<Scratch> arena;
+    ::foundation::alloc::EpochArena<Scratch> arena;
 };
 struct CapturesEpoch {
-    using brand_type = EpochOf<EpochOwner::Scratch>;
-    Epoch<brand_type>& epoch;
+    using brand_type = ::foundation::alloc::EpochOf<EpochOwner::Scratch>;
+    ::foundation::alloc::Epoch<brand_type>& epoch;
 };
 struct[[= keeps_own_borrows{}]] MarkedHandleOfTheBase {
     Option<View<int>> held{};

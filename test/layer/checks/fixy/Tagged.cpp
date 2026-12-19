@@ -3,6 +3,7 @@
 #include <fixy/Tagged.h>
 
 #include <foundation/Brand.h>
+#include <foundation/alloc/EpochArena.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
@@ -201,7 +202,7 @@ static_assert(
 static_assert(!core::detail::is_stated_address_(core::detail::type_parts_v<Tagged<int*, tags::source::External>>));
 static_assert(core::ArenaKeeps<Cookie, Family> && !core::ArenaKeeps<Tagged<int*, tags::source::External>, Family>);
 
-using MemberEpoch = core::Epoch<core::EpochOf<Member>>;
+using MemberEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Member>>;
 using KeptCookie = core::Option<Cookie>;
 using CookieBody = decltype([](KeptCookie& kept) noexcept {
     return [&kept](MemberEpoch&) noexcept { kept = core::none; };
