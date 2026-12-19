@@ -2811,6 +2811,24 @@ def kind_cases(expect: testing.Expect) -> None:
         and values["vessel build"] > values["vessel tests"]
         and values["parse"] == heavy.GB_PER_JOB,
     )
+    after_build = {
+        name: gate.tests_gb_per_job(name)
+        for name in ("default", "release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz", "syntax-x86-64")
+    }
+    tested_rows = ("release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz")
+    expect(
+        f"after its build of all, a configuration other than ALWAYS reserves its test kind, below its largest kind, "
+        f"while ALWAYS, whose suite compiles each fixture, and a configuration with no row keep their memory: "
+        f"{after_build}",
+        after_build["default"] is None
+        and after_build["syntax-x86-64"] is None
+        and all(
+            (value := after_build[name]) is not None
+            and rounds_up(value, heavy.KIND_GB_PER_JOB[name]["test"])
+            and value < values[name]
+            for name in tested_rows
+        ),
+    )
 
 
 def memory_cases(expect: testing.Expect) -> None:

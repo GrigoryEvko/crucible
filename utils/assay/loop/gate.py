@@ -194,7 +194,14 @@ Vessel
     slot: the largest kind of KIND_GB_PER_JOB of the step that holds it
     (gb_per_job_of(), the memory and the budget of assay.loop.heavy).  A
     lease of `loop test` builds and tests, so it reserves the largest of
-    the three kinds.  The vessel builds with the memory of a shard compile,
+    the three kinds.  A configuration of objects other than ALWAYS builds
+    the target all first (settle_built()), and after that build its lease
+    reserves the memory of one test (tests_gb_per_job()), so the slots of
+    its tests are not held at the memory of a compile.  ALWAYS keeps the
+    largest kind, because its suite compiles each fixture.  The few
+    fixtures of other configurations, such as those of the label
+    vessel_neg, compile within the reserve of the pool, which reads the
+    available memory at each take.  The vessel builds with the memory of a shard compile,
     and its lease then reserves the memory of a vessel test for the ctest
     step.  The lease has the weight VESSEL_WEIGHT among the leases of the
     gate (the weight of assay.loop.heavy).  The weight stays 1, because
@@ -2168,6 +2175,21 @@ def repair_index(tree: Path) -> None:
     git.run_any_exit(tree, "update-index", "-q", "--refresh", timeout_s=proc.TOOL_S)
 
 
+def tests_gb_per_job(name: str) -> float | None:
+    """Return the memory of one test job of a configuration after its build of all, in GB, or None (the memory).
+
+    A configuration of objects other than ALWAYS runs its tests after its build of all, so its lease reserves the
+    test kind of KIND_GB_PER_JOB of assay.loop.heavy from then on.  ALWAYS compiles each fixture in its suite, so it
+    keeps the largest kind, and a configuration with no row in KIND_GB_PER_JOB keeps GB_PER_JOB: each gives None.
+
+    Args:
+        name: The name of the configuration
+    """
+    if name == ALWAYS or name not in heavy.KIND_GB_PER_JOB:
+        return None
+    return heavy.gb_per_job_of(name, heavy.TEST_KINDS)
+
+
 def build_directory(tree: Path, configuration: Configuration) -> Path:
     """Return the build directory of a configuration in a tree, such as the warm tree."""
     return tree / configuration.build
@@ -3718,6 +3740,9 @@ class Step:
             problems = self.settle_built(configuration, share)
             if problems:
                 return problems, (), ()
+            tests_gb = tests_gb_per_job(configuration.name)
+            if tests_gb is not None:
+                share.lease.set_gb_per_job(tests_gb)
         build = build_directory(self.gate.tree, configuration)
         report = build / affected.STATE_DIRECTORY / "junit.xml"
         report.unlink(missing_ok=True)
