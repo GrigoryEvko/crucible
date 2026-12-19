@@ -921,9 +921,16 @@ private:
     }
 
     // Posts the ticket of each range after range 0 to the mailbox of the
-    // member that the map names for it, and wakes that member (the map).  A
-    // full mailbox keeps the ticket of another call, and its range goes to
-    // the takes from its back.  Complexity: O(workers).
+    // member that the map names for it, then wakes each member that took a
+    // post (the map).  A full mailbox keeps the ticket of another call, and its
+    // range goes to the takes from its back.
+    //
+    // Each ticket goes into its mailbox before the first wake.  A wake of a
+    // parked member is a system call, and a member that still searches takes
+    // its ticket with no wake.  So a searching member starts at once, and
+    // does not wait behind the wakes of the members before it, run out of its
+    // rounds of search, and park, so that the next call wakes it again.
+    // Complexity: O(workers).
     [[nodiscard]] PostedTickets post_tickets_(std::uint32_t caller, FrameDepth depth, std::uint32_t ranges,
                                               CallSlot& slot) const noexcept {
         PostedTickets posted{};
@@ -935,12 +942,14 @@ private:
                                 if (mailbox_(member).try_post(ticket)) {
                                     static_cast<void>(posted.append(PostedTicket{.member = member, .range = range})
                                                           .expect("a call posts one ticket for each member"));
-                                    roster_.wake_one(key_, RosterWorker{member});
                                 } else {
                                     static_cast<void>(slot.settle(1));
                                 }
                                 ++range;
                             });
+        for (PostedTicket const& ticket : posted) {
+            roster_.wake_one(key_, RosterWorker{ticket.member});
+        }
         return posted;
     }
 
