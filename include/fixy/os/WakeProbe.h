@@ -1,15 +1,13 @@
 #pragma once
 
-// The sources of the wake cost of the process (the wait facts of the process
-// of fixy/os/SpinBudget.h), in their order:
+// The probe of the wake cost of the process, the second source of the wait
+// facts of the process of fixy/os/SpinBudget.h.  The first source is the
+// measured futex wake of the host profile of the process
+// (fix_wake_cost_from_profile of fixy/os/SpinBudget.h).
 //
-//   fix_wake_cost_from_profile(measured)
-//                          the measured futex wake of the host profile of the
-//                          process, the first source
 //   probe_wake_cost_once(ctx)
 //                          one probe at the first start of a pipeline or of a
-//                          pool, the second source, when no source wrote the
-//                          wake cost
+//                          pool, when no source wrote the wake cost
 //
 // Probe
 //   The probe starts one responder thread, and the starter and the responder
@@ -43,15 +41,6 @@ namespace fixy::time {
 // The turns of the plain arm that the starter waits before each round of the
 // probe, so the responder is asleep (probe): about 30 us of PAUSE.
 inline constexpr std::uint32_t kProbeRestTurns = 1024;
-
-// Writes the measured futex wake of the host profile of the process
-// (futex_wake of fixy/os/HostProfile.h) as the wake cost of the process, the
-// first source.  The load of the host profile of the process calls it when
-// the profile holds that measure.  True when the write took: no other
-// profile wrote first.
-[[nodiscard]] inline bool fix_wake_cost_from_profile(::foundation::os::WaitNanoseconds measured) noexcept {
-    return detail::fix_wake_cost_(WakeSource::profile, measured);
-}
 
 // The median of the round trips of the probe: the value at the middle place
 // after an insertion sort of the kWakeProbeRounds values.  Complexity:

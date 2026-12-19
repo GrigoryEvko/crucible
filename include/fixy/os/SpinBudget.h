@@ -87,7 +87,8 @@
 //             (cpu_times_of_line and steal_share_of of fixy/os/HostReads.h)
 //   The wake cost comes from three sources, in this order:
 //     1. the host profile of the process (fixy/os/HostProfile.h), when it
-//        holds a measured futex wake (WakeSource::profile)
+//        holds a measured futex wake: its load writes the measure through
+//        fix_wake_cost_from_profile (WakeSource::profile)
 //     2. else one probe at the first start of a pipeline or of a pool: a
 //        futex ping-pong of kWakeProbeRounds round trips between the starter
 //        and a new thread, whose median it takes (fixy/os/WakeProbe.h).  The
@@ -245,8 +246,8 @@ namespace detail {
 // Writes the wake cost of the process from source, and gives the spin of the
 // budget of the process again (wait facts of the process).  True when the
 // write took: no source of the same or a higher rank wrote first.  The
-// sources are the probe of fixy/os/WakeProbe.h and the load of the host
-// profile of the process.
+// sources are the probe of fixy/os/WakeProbe.h and fix_wake_cost_from_profile
+// below.
 [[nodiscard]] bool fix_wake_cost_(WakeSource source, ::foundation::os::WaitNanoseconds wake) noexcept;
 
 // True for the one caller that may probe the wake cost: the first caller,
@@ -269,6 +270,16 @@ namespace detail {
 // read takes the bare tag of Nondet.
 [[nodiscard]] inline ::foundation::os::WaitFacts wait_facts_of_process(eff::cap::Nondet /*nondet*/) noexcept {
     return detail::read_wait_facts_();
+}
+
+// Writes the measured futex wake of the host profile of the process
+// (futex_wake of fixy/os/HostProfile.h) as the wake cost of the process, the
+// first source.  The load of the host profile of the process
+// (load_host_topology of fixy/concurrent/ParallelismRule.h) calls it when the
+// kept profile holds that measure.  True when the write took: no other
+// profile wrote first.
+[[nodiscard]] inline bool fix_wake_cost_from_profile(::foundation::os::WaitNanoseconds measured) noexcept {
+    return detail::fix_wake_cost_(WakeSource::profile, measured);
 }
 
 class SpinDeadline;

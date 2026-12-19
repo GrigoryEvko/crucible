@@ -74,11 +74,13 @@
 #include <fixy/os/Environment.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/SpinBudget.h>
 #include <fixy/os/Topology.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -251,6 +253,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<HostFacts> host_fact
 // changes only the placement of the threads and the timing of their waits,
 // and never a bit of a result, so a wrong file can cost speed but no result.
 // The cell is one object for the process, as the cell of the topology is.
+// The load writes the measured futex wake of the kept profile as the wake
+// cost of the process (fix_wake_cost_of below).
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::HostProfile> host_profile_cell{};
 
 // The SMT declaration of each host, which the trust of a profile with no
@@ -271,6 +275,19 @@ inline constexpr ::fixy::topology::SmtDeclaration host_smt_declaration = ::fixy:
         .numa_nodes = topo.numa_nodes(),
         .thread_start_bytes = kThreadStartBytes,
     };
+}
+
+// Writes the measured futex wake of a kept profile as the wake cost of the
+// process (fix_wake_cost_from_profile of fixy/os/SpinBudget.h).  A profile
+// with no such measure writes nothing, so the probe or the default gives the
+// wake cost.  A second write of a profile takes no effect.
+inline void fix_wake_cost_of(::fixy::topology::HostProfile const& profile) noexcept {
+    profile.futex_wake().match(
+        [](::fixy::topology::Nanoseconds wake) noexcept {
+            static_cast<void>(
+                ::fixy::time::fix_wake_cost_from_profile(::foundation::os::WaitNanoseconds{std::uint64_t{wake.raw()}}));
+        },
+        []() noexcept {});
 }
 
 }  // namespace parallelism_rule_detail
@@ -329,6 +346,8 @@ public:
     // Probes the topology of the host one time for the process, as
     // load_host_facts does, and gives the kept topology as a Ref of the erased
     // brand.  The cell lives to the end of the process, so the Ref does too.
+    // The first load also keeps the host profile of the user, and writes its
+    // measured futex wake as the wake cost of the process.
     template <typename Ctx>
         requires CtxFitsHostFactsLoad<Ctx>
     [[nodiscard, gnu::cold]] static auto load_host_topology(Ctx const& ctx) noexcept {
@@ -341,14 +360,16 @@ public:
         // The read of the file comes before the gate of the cell, so a second
         // load that races the first spins only for the move of the profile
         // and not for a read of a file.  Two racing loads read the file two
-        // times, and the cell keeps the profile of the first.
+        // times, and the cell keeps the profile of the first.  Each load
+        // writes the wake cost from the kept profile, so the two write the
+        // measure of one file.
         if (!parallelism_rule_detail::host_profile_cell.initialized()) {
             ::fixy::topology::HostProfile profile = ::fixy::topology::load_user_host_profile(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
                 *::fixy::env::switches());
-            static_cast<void>(parallelism_rule_detail::host_profile_cell.get_or_init(
+            parallelism_rule_detail::fix_wake_cost_of(*parallelism_rule_detail::host_profile_cell.get_or_init(
                 ctx, [&profile]() noexcept { return std::move(profile); }));
         }
         return topology;

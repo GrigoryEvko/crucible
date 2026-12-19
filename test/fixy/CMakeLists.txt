@@ -6975,11 +6975,14 @@ fixy_test(test_host_profile)
 # The trust of the machine model in each level of the topology: one CPU of
 # each core for a trusted SMT level, and each CPU for one that is not.
 fixy_test(test_machine_model)
-# The trust of the host in the cell of the rule: the declaration before the
-# load, and the measure of the kept profile after it.  The test writes the
-# profile into the empty directory of host profiles that the test launcher
-# gives it in the build directory.
-fixy_test(test_host_trust)
+# The load of the host profile of the process: the trust of the host in the
+# cell of the rule, and the wake cost of the process from the futex wake of
+# the kept profile.  The test writes the profile into the empty directory of
+# host profiles that the test launcher gives it in the build directory.  The
+# load keeps one profile for each process, so the profile with a futex-wake
+# line and the profile with none are two parts.  The part count must be
+# kParts of the test.
+fixy_parted_test(test_host_profile_load 2)
 
 # Topology::probe_tree reads a sysfs tree under another root, and only a
 # context that owns the Test capability reaches it.

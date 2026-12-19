@@ -1,5 +1,6 @@
-// The wait facts of the process of fixy/os/SpinBudget.h, and the sources of
-// its wake cost of fixy/os/WakeProbe.h.
+// The wait facts of the process of fixy/os/SpinBudget.h, and the two sources
+// of its wake cost: the probe of fixy/os/WakeProbe.h and the profile door of
+// fixy/os/SpinBudget.h.
 //
 // The inverse of the rate turns ticks back into nanoseconds.  The start-up hook
 // measured the pause and read the steal of the host.  The first probe writes
