@@ -60,10 +60,12 @@ struct {
 
 /*
  * The state that the tracepoint gives for an outgoing task that a preemption
- * takes off the CPU: TASK_REPORT_MAX of the kernel.  A task that stays
- * runnable with no preemption, such as one that yields, gives 0, and a task
- * that waits gives one bit of its sleep state (__trace_sched_switch_state of
- * include/trace/events/sched.h).
+ * takes off the CPU: TASK_REPORT_MAX of the kernel, which is
+ * TASK_REPORT_IDLE << 1, that is 0x80 << 1 = 0x100.  __trace_sched_switch_state
+ * of include/trace/events/sched.h gives it for each preemption, whatever the
+ * state of the task.  A task that stays runnable with no preemption, such as
+ * one that yields, gives 0, and a task that waits gives one bit of its sleep
+ * state, below 0x100.  So a test of 0 alone misses each preemption.
  */
 #define SCHED_SWITCH_PREEMPTED 0x100L
 
