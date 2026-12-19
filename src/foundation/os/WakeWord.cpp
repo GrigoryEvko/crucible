@@ -1,11 +1,14 @@
 // The door file of the wake word (foundation/os/WakeWord.h): the futex wake of
-// the cold wake.  It issues the raw primitive of foundation/os/Syscall.h, and
-// foundation/os/FutexWords.h gives the words of the call, so this file includes
-// no system header.
+// the cold wake, and the futex wait and wake of the word waits.  It issues the
+// raw primitive of foundation/os/Syscall.h, and foundation/os/FutexWords.h
+// gives the words of the call, so this file includes no system header.
 
 #include <foundation/os/WakeWord.h>
 
 #include <foundation/NoObject.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/Syscall.h>
 
@@ -33,6 +36,30 @@ void WakeWord::issue_wake_() const noexcept {
                                     Word{kFutexWakePrivate}, Word{1U});
     static_cast<void>(answer);
     static_cast<void>(wakes_.fetch_add_acq_rel(1U));
+}
+
+void wait_word_while(core::Atomic<std::uint32_t> const& word, std::uint32_t value) noexcept {
+    // A wait with no deadline has the address zero in the fourth word, and
+    // the bitset in the sixth word matches each wake.
+    long const answer =
+        raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)}, Word{kFutexWaitBitsetPrivate},
+                    Word{value}, Word{}, Word{}, Word{kFutexBitsetMatchAny});
+    // Zero is a wake, eagain is a word that held another value, and eintr is
+    // a signal.  Each other answer is a defect, because the word belongs to
+    // the process and the wait has no deadline.
+    bool const is_end_of_wait =
+        answer == 0 || answer == -static_cast<long>(Errno::eagain) || answer == -static_cast<long>(Errno::eintr);
+    if (!is_end_of_wait) {
+        core::fatal("foundation: the kernel refused a futex wait on a word of the process, with the answer {}", answer);
+    }
+}
+
+void wake_word_waiters(core::Atomic<std::uint32_t> const& word) noexcept {
+    // A wake on a word of the process gives the count of the woken waiters,
+    // and no error, so the answer is not read.
+    long const answer = raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)},
+                                    Word{kFutexWakePrivate}, Word{0x7FFFFFFFU});
+    static_cast<void>(answer);
 }
 
 }  // namespace foundation::os

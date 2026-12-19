@@ -3876,6 +3876,10 @@ crucible_test_reads_emulator(test_alloc_chunk_map)
 # each chunk has one claim.  The tsan preset runs it with no suppression.
 foundation_test(test_alloc_chunk_source)
 target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
+# The word waits of foundation/os/WakeWord.h: a wait on another value returns,
+# and a wake ends the wait of each waiter of a word.
+foundation_test(test_os_word_wait)
+target_link_libraries(test_os_word_wait PRIVATE fixy)
 # The dirty chunks of foundation/alloc/Window.h: the census of a release, the
 # new life of a take, the stacks of the nodes, and eight threads that send
 # chunks through one stack.  The tsan preset runs it with no suppression.

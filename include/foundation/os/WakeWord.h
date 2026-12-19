@@ -11,6 +11,23 @@
 //   word.count_wakes()      the futex wakes that the word issued, for a test
 //   word.count_sleeps()     the parks that passed their test and waited, for
 //                           a test
+//   wait_word_while(word, value)
+//                           sleeps while a word of the process holds the
+//                           value, for a waiter of the base with no context
+//   wake_word_waiters(word) wakes each thread that waits on the word
+//
+// Word waits
+//   A door of the base that runs with no context, such as the claim of an
+//   extent of a chunk source (foundation/alloc/Window.h), cannot reach the
+//   futex door of fixy/os/Futex.h, which takes a context.  So it waits on a
+//   word of its own through wait_word_while, and the thread that changes the
+//   word wakes each waiter with wake_word_waiters after its store.  A return
+//   of the wait tells nothing: a wake, a signal, a word that holds another
+//   value, and a wake with no cause all return.  So the caller reads its word
+//   again, and waits again while its condition fails, as with a futex wait.
+//   The kernel reads the word in the lock of its queue of waiters, so a wake
+//   after the store of the caller is not lost.  The waits of the base share
+//   this one door.
 //
 // Protocol
 //   The consumer half is ParkWord of fixy/concurrent/ParkWord.h: the consumer
@@ -42,7 +59,7 @@
 //   it wakes nobody, and it leaves the word running.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  Its door file
-// src/foundation/os/WakeWord.cpp issues the futex wake.
+// src/foundation/os/WakeWord.cpp issues the futex calls.
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -116,5 +133,16 @@ private:
     mutable ::foundation::core::Atomic<std::uint32_t> wakes_{0U};
     mutable ::foundation::core::Atomic<std::uint32_t> sleeps_{0U};
 };
+
+// Sleeps while the word holds the value, until a wake of the word or a
+// signal, and returns at once when the word holds another value (the word
+// waits).  The caller reads the word again after each return.  The word
+// belongs to the process, so the kernel gives no other error, and another
+// answer ends the process.  Complexity: one futex call.
+void wait_word_while(::foundation::core::Atomic<std::uint32_t> const& word, std::uint32_t value) noexcept;
+
+// Wakes each thread that waits on the word, after the store of the caller
+// (the word waits).  Complexity: one futex call.
+void wake_word_waiters(::foundation::core::Atomic<std::uint32_t> const& word) noexcept;
 
 }  // namespace foundation::os
