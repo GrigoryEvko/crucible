@@ -932,6 +932,10 @@ witness <foundation/alloc/Records.h> private | foundation::alloc::RecordView<int
 # A node span owns one span of a span source.  Only the take of a source
 # builds one, from the record of a span that it mapped or popped.
 witness <foundation/alloc/Spans.h> private | foundation::alloc::NodeSpan | foundation::alloc::NodeSpan{forge::rvalue<foundation::alloc::SpanSource*>(), forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::alloc::SpanBuilt>()}
+# A span registry owns the reservation of the records of one source.  Only
+# reserve_span_registry builds one, so its records lie in 1 to
+# kMostSpanRecords.
+witness <foundation/alloc/Spans.h> private | foundation::alloc::SpanRegistry | foundation::alloc::SpanRegistry{forge::rvalue<foundation::os::Reservation>()}
 # A window owns the reservation of a window and of its region, which the
 # ladder of the window door gave.
 witness <foundation/alloc/Window.h> private | foundation::alloc::Window | foundation::alloc::Window{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::alloc::MetadataLayout>(), forge::rvalue<foundation::alloc::WindowRecord>()}

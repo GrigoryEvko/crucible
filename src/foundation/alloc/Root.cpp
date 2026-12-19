@@ -154,7 +154,7 @@ struct RootDoor {
                         table_bytes.raw(), core::enum_name_text(error));
                 });
         reserve_span_registry(core::ElementCount{kProcessSpanRecords})
-            .match([&root](os::Reservation registry) noexcept { root.spans_.fill(std::move(registry)); },
+            .match([&root](SpanRegistry registry) noexcept { root.spans_.fill(std::move(registry)); },
                    [](os::Errno error) noexcept {
                        core::fatal("foundation: the root of the allocator got no address space for the registry of "
                                    "its spans of {} records, with {}.  Raise the address-space limit of the process "

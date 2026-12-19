@@ -5,6 +5,8 @@
 #include <foundation/core/Domain.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/NonZeroCount.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/reflect/NamedBytes.h>
 
 #include <cstddef>
@@ -100,6 +102,23 @@ static_assert(std::is_nothrow_move_constructible_v<NodeSpan> && std::is_nothrow_
 
 // A source holds atomic words that other threads reach at their address.
 static_assert(!std::is_copy_constructible_v<SpanSource> && !std::is_move_constructible_v<SpanSource>);
+
+// A source takes only a registry, and only reserve_span_registry makes one:
+// no plain reservation becomes a registry or a source.  A registry owns its
+// reservation alone, so it moves and does not copy.
+static_assert(std::is_constructible_v<SpanSource, SpanRegistry&&>);
+static_assert(!std::is_constructible_v<SpanSource, os::Reservation&&>);
+static_assert(!std::is_constructible_v<SpanRegistry, os::Reservation&&>);
+static_assert(!std::is_copy_constructible_v<SpanRegistry> && std::is_nothrow_move_constructible_v<SpanRegistry>);
+
+// The records of a registry: one for each 128 bytes, and at most the records
+// that a link of 32 bits names.  A page of 4 KiB holds 32 records, and a
+// reserve of the most records rounds up to 2^39 bytes, which would hold
+// 2^32 records.
+static_assert(span_registry_records(core::ByteCount{std::size_t{4096}}).raw() == 32);
+static_assert(span_registry_records(core::ByteCount{std::size_t{127}}).raw() == 0);
+static_assert(span_registry_records(core::ByteCount{kMostSpanRecords * kSpanRecordBytes}).raw() == kMostSpanRecords);
+static_assert(span_registry_records(core::ByteCount{std::size_t{1} << 39}).raw() == kMostSpanRecords);
 
 // The mint takes only the allocation capability.
 static_assert(CanMintNodeSpan<core::Alloc> && !CanMintNodeSpan<int>);

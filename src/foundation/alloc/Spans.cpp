@@ -54,10 +54,6 @@ struct NodeSpanDoor {
 
 namespace {
 
-// The most records of a registry: the links of a head hold the index plus one
-// in 32 bits.
-constexpr std::size_t kMostRecords = 0xFFFFFFFEULL;
-
 // The node of the stacks of a placement, and the placement of a fresh span
 // (the node stacks).  An interleaved placement has no node.  An unknown
 // placement takes the node of the calling thread, and node 0 on a host that
@@ -93,21 +89,32 @@ struct NodeOfRequest final {
     return each;
 }
 
-// The place of the records of a registry of its size.
-[[nodiscard]] RecordPlace place_of_registry(core::ByteCount registry_bytes) noexcept {
-    return RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{registry_bytes.raw() / kSpanRecordBytes},
-                       core::ByteCount{kSpanRegistryStepBytes}};
+// The place of the records of a registry.
+[[nodiscard]] RecordPlace place_of_registry(SpanRegistry const& registry) noexcept {
+    return RecordPlace{core::ByteCount{std::size_t{0}}, registry.records(), core::ByteCount{kSpanRegistryStepBytes}};
 }
 
 }  // namespace
 
-core::Result<os::Reservation, os::Errno> reserve_span_registry(core::ElementCount records) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(records.raw() != 0 && records.raw() <= kMostRecords);
-    return os::reserve(core::ByteCount{records.raw() * kSpanRecordBytes}, os::ReserveAlignment::page);
+namespace detail {
+
+struct SpanRegistryDoor {
+    [[nodiscard]] static SpanRegistry make(os::Reservation&& reservation) noexcept {
+        return SpanRegistry{std::move(reservation)};
+    }
+};
+
+}  // namespace detail
+
+core::Result<SpanRegistry, os::Errno> reserve_span_registry(core::ElementCount records) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(records.raw() != 0 && records.raw() <= kMostSpanRecords);
+    CRUCIBLE_TRY(reservation,
+                 os::reserve(core::ByteCount{records.raw() * kSpanRecordBytes}, os::ReserveAlignment::page));
+    return detail::SpanRegistryDoor::make(std::move(reservation));
 }
 
-SpanSource::SpanSource(os::Reservation&& registry) noexcept
-    : registry_{std::move(registry)}, records_{registry_, place_of_registry(registry_.size())} {}
+SpanSource::SpanSource(SpanRegistry&& registry) noexcept
+    : registry_{std::move(registry)}, records_{registry_.reservation_, place_of_registry(registry_)} {}
 
 void SpanSource::push_(core::Atomic<StackHead>& head, SpanBuilt record) noexcept {
     auto pushed = records_.view().at(record);

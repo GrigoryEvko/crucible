@@ -20,6 +20,10 @@
 //   SpanIdle, SpanLive             the states of a span record, which the
 //                                  leases of foundation/alloc/RecordLease.h
 //                                  hold (the lives of a span)
+//   reserve_span_registry(records) a SpanRegistry of 1 to kMostSpanRecords
+//                                  records, or the error of the kernel
+//   SpanRegistry                   the reservation of the records of one
+//                                  source, which only that reserve makes
 //   SpanSource                     the registry of the records, the node
 //                                  stacks and the counts of one source
 //     source.take(request)         a NodeSpan of the request: a free span of
@@ -336,10 +340,61 @@ inline constexpr std::size_t kSpanRecordBytes = 128;
 // The step of a commit of a registry: 512 records.
 inline constexpr std::size_t kSpanRegistryStepBytes = std::size_t{64} << 10;
 
-// The registry of a source of records records: one reservation, which the
-// record table of the source commits in steps as it builds records.  The
-// kernel can refuse the reserve.
-[[nodiscard]] ::foundation::core::Result<::foundation::os::Reservation, ::foundation::os::Errno>
+// The most records of a registry: a link holds the index of a record plus
+// one in 32 bits.
+inline constexpr std::size_t kMostSpanRecords = 0xFFFFFFFEULL;
+
+// The records of a registry of the bytes: one for each kSpanRecordBytes, and
+// at most kMostSpanRecords.  A reserve rounds its bytes up to a whole page,
+// so a registry of the most records can hold more bytes than they need, and
+// no record lies in the bytes past the last one.  Complexity: O(1).
+[[nodiscard]] constexpr ::foundation::core::ElementCount
+span_registry_records(::foundation::core::ByteCount bytes) noexcept {
+    std::size_t const records = bytes.raw() / kSpanRecordBytes;
+    return ::foundation::core::ElementCount{records < kMostSpanRecords ? records : kMostSpanRecords};
+}
+
+namespace detail {
+
+// The one builder of a SpanRegistry: the body of reserve_span_registry.  The
+// source file of the spans defines it.
+struct SpanRegistryDoor;
+
+}  // namespace detail
+
+// The registry of a source (the registry): one reservation, which the
+// record table of the source commits in steps as it builds records.  It
+// holds 1 to kMostSpanRecords records.  Only reserve_span_registry makes
+// one, so no source holds a reservation of another size, or of another
+// use.  It moves and does not copy.
+class SpanRegistry final {
+public:
+    SpanRegistry(SpanRegistry&&) noexcept = default;
+    SpanRegistry& operator=(SpanRegistry&&) noexcept = default;
+    SpanRegistry(SpanRegistry const&) =
+        delete("a registry owns its reservation alone: a copy would unmap it two times");
+    SpanRegistry&
+    operator=(SpanRegistry const&) = delete("a registry owns its reservation alone: a copy would unmap it two times");
+    ~SpanRegistry() = default;
+
+    // The count of the records of the registry (span_registry_records).
+    [[nodiscard]] ::foundation::core::ElementCount records() const noexcept {
+        return span_registry_records(reservation_.size());
+    }
+
+private:
+    friend class SpanSource;
+    friend struct detail::SpanRegistryDoor;
+
+    explicit SpanRegistry(::foundation::os::Reservation&& reservation) noexcept
+        : reservation_{static_cast<::foundation::os::Reservation&&>(reservation)} {}
+
+    ::foundation::os::Reservation reservation_;
+};
+
+// The registry of a source of records records, or the error of the kernel.
+// The count is 1 to kMostSpanRecords.  Complexity: one call of the kernel.
+[[nodiscard]] ::foundation::core::Result<SpanRegistry, ::foundation::os::Errno>
 reserve_span_registry(::foundation::core::ElementCount records) noexcept;
 
 namespace detail {
@@ -478,9 +533,8 @@ class SpanFeedDoor;
 class SpanSource final {
 public:
     // A source over a registry that the caller reserved
-    // (reserve_span_registry).  The registry holds its size over
-    // kSpanRecordBytes records, at most 2^32 - 2.
-    explicit SpanSource(::foundation::os::Reservation&& registry) noexcept;
+    // (reserve_span_registry), whose records the type bounds.
+    explicit SpanSource(SpanRegistry&& registry) noexcept;
 
     SpanSource(SpanSource const&) = delete("a source holds the one registry of its spans");
     SpanSource& operator=(SpanSource const&) = delete("a source holds the one registry of its spans");
@@ -593,7 +647,7 @@ private:
 
     // The registry and its table, which do not move, and the stacks, the free
     // records and the counts, each one atomic.
-    ::foundation::os::Reservation registry_;
+    SpanRegistry registry_;
     RecordTable<SpanRecord, SpanRegistryTag> const records_;
     NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};

@@ -77,7 +77,7 @@ constexpr alloc::NodeStackIndex kNodeZeroStacks{core::StaticIndex<0>{}};
     return alloc::SpanClass::check(index).expect("a class of the stacks");
 }
 
-[[nodiscard]] os::Reservation fresh_registry() noexcept {
+[[nodiscard]] alloc::SpanRegistry fresh_registry() noexcept {
     return alloc::reserve_span_registry(core::ElementCount{kTestRecords}).expect("the host reserves a registry");
 }
 
@@ -377,8 +377,9 @@ constexpr std::size_t kRefusedTakes = 1000;
 // the bump of the registry at its count.  So no run of refused takes wraps the
 // bump back to a record that is built and live.
 void full_registry_refuses_with_no_bump(TestRunnerCtx const& test) {
-    os::Reservation registry = alloc::reserve_span_registry(core::ElementCount{1}).expect("the host reserves a page");
-    std::size_t const records = registry.size().raw() / alloc::kSpanRecordBytes;
+    alloc::SpanRegistry registry =
+        alloc::reserve_span_registry(core::ElementCount{1}).expect("the host reserves a page");
+    std::size_t const records = registry.records().raw();
     alloc::SpanSource source{std::move(registry)};
     CRUCIBLE_TEST_ASSERT(test, fills_then_refuses(source, records, 0));
     // The spans went onto their stack, so a take reuses one with no record.

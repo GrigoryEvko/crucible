@@ -3939,6 +3939,14 @@ foundation_neg_compile_test(neg_alloc_start_chunk_by_index
 foundation_neg_compile_test(neg_alloc_claimed_chunk_copied
   "use of deleted function .*foundation::alloc::ClaimedChunk::ClaimedChunk\\(const foundation::alloc::ClaimedChunk&\\)"
   "a claim is for one start: a copy would start the chunk two times")
+# A span source takes only the registry that reserve_span_registry makes, so
+# no source holds a reservation of more records than a link names.
+foundation_neg_compile_test(neg_alloc_span_source_over_a_plain_reservation
+  "no matching function for call to .foundation::alloc::SpanSource::SpanSource\\(<brace-enclosed initializer list>\\)."
+  "neg_alloc_span_source_over_a_plain_reservation\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_span_registry_outside_its_reserve
+  ".foundation::alloc::SpanRegistry::SpanRegistry\\(foundation::os::Reservation&&\\). is private within this context"
+  "neg_alloc_span_registry_outside_its_reserve\\.cpp:[0-9]+:[0-9]+: error:")
 # The slab heap of foundation/alloc/SlabHeap.h over the records of a window
 # of 1 GiB: a Philox sequence of inserts, pops and removals against an oracle,
 # with a walk of each link of the tree.
