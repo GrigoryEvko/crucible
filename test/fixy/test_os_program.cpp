@@ -176,19 +176,25 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
 }
 
 // The switches of the test reach the program in the text form that the
-// start-up hook reads.  The test sets a temporary directory in a copy of the
-// record of the process.
+// start-up hook reads.  The test sets a temporary directory and the two cache
+// directories in a copy of the record of the process, and only the temporary
+// directory reaches the program.
 [[nodiscard]] int check_passes_the_switches() {
     ::fixy::env::Switches switches = *::fixy::env::switches();
     switches.is_warden_quiet = true;
     switches.pmu_period_software = ::fixy::some(std::uint64_t{4000});
-    switches.temporary_directory = ::fixy::env::check_temporary_directory("/scratch/tmp");
+    switches.temporary_directory = ::fixy::env::check_directory_path("/scratch/tmp");
+    switches.cache_home = ::fixy::env::check_directory_path("/scratch/cache");
+    switches.home = ::fixy::env::check_directory_path("/scratch/home");
     fp::ProgramEnvironment environment{};
     if (fp::add_switches(environment, switches).is_err()) return 71;
     if (!holds_value(environment, fp::EnvironmentName{"CRUCIBLE_WARDEN_QUIET"}, "1")) return 72;
     if (!holds_value(environment, fp::EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_SW"}, "4000")) return 73;
     if (!holds_value(environment, fp::EnvironmentName{"TMPDIR"}, "/scratch/tmp")) return 74;
     if (environment.value_of(fp::EnvironmentName{"DEBUGINFOD_URLS"}).is_some()) return 75;
+    // The cache directories never pass to a program by the switches.
+    if (environment.value_of(fp::EnvironmentName{"XDG_CACHE_HOME"}).is_some()) return 76;
+    if (environment.value_of(fp::EnvironmentName{"HOME"}).is_some()) return 77;
     return 0;
 }
 

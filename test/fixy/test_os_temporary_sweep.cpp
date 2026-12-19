@@ -76,7 +76,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 [[nodiscard]] Path fixture_path() {
     Path host{};
     fixy::env::switches()->temporary_directory.match(
-        [&host](fixy::env::TemporaryDirectoryPath checked) {
+        [&host](fixy::env::DirectoryPath checked) {
             host.append(checked.c_text()).expect("the path of TMPDIR fits a path");
         },
         [] { fixy::fatal("test_os_temporary_sweep: CMake sets TMPDIR to the fixture directory"); });

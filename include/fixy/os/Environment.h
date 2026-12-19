@@ -29,24 +29,27 @@
 
 namespace fixy::env {
 
-// The largest count of the characters of the path of TMPDIR.  A program makes
-// paths under the temporary directory, so the bound keeps most of the
-// kPathBytes characters of a path for them.
-inline constexpr std::size_t kTemporaryDirectoryBytes = 1024;
+// The largest count of the characters of the path of a directory of the
+// environment: TMPDIR, XDG_CACHE_HOME and HOME.  A program makes paths under
+// such a directory, so the bound keeps most of the kPathBytes characters of a
+// path for them.
+inline constexpr std::size_t kDirectoryPathBytes = 1024;
 
-// The checked path of TMPDIR.
-using TemporaryDirectoryPath = ::foundation::os::PathText<kTemporaryDirectoryBytes>;
+// The checked path of a directory of the environment.
+using DirectoryPath = ::foundation::os::PathText<kDirectoryPathBytes>;
 
-// The checked path of a value of TMPDIR: an absolute path with no ".." part,
-// of at most kTemporaryDirectoryBytes characters.  A value that fails a check
-// gives no value.  Complexity: linear in the size of the value.
-[[nodiscard]] constexpr ::foundation::core::Option<TemporaryDirectoryPath>
-check_temporary_directory(::foundation::core::TextView value) noexcept {
+// The checked path of a value of a directory variable: an absolute path with
+// no ".." part, of at most kDirectoryPathBytes characters.  A value that fails
+// a check gives no value, so a relative XDG_CACHE_HOME counts as absent, as
+// the base directory specification of XDG asks.  Complexity: linear in the
+// size of the value.
+[[nodiscard]] constexpr ::foundation::core::Option<DirectoryPath>
+check_directory_path(::foundation::core::TextView value) noexcept {
     if (!::foundation::core::starts_with(value, "/")) return ::foundation::core::none;
     if (::fixy::sanitize::path_traversal::check_no_dotdot(value).is_err()) return ::foundation::core::none;
-    TemporaryDirectoryPath path{};
+    DirectoryPath path{};
     if (path.append(value).is_err()) return ::foundation::core::none;
-    return ::foundation::core::Option<TemporaryDirectoryPath>::some(path);
+    return ::foundation::core::Option<DirectoryPath>::some(path);
 }
 
 // The bound and the step of the heap pad of a test process
@@ -130,9 +133,15 @@ struct Switches {
     ::foundation::core::Option<::foundation::core::ByteCount> test_heap_pad{};
     // TMPDIR: the temporary directory of the host, which the temporary
     // directory door of fixy/os/Fs.h reads.  No value stands for an absent
-    // variable and for a value that check_temporary_directory refuses, and
-    // the door then takes /tmp.
-    ::foundation::core::Option<TemporaryDirectoryPath> temporary_directory{};
+    // variable and for a value that check_directory_path refuses, and the
+    // door then takes /tmp.
+    ::foundation::core::Option<DirectoryPath> temporary_directory{};
+    // XDG_CACHE_HOME and HOME: the cache directory of the user and the home
+    // directory, which the directory of the host profiles of
+    // fixy/os/HostProfile.h reads.  No value stands for an absent variable and
+    // for a value that check_directory_path refuses.
+    ::foundation::core::Option<DirectoryPath> cache_home{};
+    ::foundation::core::Option<DirectoryPath> home{};
 };
 
 // The switches that the start-up hook read.  The call gives a Ref of the one

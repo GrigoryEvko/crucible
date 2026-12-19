@@ -16,10 +16,10 @@
 // The values differ between the switches, so a hook that reads a switch
 // into the field of a different switch fails a check.  The check also
 // proves that the link keeps the hook, and that the hook runs before main.
-// The cases of check_temporary_directory give the check of TMPDIR each text
-// that it refuses, and the longest path that it takes.  The cases of
-// has_debuginfod_server give the check of DEBUGINFOD_URLS the on state, which
-// no run of a test can set, and the off state.  The cases of
+// The cases of check_directory_path give the check of TMPDIR, XDG_CACHE_HOME
+// and HOME each text that it refuses, and the longest path that it takes.
+// The cases of has_debuginfod_server give the check of DEBUGINFOD_URLS the on
+// state, which no run of a test can set, and the off state.  The cases of
 // check_test_heap_pad give the check of CRUCIBLE_TEST_HEAP_PAD the two ends
 // that it takes, and each text that it refuses.
 
@@ -54,11 +54,19 @@ namespace {
     if (switches->pmu_period_dynamic.is_some()) return 6;
     if (switches->pmu_period_software.is_some()) return 7;
     bool const is_tmpdir_read = switches->temporary_directory.match(
-        [](fixy::env::TemporaryDirectoryPath const& path) noexcept {
+        [](fixy::env::DirectoryPath const& path) noexcept {
             return path.c_text().view() == fixy::TextView{"/var/tmp/"};
         },
         [] noexcept { return false; });
     if (!is_tmpdir_read) return 8;
+    bool const is_cache_home_read = switches->cache_home.match(
+        [](fixy::env::DirectoryPath const& path) noexcept {
+            return path.c_text().view() == fixy::TextView{"/var/cache/user"};
+        },
+        [] noexcept { return false; });
+    if (!is_cache_home_read) return 12;
+    // CMake sets HOME to a relative path, which the check refuses.
+    if (switches->home.is_some()) return 13;
     if (switches->has_debuginfod_server) return 9;
     // Each call gives the one record of the process, and no copy of it.
     if (!fixy::same_object(fixy::env::switches(), switches)) return 10;
@@ -70,17 +78,15 @@ namespace {
 
 // True when the check takes text as its path, with no change.
 [[nodiscard]] bool is_taken(fixy::TextView text) noexcept {
-    return fixy::env::check_temporary_directory(text).match(
-        [text](fixy::env::TemporaryDirectoryPath path) noexcept { return path.c_text().view() == text; },
+    return fixy::env::check_directory_path(text).match(
+        [text](fixy::env::DirectoryPath path) noexcept { return path.c_text().view() == text; },
         [] noexcept { return false; });
 }
 
 // True when the check refuses text.
-[[nodiscard]] bool is_refused(fixy::TextView text) noexcept {
-    return fixy::env::check_temporary_directory(text).is_none();
-}
+[[nodiscard]] bool is_refused(fixy::TextView text) noexcept { return fixy::env::check_directory_path(text).is_none(); }
 
-[[nodiscard]] int check_temporary_directory_cases() noexcept {
+[[nodiscard]] int check_directory_path_cases() noexcept {
     if (!is_taken("/tmp")) return 21;
     if (!is_taken("/")) return 22;
     if (!is_taken("/a/..b/./c")) return 23;
@@ -89,9 +95,9 @@ namespace {
     if (!is_refused("/a/../b")) return 26;
     if (!is_refused("/a/..")) return 27;
     // The longest path that the check takes, and one character more.
-    fixy::FixedText<fixy::env::kTemporaryDirectoryBytes + 1> longest{};
+    fixy::FixedText<fixy::env::kDirectoryPathBytes + 1> longest{};
     longest.append('/').expect("the text holds the slash");
-    while (longest.size() < fixy::env::kTemporaryDirectoryBytes) {
+    while (longest.size() < fixy::env::kDirectoryPathBytes) {
         longest.append('a').expect("the text holds each character");
     }
     if (!is_taken(longest.view())) return 28;
@@ -136,7 +142,7 @@ namespace {
 
 int main() {
     int failed = check_switches();
-    if (failed == 0) failed = check_temporary_directory_cases();
+    if (failed == 0) failed = check_directory_path_cases();
     if (failed == 0) failed = check_debuginfod_cases();
     if (failed == 0) failed = check_test_heap_pad_cases();
     if (failed != 0) {

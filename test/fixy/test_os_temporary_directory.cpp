@@ -47,7 +47,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 [[nodiscard]] Path host_directory() {
     Path host{};
     fixy::env::switches()->temporary_directory.match(
-        [&host](fixy::env::TemporaryDirectoryPath checked) {
+        [&host](fixy::env::DirectoryPath checked) {
             host.append(checked.c_text()).expect("the path of TMPDIR fits a path");
         },
         [&host] { host.append(fixy::TextView{"/tmp"}).expect("/tmp fits a path"); });

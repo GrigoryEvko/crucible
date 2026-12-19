@@ -87,10 +87,10 @@ constexpr std::size_t kLongestValue = static_cast<std::size_t>(__PTRDIFF_MAX__);
                                   [] noexcept -> core::Option<core::ByteCount> { return core::none; });
 }
 
-// The checked path that the variable name holds (check_temporary_directory).
-[[nodiscard]] core::Option<TemporaryDirectoryPath> read_temporary_directory(core::CText name) noexcept {
-    return read_value(name).match([](core::TextView value) noexcept { return check_temporary_directory(value); },
-                                  [] noexcept -> core::Option<TemporaryDirectoryPath> { return core::none; });
+// The checked path that the variable name holds (check_directory_path).
+[[nodiscard]] core::Option<DirectoryPath> read_directory_path(core::CText name) noexcept {
+    return read_value(name).match([](core::TextView value) noexcept { return check_directory_path(value); },
+                                  [] noexcept -> core::Option<DirectoryPath> { return core::none; });
 }
 
 // The switches of the process.  The hook below writes the record one time,
@@ -118,7 +118,9 @@ constinit Switches switches_at_start{};
         .pmu_period_dynamic = read_period("CRUCIBLE_PERF_PMU_PERIOD_IBS"),
         .pmu_period_software = read_period("CRUCIBLE_PERF_PMU_PERIOD_SW"),
         .test_heap_pad = read_test_heap_pad("CRUCIBLE_TEST_HEAP_PAD"),
-        .temporary_directory = read_temporary_directory("TMPDIR"),
+        .temporary_directory = read_directory_path("TMPDIR"),
+        .cache_home = read_directory_path("XDG_CACHE_HOME"),
+        .home = read_directory_path("HOME"),
     };
 }
 

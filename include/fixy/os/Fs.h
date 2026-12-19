@@ -1766,7 +1766,7 @@ parse_temporary_name_(::foundation::core::TextView name) noexcept {
 // TMPDIR, or /tmp.  The text borrows the switches.
 [[nodiscard]] inline ::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const& switches) noexcept {
     return switches.temporary_directory.match(
-        [](::fixy::env::TemporaryDirectoryPath const& checked) noexcept { return checked.c_text().view(); },
+        [](::fixy::env::DirectoryPath const& checked) noexcept { return checked.c_text().view(); },
         [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
 }
 ::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const&& switches) =
