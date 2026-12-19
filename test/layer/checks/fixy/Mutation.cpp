@@ -9,6 +9,7 @@
 #include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/SegmentList.h>
 
 #include <cstdint>
@@ -195,6 +196,15 @@ static_assert(sizeof(AtomicMonotonic<uint64_t>) >= 64, "AtomicMonotonic occupies
                                                        "sharing a line with any field touched on the "
                                                        "producer/consumer hot path.");
 static_assert(sizeof(AtomicMonotonic<uint32_t>) >= 64);
+
+// The pad names each byte after the cell, so a counter is one line with no
+// padding byte, and a list of many holders of a counter compiles
+// (foundation/core/Scalar.h).
+static_assert(sizeof(AtomicMonotonic<uint64_t>) == 64 && sizeof(AtomicMonotonic<uint32_t>) == 64);
+static_assert(sizeof(AtomicMonotonic<uint8_t>) == 64);
+static_assert(::foundation::core::PaddedListFits<AtomicMonotonic<uint64_t>, 4096>);
+static_assert(::foundation::core::PaddedListFits<AtomicMonotonic<uint32_t>, 4096>);
+static_assert(::foundation::core::PaddedListFits<AtomicMonotonic<uint8_t>, 4096>);
 
 // The row of AppendOnly in the lend table of the base (the words of
 // foundation/core/LendTable.h, and the table in its check file).

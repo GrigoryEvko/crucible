@@ -83,6 +83,7 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
@@ -106,6 +107,21 @@ namespace fixy::concurrent {
 // The roles of the two proofs of the one writer of a ring (the proven form).
 struct SpscProducerRole final {};
 struct SpscConsumerRole final {};
+
+namespace detail {
+
+// The bytes after the cells of a ring to the end of their last line, so the
+// ring holds no padding byte.
+template <std::size_t Bytes>
+struct SpscCellsTail final {
+    ::foundation::core::FixedArray<std::uint8_t, Bytes> const bytes{};
+};
+
+// The cells end at the end of a line, so no byte follows them.
+template <>
+struct SpscCellsTail<0> final {};
+
+}  // namespace detail
 
 // Capacity is at least one cell and at most 2^32 cells (WideStepBound of
 // fixy/Mutation.h), so the own index of each side is a wide count.
@@ -461,6 +477,13 @@ private:
     // The producer is the one reader and the one writer of the two.
     alignas(64)::fixy::WideMonotonic<Capacity> own_head_ = ::fixy::mint_wide_monotonic<Capacity>();
     ::fixy::Monotonic<std::uint64_t> cached_tail_ = ::fixy::mint_monotonic<std::uint64_t>(0);
+    // The lines of the ring: each pad holds the bytes after the values of its
+    // line to the end of the line, so the ring holds no padding byte.  An
+    // AtomicMonotonic fills its own line.  A list of more than
+    // padded_list_limit holders of a ring, such as the lanes of a merge ring,
+    // then compiles (foundation/core/Scalar.h).
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::fixy::WideMonotonic<Capacity>)
+                                                     - sizeof(::fixy::Monotonic<std::uint64_t>)> const producer_pad_{};
     ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
     // The consumer is the one reader and the one writer of the three.  The
@@ -469,10 +492,17 @@ private:
     alignas(64)::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
     ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
     std::uint64_t deferred_pops_ = 0;
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::fixy::WideMonotonic<Capacity>)
+                                                     - sizeof(::fixy::Monotonic<std::uint64_t>)
+                                                     - sizeof(std::uint64_t)> const consumer_pad_{};
 
     // The plain cells, whose each access is a door of RingCells, so a model
     // check of the Atomic family records each access.
     alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};
+    // The bytes after the cells to the end of their last line, which exist
+    // only when the cells do not end at the end of a line.
+    [[no_unique_address]] detail::SpscCellsTail<(64 - sizeof(::foundation::core::RingCells<T, Capacity>) % 64)
+                                                % 64> const cells_tail_{};
 };
 
 }  // namespace fixy::concurrent

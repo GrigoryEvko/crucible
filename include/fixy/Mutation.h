@@ -1090,6 +1090,12 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
     using cell_type = ::foundation::core::Atomic<T, Writer>;
 
     cell_type value_;
+    // The bytes after the cell to the end of its line, so the counter holds no
+    // padding byte.  A list of more than padded_list_limit holders of a
+    // counter, such as the lanes of a merge ring, then compiles
+    // (foundation/core/Scalar.h).  A cell of the Atomic family takes no lock,
+    // so it is at most 16 bytes, and the pad is never empty.
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(cell_type)> const pad_{};
 
     static constexpr bool kIsLess = AscendingOrder<T, Cmp>;
     static constexpr bool kIsGreater = DescendingOrder<T, Cmp>;
