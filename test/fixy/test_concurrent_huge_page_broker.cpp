@@ -482,6 +482,47 @@ void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a withdrawn demand issues no booking after the one in flight\n");
 }
 
+// A taker that holds a slot in the middle of its take leaves the slot neither
+// empty nor full, so the node lacks a span and has no slot to fill.  The
+// broker books one span for the lack at the deadline of its park, finds no
+// empty slot, keeps the span as the spare of the node, and parks until a
+// notify: it books no second span while the take holds the slot.  The gate
+// holds the one booking, so the test reads the count of the sleeps before
+// the broker can park again.  After the take, a miss wakes the broker, which
+// puts the spare in the empty slot with no booking.
+void a_held_slot_costs_one_booking(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+    if (minted.is_none()) {
+        report_skip();
+        return;
+    }
+    BrokerBox const broker = std::move(minted).expect("a broker of the process");
+    concurrent::StashNode const node = ::fixy::index<0>();
+    concurrent::StashNode const empty_node = ::fixy::index<5>();
+    concurrent::DemandLease const lease = broker->declare(node, concurrent::DemandCount::constant<4>());
+    CRUCIBLE_TEST_ASSERT(test, wait_until_held(*broker, node, 4));
+    std::uint32_t const booked = bookings.load_acquire();
+    is_booking_held.store_release(true);
+    bool is_one_booking = false;
+    auto hold = [&broker, &is_one_booking, booked]() noexcept {
+        while (bookings.load_acquire() == booked)
+            CRUCIBLE_SPIN_PAUSE;
+        std::uint32_t const sleeps = StatedBroker::count_sleeps();
+        is_booking_held.store_release(false);
+        while (StatedBroker::count_sleeps() == sleeps && bookings.load_acquire() == booked + 1U)
+            CRUCIBLE_SPIN_PAUSE;
+        is_one_booking = bookings.load_acquire() == booked + 1U && broker->held(::fixy::index<0>()) == 3;
+    };
+    ::foundation::core::Option<concurrent::BackedHugeSpan> const taken =
+        broker->take_held(concurrent::mint_held_take_key(test), node, hold);
+    CRUCIBLE_TEST_ASSERT(test, is_one_huge_unit(taken) && is_one_booking);
+    CRUCIBLE_TEST_ASSERT(test, broker->take(empty_node).is_none());
+    CRUCIBLE_TEST_ASSERT(test, wait_until_held(*broker, node, 4));
+    CRUCIBLE_TEST_ASSERT(test, bookings.load_acquire() == booked + 1U && broker->refusals() == 0);
+    ::fixy::check::pass(test, "a taker that holds a slot costs one booking, and a miss then fills the slot with the "
+                              "spare\n");
+}
+
 }  // namespace
 
 int main() {
@@ -496,5 +537,6 @@ int main() {
     a_miss_of_the_allocator_wakes_a_parked_broker(test);
     a_miss_while_the_broker_runs_issues_no_wake(test);
     withdrawn_demand_issues_no_booking(test);
+    a_held_slot_costs_one_booking(test);
     return 0;
 }

@@ -701,6 +701,22 @@ private:
         // The headroom, the source, the census or the admission refused a
         // booking of the round.
         refused,
+        // A node lacked spans and found no empty slot, because a taker holds
+        // a slot in the middle of its take.
+        slot_held,
+    };
+
+    // How one booking for a node of the stash ended.
+    enum class BookEnd : std::uint8_t {
+        // The span went into a slot of the node.
+        booked,
+        // The headroom, the source, the census or the admission refused the
+        // booking.
+        refused,
+        // No slot of the node was empty: a taker holds a slot in the middle of
+        // its take, so the node reads fewer spans than its demand.  The span
+        // stays the spare of the node.
+        no_free_slot,
     };
 
     // The deadline of the delay of the backoff, on the monotonic clock.
@@ -720,6 +736,17 @@ private:
     void wait_for_work_(BrokerCtx const& ctx, RetryBackoff backoff, RoundEnd end) noexcept {
         if (end == RoundEnd::refused) {
             wait_out_delay_(ctx, deadline_of_(ctx, backoff));
+            return;
+        }
+        if (end == RoundEnd::slot_held) {
+            // The node still lacks spans while the taker holds its slot, so a
+            // test of the lack would end the park at once.  The park ends at a
+            // notify: a miss, a demand or a stop.  The next round then puts
+            // the spare in the slot that the take emptied, with no booking.
+            auto const has_notice = [](HugePageBroker& broker) noexcept {
+                return broker.should_stop_.load_acquire() || broker.has_feed_demand_();
+            };
+            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_notice, *this));
             return;
         }
         auto const has_work = [](HugePageBroker& broker) noexcept {
@@ -792,33 +819,49 @@ private:
         return back.is_none();
     }
 
-    // Books one span for the node and puts it in a slot of the node.  False
-    // when the headroom, the source, the census or the admission refuses the
-    // booking.  A span that finds no empty slot ends: a take on another
-    // thread holds a slot for a moment, and the next booking fills it.
-    [[nodiscard]] bool book_for_(BrokerCtx const& ctx, std::size_t node) noexcept {
+    // Puts a span in a slot of the node (BookEnd).  The spare of the node goes
+    // first, with no booking.  With no spare, the thread books one span, and
+    // the headroom, the source, the census or the admission can refuse it.  A
+    // span that finds no empty slot stays the spare of the node, so a taker
+    // that holds a slot costs one booking and no more.  The spares are locals
+    // of the body of the thread (run_), so no other thread reaches them.
+    [[nodiscard]] BookEnd book_for_(BrokerCtx const& ctx, std::size_t node,
+                                    ::foundation::core::Option<BackedHugeSpan>& spare) noexcept {
+        ::foundation::SoleWriterProof<StashFiller, StashRole> const proof = StashFiller::prove_();
+        ::foundation::core::Option<BackedHugeSpan> held = spare.take();
+        if (held.is_some()) return place_(proof, node, std::move(held).expect("the spare of the node"), spare);
         SourceKey const key{};
         ::foundation::core::Option<::foundation::os::BookedSpan> booked = book_one_(key, ctx, node, units_);
-        CRUCIBLE_LET_ELSE(span, std::move(booked), false);
+        CRUCIBLE_LET_ELSE(span, std::move(booked), BookEnd::refused);
         ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno> counted =
             source_.census_of(key, span);
-        CRUCIBLE_LET_ELSE(census, std::move(counted).ok(), false);
+        CRUCIBLE_LET_ELSE(census, std::move(counted).ok(), BookEnd::refused);
         AdmittedSpan admitted = admit_huge_span(std::move(span), census);
-        if (!admitted.template is<BackedHugeSpan>()) return false;
-        ::foundation::SoleWriterProof<StashFiller, StashRole> const proof = StashFiller::prove_();
-        fill_from_(proof, node, 0, std::move(admitted).template expect<BackedHugeSpan>("an admitted span"));
-        return true;
+        if (!admitted.template is<BackedHugeSpan>()) return BookEnd::refused;
+        return place_(proof, node, std::move(admitted).template expect<BackedHugeSpan>("an admitted span"), spare);
     }
 
-    // Puts the span in the first empty slot of the node at or after the slot.
-    // The span ends when no such slot is empty.  A span does not assign, so
-    // each slot that gives it back hands it to the next call.  Complexity:
-    // kSlotsPerNode fills at most.
-    void fill_from_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node,
-                    std::size_t slot, BackedHugeSpan&& span) noexcept {
+    // Puts span in the first empty slot of the node, or keeps it as spare when
+    // no slot is empty.
+    [[nodiscard]] BookEnd place_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node,
+                                 BackedHugeSpan&& span, ::foundation::core::Option<BackedHugeSpan>& spare) noexcept {
+        ::foundation::core::Option<BackedHugeSpan> back = fill_from_(proof, node, 0, std::move(span));
+        if (back.is_none()) return BookEnd::booked;
+        spare = std::move(back);
+        return BookEnd::no_free_slot;
+    }
+
+    // Puts the span in the first empty slot of the node at or after the slot,
+    // and gives the span back when no such slot is empty.  A span does not
+    // assign, so each slot that gives it back hands it to the next call.
+    // Complexity: kSlotsPerNode fills at most.
+    [[nodiscard]] ::foundation::core::Option<BackedHugeSpan>
+    fill_from_(::foundation::SoleWriterProof<StashFiller, StashRole> const& proof, std::size_t node, std::size_t slot,
+               BackedHugeSpan&& span) noexcept {
         ::foundation::core::Option<BackedHugeSpan> back = cells_->slots[node][slot]->fill(proof, std::move(span));
-        if (back.is_none() || slot + 1 == kSlotsPerNode) return;
-        fill_from_(proof, node, slot + 1, std::move(back).expect("a slot that is not empty gives the span back"));
+        if (back.is_none() || slot + 1 == kSlotsPerNode) return back;
+        return fill_from_(proof, node, slot + 1,
+                          std::move(back).expect("a slot that is not empty gives the span back"));
     }
 
     // One round of the feed of the span source: a booking for each span of
@@ -847,7 +890,9 @@ private:
     // for the demand of the span source, then parks.  A round with a refused
     // booking doubles the backoff, and the thread waits the whole delay
     // before the next round.  Each other round starts the backoff again at
-    // its first delay.
+    // its first delay.  A node that finds no empty slot books no more in the
+    // round, and the thread parks until a notify (RoundEnd).  A node with no
+    // demand ends its spare.
     void run_(BrokerCtx const& ctx) noexcept {
         SourceKey const key{};
         bool const is_thp_never = source_.thp_mode(key, ctx).match(
@@ -859,18 +904,28 @@ private:
         }
         RetryBackoff backoff = RetryBackoff::first();
         std::uint32_t refused_rounds = 0;
+        // The span of each node that found no empty slot (BookEnd).
+        ::foundation::core::Option<BackedHugeSpan> spares[kStashNodes]{};
         while (!should_stop_.load_acquire()) {
             bool is_refused = false;
+            bool is_slot_held = false;
             for (std::size_t node = 0; node < kStashNodes && !is_refused; ++node) {
-                while (!is_refused && held_spans_(node) < wanted_spans_(node) && !should_stop_.load_acquire()) {
-                    is_refused = !book_for_(ctx, node);
+                if (wanted_spans_(node) == 0) spares[node] = ::foundation::core::Option<BackedHugeSpan>{};
+                BookEnd ended = BookEnd::booked;
+                while (ended == BookEnd::booked && held_spans_(node) < wanted_spans_(node)
+                       && !should_stop_.load_acquire()) {
+                    ended = book_for_(ctx, node, spares[node]);
                 }
+                is_refused = ended == BookEnd::refused;
+                is_slot_held = is_slot_held || ended == BookEnd::no_free_slot;
             }
             if (!is_refused) is_refused = !feed_round_(ctx);
             if (is_refused) refused_rounds = ::foundation::core::saturating_add(refused_rounds, std::uint32_t{1});
             backoff = is_refused ? backoff.doubled() : RetryBackoff::first();
             publish_retry_(refused_rounds, backoff);
-            wait_for_work_(ctx, backoff, is_refused ? RoundEnd::refused : RoundEnd::booked);
+            RoundEnd const end =
+                is_refused ? RoundEnd::refused : (is_slot_held ? RoundEnd::slot_held : RoundEnd::booked);
+            wait_for_work_(ctx, backoff, end);
         }
         status_.store_release(BrokerStatus::stopped);
     }
