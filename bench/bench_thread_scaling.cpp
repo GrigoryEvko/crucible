@@ -110,6 +110,12 @@
 //   the spread outside the L3 group of the producer.  A spread with no CPU
 //   outside that group gives no row of the second place.
 //
+//   A row whose slots do not all share the L3 group of slot 0, as on a claim
+//   that spans the groups, has ", across L3 groups" in its name and in its
+//   line (last_slot_place_of).  So an spsc row of slot 1 in another group
+//   does not read as a row of one L3 cache, and neither does a row of more
+//   threads than the group of slot 0 holds.
+//
 // Threads of a row
 //   A row of N threads runs the op on N threads at the same time, one thread
 //   on the CPU of each slot 0 to N - 1 of the spread of the run (the spread
@@ -166,9 +172,10 @@
 // Counts of threads
 //   With no argument, the rows have 1, 2, 4, 8 and 16 threads, up to the
 //   count of the slots.  The bench states nine cores, so loop bench gives it
-//   the eight cores of one L3 group and one core of a second group.  The rows
-//   of 1 to 8 threads then keep one group, and the ninth core holds the
-//   consumer of the spsc rows in another group.  Each argument is one more
+//   the eight cores of one L3 group and one core of a second group.  A claim
+//   that spans the groups puts its largest group first.  The rows of 1 to 8
+//   threads then keep one group when that group holds eight cores, and the
+//   ninth core holds the consumer of the spsc rows in another group.  Each argument is one more
 //   count of threads after the rows of 1 and 2 threads, which are the bases of
 //   the efficiency.  A count above the slots or above kMaxThreads ends the run.
 //
@@ -460,10 +467,13 @@ template <OpKind Kind>
 inline constexpr std::uint64_t kItemsPerOp =
     Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::MpmcBatchPush ? kBatch : 1;
 
-// Where the consumer of a row runs (the places of the consumer).
+// Where the consumer of a row runs (the places of the consumer).  LastSlot
+// and AcrossL3 both run the consumer on the last slot of the row: AcrossL3
+// names a row whose slots span the L3 groups, and its name says so.
 enum class ConsumerPlace : std::uint8_t {
     LastSlot,
     OtherL3,
+    AcrossL3,
 };
 
 // The phase of a row (the phases of a row).  The main thread writes it.  The
@@ -1050,14 +1060,21 @@ template <OpKind Kind>
     return ::fixy::TextView{"spsc reference push"};
 }
 
+// The words of the place of the consumer of a row, in the name of its report
+// and in its line.
+[[nodiscard]] ::fixy::TextView place_words_of(ConsumerPlace place) noexcept {
+    if (place == ConsumerPlace::OtherL3) return ::fixy::TextView{", consumer in another L3"};
+    if (place == ConsumerPlace::AcrossL3) return ::fixy::TextView{", across L3 groups"};
+    return ::fixy::TextView{};
+}
+
 // The name of the latency report of an op in a row, with the count of the
 // threads of the row and the place of its consumer, such as
 // "spsc push [latency of one op, 2 threads, consumer in another L3]".  Each
 // row gives a report, so each report of the JSON tail has a name of its own.
 template <OpKind Kind>
 [[nodiscard]] bench::Run run_of(ThreadCount threads, ConsumerPlace place) {
-    ::fixy::TextView const where =
-        place == ConsumerPlace::OtherL3 ? ::fixy::TextView{", consumer in another L3"} : ::fixy::TextView{};
+    ::fixy::TextView const where = place_words_of(place);
     ::fixy::FixedText<96> name{};
     static_cast<void>(
         ::fixy::format(name, "{} [latency of one op, {} threads{}]", name_of<Kind>(), threads.raw(), where)
@@ -1078,6 +1095,23 @@ template <OpKind Kind>
         }
     }
     return ::fixy::none;
+}
+
+// The place of a row of `threads` threads whose consumer runs on its last
+// slot: LastSlot when each slot of the row is in the L3 group of the CPU of
+// slot 0, and AcrossL3 when a slot of the row is outside that group, as on a
+// claim that spans the groups.  A spread with no group in sysfs gives
+// LastSlot.  Complexity: linear in the slots of the row.
+[[nodiscard]] ConsumerPlace last_slot_place_of(bench::Spread const& spread, ThreadCount threads) noexcept {
+    CRUCIBLE_LET_ELSE(main_cpu, spread.of_slot(bench::kMeasuringSlot), ConsumerPlace::LastSlot);
+    ::fixy::AffinityMask const group = bench::read_l3_group(main_cpu);
+    if (group.is_empty()) return ConsumerPlace::LastSlot;
+    for (std::uint32_t slot = 1; slot < threads.raw() && slot < spread.count(); ++slot) {
+        for (::fixy::CpuIndex const cpu : spread.of_slot(bench::ThreadSlot{slot})) {
+            if (!group.holds(cpu)) return ConsumerPlace::AcrossL3;
+        }
+    }
+    return ConsumerPlace::LastSlot;
 }
 
 // The CPU of a slot of a row.  The consumer of a row of the place OtherL3
@@ -1395,22 +1429,23 @@ run_permissioned_row_on(bench::Spread const& spread, std::index_sequence<Produce
     RowControl control{};
     ::fixy::CpuIndex const main_cpu =
         spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    ConsumerPlace const place = last_slot_place_of(spread, ThreadCount{Threads});
     RowResult result{};
     with_slot_producer<Kind>(
         channel, std::move(main_token),
-        [&control, &spread, &channel, &result, main_cpu, consumer_perm = std::move(consumer_perm),
+        [&control, &spread, &channel, &result, main_cpu, place, consumer_perm = std::move(consumer_perm),
          ... worker_tokens = std::move(worker_tokens)](auto producer) mutable noexcept {
             ::fixy::concurrent::with_consumer(
                 channel, std::move(consumer_perm),
-                [&control, &spread, &channel, &result, &producer, main_cpu,
+                [&control, &spread, &channel, &result, &producer, main_cpu, place,
                  ... worker_tokens = std::move(worker_tokens)](auto consumer) mutable noexcept {
                     auto push = [&control, &producer] [[gnu::always_inline]] () noexcept {
                         push_waiting(control, [&producer]() noexcept { return producer.try_push(Item{1}); });
                     };
-                    auto measure = [&control, &spread, &push, main_cpu]() noexcept {
+                    auto measure = [&control, &push, main_cpu, place]() noexcept {
                         while (control.ready.value.load_acquire() + 1 < Threads)
                             CRUCIBLE_SPIN_PAUSE;
-                        return finish_row<Kind>(control, ThreadCount{Threads}, ConsumerPlace::LastSlot, main_cpu, push);
+                        return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, push);
                     };
                     result = run_beside_workers(
                         spread, bench::ThreadSlot{1}, measure,
@@ -1523,11 +1558,12 @@ template <OpKind Kind, std::uint32_t Threads, std::size_t... Workers>
     PoolRowSession<::foundation::brand::brand_of_t<decltype(root)>> session{std::move(root), Item{0}};
     ::fixy::CpuIndex const main_cpu =
         spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    ConsumerPlace const place = last_slot_place_of(spread, ThreadCount{Threads});
     auto op = [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); };
-    auto measure = [&control, &op, main_cpu]() noexcept {
+    auto measure = [&control, &op, main_cpu, place]() noexcept {
         while (control.ready.value.load_acquire() + 1 < Threads)
             CRUCIBLE_SPIN_PAUSE;
-        return finish_row<Kind>(control, ThreadCount{Threads}, ConsumerPlace::LastSlot, main_cpu, op);
+        return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, op);
     };
     return run_beside_workers(spread, bench::ThreadSlot{1}, measure,
                               make_pool_worker<Kind, Workers + 1>(control, session)...);
@@ -1581,8 +1617,7 @@ void print_row(RowResult const& row, EfficiencyBase const& base) noexcept {
     auto const median = static_cast<std::uint64_t>(row.windows.median * 100.0 + 0.5);
     auto const spread = static_cast<std::uint64_t>(row.windows.spread * 1000.0 + 0.5);
     bool const is_paused = row.window_pause.is_over_bound() || row.paused_windows > 0;
-    ::fixy::TextView const where =
-        row.place == ConsumerPlace::OtherL3 ? ::fixy::TextView{", consumer in another L3"} : ::fixy::TextView{};
+    ::fixy::TextView const where = place_words_of(row.place);
     bench::print("  {} threads{}: {}.{}{} Mops/s, efficiency {}.{}{}", row.threads.raw(), where, row.centi_mops / 100,
                  row.centi_mops % 100 / 10, row.centi_mops % 10, efficiency / 100, efficiency % 100 / 10,
                  efficiency % 10);
@@ -1605,7 +1640,7 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
     ::fixy::FixedList<RowResult, kMaxRows> rows{};
     if constexpr (kIsSpsc<Kind>) {
         if (spread.count() < 2) return;
-        static_cast<void>(rows.append(run_row<Kind>(spread, ThreadCount{2}, ConsumerPlace::LastSlot))
+        static_cast<void>(rows.append(run_row<Kind>(spread, ThreadCount{2}, last_slot_place_of(spread, ThreadCount{2})))
                               .expect("an op has at most kMaxRows rows"));
         if (other_l3_cpu_of(spread).is_some()) {
             static_cast<void>(rows.append(run_row<Kind>(spread, ThreadCount{2}, ConsumerPlace::OtherL3))
@@ -1635,7 +1670,7 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
             // op has a slow producer beside the main thread (the slow producer).
             if (kIsLanes<Kind> && producers_of<Kind>(threads) > static_cast<std::uint64_t>(kBenchLanes)) continue;
             if (kHasSlowProducer<Kind> && producers_of<Kind>(threads) < 2) continue;
-            static_cast<void>(rows.append(run_row<Kind>(spread, threads, ConsumerPlace::LastSlot))
+            static_cast<void>(rows.append(run_row<Kind>(spread, threads, last_slot_place_of(spread, threads)))
                                   .expect("an op has at most kMaxRows rows"));
         }
     }

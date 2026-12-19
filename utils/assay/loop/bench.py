@@ -123,9 +123,14 @@ Cores of a run
     its cores comes first, then the lower sum of their shares, then the group
     of the lower first core.  A claim that fits in one group takes all its cores in
     one group: the first group in which it holds enough free cores.  A claim
-    larger than each group spans the groups, in their order, and the command
-    prints that its threads share no L3 cache.  A claim larger than the
-    reserved cores is refused with the two counts.
+    larger than each group spans the groups, the group of the most clean
+    cores first and the groups of one count in their order, and the command
+    prints that its threads share no L3 cache.  So slot 0 and the slots after
+    it share one L3 cache as far as one group allows, also when the record
+    keeps most of a group out.  A bench of the harness names each row whose
+    slots still span the groups (the places of the consumer of
+    bench/bench_thread_scaling.cpp).  A claim larger than the reserved cores
+    is refused with the two counts.
 
     The command takes a core when an exclusive lock of flock(2) on the file
     cpuN.lock of CORE_LOCK_DIR in the main work tree takes with no wait.  It
@@ -1101,14 +1106,17 @@ def pools_of(
     """Return the pools in which a claim tries its cores, and True when the claim spans the L3 groups.
 
     A claim that fits in one group has one pool for each group with enough cores whose probes passed.  A larger claim
-    has one pool: each group, one after another.  No pool fits a claim larger than the cores whose probes passed (the
-    cores of a run).
+    has one pool: each group, one after another, the group of the most such cores first, and the groups of one count in
+    their order.  So slot 0 and the slots after it share one L3 cache as far as one group allows, and a group of one
+    core does not take slot 0 away from a group of eight.  No pool fits a claim larger than the cores whose probes
+    passed (the cores of a run).
     """
     clean = tuple(tuple(core for core in group if core not in lost) for group in groups)
     fitting = tuple(group for group in clean if len(group) >= count.value)
     if fitting:
         return fitting, False
-    spanned = tuple(core for group in clean for core in group)
+    largest_first = sorted(clean, key=len, reverse=True)
+    spanned = tuple(core for group in largest_first for core in group)
     return ((spanned,) if len(spanned) >= count.value else ()), True
 
 
@@ -1817,6 +1825,17 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     expect(
         "a claim larger than an L3 group spans the groups, the first group whole, and prints it",
         spanned.cores == (*group_a, 240, 242) and "spans the groups" in printed.getvalue(),
+    )
+    lone = work / "lone"
+    for core in group_a:
+        if core != 228:
+            record_run(lone / STEAL_RECORD, core, 3920.0, 60.0, now - 60)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), claim(9, lone) as nine:
+        pass
+    expect(
+        "a claim that spans the groups puts the group of the most clean cores first, so slot 0 and slot 1 share one "
+        f"L3 cache, and a group of one core after it takes the last slot: {nine.order}",
+        nine.order == (*group_b, 228),
     )
     try:
         with claim(17):
