@@ -3881,6 +3881,13 @@ target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
 # chunks through one stack.  The tsan preset runs it with no suppression.
 foundation_test(test_alloc_dirty_chunks)
 target_link_libraries(test_alloc_dirty_chunks PRIVATE fixy)
+# The purge of foundation/alloc/Window.h: a chunk waits one generation, runs
+# of adjacent chunks at each end of an extent, a node with 200 chunks, a
+# refused decommit through the test door of fixy/os/ChunkSourceTesting.h,
+# and four threads beside a purger.  The tsan preset runs it with no
+# suppression.
+foundation_test(test_alloc_chunk_purge)
+target_link_libraries(test_alloc_chunk_purge PRIVATE fixy)
 # The ring of foundation/alloc/ReservedRing.h: a run and a wrap, a window, the
 # populate of each segment, and a populate thread beside a writer thread that
 # wraps the ring.  The tsan preset runs it with no suppression.

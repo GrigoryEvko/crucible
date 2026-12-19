@@ -1,0 +1,283 @@
+// The purge of the dirty chunks of a chunk source (the purge of
+// foundation/alloc/Window.h).
+//
+//   - A released chunk waits one generation: the first purge keeps it dirty,
+//     the second gives its pages back and makes it purged.  The take of the
+//     purged chunk ends its life, and the chunk reads zero.
+//   - Adjacent dirty chunks go back in one run, and a gap starts a new run.
+//   - A run at the start of an extent and a run at its end each go back in
+//     one call, and a run stops at the guard chunk of the extent.
+//   - A node with 200 dirty chunks goes back whole, in batches of 64, and
+//     each chunk comes back from the purged stack.
+//   - A refused decommit keeps each chunk of its run dirty, the census counts
+//     it, and the next purge gives the chunks back once the kernel takes them.
+//   - Four threads send chunks through the stacks while a fifth purges.  Each
+//     take ends one life, so the generations of the chunks sum to the takes.
+//     The tsan preset runs it with no suppression.
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Window.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ChunkSourceTesting.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Immortal.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/NumaNode.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace os = ::foundation::os;
+
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+
+constexpr std::size_t kWindowBytes = std::size_t{4} << 30;
+constexpr std::uint8_t kMark = 0x5a;
+constexpr std::uint32_t kManyChunks = 200;
+constexpr std::uint32_t kCycles = 500;
+constexpr std::uint32_t kCyclers = 4;
+constexpr std::uint32_t kPurges = 200;
+
+inline constexpr os::NumaNodeId kNodeZero{core::Index<os::kMaxNumaNodes>{core::StaticIndex<0>{}}};
+
+[[nodiscard]] alloc::Window reserve_test_window() noexcept {
+    alloc::WindowDiagnostic diagnostic{};
+    return alloc::reserve_window(os::ReserveCap{kWindowBytes}, core::to(diagnostic))
+        .expect("the ladder gives a window of 4 GiB under the cap");
+}
+
+// The start of the next chunk of the source for the heap.
+[[nodiscard]] alloc::OwnedChunk start_next_chunk(alloc::ChunkSource& source, alloc::HeapId heap) noexcept {
+    alloc::ClaimedChunk claim = source.claim_chunk().expect("the window of the test holds a chunk");
+    source.commit_extent_of(claim.chunk()).expect("the kernel commits the extent of the test");
+    return source.start_chunk(std::move(claim), alloc::owner_entry_of(heap))
+        .expect("the kernel commits the record of the chunk");
+}
+
+[[nodiscard]] alloc::ChunkOwner owner_of_test() noexcept { return alloc::owner_entry_of(alloc::HeapId{3}); }
+
+// The bytes of an owned chunk, through the test door of the source.
+[[nodiscard]] ::fixy::View<std::uint8_t> bytes_of(TestRunnerCtx const& test, alloc::ChunkSource& source,
+                                                  alloc::OwnedChunk chunk) noexcept {
+    return ::fixy::pages::bytes_of_chunk(test, source, chunk).expect("an owned chunk lies in a committed extent");
+}
+
+// Writes the mark into the first byte of an owned chunk.
+void write_first_byte(TestRunnerCtx const& test, alloc::ChunkSource& source, alloc::OwnedChunk chunk) noexcept {
+    *bytes_of(test, source, chunk).get(0).expect("a chunk holds its first byte") = kMark;
+}
+
+// Reads the first byte of an owned chunk.
+[[nodiscard]] std::uint8_t read_first_byte(TestRunnerCtx const& test, alloc::ChunkSource& source,
+                                           alloc::OwnedChunk chunk) noexcept {
+    return *bytes_of(test, source, chunk).get(0).expect("a chunk holds its first byte");
+}
+
+[[nodiscard]] bool is_in_state_dirty(alloc::ChunkSource const& source, alloc::OwnedChunk chunk) noexcept {
+    return source.chunk_view().at(alloc::ChunkVoucher::chunk_of(chunk))->state().is_in<alloc::ChunkDirty>();
+}
+
+[[nodiscard]] bool is_in_state_purged(alloc::ChunkSource const& source, alloc::OwnedChunk chunk) noexcept {
+    return source.chunk_view().at(alloc::ChunkVoucher::chunk_of(chunk))->state().is_in<alloc::ChunkPurged>();
+}
+
+void young_chunk_waits_one_generation(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const owned = start_next_chunk(source, alloc::HeapId{3});
+    write_first_byte(test, source, owned);
+    CRUCIBLE_TEST_ASSERT(test, read_first_byte(test, source, owned) == kMark);
+    source.release_chunk(owned, kNodeZero).expect("a new chunk holds no slab");
+    alloc::PurgeCensus const first = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, first.purged_chunks.raw() == 0 && is_in_state_dirty(source, owned));
+    alloc::PurgeCensus const second = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, second.purged_chunks.raw() == 1 && second.runs.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, second.refused_runs.raw() == 0 && is_in_state_purged(source, owned));
+    alloc::OwnedChunk const taken =
+        source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the purged stack holds the chunk");
+    auto const meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(taken));
+    CRUCIBLE_TEST_ASSERT(test, taken.chunk() == owned.chunk() && meta->state().is_in<alloc::ChunkOwned>());
+    CRUCIBLE_TEST_ASSERT(test, meta->live_generation() == alloc::LiveGeneration{1U});
+    CRUCIBLE_TEST_ASSERT(test, read_first_byte(test, source, taken) == 0);
+    pass(test, "  young_chunk_waits_one_generation: PASSED\n");
+}
+
+void adjacent_chunks_go_back_in_one_run(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const zero = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const one = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const two = start_next_chunk(source, alloc::HeapId{3});
+    static_cast<void>(start_next_chunk(source, alloc::HeapId{3}));
+    alloc::OwnedChunk const four = start_next_chunk(source, alloc::HeapId{3});
+    // The chunks 0, 1, 2 and 4: one run of three and one of one.
+    source.release_chunk(zero, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(four, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(one, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(two, kNodeZero).expect("a new chunk holds no slab");
+    static_cast<void>(source.purge_dirty_generation());
+    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 4 && census.runs.raw() == 2);
+    pass(test, "  adjacent_chunks_go_back_in_one_run: PASSED\n");
+}
+
+void runs_at_each_end_of_an_extent(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    // The chunks 0 to 510 and 512: the claim skips the guard chunk 511.
+    alloc::OwnedChunk const chunk_of_start = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const chunk_after_start = start_next_chunk(source, alloc::HeapId{3});
+    for (std::uint32_t index = 2; index < alloc::kChunksPerExtent - 3; ++index) {
+        static_cast<void>(start_next_chunk(source, alloc::HeapId{3}));
+    }
+    alloc::OwnedChunk const before_end = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const at_end = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const next_extent = start_next_chunk(source, alloc::HeapId{3});
+    CRUCIBLE_TEST_ASSERT(test, at_end.chunk().raw() == alloc::kChunksPerExtent - 2);
+    CRUCIBLE_TEST_ASSERT(test, next_extent.chunk().raw() == alloc::kChunksPerExtent);
+    source.release_chunk(chunk_of_start, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(before_end, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(next_extent, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(chunk_after_start, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(at_end, kNodeZero).expect("a new chunk holds no slab");
+    static_cast<void>(source.purge_dirty_generation());
+    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 5 && census.runs.raw() == 3);
+    CRUCIBLE_TEST_ASSERT(test, census.refused_runs.raw() == 0 && is_in_state_purged(source, at_end));
+    CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, chunk_of_start) && is_in_state_purged(source, next_extent));
+    pass(test, "  runs_at_each_end_of_an_extent: PASSED\n");
+}
+
+void node_with_many_chunks_purges_each(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    for (std::uint32_t index = 0; index < kManyChunks; ++index) {
+        source.release_chunk(start_next_chunk(source, alloc::HeapId{3}), kNodeZero).expect("a new chunk holds no slab");
+    }
+    static_cast<void>(source.purge_dirty_generation());
+    alloc::PurgeCensus const census = source.purge_dirty_generation();
+    // The stack gives the newest chunk first, so each batch of 64 holds 64
+    // adjacent chunks and the last one holds 8: four runs.
+    CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == kManyChunks && census.runs.raw() == 4);
+    std::uint32_t taken = 0;
+    while (source.take_dirty_chunk(kNodeZero, owner_of_test()).is_some()) {
+        ++taken;
+    }
+    CRUCIBLE_TEST_ASSERT(test, taken == kManyChunks);
+    pass(test, "  node_with_many_chunks_purges_each: PASSED\n");
+}
+
+void refused_decommit_keeps_the_chunks_dirty(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const first = start_next_chunk(source, alloc::HeapId{3});
+    alloc::OwnedChunk const second = start_next_chunk(source, alloc::HeapId{3});
+    source.release_chunk(first, kNodeZero).expect("a new chunk holds no slab");
+    source.release_chunk(second, kNodeZero).expect("a new chunk holds no slab");
+    static_cast<void>(source.purge_dirty_generation());
+    ::fixy::pages::refuse_decommits(test, source);
+    alloc::PurgeCensus const refused = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, refused.purged_chunks.raw() == 0 && refused.runs.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, refused.refused_runs.raw() == 1 && refused.refused_chunks.raw() == 2);
+    CRUCIBLE_TEST_ASSERT(test, is_in_state_dirty(source, first) && is_in_state_dirty(source, second));
+    // The refused chunks went back onto the current generation, which the
+    // flip of that purge made the older one, so the next purge takes them.
+    ::fixy::pages::admit_decommits(test, source);
+    alloc::PurgeCensus const admitted = source.purge_dirty_generation();
+    CRUCIBLE_TEST_ASSERT(test, admitted.purged_chunks.raw() == 2 && admitted.refused_runs.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, first) && is_in_state_purged(source, second));
+    pass(test, "  refused_decommit_keeps_the_chunks_dirty: PASSED\n");
+}
+
+// The takes of the cyclers.
+constinit core::Atomic<std::uint32_t> shared_takes{0};
+
+// The work of one thread: start one chunk, then send a chunk through the
+// stacks of node 0 kCycles times, and release the last one.  The purger can
+// hold each chunk in a batch for a moment, so a take that finds none takes
+// again.
+template <::foundation::brand::IsBrand Brand>
+struct Cycler {
+    alloc::HeapId heap;
+    core::Ref<alloc::ChunkSource, Brand> shared_source;
+
+    void operator()() const noexcept {
+        alloc::ChunkSource& source = *shared_source;
+        alloc::OwnedChunk mine = start_next_chunk(source, heap);
+        for (std::uint32_t cycle = 0; cycle < kCycles; ++cycle) {
+            source.release_chunk(mine, kNodeZero).expect("a chunk of the test holds no slab");
+            core::Option<alloc::OwnedChunk> taken = source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(heap));
+            while (taken.is_none()) {
+                CRUCIBLE_SPIN_PAUSE;
+                taken = source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(heap));
+            }
+            mine = std::move(taken).expect("the loop above found a chunk");
+        }
+        source.release_chunk(mine, kNodeZero).expect("a chunk of the test holds no slab");
+        static_cast<void>(shared_takes.fetch_add_acq_rel(kCycles));
+    }
+};
+
+template <::foundation::brand::IsBrand Brand>
+struct Purger {
+    core::Ref<alloc::ChunkSource, Brand> shared_source;
+
+    void operator()() const noexcept {
+        alloc::ChunkSource& source = *shared_source;
+        for (std::uint32_t purge = 0; purge < kPurges; ++purge) {
+            static_cast<void>(source.purge_dirty_generation());
+        }
+    }
+};
+
+void threads_cycle_chunks_beside_a_purger(TestRunnerCtx const& test) {
+    core::Immortal<alloc::ChunkSource> held_source{};
+    auto const shared_source = held_source.fill(reserve_test_window());
+    Cycler one{alloc::HeapId{1}, shared_source};
+    Cycler two{alloc::HeapId{2}, shared_source};
+    Cycler three{alloc::HeapId{3}, shared_source};
+    Cycler four{alloc::HeapId{4}, shared_source};
+    Purger purger{shared_source};
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, test,
+                                         "four threads and a purger share the stacks of one source on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(one), std::move(two),
+                                         std::move(three), std::move(four), std::move(purger))
+        .expect("the host starts the five threads of the test");
+    // The stacks hold the four chunks.  Each take of the census ends one
+    // more life, and a purge ends none, so the generations sum to the takes
+    // of the threads and these.
+    alloc::ChunkSource& source = *shared_source;
+    std::uint64_t generations = 0;
+    for (std::uint32_t taken = 0; taken < kCyclers; ++taken) {
+        alloc::OwnedChunk const chunk =
+            source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the stacks hold the chunk of each thread");
+        generations += source.chunk_view().at(alloc::ChunkVoucher::chunk_of(chunk))->live_generation().raw();
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, owner_of_test()).is_none());
+    CRUCIBLE_TEST_ASSERT(test, shared_takes.load_acquire() == kCyclers * kCycles);
+    CRUCIBLE_TEST_ASSERT(test, generations == std::uint64_t{kCyclers} * kCycles + kCyclers);
+    pass(test, "  threads_cycle_chunks_beside_a_purger: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    young_chunk_waits_one_generation(test);
+    adjacent_chunks_go_back_in_one_run(test);
+    runs_at_each_end_of_an_extent(test);
+    node_with_many_chunks_purges_each(test);
+    refused_decommit_keeps_the_chunks_dirty(test);
+    threads_cycle_chunks_beside_a_purger(test);
+    pass(test, "test_alloc_chunk_purge: PASSED\n");
+    return 0;
+}

@@ -17,6 +17,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Side.h>
@@ -334,7 +335,9 @@ core::Result<core::Unit, ChunkRelease> ChunkSource::release_chunk(OwnedChunk chu
     auto const meta = view.at(built);
     if (!holds_no_live_slot_(*meta, built)) return core::err(ChunkRelease::live_slots);
     NoLiveSlots const census = census_proof_(chunk.chunk());
+    std::uint32_t const epoch = dirty_epoch_.load_acquire();
     meta->set_owner(ChunkOwner::none);
+    meta->set_decay_stamp(DecayStamp{std::uint64_t{epoch}});
     window_.write_owner_(chunk.chunk(), ChunkOwner::none);
     resume_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, built)
         .to<ChunkDirty>(census)
@@ -342,14 +345,24 @@ core::Result<core::Unit, ChunkRelease> ChunkSource::release_chunk(OwnedChunk chu
     // No block of the chunk is live, so a read of one is a read after its
     // end, and the sanitizer reports it until a take.
     os::poison_bytes(first_byte_of_chunk(window_.record(), chunk.chunk()), kChunkBytes);
-    dirty_chunks_.push(view, node, built);
+    dirty_generation_(epoch).push(view, node, built);
     return core::Unit{};
 }
 
-OwnedChunk ChunkSource::restart_dirty_chunk_(ChunkBuilt chunk, ChunkOwner owner) noexcept {
+auto ChunkSource::dirty_generation_(std::uint32_t epoch) noexcept
+    -> NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& {
+    return (epoch & 1U) == 0 ? dirty_even_ : dirty_odd_;
+}
+
+OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOwner owner) noexcept {
     CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
     ChunkView const view = chunk_records_.view();
-    resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk).end();
+    // The take ends the life of the chunk in the state of its stack.
+    if (kind == StackKind::dirty) {
+        resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk).end();
+    } else {
+        resume_record_lease<ChunkPurged>(detail::RecordLeaseKey{}, view, chunk).end();
+    }
     auto const meta = view.at(chunk);
     clear_built_(*meta);
     meta->set_role(ChunkRole::slabs);
@@ -362,18 +375,133 @@ OwnedChunk ChunkSource::restart_dirty_chunk_(ChunkBuilt chunk, ChunkOwner owner)
     return mint_owned_(index);
 }
 
-core::Option<OwnedChunk> ChunkSource::take_dirty_chunk(os::NumaNodeId node, ChunkOwner owner) noexcept {
-    core::Option<ChunkBuilt> popped = dirty_chunks_.pop(chunk_records_.view(), node);
+core::Option<OwnedChunk> ChunkSource::take_from_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& stack,
+                                                 StackKind kind, os::NumaNodeId node, ChunkOwner owner) noexcept {
+    core::Option<ChunkBuilt> popped = stack.pop(chunk_records_.view(), node);
     if (popped.is_none()) return core::none;
     return core::Option<OwnedChunk>::some(
-        restart_dirty_chunk_(std::move(popped).expect("the test above found a dirty chunk"), owner));
+        restart_chunk_(std::move(popped).expect("the test above found a chunk"), kind, owner));
+}
+
+core::Option<OwnedChunk> ChunkSource::take_from_other_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& stack,
+                                                       StackKind kind, os::NumaNodeId node, ChunkOwner owner) noexcept {
+    core::Option<ChunkBuilt> popped = stack.pop_other(chunk_records_.view(), node);
+    if (popped.is_none()) return core::none;
+    return core::Option<OwnedChunk>::some(
+        restart_chunk_(std::move(popped).expect("the test above found a chunk"), kind, owner));
+}
+
+core::Option<OwnedChunk> ChunkSource::take_dirty_chunk(os::NumaNodeId node, ChunkOwner owner) noexcept {
+    std::uint32_t const epoch = dirty_epoch_.load_acquire();
+    core::Option<OwnedChunk> current = take_from_(dirty_generation_(epoch), StackKind::dirty, node, owner);
+    if (current.is_some()) return current;
+    core::Option<OwnedChunk> older = take_from_(dirty_generation_(epoch + 1), StackKind::dirty, node, owner);
+    if (older.is_some()) return older;
+    return take_from_(purged_chunks_, StackKind::purged, node, owner);
 }
 
 core::Option<OwnedChunk> ChunkSource::take_dirty_chunk_of_other_node(os::NumaNodeId node, ChunkOwner owner) noexcept {
-    core::Option<ChunkBuilt> popped = dirty_chunks_.pop_other(chunk_records_.view(), node);
-    if (popped.is_none()) return core::none;
-    return core::Option<OwnedChunk>::some(
-        restart_dirty_chunk_(std::move(popped).expect("the test above found a dirty chunk"), owner));
+    std::uint32_t const epoch = dirty_epoch_.load_acquire();
+    core::Option<OwnedChunk> current = take_from_other_(dirty_generation_(epoch), StackKind::dirty, node, owner);
+    if (current.is_some()) return current;
+    core::Option<OwnedChunk> older = take_from_other_(dirty_generation_(epoch + 1), StackKind::dirty, node, owner);
+    if (older.is_some()) return older;
+    return take_from_other_(purged_chunks_, StackKind::purged, node, owner);
+}
+
+core::Option<core::View<std::uint8_t>> ChunkSource::bytes_of_chunk_(OwnedChunk chunk) noexcept {
+    core::Option<os::CommittedRange> extent = committed_extent_of_(chunk.chunk());
+    if (extent.is_none()) return core::none;
+    std::size_t const offset = std::size_t{chunk.chunk().raw()} << kChunkShift;
+    core::Option<os::CommittedRange> part =
+        window_.window_.part_of(std::move(extent).expect("the test above found the range of the extent"),
+                                start_at(core::ByteCount{offset}), core::ByteCount{kChunkBytes});
+    if (part.is_none()) return core::none;
+    return core::Option<core::View<std::uint8_t>>::some(
+        window_.window_.bytes_of(std::move(part).expect("the test above found the part")));
+}
+
+bool ChunkSource::decommit_run_(ChunkIndex first, std::size_t count) noexcept {
+    core::Option<os::CommittedRange> extent = committed_extent_of_(first);
+    if (extent.is_none()) return false;
+    std::size_t const offset = std::size_t{first.raw()} << kChunkShift;
+    core::Option<os::CommittedRange> run =
+        window_.window_.part_of(std::move(extent).expect("the test above found the range of the extent"),
+                                start_at(core::ByteCount{offset}), core::ByteCount{count * kChunkBytes});
+    if (run.is_none()) return false;
+    return window_.window_.decommit(std::move(run).expect("the test above found the run"), os::PurgeKind::dont_need)
+        .is_ok();
+}
+
+bool ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
+                               NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current, os::NumaNodeId node,
+                               PurgeCensus& census) noexcept {
+    ChunkView const view = chunk_records_.view();
+    // The batch keeps its chunks in the order of their index as it fills.
+    core::FixedList<ChunkBuilt, kPurgeBatch> batch{};
+    while (batch.size() < kPurgeBatch) {
+        core::Option<ChunkBuilt> popped = older.pop(view, node);
+        if (popped.is_none()) break;
+        ChunkBuilt const chunk = std::move(popped).expect("the test above found a chunk");
+        std::size_t position = 0;
+        while (position < batch.size()
+               && batch.get(position).expect("a position below the size holds a chunk")->index().raw()
+                      < chunk.index().raw()) {
+            ++position;
+        }
+        batch.insert(core::Index<kPurgeBatch>::check(position).expect("a position of a batch that is not full"), chunk)
+            .expect("the loop above stops at a full batch");
+    }
+    std::size_t const count = batch.size();
+    std::size_t start = 0;
+    while (start < count) {
+        std::uint32_t const first = batch.get(start).expect("a start below the count holds a chunk")->index().raw();
+        std::size_t length = 1;
+        while (start + length < count
+               && batch.get(start + length).expect("a position below the count holds a chunk")->index().raw()
+                      == first + length) {
+            ++length;
+        }
+        bool const is_returned = decommit_run_(ChunkIndex{first}, length);
+        if (is_returned) {
+            census.runs = core::ElementCount{census.runs.raw() + 1};
+            census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + length};
+        } else {
+            census.refused_runs = core::ElementCount{census.refused_runs.raw() + 1};
+            census.refused_chunks = core::ElementCount{census.refused_chunks.raw() + length};
+        }
+        for (std::size_t index = start; index < start + length; ++index) {
+            ChunkBuilt const chunk = *batch.get(index).expect("a position below the count holds a chunk");
+            if (is_returned) {
+                resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk)
+                    .to<ChunkPurged>(pages_proof_(ChunkIndex{chunk.index().raw()}))
+                    .park(detail::RecordLeaseKey{});
+                purged_chunks_.push(view, node, chunk);
+            } else {
+                current.push(view, node, chunk);
+            }
+        }
+        start += length;
+    }
+    return count == kPurgeBatch;
+}
+
+PurgeCensus ChunkSource::purge_dirty_generation() noexcept {
+    if (purging_.exchange_acq_rel(1) != 0) {
+        core::fatal("foundation: two purges ran on one chunk source at one time: the purger of the background "
+                    "thread is the one caller of purge_dirty_generation");
+    }
+    std::uint32_t const epoch = dirty_epoch_.load_acquire();
+    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older = dirty_generation_(epoch + 1);
+    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current = dirty_generation_(epoch);
+    PurgeCensus census{};
+    for (auto const index : core::IndexRange<os::kMaxNumaNodes>{}) {
+        os::NumaNodeId const node{index};
+        while (purge_batch_(older, current, node, census)) {}
+    }
+    static_cast<void>(dirty_epoch_.fetch_add_acq_rel(1));
+    purging_.store_release(0);
+    return census;
 }
 
 void detail::publish_host_window_(WindowRecord record, WindowTable& table) noexcept {

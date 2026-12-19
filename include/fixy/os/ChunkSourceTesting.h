@@ -1,0 +1,106 @@
+#pragma once
+
+// The test doors of a chunk source (foundation/alloc/Window.h).
+//
+//   refuse_decommits(ctx, source)
+//                    makes each later decommit of the window of the source
+//                    give the refusal einval with no call, for a context that
+//                    owns Test
+//   admit_decommits(ctx, source)
+//                    lets the decommits of the window reach the kernel again
+//   bytes_of_chunk(ctx, source, chunk)
+//                    the View of the committed bytes of an owned chunk, or no
+//                    value when its extent holds no range yet
+//
+// The purge of a chunk source keeps a chunk dirty when the kernel refuses
+// the decommit of its run, and it leaves the pages of a purged chunk reading
+// zero.  A test runs the refusal through the test door of
+// fixy/os/DecommitRefusal.h on the reservation of the window, and it reads
+// the bytes of a chunk through a View, with no raw address.  No door of the
+// source gives the window out.  The one definition of ChunkSourceTestingDoor
+// below lends the reservation and the bytes only to the doors of this
+// header, which take a context that owns Test.  A chunk that the caller owns
+// holds no block of another heap, and a dirty chunk is poisoned for
+// AddressSanitizer, so the View is of an owned chunk only.
+//
+// This header is in the layer X3_os of utils/rule-table.txt.  It issues no
+// system call.
+
+#include <fixy/os/DecommitRefusal.h>
+
+#include <foundation/NoObject.h>
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Window.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Array.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstdint>
+
+namespace fixy::pages {
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void refuse_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void admit_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+[[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
+bytes_of_chunk(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+               ::foundation::alloc::OwnedChunk chunk) noexcept;
+
+}  // namespace fixy::pages
+
+// The one definition of the test door of a chunk source.  The home row of
+// utils/rule-table.txt names this header as its one home.  Its members are
+// private, and its three friends are the doors of a test below.  No object
+// of the class exists.
+class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<ChunkSourceTestingDoor> {
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend void fixy::pages::refuse_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend void fixy::pages::admit_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
+    fixy::pages::bytes_of_chunk(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
+                                ::foundation::alloc::OwnedChunk chunk) noexcept;
+
+    [[nodiscard]] static ::foundation::os::Reservation& window_of_(ChunkSource& source) noexcept {
+        return source.window_reservation_();
+    }
+    [[nodiscard]] static ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
+    bytes_of_(ChunkSource& source, OwnedChunk chunk) noexcept {
+        return source.bytes_of_chunk_(chunk);
+    }
+};
+
+namespace fixy::pages {
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void refuse_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept {
+    refuse_decommits(ctx, ::foundation::alloc::ChunkSourceTestingDoor::window_of_(source));
+}
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void admit_decommits(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept {
+    admit_decommits(ctx, ::foundation::alloc::ChunkSourceTestingDoor::window_of_(source));
+}
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+[[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
+bytes_of_chunk(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source,
+               ::foundation::alloc::OwnedChunk chunk) noexcept {
+    return ::foundation::alloc::ChunkSourceTestingDoor::bytes_of_(source, chunk);
+}
+
+}  // namespace fixy::pages

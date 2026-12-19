@@ -135,6 +135,19 @@ static_assert(!MintsRecordLease<ChunkDirty, ChunkMeta, ChunkRecordTag>);
 static_assert(!std::is_constructible_v<NoLiveSlots, ChunkIndex> && !std::is_default_constructible_v<NoLiveSlots>);
 static_assert(!std::is_trivially_copyable_v<NoLiveSlots>);
 
+// A dirty chunk goes purged only with the proof of a decommit, and a purged
+// chunk only ends its life: it goes back neither to dirty nor to owned in
+// one life, and no mint starts a life in the purged state.  The purge is the
+// one maker of its proof, which names its chunk.
+static_assert(is_lease_edge_v<ChunkRecordTag, ChunkDirty, ChunkPurged, PagesReturned>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkDirty, ChunkPurged>);
+static_assert(is_lease_edge_v<ChunkRecordTag, ChunkPurged, ChunkFree>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkPurged, ChunkDirty>
+              && !is_lease_edge_v<ChunkRecordTag, ChunkPurged, ChunkOwned>);
+static_assert(!MintsRecordLease<ChunkPurged, ChunkMeta, ChunkRecordTag>);
+static_assert(!std::is_constructible_v<PagesReturned, ChunkIndex> && !std::is_default_constructible_v<PagesReturned>);
+static_assert(!std::is_trivially_copyable_v<PagesReturned>);
+
 namespace metadata_check {
 
 inline constexpr std::size_t kMebibyte = std::size_t{1} << 20;

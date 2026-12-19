@@ -57,6 +57,11 @@
       "constructor": "(?<!~)\\bCheckedBuilt\\("
     },
     {
+      "name": "neg_witness_alloc_chunksourcetestingdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bChunkSourceTestingDoor\\("
+    },
+    {
       "name": "neg_witness_alloc_claimedchunk_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bClaimedChunk\\("
@@ -115,6 +120,11 @@
       "name": "neg_witness_alloc_pagebox_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bPageBox\\("
+    },
+    {
+      "name": "neg_witness_alloc_pagesreturned_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPagesReturned\\("
     },
     {
       "name": "neg_witness_alloc_recordlease_direct_construction",
@@ -2678,6 +2688,10 @@
       "header": "fixy/os/DecommitRefusal.h"
     },
     {
+      "type": "foundation::alloc::ChunkSourceTestingDoor",
+      "header": "fixy/os/ChunkSourceTesting.h"
+    },
+    {
       "type": "foundation::os::BookingKey",
       "header": "foundation/os/PageSource.h"
     },
@@ -2971,6 +2985,10 @@
     },
     {
       "type": "foundation::alloc::NoLiveSlots",
+      "header": "foundation/alloc/Metadata.h"
+    },
+    {
+      "type": "foundation::alloc::PagesReturned",
       "header": "foundation/alloc/Metadata.h"
     },
     {

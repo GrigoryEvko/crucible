@@ -9,12 +9,14 @@
 //                              units, the decay stamp, the source word, the
 //                              mark stamp, the lease cell and the dirty link
 //                              of one chunk: one cache line
-//   ChunkFree, ChunkOwned, ChunkDirty
+//   ChunkFree, ChunkOwned, ChunkDirty, ChunkPurged
 //                              the states of a chunk record, which the leases
 //                              of foundation/alloc/RecordLease.h hold (the
 //                              chunk states)
 //   NoLiveSlots                the proof of the census of a chunk that no
 //                              slot holds a live block
+//   PagesReturned              the proof of a purge that the kernel took the
+//                              frames of a chunk back
 //   ChunkRecordTag, SlabRecordTag
 //                              the tags of the record tables of the chunk
 //                              records and of the slab records of a window
@@ -185,7 +187,9 @@ using FreeUnits = ::foundation::core::BitSet<kUnitsPerChunk, UnitIndex>;
         .expect("a unit map holds the bits of the units of one chunk");
 }
 
-// The tick of the heap at the last time that the chunk became free.
+// The epoch of the dirty generations of the chunk source at the last release
+// of the chunk (the dirty chunks of foundation/alloc/Window.h).  A census
+// reads it, and no edge reads it.
 enum class DecayStamp : std::uint64_t {
 };
 
@@ -208,6 +212,7 @@ class ChunkMeta;
 class SlabMeta;
 class ChunkVoucher;
 class NoLiveSlots;
+class PagesReturned;
 
 namespace detail {
 
@@ -224,13 +229,15 @@ protected:
 };
 
 // The door of the chunk source to the dirty chunks (the chunk states): the
-// proof of the census, and the dirty link of a chunk record for the stacks
-// of the source.  Its two doors are protected, and the chunk source of
-// foundation/alloc/Window.h derives from it, so only the release of a chunk
-// makes a NoLiveSlots, and only the dirty stacks of a source link a record.
+// proof of the census, the proof of a decommit, and the dirty link of a
+// chunk record for the stacks of the source.  Its three doors are protected,
+// and the chunk source of foundation/alloc/Window.h derives from it, so only
+// the release of a chunk makes a NoLiveSlots, only the purge makes a
+// PagesReturned, and only the stacks of a source link a record.
 class DirtyChunkDoor {
 protected:
     [[nodiscard]] static constexpr NoLiveSlots census_proof_(ChunkIndex chunk) noexcept;
+    [[nodiscard]] static constexpr PagesReturned pages_proof_(ChunkIndex chunk) noexcept;
     [[nodiscard]] static consteval auto dirty_link_() noexcept;
 };
 
@@ -249,9 +256,15 @@ protected:
 // committed pages and waits parked on the dirty stack of a node, and a
 // purge thread can take it, so the dirty state crosses threads.  The take of
 // a dirty chunk ends its life, and a heap starts a new one.
+//   The purge gives the pages of a dirty chunk back to the kernel, with the
+// proof PagesReturned of the decommit, and the chunk goes from dirty to
+// purged.  A purged chunk keeps its range reserved and its pages read zero,
+// and it waits parked on the purged stack of a node.  Its take ends its
+// life too.
 struct ChunkFree final {};
 struct[[= ::foundation::transfer::not_sendable{}]] ChunkOwned final {};
 struct[[= ::foundation::transfer::sendable{}]] ChunkDirty final {};
+struct[[= ::foundation::transfer::sendable{}]] ChunkPurged final {};
 
 // The proof that no slot of a chunk holds a live block (the chunk states):
 // each built slab of the chunk holds each of its slots free, or each unit of
@@ -273,14 +286,33 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// The proof that the kernel took the frames of a chunk back (the chunk
+// states): a decommit with MADV_DONTNEED of a run that holds the chunk gave
+// no refusal.  Only the purge of the chunk source makes one, after the
+// decommit and in the same call.  It names its chunk.  A byte_seal keeps
+// std::bit_cast from building one out of bytes.
+class[[= ::foundation::transfer::not_sendable{}]] PagesReturned final {
+public:
+    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{chunk_}; }
+
+private:
+    friend class detail::DirtyChunkDoor;
+
+    constexpr explicit PagesReturned(ChunkIndex chunk) noexcept : chunk_{chunk.raw()} {}
+
+    std::uint32_t chunk_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
 // The tags of the two record tables of a window (the records).  ChunkVoucher
 // is the voucher of each (the voucher).  The tag of the chunk records names
 // the chunk states and their edges.
 struct ChunkRecordTag final {
     using voucher = ChunkVoucher;
-    using states = StateList<ChunkFree, ChunkOwned, ChunkDirty>;
+    using states = StateList<ChunkFree, ChunkOwned, ChunkDirty, ChunkPurged>;
     using edges = EdgeList<Edge<ChunkFree, ChunkOwned>, Edge<ChunkOwned, ChunkFree, OwnedChunk>,
-                           Edge<ChunkOwned, ChunkDirty, NoLiveSlots>, Edge<ChunkDirty, ChunkFree>>;
+                           Edge<ChunkOwned, ChunkDirty, NoLiveSlots>, Edge<ChunkDirty, ChunkFree>,
+                           Edge<ChunkDirty, ChunkPurged, PagesReturned>, Edge<ChunkPurged, ChunkFree>>;
 };
 struct SlabRecordTag final {
     using voucher = ChunkVoucher;
@@ -365,6 +397,8 @@ constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex un
 constexpr void detail::BuiltUnitsMint::clear_built_(ChunkMeta& meta) noexcept { meta.built_units_ = BuiltUnits{}; }
 
 constexpr NoLiveSlots detail::DirtyChunkDoor::census_proof_(ChunkIndex chunk) noexcept { return NoLiveSlots{chunk}; }
+
+constexpr PagesReturned detail::DirtyChunkDoor::pages_proof_(ChunkIndex chunk) noexcept { return PagesReturned{chunk}; }
 
 consteval auto detail::DirtyChunkDoor::dirty_link_() noexcept { return &ChunkMeta::dirty_link_; }
 
