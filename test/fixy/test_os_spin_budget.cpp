@@ -1,7 +1,7 @@
 // The spin budget of fixy/os/SpinBudget.h: the rate of a counter from fixed
-// counts, the conversion of a budget to ticks, the rate of the process, the
-// opaque deadline, the two spin forms, the gate of Nondet, and the rule of
-// Determinism.
+// counts, the conversion of a budget to ticks, the wait budget of a rate, the
+// rate of the process, the opaque deadline, the two spin forms, the gate of
+// Nondet, and the rule of Determinism.
 //
 // The determinism test receives one stream of values with a budget of zero,
 // which takes the slower wait after each empty poll, and with the largest
@@ -75,6 +75,26 @@ void test_the_rate_of_fixed_counts() {
     static_assert(spin::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, SpanNanos{0}) == TickRate{});
     static_assert(spin::tick_rate_of(CounterTicks{~std::uint64_t{0}}, SpanNanos{1}) == TickRate{});
     static_assert(spin::ticks_of(TickRate{}, kLargestBudget) == CounterTicks{0});
+}
+
+// The wait budget of a host that measured nothing, at 1 GHz: the default
+// wake cost of 3 us in ticks, 25 pauses of 40 ns between two reads, and the
+// least gap of 20 us.  The rate of zero gives no spin and no sign, so the
+// waiter parks at once.  A time of 2^32 ns or more counts as the largest
+// budget.
+void test_the_wait_budget_of_the_rate() {
+    namespace fos = ::foundation::os;
+    constexpr TickRate one_ghz = spin::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, kOneSecond);
+    constexpr fos::WaitBudget measured_nothing = spin::wait_budget_of(fos::WaitFacts{}, one_ghz);
+    static_assert(measured_nothing.spin_ticks().raw() == fos::kDefaultWakeNanos.raw());
+    static_assert(measured_nothing.check_pauses().raw() == 25);
+    static_assert(measured_nothing.gap_ticks().raw() == fos::kLeastGapNanos.raw() && measured_nothing.has_sign());
+
+    constexpr fos::WaitBudget before_the_hook = spin::wait_budget_of(fos::WaitFacts{}, TickRate{});
+    static_assert(before_the_hook.spin_ticks().raw() == 0 && !before_the_hook.has_sign());
+
+    static_assert(spin::ticks_of(one_ghz, fos::WaitNanoseconds{~std::uint64_t{0}}).raw()
+                  == spin::ticks_of(one_ghz, kLargestBudget).raw());
 }
 
 // The start-up hook gave the process a rate between 1 MHz and 10 GHz.
@@ -246,6 +266,7 @@ void test_the_budget_does_not_change_the_result(::fixy::BgLoadCtx const& ctx) {
 int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     test_the_rate_of_fixed_counts();
+    test_the_wait_budget_of_the_rate();
     test_the_process_has_a_rate(ctx);
     test_a_deadline_after_a_budget(ctx);
     test_a_spin_under_a_nondet_row();

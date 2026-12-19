@@ -60,6 +60,12 @@
 //   spin_until waits on a predicate with the plain arm of the process.  Each
 //   form ends at the deadline, and its caller then does the slower wait.
 //
+// Wait budget
+//   wait_budget_of converts the facts of a host in nanoseconds to the wait
+//   budget of foundation/os/WaitBudget.h in ticks, at a rate.  The conversion
+//   reads no counter, so it takes no tag.  The engine of
+//   foundation/os/WaitEngine.h reads the budget.
+//
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
 // is src/fixy/os/SpinBudget.cpp.
 
@@ -71,6 +77,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -129,6 +136,25 @@ __extension__ using WideTicks = unsigned __int128;
 // multiplier fits in 64 bits.
 [[nodiscard]] constexpr CounterTicks ticks_of(TickRate rate, SpinBudget budget) noexcept {
     return CounterTicks{(std::uint64_t{budget.raw()} * rate.multiplier) >> rate.shift};
+}
+
+// The ticks of a time of a fact of a wait at rate.  A time of 2^32
+// nanoseconds or more, about 4.3 seconds, counts as the largest budget.
+[[nodiscard]] constexpr CounterTicks ticks_of(TickRate rate, ::foundation::os::WaitNanoseconds time) noexcept {
+    std::uint64_t const nanoseconds = time.raw() < (std::uint64_t{1} << 32) ? time.raw() : ~std::uint32_t{0};
+    return CounterTicks{(nanoseconds * rate.multiplier) >> rate.shift};
+}
+
+// The budget of a waiter from the facts of the host at rate (the wait budget
+// of foundation/os/WaitBudget.h): the spin and the gap in ticks, and the
+// pauses between two reads.  The rate of zero, before the start-up hook or
+// after a failed calibration, gives no spin and no sign, so the waiter parks
+// at once.
+[[nodiscard]] constexpr ::foundation::os::WaitBudget wait_budget_of(::foundation::os::WaitFacts const& facts,
+                                                                    TickRate rate) noexcept {
+    return ::foundation::os::WaitBudget::of(ticks_of(rate, ::foundation::os::spin_nanoseconds_of(facts)),
+                                            ::foundation::os::check_pauses_of(facts),
+                                            ticks_of(rate, ::foundation::os::gap_nanoseconds_of(facts)));
 }
 
 namespace detail {
