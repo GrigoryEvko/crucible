@@ -85,6 +85,7 @@
 #include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
@@ -238,6 +239,12 @@ private:
 
     ::foundation::core::Atomic<std::uint32_t> waiters_{0};
     ::fixy::futex::FutexWord epoch_{0};
+    // The bytes after the two words to the end of the line, so the count holds
+    // no padding byte.  A row of more than padded_list_limit counts, such as
+    // one for each lane of a merge ring of 64 lanes, then compiles
+    // (foundation/core/Scalar.h).
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<std::uint32_t>)
+                                                     - sizeof(::fixy::futex::FutexWord)> const line_pad_{};
 };
 
 inline EventWait::EventWait(EventCount& events, std::uint32_t epoch) noexcept

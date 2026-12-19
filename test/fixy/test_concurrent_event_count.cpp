@@ -18,6 +18,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include "../foundation/philox_stream.h"
+#include "../padding_bytes.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -132,6 +133,23 @@ void test_each_index_of_a_row_is_its_own_count(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(first_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
     CRUCIBLE_FATAL_INVARIANT(second_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
     CRUCIBLE_FATAL_INVARIANT(third_wait.commit_wait(ctx, soon()) == EventWaitEnd::notified);
+}
+
+// An event count fills its line with no padding byte, so a row of 64 counts,
+// one for each lane of a merge ring of 64 lanes, compiles and holds 64 lines.
+// The last count of such a row is its own count, as the first one is.
+void test_a_row_of_64_counts_holds_one_line_each(::fixy::BgLoadCtx const& ctx) {
+    crucible::test::expect_no_padding_byte<^^cc::EventCount>(::fixy::TestRunnerCtx{eff::testing::test()});
+    using Row = cc::EventCountRow<64>;
+    static_assert(sizeof(EventCount) == 64 && sizeof(Row) == 64 * sizeof(EventCount));
+    Row row{};
+    constexpr core::Index<64> kFirst{core::index<0>()};
+    constexpr core::Index<64> kLast{core::index<63>()};
+    EventWait const last_wait = row.at(kLast).prepare_wait();
+    CRUCIBLE_FATAL_INVARIANT(has_waiters(ctx, row.at(kLast)) && !has_waiters(ctx, row.at(kFirst)));
+    row.at(kLast).notify_one(ctx);
+    CRUCIBLE_FATAL_INVARIANT(last_wait.commit_wait(ctx, core::Option<Deadline>::some(deadline_after(ctx, kMillisecond)))
+                             == EventWaitEnd::notified);
 }
 
 // Spin waits on the foreground, and a condition that holds ends each wait
@@ -264,6 +282,7 @@ int main() {
     test_the_entry_leaves_at_its_end(ctx);
     test_a_notify_and_a_deadline_end_the_wait(ctx);
     test_each_index_of_a_row_is_its_own_count(ctx);
+    test_a_row_of_64_counts_holds_one_line_each(ctx);
     test_a_condition_that_holds_ends_each_wait(ctx);
     test_a_lent_object_reaches_each_call(ctx);
     test_a_wait_ends_at_its_deadline(ctx);
