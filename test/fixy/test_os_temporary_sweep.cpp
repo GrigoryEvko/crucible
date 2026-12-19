@@ -12,8 +12,10 @@
 // of the test.  The tree of another namespace, the tree of two numbers, the
 // link, the target of the link, the file, each other name, the tree of the
 // child and the tree of the mint stay.  After the wait for the child, a second
-// sweep removes the tree of the child.  Only this test uses the fixture, so the
-// counts of each report are exact.
+// sweep removes the tree of the child.  Then the test adds 600 directories of
+// names that do not have the form and the trees of three more ended
+// processes, and a third sweep removes only the three trees.  Only this test
+// uses the fixture, so the counts of each report are exact.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -141,6 +143,44 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     return missing;
 }
 
+// The count of the plain directories of the sweep of many entries.  One
+// buffer of records holds about 128 of their names, so the listing reads the
+// fixture in more than one call while the sweep removes entries.
+constexpr std::size_t kPlainEntries = 600;
+
+// The fixture holds kPlainEntries directories of names that do not have the
+// form, and the trees of three ended processes of the namespace of the test.
+// The sweep has no bound, so it removes the three trees among them, and each
+// other entry stays.
+[[nodiscard]] int check_sweep_of_many_entries(fs::DirectoryRef<fs::directory_rights> fixture,
+                                              fp::PidNamespaceId space) {
+    Path last_plain{};
+    for (std::size_t index = 0; index < kPlainEntries; ++index) {
+        Path plain{};
+        plain.append(fixy::TextView{"plain-"}).expect("the name fits a path");
+        plain.append_decimal(index).expect("the name fits a path");
+        if (fs::make_directory_at(kCtx, fixture, plain.c_text()).is_err()) return 15;
+        last_plain = plain;
+    }
+    // The counts 11 to 13 are no count of a name of the fixture.
+    Path const ended_first = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-11");
+    Path const ended_second = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-12");
+    Path const ended_third = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-13");
+    bool const are_made = fs::make_directory_at(kCtx, fixture, ended_first.c_text()).is_ok()
+                       && fs::make_directory_at(kCtx, fixture, ended_second.c_text()).is_ok()
+                       && fs::make_directory_at(kCtx, fixture, ended_third.c_text()).is_ok();
+    if (!are_made) return 16;
+    fs::SweepReport const third = fs::sweep_temporary_directories(kCtx).expect("the sweep lists the fixture");
+    if (third.removed != 3 || third.failed != 0) return 17;
+    if (!lacks_entry(fixture, ended_first) || !lacks_entry(fixture, ended_second)
+        || !lacks_entry(fixture, ended_third)) {
+        return 18;
+    }
+    if (!holds_entry(fixture, "plain-0") || !holds_entry(fixture, last_plain.c_text())) return 19;
+    if (count_missing_kept(fixture, space) != 0) return 20;
+    return 0;
+}
+
 [[nodiscard]] int check_sweep() {
     fp::PidNamespaceId const space = fs::read_pid_namespace(kCtx).expect("the test reads its pid namespace");
     Path const ended_tree = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-1");
@@ -182,7 +222,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     if (holds_entry(fixture.ref(), child_tree.c_text())) return 11;
     if (count_missing_kept(fixture.ref(), space) != 0) return 12;
     if (!holds_path(own_path.c_text())) return 13;
-    return 0;
+    return check_sweep_of_many_entries(fixture.ref(), space);
 }
 
 }  // namespace

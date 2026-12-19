@@ -1890,15 +1890,16 @@ concept CtxFitsPidNamespaceRead =
     CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::newfstatat> && ::fixy::process::CtxFitsIdentityRead<Ctx>;
 
 // A context that can make a temporary directory and sweep the trees of
-// ended processes: the read of the namespace, the open of the temporary
-// directory of the host, the make and the open of a directory under it, the
-// read of the owner of an entry, and the removal of a tree.
+// ended processes: the read of the namespace, the open and the listing of
+// the temporary directory of the host, the make and the open of a directory
+// under it, the read of the owner of an entry, and the removal of a tree.
 template <typename Ctx>
 concept CtxFitsTemporaryDirectoryMint =
     CtxFitsPidNamespaceRead<Ctx>
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::openat2,
                        ::fixy::atom::syscall::SyscallId::mkdirat, ::fixy::atom::syscall::SyscallId::unlinkat,
-                       ::fixy::atom::syscall::SyscallId::fstat>;
+                       ::fixy::atom::syscall::SyscallId::fstat>
+    && CtxFitsEntryListing<Ctx, directory_rights>;
 
 // The id of the pid namespace of the process (the identity door of
 // fixy/os/Process.h).  The door reads the status of the namespace file
@@ -2071,8 +2072,9 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
 //   sweep_temporary_directories removes each tree under the temporary
 //   directory of the host that a process left with no end of its owner, such
 //   as a process that aborted.  The door lists the temporary directory of the
-//   host one time.  It removes the tree of an entry with remove_tree_at only
-//   when each of these conditions holds:
+//   host one time, with for_each_entry (the listings), so the listing needs
+//   no bound and no allocation at any count of entries.  It removes the tree
+//   of an entry with remove_tree_at only when each of these conditions holds:
 //     - The name of the entry has the form crucible-NAMESPACE-PROCESS-COUNT of
 //       the mint: the builder of the mint gives the same text for the three
 //       numbers of the name.  A name of another form stays, such as a name
@@ -2094,6 +2096,14 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
 //   an error of the read of the namespace of the caller, and of the open or of
 //   the listing of the temporary directory of the host, is the error of the
 //   sweep.
+//
+//   The listing gives the entries in the order of the kernel, and the order
+//   changes no result.  The sweep removes only an entry that it visits, and a
+//   listing gives each entry that no one removes during the listing exactly
+//   one time (readdir(3)).  So the sweep visits each tree of an ended process
+//   that stays through the listing, in any order, and the report counts the
+//   same trees.  The context owns Nondet for the order, as the gate of the
+//   namespace read asks.
 //
 //   The checks and the removal are two steps.  Between them, only the owner of
 //   an entry can replace it in a temporary directory with the sticky bit, such
@@ -2160,11 +2170,11 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
     CRUCIBLE_TRY(host, open_root_directory(ctx, host_path));
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
-    int const listed = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
+    int const host_number = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
     SweepReport report{};
-    auto visit = [&ctx, &host, &report, listed, caller](::foundation::os::DirectoryEntry const& entry) noexcept {
+    auto visit = [&ctx, &host, &report, host_number, caller](::foundation::os::DirectoryEntry const& entry) noexcept {
         ::foundation::core::CText const name = entry.name().c_text();
-        if (!detail::is_stale_tree_(ctx, listed, name, caller)) return ::foundation::os::Visit::proceed;
+        if (!detail::is_stale_tree_(ctx, host_number, name, caller)) return ::foundation::os::Visit::proceed;
         remove_tree_at(ctx, host.ref(), name)
             .match([&report](::foundation::core::Unit) noexcept { report.removed += 1; },
                    [&report](Errno error) noexcept {
@@ -2172,10 +2182,8 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
                    });
         return ::foundation::os::Visit::proceed;
     };
-    CRUCIBLE_TRY(number, ::foundation::os::OpenNumber::admit(listed));
-    CRUCIBLE_TRY(_,
-                 ::foundation::os::detail::list_open_directory_(number, ::foundation::os::detail::erase_visitor_(visit))
-                     .map_err([](::foundation::os::ListingError error) noexcept { return error.error; }));
+    CRUCIBLE_TRY(_, ::fixy::fs::for_each_entry(ctx, host.ref(), visit)
+                        .map_err([](::foundation::os::ListingError error) noexcept { return error.error; }));
     return report;
 }
 
