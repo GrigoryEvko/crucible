@@ -3,11 +3,16 @@
 // take moves the value out once.  Under contention one filler hands the
 // tickets 1 to N through one slot to three takers, and each ticket reaches
 // one taker: the count and the sum of the taken tickets agree with the
-// tickets of the filler.  The tsan preset runs the same binary.
+// tickets of the filler.  Each party waits on an event count of
+// fixy/concurrent/EventCount.h, so the test takes no CPU while it waits on a
+// host with fewer free cores than parties.  The tsan preset runs the same
+// binary.
 
 #include <foundation/core/HandoffSlot.h>
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -22,10 +27,17 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace eff = ::foundation::effects;
-
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+namespace c = ::fixy::concurrent;
 
 constexpr std::uint64_t kTickets = 20000;
+
+// A party that finds the slot full or empty spins for kWaitSpinNanos, and
+// then parks on the event count that the other side notifies.  The spin is
+// longer than the time between two fills when each party has a core, so a
+// taker that lost a ticket reads the next ticket with no park.  A party
+// whose peer has no core parks after the spin, and its core runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
 
 // A value that moves and does not copy.  Its number is never zero, and a
 // moved-from ticket holds zero.
@@ -72,28 +84,40 @@ void test_one_thread_fills_and_takes() {
     CRUCIBLE_FATAL_INVARIANT(TicketFiller::fill(slot, 9).is_none());
 }
 
+// The filler waits on room until its fill goes in, and then notifies
+// tickets.  Each taker waits on tickets until its take gives a ticket or
+// each ticket is taken, and then notifies room.  A fill can meet the slot
+// while a taker moves the value out, so the wait of the filler tries the
+// fill, and not a read of the state.  The taker of the last ticket notifies
+// each other taker, so each one reads the end.
 void test_each_ticket_reaches_one_taker() {
     core::CacheLine<TicketFiller::Slot> slot{};
     core::CacheLine<core::Tally> taken{};
     core::CacheLine<core::Tally> taken_sum{};
-    auto fill = [&slot]() noexcept {
+    c::EventCount tickets{};
+    c::EventCount room{};
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    auto fill = [&slot, &tickets, &room](auto const& thread_ctx) noexcept {
         for (std::uint64_t number = 1; number <= kTickets; ++number) {
-            while (TicketFiller::fill(*slot, number).is_some())
-                CRUCIBLE_SPIN_PAUSE;
+            c::wait_for<WaitPolicy>(thread_ctx, room,
+                                    [&slot, number]() noexcept { return TicketFiller::fill(*slot, number).is_none(); });
+            tickets.notify_one(thread_ctx);
         }
     };
-    auto take = [&slot, &taken, &taken_sum]() noexcept {
-        while (taken->read() < kTickets) {
-            std::uint64_t const number = number_of(slot->take());
-            if (number == 0) {
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
+    auto take = [&slot, &taken, &taken_sum, &tickets, &room](auto const& thread_ctx) noexcept {
+        for (;;) {
+            std::uint64_t number = 0;
+            c::wait_for<WaitPolicy>(thread_ctx, tickets, [&slot, &taken, &number]() noexcept {
+                number = number_of(slot->take());
+                return number != 0 || taken->read() >= kTickets;
+            });
+            if (number == 0) return;
+            room.notify_one(thread_ctx);
             taken_sum->add(number);
             taken->add(1);
+            if (taken->read() >= kTickets) tickets.notify_all(thread_ctx);
         }
     };
-    WorkerCtx const ctx{eff::testing::bg()};
     auto take_on_three_threads = [&ctx, &take]() noexcept {
         ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, auto{take}, auto{take}, auto{take})
             .expect("the door starts the three takers with the default options");
