@@ -2619,6 +2619,12 @@ public:
         // or more outputs than the ports of an edge hold (Edge::kMaxPort of
         // TraceGraph.h).  Only a raw entry gives it.  The region stays eager.
         EntryPastTheLadder,
+        // A run of the build epoch passes the budget of the build scratch
+        // (TraceScratch::Arena::epoch_budget of TraceGraph.h).  The budget
+        // holds each work of the record path, so only a trace of load_trace
+        // with more than IterationDetector::MAX_PERIOD ops gives it.  The
+        // region stays eager.
+        ScratchFull,
     };
 
     // The count of the works that the build stage refused, for one kind of
@@ -2641,6 +2647,8 @@ private:
                 return refused_meta_run_not_published_;
             case BuildRefusal::EntryPastTheLadder:
                 return refused_entry_past_the_ladder_;
+            case BuildRefusal::ScratchFull:
+                return refused_scratch_full_;
             default:
                 ::fixy::unreachable();
         }
@@ -2664,6 +2672,9 @@ private:
             case BuildRefusal::EntryPastTheLadder:
                 (void)refused_entry_past_the_ladder_.bump();
                 return;
+            case BuildRefusal::ScratchFull:
+                (void)refused_scratch_full_.bump();
+                return;
             default:
                 ::fixy::unreachable();
         }
@@ -2676,6 +2687,7 @@ private:
     ::fixy::AtomicMonotonic<uint64_t> refused_run_count_mismatch_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_meta_run_not_published_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
     ::fixy::AtomicMonotonic<uint64_t> refused_entry_past_the_ladder_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_scratch_full_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
 public:
     // A graph and the parts of its region, or the reason that the build
@@ -2837,6 +2849,12 @@ public:
         // The pool of the sweep is larger than a pool takes
         // (PoolAllocator::kMaxPoolBytes).
         PoolTooLarge,
+        // A run of the sweep passes the budget of the plan scratch
+        // (PlanScratch::Arena::epoch_budget).  The budget holds the sweep of
+        // each count of slots below SlotCountTooLarge and each op of a work
+        // of the record path, so only a trace of load_trace with more than
+        // IterationDetector::MAX_PERIOD ops gives it.
+        ScratchFull,
     };
 
     // The device that a memory plan is for: the rank, the size of the world

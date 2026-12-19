@@ -75,6 +75,7 @@ void check_refused_works(TraceRig& rig, BackgroundThread const& bt, Stopped stop
                                     && bt.works_refused(BackgroundThread::BuildRefusal::RunCountMismatch) == 0
                                     && bt.works_refused(BackgroundThread::BuildRefusal::MetaRunNotPublished) == 0
                                     && bt.works_refused(BackgroundThread::BuildRefusal::EntryPastTheLadder) == 0
+                                    && bt.works_refused(BackgroundThread::BuildRefusal::ScratchFull) == 0
                                     && "a refusal of another kind");
     CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() == 0 && "a refused work published a region");
 }

@@ -34,7 +34,9 @@
 //   epoch.write_array<T>(alloc, count, writer)
 //                                      the run doors of a BumpArena of
 //                                      foundation/core/BumpArena.h, with the
-//                                      brand EpochOf<Tag>
+//                                      brand EpochOf<Tag>.  Each gives an
+//                                      EpochSpend: the run, or EpochFull for
+//                                      a run past the budget
 //   retained_bytes()                   the bytes that can hold a frame after
 //                                      the last epoch
 //   committed_bytes(), reserved_bytes()
@@ -60,8 +62,9 @@
 //   until set_retained_limit sets a different one.  A decommit that the
 //   kernel refuses leaves the frames, and refused_decommits() counts it.
 //
-//   A spend past the budget ends the process, with the bytes of the spend,
-//   the bytes that the epoch gave out and the budget in its report.  The
+//   A run past the budget gives EpochFull, with the bytes of the run and the
+//   bytes that the epoch gave out.  The refused run takes no byte, so the body
+//   gives the refusal back to its caller and the epoch ends as before.  The
 //   budget of a tag bounds each epoch of its arenas, so an owner states the
 //   bound of its work in the type of its tag.
 //
@@ -312,6 +315,18 @@ struct epoch_tag_of<EpochOf<Tag>> {
 template <class Brand>
 concept EpochBrand = requires { typename detail::epoch_tag_of<Brand>::type; };
 
+// The refusal of a run of an epoch past the budget of its tag (Memory above):
+// the bytes of the run, and the bytes that the epoch gave out before it.  The
+// refused run takes no byte, so the epoch is as it was before the spend.
+struct EpochFull final {
+    core::ByteCount spend = core::ByteCount{0};
+    core::ByteCount spent = core::ByteCount{0};
+};
+
+// The run of an epoch of the brand, or the refusal of a spend past the budget.
+template <class T, EpochBrand Brand>
+using EpochSpend = core::Result<core::ArenaRun<T, Brand>, EpochFull>;
+
 template <EpochBrand Brand>
 class Epoch;
 
@@ -471,14 +486,18 @@ private:
     [[nodiscard]] static EpochCore open_(std::size_t budget, std::size_t first_step) noexcept;
 
     // count copies of fill in new bytes, at the alignment of T, as a run of
-    // the brand.  A count of zero gives the empty run and takes no bytes.
+    // the brand.  A count of zero gives the empty run and takes no bytes.  A
+    // spend past the budget gives EpochFull and builds no element.
     // Complexity: O(count).
     template <class T, class Brand>
-    [[nodiscard]] core::ArenaRun<T, Brand> fill_(std::size_t count, T const& fill) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> fill_(std::size_t count, T const& fill) noexcept {
         if (count == 0) {
             return core::ArenaRun<T, Brand>{};
         }
         T* const first = run_storage_<T>(count);
+        if (first == nullptr) [[unlikely]] {
+            return core::err(full_(count, sizeof(T)));
+        }
         for (std::size_t position = 0; position != count; ++position) {
             ::new(static_cast<void*>(first + position)) T(fill);
         }
@@ -486,14 +505,18 @@ private:
     }
 
     // count elements in new bytes, each the value that make gives for its
-    // position, built in its place.  A count of zero calls make no time.
+    // position, built in its place.  A count of zero calls make no time.  A
+    // spend past the budget gives EpochFull and calls make no time.
     // Complexity: O(count) calls of make.
     template <class T, class Brand, class Make>
-    [[nodiscard]] core::ArenaRun<T, Brand> build_run_(std::size_t count, Make& make) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> build_run_(std::size_t count, Make& make) noexcept {
         if (count == 0) {
             return core::ArenaRun<T, Brand>{};
         }
         T* const first = run_storage_<T>(count);
+        if (first == nullptr) [[unlikely]] {
+            return core::err(full_(count, sizeof(T)));
+        }
         for (std::size_t position = 0; position != count; ++position) {
             ::new(static_cast<void*>(first + position))
                 T(::foundation::linear::call_lent(make, core::RunStart{core::ElementCount{position}}));
@@ -502,10 +525,14 @@ private:
     }
 
     // count elements in new bytes, with no fill, that writer copies through a
-    // lease.  Complexity: the writes of the writer.
+    // lease.  A spend past the budget gives EpochFull and calls the writer no
+    // time.  Complexity: the writes of the writer.
     template <class T, class Brand, class Writer>
-    [[nodiscard]] core::ArenaRun<T, Brand> write_run_(std::size_t count, Writer& writer) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> write_run_(std::size_t count, Writer& writer) noexcept {
         T* const first = count == 0 ? nullptr : run_storage_<T>(count);
+        if (count != 0 && first == nullptr) [[unlikely]] {
+            return core::err(full_(count, sizeof(T)));
+        }
         core::ArenaWriteLease<T> lease = EpochCoreDoor::lease_<T>(first, count);
         ::foundation::linear::call_lent(writer, lease);
         EpochCoreDoor::close_lease_(lease, count);
@@ -515,22 +542,40 @@ private:
         return EpochCoreDoor::built_run_<T, Brand>(first, count);
     }
 
-    // The bytes of count elements of T, above zero, at the alignment of T.  A
-    // count past the largest count of a View ends the process.
+    // The bytes of count elements of T, above zero, at the alignment of T, or
+    // null for a spend past the budget.  A count past the largest count of a
+    // View passes each budget too.
     template <class T>
     [[nodiscard, gnu::always_inline]] T* run_storage_(std::size_t count) noexcept {
         if (count > core::max_view_count(sizeof(T))) [[unlikely]] {
-            core::detail::refuse_arena_array_(count, sizeof(T));
+            return nullptr;
         }
         std::size_t const bytes =
             core::checked_mul(count, sizeof(T)).expect("the bytes of an array below the largest View fit in size_t");
         return static_cast<T*>(static_cast<void*>(bump_(bytes, alignof(T))));
     }
 
-    // The bump: bytes bytes at the alignment, from the committed prefix.
-    // bytes is above zero and at most __PTRDIFF_MAX__, the alignment is a
-    // power of two, and the offset is at most the budget, so the sum does not
-    // wrap.  A spend past the committed bytes takes the cold path.
+    // The refusal of a spend of count elements of size bytes each.  The
+    // product saturates, so a count past the largest View gives the largest
+    // size_t.
+    [[nodiscard]] EpochFull full_(std::size_t count, std::size_t size) const noexcept {
+        return EpochFull{.spend = core::ByteCount{core::saturating_mul(count, size)},
+                         .spent = core::ByteCount{offset_}};
+    }
+
+    // The bytes of the slots of a plan at the start of an epoch.  The plan
+    // passes no budget (planned_bytes_of_), so the bump gives the bytes.
+    [[nodiscard]] std::uint8_t* bump_planned_(std::size_t bytes, std::size_t alignment) noexcept {
+        std::uint8_t* const block = bump_(bytes, alignment);
+        CRUCIBLE_FATAL_INVARIANT(block != nullptr);
+        return block;
+    }
+
+    // The bump: bytes bytes at the alignment, from the committed prefix, or
+    // null for a spend past the budget.  bytes is above zero and at most
+    // __PTRDIFF_MAX__, the alignment is a power of two, and the offset is at
+    // most the budget, so the sum does not wrap.  A spend past the committed
+    // bytes takes the cold path.
     [[nodiscard, gnu::always_inline]] std::uint8_t* bump_(std::size_t bytes, std::size_t alignment) noexcept {
         std::uintptr_t const base = __builtin_bit_cast(std::uintptr_t, base_);
         std::uintptr_t const aligned_address = core::detail::arena_aligned_(base + offset_, alignment);
@@ -545,10 +590,9 @@ private:
     }
 
     // The bytes from aligned to aligned + bytes: the cold path commits the
-    // prefix of the reservation that holds them, or ends the process for a
-    // spend past the budget.
-    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] std::uint8_t* bump_slow_(std::size_t aligned,
-                                                                                           std::size_t bytes) noexcept;
+    // prefix of the reservation that holds them, or gives null for a spend
+    // past the budget and changes no field.
+    [[nodiscard, gnu::cold, gnu::noinline]] std::uint8_t* bump_slow_(std::size_t aligned, std::size_t bytes) noexcept;
 
     // Each byte that the epoch gave out dies.  The touched pages past the
     // retained limit give back their frames, and the bump starts again at
@@ -677,13 +721,13 @@ public:
     ~Epoch() = default;
 
     // count copies of fill in new bytes of the epoch, at the alignment of T,
-    // as a run of the epoch brand.  A count of zero gives the empty run and
-    // takes no bytes.  A count past the largest count of a View ends the
-    // process.  Complexity: O(count).
+    // as a run of the epoch brand, or EpochFull for a run past the budget of
+    // the tag.  A count of zero gives the empty run and takes no bytes.
+    // Complexity: O(count).
     template <class T, class Marker>
         requires core::CanFillArenaArray<T, Marker> && core::ArenaKeeps<T, Brand>
-    [[nodiscard]] core::ArenaRun<T, Brand> array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                                 std::size_t count, T const& fill) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                             std::size_t count, T const& fill) noexcept {
         return self.core_->template fill_<T, Brand>(count, fill);
     }
 
@@ -700,13 +744,13 @@ public:
     // run of the epoch brand.  make gives the element of each position as a
     // value of T, from the first position to the last, and the value builds
     // the element in its place.  A count of zero gives the empty run and
-    // calls make no time.  A count past the largest count of a View ends the
-    // process.  Complexity: O(count) calls of make.
+    // calls make no time.  A run past the budget of the tag gives EpochFull
+    // and calls make no time.  Complexity: O(count) calls of make.
     template <class T, class Marker, class Make>
         requires core::CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
               && core::ArenaKeeps<T, Brand>
-    [[nodiscard]] core::ArenaRun<T, Brand> build_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                                       core::ElementCount count, Make&& make) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> build_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                                   core::ElementCount count, Make&& make) noexcept {
         ::foundation::linear::lend_kept(make);
         return self.core_->template build_run_<T, Brand>(count.raw(), make);
     }
@@ -730,13 +774,14 @@ public:
     // count elements in new bytes of the epoch, at the alignment of T, as a
     // run of the epoch brand, that writer copies through an ArenaWriteLease,
     // in order.  A writer that leaves an element with no write, or that gives
-    // an element past the last one, ends the process when it returns.
-    // Complexity: the writes of the writer.
+    // an element past the last one, ends the process when it returns.  A run
+    // past the budget of the tag gives EpochFull and calls the writer no
+    // time.  Complexity: the writes of the writer.
     template <class T, class Marker, class Writer>
         requires core::CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, core::ArenaWriteLease<T>&>
               && ::foundation::linear::HoldsNoLinearValue<Writer> && core::ArenaKeeps<T, Brand>
-    [[nodiscard]] core::ArenaRun<T, Brand> write_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                                       core::ElementCount count, Writer&& writer) noexcept {
+    [[nodiscard]] EpochSpend<T, Brand> write_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                                   core::ElementCount count, Writer&& writer) noexcept {
         ::foundation::linear::lend_kept(writer);
         return self.core_->template write_run_<T, Brand>(count.raw(), writer);
     }
@@ -881,7 +926,7 @@ public:
         Epoch<EpochOf<Tag>> epoch{core_};
         std::uint8_t* block = nullptr;
         if constexpr (planned != 0) {
-            block = core_.bump_(planned, PlanLayout::alignment);
+            block = core_.bump_planned_(planned, PlanLayout::alignment);
         }
         if constexpr (std::is_void_v<EpochBodyResult<Body, Tag, Plan>>) {
             call_planned_<Plan>(epoch, block, static_cast<Body&&>(body), typename PlanLayout::indices{});

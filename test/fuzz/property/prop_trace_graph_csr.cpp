@@ -212,7 +212,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             const bool is_first_build_correct = scratch.arena.with_epoch<TraceGraphPlan>(
                 [&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept -> bool {
                     TraceGraph const& graph = *build_trace_graph(builder.alloc, epoch, std::move(slot),
-                                                                 TraceGraphShape{.num_ops = num_ops}, in_run);
+                                                                 TraceGraphShape{.num_ops = num_ops}, in_run)
+                                                   .expect("the budget of the scratch holds the graph");
 
                     // (A) Offset shape — forward and reverse.
                     const ::fixy::View<const uint32_t> fwd = graph.fwd_offsets.view();
@@ -278,7 +279,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             return scratch.arena.with_epoch<TraceGraphPlan>(
                 [&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept -> bool {
                     TraceGraph const& graph2 = *build_trace_graph(builder.alloc, epoch, std::move(slot),
-                                                                  TraceGraphShape{.num_ops = num_ops}, in_run2);
+                                                                  TraceGraphShape{.num_ops = num_ops}, in_run2)
+                                                    .expect("the budget of the scratch holds the graph");
                     for (uint32_t v = 0; v <= num_ops; ++v) {
                         if (offset_at(graph2.fwd_offsets.view(), v) != offset_at(fwd.view(), v)) return false;
                         if (offset_at(graph2.rev_offsets.view(), v) != offset_at(rev.view(), v)) return false;

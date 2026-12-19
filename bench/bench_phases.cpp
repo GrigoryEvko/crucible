@@ -416,7 +416,8 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
                                                                        TraceGraphSlot graph_slot) noexcept {
                 const uint64_t t0 = bench::rdtsc_start();
                 const TraceGraphRef graph2 = build_trace_graph(A, epoch, std::move(graph_slot),
-                                                               TraceGraphShape{.num_ops = num_ops}, saved_edges.view());
+                                                               TraceGraphShape{.num_ops = num_ops}, saved_edges.view())
+                                                 .expect("the budget of the scratch holds the graph");
                 const uint64_t t1 = bench::rdtsc_end();
 
                 bench::do_not_optimize(graph2);
@@ -578,7 +579,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                                                 ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
             const uint32_t slot_cap = total_inputs + total_outputs;
             build_scratch.arena.with_epoch([slot_cap](TraceScratch::Epoch& epoch) noexcept {
-                const auto slot_infos = epoch.array(A, slot_cap, BackgroundThread::SlotInfo{});
+                const auto slot_infos = epoch.array(A, slot_cap, BackgroundThread::SlotInfo{})
+                                            .expect("the budget of the scratch holds the slots");
                 bench::do_not_optimize(slot_infos);
             });
 

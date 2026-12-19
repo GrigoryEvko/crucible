@@ -36,7 +36,8 @@ static void test_empty_graph() {
     TraceScratch scratch{Bytes{size_t{1} << 16}};
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{}, ::fixy::View<const Edge>{});
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{}, ::fixy::View<const Edge>{})
+                 .expect("the budget of the scratch holds the graph");
         CRUCIBLE_FATAL_INVARIANT(g.num_edges == 0 && g.num_ops == 0);
     });
     ::fixy::check::pass(kTest, "  test_empty:                     PASSED\n");
@@ -48,7 +49,8 @@ static void test_single_edge_fwd_rev() {
     const ::fixy::FixedArray<Edge, 1> edges{E(0, 1)};
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 2}, edges.view());
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 2}, edges.view())
+                 .expect("the budget of the scratch holds the graph");
         CRUCIBLE_FATAL_INVARIANT(g.num_edges == 1);
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{0}) == 1);
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{1}) == 0);
@@ -67,7 +69,8 @@ static void test_counting_sort_groups_by_src() {
     const ::fixy::FixedArray<Edge, 6> edges{E(2, 3), E(0, 1), E(2, 4), E(1, 2), E(0, 2), E(2, 5)};
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 6}, edges.view());
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 6}, edges.view())
+                 .expect("the budget of the scratch holds the graph");
 
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{0}) == 2);
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{1}) == 1);
@@ -103,7 +106,8 @@ static void test_edge_kind_preserved() {
     };
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 3}, edges.view());
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 3}, edges.view())
+                 .expect("the budget of the scratch holds the graph");
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{0}) == 3);
 
         bool saw_df = false, saw_alias = false, saw_cf = false;
@@ -129,7 +133,8 @@ static void test_offsets_prefix_sum_invariant() {
     }
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 10}, edges.view());
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 10}, edges.view())
+                 .expect("the budget of the scratch holds the graph");
 
         CRUCIBLE_TEST_ASSERT(kTest, g.fwd_offsets.size() == 11 && g.rev_offsets.size() == 11);
         for (uint32_t i = 1; i <= 10; ++i) {
@@ -152,7 +157,8 @@ static void test_fanout_node_has_multiple_edges() {
     }
     scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept {
         TraceGraph const& g =
-            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 10}, edges.view());
+            *build_trace_graph(t.alloc, epoch, std::move(slot), TraceGraphShape{.num_ops = 10}, edges.view())
+                 .expect("the budget of the scratch holds the graph");
 
         CRUCIBLE_TEST_ASSERT(kTest, g.out_degree(OpIndex{0}) == 9);
         for (uint32_t i = 1; i < 10; ++i) {
@@ -178,7 +184,8 @@ static void test_op_is_an_entry_of_the_ops_of_the_caller() {
                                                                   TraceGraphSlot slot) noexcept {
                 TraceGraph const& g =
                     *build_trace_graph(::foundation::effects::testing::test().alloc, epoch, std::move(slot),
-                                       TraceGraphShape{.num_ops = 2}, ::fixy::View<const Edge>{});
+                                       TraceGraphShape{.num_ops = 2}, ::fixy::View<const Edge>{})
+                         .expect("the budget of the scratch holds the graph");
                 const TraceEntry& op = g.op(ops, OpIndex{index});
                 CRUCIBLE_TEST_ASSERT(kTest, ::fixy::address_of(::fixy::to(op))
                                                 == ::fixy::address_of(ops.get(index).expect("the index is below 2")));

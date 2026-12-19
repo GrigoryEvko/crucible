@@ -37,7 +37,7 @@ int main() {
                 auto const count_of_other = [other](OtherIndex index) noexcept {
                     return fc::ElementCount{other.at(index)};
                 };
-                return fc::mint_partition_plan<fc::PartShape<0>>(scope, count_of_other, alloc, scratch).is_some();
+                return fc::mint_partition_plan<fc::PartShape<0>>(scope, count_of_other, alloc, scratch).is_ok();
             });
         });
     return is_minted ? 0 : 1;

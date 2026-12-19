@@ -15,9 +15,11 @@ namespace fixy {
 using ::foundation::alloc::epoch_plan_bytes;
 using ::foundation::alloc::epoch_run_bytes;
 using ::foundation::alloc::EpochArena;
+using ::foundation::alloc::EpochFull;
 using ::foundation::alloc::EpochOf;
 using ::foundation::alloc::EpochPlan;
 using ::foundation::alloc::EpochSlot;
+using ::foundation::alloc::EpochSpend;
 using ::foundation::alloc::mint_epoch_arena;
 
 }  // namespace fixy

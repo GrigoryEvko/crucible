@@ -35,8 +35,8 @@ uint32_t TraceGraph::offset_(::fixy::View<const uint32_t> offsets, uint32_t inde
         .expect("the offsets of an op bound a run of its CSR edges");
 }
 
-TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND,
-                                TraceGraphSlot slot, TraceGraphShape shape, ::fixy::View<const Edge> edges) {
+TraceGraphBuild build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND,
+                                  TraceGraphSlot slot, TraceGraphShape shape, ::fixy::View<const Edge> edges) {
     const uint32_t num_edges =
         ::fixy::narrow<uint32_t>(edges.size()).expect("the build of a trace gives at most 2^32 - 1 edges");
     const uint32_t num_ops = shape.num_ops;
@@ -49,10 +49,14 @@ TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Ep
     // A graph with no ops has no offset arrays.
     if (num_ops == 0) return made;
 
-    graph.fwd_edges = epoch.array(a, num_edges, Edge{});
-    graph.fwd_offsets = epoch.array<uint32_t>(a, num_ops + 1, 0);
-    graph.rev_edges = epoch.array(a, num_edges, Edge{});
-    graph.rev_offsets = epoch.array<uint32_t>(a, num_ops + 1, 0);
+    CRUCIBLE_TRY(fwd_edges_run, epoch.array(a, num_edges, Edge{}));
+    CRUCIBLE_TRY(fwd_offsets_run, epoch.array<uint32_t>(a, num_ops + 1, 0));
+    CRUCIBLE_TRY(rev_edges_run, epoch.array(a, num_edges, Edge{}));
+    CRUCIBLE_TRY(rev_offsets_run, epoch.array<uint32_t>(a, num_ops + 1, 0));
+    graph.fwd_edges = fwd_edges_run;
+    graph.fwd_offsets = fwd_offsets_run;
+    graph.rev_edges = rev_edges_run;
+    graph.rev_offsets = rev_offsets_run;
     // The counting sort writes the runs of the graph through their Views.
     const ::fixy::View<Edge> fwd_edges = graph.fwd_edges.view();
     const ::fixy::View<uint32_t> fwd_offsets = graph.fwd_offsets.view();
@@ -71,8 +75,8 @@ TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Ep
 
     // The cursor of each op starts at its offset.  The last offset is the
     // edge count, which no cursor needs.
-    auto fwd_cursor_run = epoch.array<uint32_t>(a, num_ops, 0);
-    auto rev_cursor_run = epoch.array<uint32_t>(a, num_ops, 0);
+    CRUCIBLE_TRY(fwd_cursor_run, epoch.array<uint32_t>(a, num_ops, 0));
+    CRUCIBLE_TRY(rev_cursor_run, epoch.array<uint32_t>(a, num_ops, 0));
     const ::fixy::View<uint32_t> fwd_cursor = fwd_cursor_run.view();
     const ::fixy::View<uint32_t> rev_cursor = rev_cursor_run.view();
     ::fixy::copy(fwd_cursor, fwd_offsets.window(0, num_ops).expect("the offsets hold one entry for each op"))

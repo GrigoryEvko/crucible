@@ -101,7 +101,14 @@ static_assert(!MakesInt<MemberEpoch&> && !MakesInt<MemberEpoch&&>);
 static_assert(FillsInts<MemberEpoch&> && !FillsInts<MemberEpoch&&>);
 static_assert(
     std::is_same_v<decltype(std::declval<MemberEpoch&>().array(std::declval<core::Alloc>(), std::size_t{4}, 0)),
-                   core::ArenaRun<int, EpochOf<Member>>>);
+                   EpochSpend<int, EpochOf<Member>>>);
+
+// A spend gives the run or EpochFull, a plain class of two counts that a
+// Result takes as its error.
+static_assert(
+    std::is_same_v<EpochSpend<int, EpochOf<Member>>, core::Result<core::ArenaRun<int, EpochOf<Member>>, EpochFull>>);
+static_assert(core::ErrorValue<EpochFull> && std::is_trivially_copyable_v<EpochFull>);
+static_assert(sizeof(EpochFull) == 2 * sizeof(std::size_t));
 
 // A slot of a plan builds its one object as a Ref of the epoch brand, from an
 // rvalue only.  It moves, it does not copy or assign, and it is one pointer.
@@ -137,7 +144,7 @@ static_assert(!BuildsPlains<MemberEpoch&, MakesPlain, std::size_t> && !BuildsPla
 static_assert(!BuildsPlains<EpochArena<Member>&, MakesPlain>);
 static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().build_array<Plain>(
                                  std::declval<core::Alloc>(), core::ElementCount{2}, std::declval<MakesPlain>())),
-                             core::ArenaRun<Plain, EpochOf<Member>>>);
+                             EpochSpend<Plain, EpochOf<Member>>>);
 
 // An object of an epoch keeps only borrows of that epoch, also when the member
 // tag of its arena states a tag.  An arena of a family keeps no borrow of an
@@ -271,7 +278,8 @@ static_assert(!EpochCaptures<ValueKeptBody, Member>);
 // no Ref, no run and no slot of the epoch.
 using RefResult = decltype(std::declval<IntSlot&&>().make(std::declval<core::Alloc>(), 1));
 static_assert(!EpochResult<RefResult, Member> && !EpochResult<core::ArenaRun<int, EpochOf<Member>>, Member>);
-static_assert(!EpochResult<IntSlot, Member>);
+static_assert(!EpochResult<IntSlot, Member> && !EpochResult<EpochSpend<int, EpochOf<Member>>, Member>);
+static_assert(EpochResult<EpochFull, Member>);
 static_assert(EpochResult<int, Member> && EpochResult<void, Member>);
 
 // A plan fixes the place of each slot at compile time: each slot at the

@@ -51,6 +51,19 @@ struct NestMark {
     OpDepth depth{};
 };
 
+// The refusal of a build for a refusal of the plan of its partition.  A plan
+// that does not fit in a View is a count of the scan that no run holds.
+[[nodiscard]] BackgroundThread::BuildRefusal build_refusal_of_(::foundation::core::PartitionRefusal refusal) noexcept {
+    switch (refusal) {
+        case ::foundation::core::PartitionRefusal::RowsPastTheView:
+            return BackgroundThread::BuildRefusal::RunCountMismatch;
+        case ::foundation::core::PartitionRefusal::ScratchFull:
+            return BackgroundThread::BuildRefusal::ScratchFull;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
 }  // namespace
 
 // The bytes of one build epoch: the sum of each spend of a build of a work of
@@ -196,11 +209,14 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                         ::fixy::ElementCount{re.num_inputs}, ::fixy::ElementCount{re.num_outputs}};
     };
     // The plan holds six words for each op, so it fits a View for each count
-    // of an op index.
-    CRUCIBLE_LET_ELSE(plan,
-                      (::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape, InputPartShape>(
-                          trace_data, scan_op, a, scratch)),
-                      ::fixy::err(BuildRefusal::RunCountMismatch));
+    // of an op index, and the run of the plan can pass the budget of the
+    // scratch.  Each refusal of the mint keeps its kind (build_refusal_of_).
+    auto planned = ::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape, InputPartShape>(
+        trace_data, scan_op, a, scratch);
+    if (planned.is_err()) [[unlikely]] {
+        return ::fixy::err(build_refusal_of_(planned.err().expect("the test above found the refusal")));
+    }
+    auto plan = std::move(planned).expect("the test above found the plan");
     // The budget of the scratch counts the words of a row of BuildPlan.
     static_assert(decltype(plan)::row_words == BuildPlan::row_words,
                   "the budget of the build epoch counts the words of a row of the plan of the partition");
@@ -284,7 +300,8 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // The edges of the build are a run of the scratch arena, which ends with
     // its epoch.  Each input and each output adds at most one edge, and
     // num_edges bounds every read of the edges.
-    auto local_edges_run = scratch.array(a, total_inputs + total_outputs, Edge{});
+    CRUCIBLE_LET_ELSE(local_edges_run, scratch.array(a, total_inputs + total_outputs, Edge{}),
+                      ::fixy::err(BuildRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<Edge> local_edges = local_edges_run.view();
 
@@ -315,10 +332,13 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     return fill.refusal.match(
         [](BuildRefusal refused) noexcept { return TraceBuild{::fixy::err(refused)}; },
         [&a, &scratch, &graph_slot, count, max_meta_end, numerics, &fill, local_edges, &parcel] noexcept {
-            const TraceGraphRef graph = build_trace_graph(
-                a, scratch, std::move(graph_slot),
-                TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
-                local_edges.prefix_up_to(fill.num_edges));
+            CRUCIBLE_LET_ELSE(
+                graph,
+                build_trace_graph(
+                    a, scratch, std::move(graph_slot),
+                    TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
+                    local_edges.prefix_up_to(fill.num_edges)),
+                TraceBuild{::fixy::err(BuildRefusal::ScratchFull)});
             graph->content_hash = fill.content_hash;
             return TraceBuild{BuiltTrace{.graph = graph,
                                          .region = BuiltRegion::Parts{.parcel = std::move(parcel),
@@ -378,17 +398,17 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // holds, at most kScalarSlots, so a raw entry with more scalars than its
     // slots, or a total of the scan that wrapped, gives a run that does not
     // hold the total of its shape.  The fill then seals the runs at once and
-    // refuses the region.
-    const auto refuse_counts = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run,
-                                &producer_frame_run, &slot_frame_run, &tail_frame_run]() noexcept {
-        fill.refusal = ::fixy::Option<BuildRefusal>::some(BuildRefusal::RunCountMismatch);
+    // refuses the region, and so does a run of the scratch past its budget.
+    const auto refuse_fill = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run, &producer_frame_run,
+                              &slot_frame_run, &tail_frame_run](BuildRefusal refusal) noexcept {
+        fill.refusal = ::fixy::Option<BuildRefusal>::some(refusal);
         return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
                           frame.array(a, size_t{0}, TensorSlot{}), tail_frame_run);
     };
     CRUCIBLE_LET_ELSE(partition,
                       ::foundation::core::mint_frame_partition<RegionRunShapes>(plan, scalar_frame_run, meta_frame_run,
                                                                                 producer_frame_run, slot_frame_run),
-                      refuse_counts());
+                      refuse_fill(BuildRefusal::RunCountMismatch));
 
     state.map_gen_++;
     if (state.map_gen_ == 0) [[unlikely]] {
@@ -401,7 +421,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // its epoch.  The run of the slots is exactly the slot_cap slots of this
     // call, so a slot id below slot_cap reads its slot with the one compare
     // of the run.  The edges of the build go into local_edges.
-    auto local_slots_run = scratch.array(a, slot_cap, SlotInfo{});
+    CRUCIBLE_LET_ELSE(local_slots_run, scratch.array(a, slot_cap, SlotInfo{}), refuse_fill(BuildRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<SlotInfo> local_slots = local_slots_run.view();
     uint32_t next_slot_raw = 0;
@@ -414,7 +434,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
 
     // The ops whose nest is open, for the rule of the same storage below.
     // Each op pushes one mark, so the stack holds at most count marks.
-    auto nest_stack_run = scratch.array(a, count, NestMark{});
+    CRUCIBLE_LET_ELSE(nest_stack_run, scratch.array(a, count, NestMark{}), refuse_fill(BuildRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<NestMark> nest_stack = nest_stack_run.view();
     uint32_t nest_top = 0;

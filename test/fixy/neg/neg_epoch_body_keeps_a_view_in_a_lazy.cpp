@@ -34,7 +34,8 @@ int main() {
     ::fixy::handle::Lazy<Words> kept{};
     owner.scratch.with_epoch(
         [&kept, &spin](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
-            auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5);
+            auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5)
+                                 .expect("the budget of the tag holds the run");
             static_cast<void>(kept.get_or_init(spin, [&run]() noexcept { return Words{run.view()}; }));
         });
     return static_cast<int>(kept.get_or_init(spin, []() noexcept { return Words{}; })->size());

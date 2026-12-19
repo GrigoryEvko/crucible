@@ -7,7 +7,9 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/EpochArena.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Branded.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/Quantity.h>
@@ -88,11 +90,17 @@ template <class T>
     return address_of(view.get(0).expect("the view holds an element"));
 }
 
-// count bytes of the arena or the epoch, as the address of the first one.
+// count bytes of the arena or the epoch, as the address of the first one.  An
+// epoch gives the run in an EpochSpend, and the budget of each test holds it.
 template <class Arena>
 [[nodiscard]] Address take(Arena& arena, std::size_t count) noexcept {
-    auto const run = arena.array(::foundation::effects::testing::test().alloc, count, std::byte{0});
-    return first_address(run.view());
+    auto spend = arena.array(::foundation::effects::testing::test().alloc, count, std::byte{0});
+    if constexpr (requires { spend.is_err(); }) {
+        auto const run = std::move(spend).expect("the budget of the test holds the run");
+        return first_address(run.view());
+    } else {
+        return first_address(spend.view());
+    }
 }
 
 void test_make_builds_the_object() {
@@ -218,9 +226,12 @@ void test_build_array_builds_each_element() {
 
     Scratch scratch{Bytes{4096}};
     std::uint64_t const total = scratch.arena.with_epoch([alloc](ScratchEpoch& epoch) noexcept {
-        auto const lines = epoch.build_array<Wide>(alloc, ElementCount{3}, [](RunStart at) noexcept {
-            return Wide{.first = at.value().raw() + 1, .middle = 0, .last = 0};
-        });
+        auto const lines =
+            epoch
+                .build_array<Wide>(
+                    alloc, ElementCount{3},
+                    [](RunStart at) noexcept { return Wide{.first = at.value().raw() + 1, .middle = 0, .last = 0}; })
+                .expect("the budget of the test holds the run");
         std::uint64_t sum = 0;
         for (Wide const& line : lines.view()) {
             sum += line.first;
@@ -621,11 +632,97 @@ struct PageScratch {
     EpochArena<Arena> arena = ::foundation::alloc::mint_epoch_arena<Arena>(Bytes{4096});
 };
 
-// Each wrong use that a type cannot refuse ends the process: an array past
-// the largest View, a spend of an epoch past the budget of its tag, and a
-// make of a slot that a make took.  The spend of 1 MiB passes each page size
-// of the host.  Each wrong use runs in a child through expect_dies of the
-// Check family.
+// A run past the budget of the tag gives EpochFull with the bytes of the run
+// and the bytes that the epoch gave out, and it takes no byte.  So the run
+// after the refusals stands where the second run of a plain epoch stands.  A
+// count past the largest View passes the budget too.  Each door refuses so:
+// array, build_array, which calls its make no time, and write_array, which
+// calls its writer no time.  The spend of 1 MiB passes each page size of the
+// host.
+void test_run_past_the_budget_gives_epoch_full() {
+    using PageEpoch = Epoch<EpochOf<PageScratch::Arena>>;
+    struct Places {
+        Address first;
+        Address second;
+    };
+    struct Refusals {
+        ::foundation::alloc::EpochFull full;
+        bool is_past_view_full = false;
+        bool is_build_full = false;
+        bool is_write_full = false;
+        Address first;
+        Address second;
+    };
+    PageScratch scratch{};
+    Places const plain = scratch.arena.with_epoch(
+        [](PageEpoch& epoch) noexcept { return Places{.first = take(epoch, 8), .second = take(epoch, 8)}; });
+    Refusals const seen = scratch.arena.with_epoch([](PageEpoch& epoch) noexcept {
+        ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+        Address const first = take(epoch, 8);
+        auto const full = epoch.array(alloc, std::size_t{1} << 20, std::byte{0});
+        bool const is_past_view_full = epoch.array<std::uint64_t>(alloc, ~std::size_t{0} / 4, 0).is_err();
+        bool const is_build_full = epoch
+                                       .build_array<std::uint64_t>(alloc, ElementCount{std::size_t{1} << 20},
+                                                                   [](RunStart) noexcept -> std::uint64_t {
+                                                                       ::foundation::core::fatal("a refused run "
+                                                                                                 "calls its make");
+                                                                   })
+                                       .is_err();
+        bool const is_write_full = epoch
+                                       .write_array<std::uint64_t>(alloc, ElementCount{std::size_t{1} << 20},
+                                                                   [](ArenaWriteLease<std::uint64_t>&) noexcept {
+                                                                       ::foundation::core::fatal("a refused run "
+                                                                                                 "calls its writer");
+                                                                   })
+                                       .is_err();
+        return Refusals{.full = full.err().expect("a run of 1 MiB passes the budget of one page"),
+                        .is_past_view_full = is_past_view_full,
+                        .is_build_full = is_build_full,
+                        .is_write_full = is_write_full,
+                        .first = first,
+                        .second = take(epoch, 8)};
+    });
+    CRUCIBLE_FATAL_INVARIANT(seen.full.spend.raw() == (std::size_t{1} << 20) && seen.full.spent.raw() == 8);
+    CRUCIBLE_FATAL_INVARIANT(seen.is_past_view_full && seen.is_build_full && seen.is_write_full);
+    CRUCIBLE_FATAL_INVARIANT(seen.first == plain.first && seen.second == plain.second);
+}
+
+// The mint of a partition plan in an epoch keeps the kind of its refusal.  A
+// plan of three indexes takes 48 bytes.  It fits the first bytes of the epoch.
+// After a run that leaves fewer bytes than the plan, the mint gives
+// PartitionRefusal::ScratchFull, and it calls the counter no time.  The run
+// that fills the epoch reads the reservation, so the test holds on each page
+// size of the host.
+void test_partition_plan_in_an_epoch_keeps_its_refusal() {
+    using PageEpoch = Epoch<EpochOf<PageScratch::Arena>>;
+    PageScratch scratch{};
+    std::size_t const reserved = scratch.arena.reserved_bytes();
+    ::foundation::core::FixedArray<std::uint32_t, 3> const counts{2u, 0u, 3u};
+    bool const is_kept = scratch.arena.with_epoch([&counts, reserved](PageEpoch& epoch) noexcept {
+        ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+        return ::foundation::core::mint_branded_scope(counts.view(), [alloc, &epoch, reserved](auto scope) noexcept {
+            std::uint32_t calls = 0;
+            auto const count_of = [scope, &calls](auto index) noexcept {
+                ++calls;
+                return ElementCount{scope.at(index)};
+            };
+            using Shape = ::foundation::core::PartShape<0>;
+            bool const is_planned =
+                ::foundation::core::mint_partition_plan<Shape>(scope, count_of, alloc, epoch).is_ok();
+            std::uint32_t const planned_calls = calls;
+            static_cast<void>(take(epoch, reserved - 48 - 8));
+            auto const refused = ::foundation::core::mint_partition_plan<Shape>(scope, count_of, alloc, epoch);
+            return is_planned && planned_calls == 3 && calls == 3
+                && refused.err().expect("the run of the plan passes the budget")
+                       == ::foundation::core::PartitionRefusal::ScratchFull;
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_kept);
+}
+
+// Each wrong use that a type cannot refuse ends the process: an array of a
+// BumpArena past the largest View, and a make of a slot that a make took.
+// Each wrong use runs in a child through expect_dies of the Check family.
 void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -638,16 +735,6 @@ void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
         ::foundation::core::TextView{
             "foundation: fatal: an array of 4611686018427387903 elements of 8 bytes in an arena is longer than "
             "the largest View"});
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            PageScratch scratch{};
-            scratch.arena.with_epoch([](Epoch<EpochOf<PageScratch::Arena>>& epoch) noexcept {
-                static_cast<void>(take(epoch, std::size_t{1} << 20));
-            });
-        },
-        ::foundation::core::TextView{"foundation: fatal: a spend of 1048576 bytes of an epoch passes the budget of the "
-                                     "tag of its arena: the epoch gave out 0 of its "});
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
@@ -688,10 +775,12 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
                          EpochRequest const request = requests.at(position);
                          std::uint64_t const fill = position.raw() + 1;
                          if (request.odd_gate == 0) {
-                             auto const odd = epoch.array<std::uint32_t>(alloc, 1, 0);
+                             auto const odd =
+                                 epoch.array<std::uint32_t>(alloc, 1, 0).expect("the budget holds the run");
                              is_right = is_right && first_address(odd.view()).is_aligned<alignof(std::uint32_t)>();
                          }
-                         auto const lines_run = epoch.array(alloc, request.count, Wide{.first = fill});
+                         auto const lines_run =
+                             epoch.array(alloc, request.count, Wide{.first = fill}).expect("the budget holds the run");
                          View<Wide const> const lines = lines_run.view();
                          arrays.set(position, lines);
                          is_right = is_right && first_address(arrays.at(position)).is_aligned<64>();
@@ -726,6 +815,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_set_limit_gives_back_the_pages_above_it();
     test_long_run_keeps_its_steps();
     test_plan_takes_the_first_bytes_of_each_epoch();
+    test_run_past_the_budget_gives_epoch_full();
+    test_partition_plan_in_an_epoch_keeps_its_refusal();
     test_block_size_stays_above_zero();
     test_wrong_uses_end_the_process(test);
     test_agrees_with_plain_model(test, plan);

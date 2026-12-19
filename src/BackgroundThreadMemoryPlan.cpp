@@ -125,8 +125,8 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     // forms state this, and they end the process when it does not hold.
     uint32_t num_ops = ::fixy::strict_add(max_op, uint32_t{1});
     const uint32_t num_offsets = ::fixy::strict_add(num_ops, uint32_t{1});
-    auto birth_count_run = scratch.array<uint32_t>(a, num_ops, 0);
-    auto death_count_run = scratch.array<uint32_t>(a, num_ops, 0);
+    CRUCIBLE_LET_ELSE(birth_count_run, scratch.array<uint32_t>(a, num_ops, 0), ::fixy::err(PlanRefusal::ScratchFull));
+    CRUCIBLE_LET_ELSE(death_count_run, scratch.array<uint32_t>(a, num_ops, 0), ::fixy::err(PlanRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<uint32_t> birth_count = birth_count_run.view();
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -143,8 +143,8 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     // the count of each op one time, so it also turns the count into the
     // cursor of the op: the cursor starts at the offset of the op and
     // advances during the scatter.
-    auto birth_off_run = scratch.array<uint32_t>(a, num_offsets, 0);
-    auto death_off_run = scratch.array<uint32_t>(a, num_offsets, 0);
+    CRUCIBLE_LET_ELSE(birth_off_run, scratch.array<uint32_t>(a, num_offsets, 0), ::fixy::err(PlanRefusal::ScratchFull));
+    CRUCIBLE_LET_ELSE(death_off_run, scratch.array<uint32_t>(a, num_offsets, 0), ::fixy::err(PlanRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<uint32_t> birth_off = birth_off_run.view();
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -160,8 +160,10 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
         death = death_start;
     }
 
-    auto born_slots_run = scratch.array<uint32_t>(a, num_internal, 0);
-    auto dead_slots_run = scratch.array<uint32_t>(a, num_internal, 0);
+    CRUCIBLE_LET_ELSE(born_slots_run, scratch.array<uint32_t>(a, num_internal, 0),
+                      ::fixy::err(PlanRefusal::ScratchFull));
+    CRUCIBLE_LET_ELSE(dead_slots_run, scratch.array<uint32_t>(a, num_internal, 0),
+                      ::fixy::err(PlanRefusal::ScratchFull));
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<uint32_t> born_slots = born_slots_run.view();
     // A plain View of an arena run: the View carries no brand of its arena.

@@ -31,7 +31,7 @@ int main() {
         auto const count_of = [scope](auto index) noexcept { return fc::ElementCount{scope.at(index)}; };
         return fc::mint_partition_plan<fc::PartShape<0>>(scope, count_of, alloc,
                                                          fc::mint_bump_arena<ScratchFamily>(block))
-            .is_some();
+            .is_ok();
     });
     return is_minted ? 0 : 1;
 }

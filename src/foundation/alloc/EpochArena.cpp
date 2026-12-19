@@ -1,7 +1,7 @@
 // The cold bodies of the core of the epoch arenas
 // (foundation/alloc/EpochArena.h): the reservation and the first commit of a
-// mint, the commit of the next step, the end of an epoch, and the reports of a
-// spend past the budget and of a make of an empty slot.
+// mint, the commit of the next step, the end of an epoch, and the report of a
+// make of an empty slot.
 //
 // The file is in the door layer F0_doors of utils/rule-table.txt.  Each call
 // of the kernel goes through a door of foundation/os/PageSource.h, so the
@@ -49,15 +49,6 @@ namespace {
         });
 }
 
-// Ends the process for a spend of an epoch that passes the budget of its tag.
-[[noreturn, gnu::cold, gnu::noinline]] void refuse_epoch_spend_(std::size_t bytes, std::size_t spent,
-                                                                std::size_t budget) noexcept {
-    core::fatal("a spend of {} bytes of an epoch passes the budget of the tag of its arena: the epoch gave out {} of "
-                "its {} bytes.  Raise epoch_budget() of the tag to the bound of its work, or refuse the work before "
-                "the epoch opens.",
-                bytes, spent, budget);
-}
-
 }  // namespace
 
 void refuse_empty_epoch_slot_() noexcept {
@@ -96,8 +87,8 @@ EpochCore EpochCore::open_(std::size_t budget, std::size_t first_step) noexcept 
 
 std::uint8_t* EpochCore::bump_slow_(std::size_t aligned, std::size_t bytes) noexcept {
     std::size_t const end = core::saturating_add(aligned, bytes);
-    if (end > reserved_) [[unlikely]] {
-        refuse_epoch_spend_(bytes, offset_, reserved_);
+    if (end > reserved_) {
+        return nullptr;
     }
     // The next step doubles the committed bytes, and holds the spend.  A
     // spend of more than the step commits up to its end.  Neither passes the

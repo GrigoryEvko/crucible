@@ -30,7 +30,7 @@ int main() {
     // refused, and no door of the body reads the refusal.
     bool const is_minted = fc::mint_branded_scope(counts.view(), [alloc, &scratch](auto scope) noexcept -> bool {
         auto const raw_count = [scope](auto index) noexcept { return std::size_t{scope.at(index)}; };
-        return fc::mint_partition_plan<fc::PartShape<0>>(scope, raw_count, alloc, scratch).is_some();
+        return fc::mint_partition_plan<fc::PartShape<0>>(scope, raw_count, alloc, scratch).is_ok();
     });
     return is_minted ? 0 : 1;
 }

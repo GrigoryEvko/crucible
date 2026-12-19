@@ -21,7 +21,8 @@ int main() {
     Owner owner{};
     static_cast<void>(owner.scratch.with_epoch(
         [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
-            return epoch.array<std::uint32_t>(::foundation::effects::testing::test().alloc, 4, 7u);
+            return epoch.array<std::uint32_t>(::foundation::effects::testing::test().alloc, 4, 7u)
+                .expect("the budget of the tag holds the run");
         }));
     return 0;
 }

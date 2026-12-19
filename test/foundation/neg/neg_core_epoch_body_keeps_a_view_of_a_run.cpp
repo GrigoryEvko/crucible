@@ -28,7 +28,8 @@ int main() {
     ::foundation::core::View<std::uint64_t const> kept{};
     owner.scratch.with_epoch(
         [&kept](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
-            auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5);
+            auto const run = epoch.array<std::uint64_t>(::foundation::effects::testing::test().alloc, 1, 5)
+                                 .expect("the budget of the tag holds the run");
             kept = run.view();
         });
     return static_cast<int>(kept.size());

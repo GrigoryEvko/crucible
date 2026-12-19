@@ -27,7 +27,8 @@
 //                                   the counts that count_of gives for each
 //                                   index of a branded scope, with the start
 //                                   and the total of each PartShape, in one
-//                                   pass, as an Option of a PartitionPlan
+//                                   pass, as a Result of a PartitionPlan and
+//                                   a PartitionRefusal
 //   mint_frame_partition<RunShapes<...>>(plan, runs...)
 //                                   the runs cut by the plan, each by one
 //                                   shape, as an Option of a FramePartition:
@@ -124,6 +125,7 @@
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -573,11 +575,19 @@ concept CanMintFramePartition =
 template <class Family, class Fresh, class Plan, class Shapes, class... Ts>
 class FramePartition;
 
+// Why mint_partition_plan gives no plan.
+enum class PartitionRefusal : std::uint8_t {
+    // The words of the plan pass the largest View.
+    RowsPastTheView,
+    // The scratch is an epoch whose budget refuses the run of the words.
+    ScratchFull,
+};
+
 // The two mints of a partition (the definitions below).  The classes name
 // them as friends, so these declarations stand before the classes.
 template <class... Shapes, class U, ::foundation::brand::IsBrand Scope, class CountOf, class Marker, class Scratch>
     requires CanMintPartitionPlan<CountOf, Scope, Marker, Scratch, Shapes...>
-[[nodiscard]] Option<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>>
+[[nodiscard]] Result<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>, PartitionRefusal>
 mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of, Marker allocation,
                     Scratch& scratch CRUCIBLE_LIFETIMEBOUND) noexcept;
 
@@ -607,7 +617,8 @@ private:
     template <class... OtherShapes, class U, ::foundation::brand::IsBrand OtherScope, class CountOf, class Marker,
               class Scratch>
         requires CanMintPartitionPlan<CountOf, OtherScope, Marker, Scratch, OtherShapes...>
-    friend Option<PartitionPlan<OtherScope, detail::count_width_of_<CountOf, OtherScope>, OtherShapes...>>
+    friend Result<PartitionPlan<OtherScope, detail::count_width_of_<CountOf, OtherScope>, OtherShapes...>,
+                  PartitionRefusal>
     mint_partition_plan(BrandedView<U, OtherScope> const& scope, CountOf const& count_of, Marker allocation,
                         Scratch& scratch) noexcept;
     template <class RunShapeList, class Plan, ViewElement... Ts, ::foundation::brand::IsBrand Family,
@@ -763,25 +774,44 @@ write_plan_row_(Counts const& counts, std::size_t* row, FixedArray<std::size_t, 
      ...);
 }
 
+// The run of a spend of a scratch arena: the run of a BumpArena as it is, and
+// the run of a Result that an epoch gives, which the caller found.
+template <class Spend>
+[[nodiscard]] CRUCIBLE_INLINE constexpr auto spent_run_(Spend&& spend) noexcept {
+    if constexpr (requires { spend.is_err(); }) {
+        return static_cast<Spend&&>(spend).expect("the mint of the plan found the run of the scratch");
+    } else {
+        return static_cast<Spend&&>(spend);
+    }
+}
+
 }  // namespace detail
 
 // The plan of the counts that count_of gives for each index of scope, with
-// the starts and the totals of each shape of Shapes, or no value when the
-// plan does not fit in a View.  The mint calls count_of one time for each
-// index, in the order of the indexes, so a pass that the caller makes over the
-// scope can be the body of count_of.  The explicit arguments are the shapes,
-// so no caller names the brand of the scope.  Complexity: one call of count_of
-// for each index, O((Width + shapes) * count).
+// the starts and the totals of each shape of Shapes, or the refusal: the plan
+// does not fit in a View (RowsPastTheView), or the scratch is an epoch whose
+// budget refuses the run of the plan (ScratchFull).  The mint calls count_of
+// one time for each index, in the order of the indexes, so a pass that the
+// caller makes over the scope can be the body of count_of.  The explicit
+// arguments are the shapes, so no caller names the brand of the scope.  A
+// refusal calls count_of no time.  Complexity: one call of count_of for each
+// index, O((Width + shapes) * count).
 template <class... Shapes, class U, ::foundation::brand::IsBrand Scope, class CountOf, class Marker, class Scratch>
     requires CanMintPartitionPlan<CountOf, Scope, Marker, Scratch, Shapes...>
-[[nodiscard]] Option<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>>
+[[nodiscard]] Result<PartitionPlan<Scope, detail::count_width_of_<CountOf, Scope>, Shapes...>, PartitionRefusal>
 mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of, Marker allocation,
                     Scratch& scratch CRUCIBLE_LIFETIMEBOUND) noexcept {
     constexpr std::size_t width = detail::count_width_of_<CountOf, Scope>;
     using Plan = PartitionPlan<Scope, width, Shapes...>;
     std::size_t const count = scope.size();
-    if (count > max_view_count(sizeof(std::size_t)) / Plan::row_words) return none;
-    auto rows_run = scratch.array(allocation, count * Plan::row_words, std::size_t{0});
+    if (count > max_view_count(sizeof(std::size_t)) / Plan::row_words) return err(PartitionRefusal::RowsPastTheView);
+    auto rows_spend = scratch.array(allocation, count * Plan::row_words, std::size_t{0});
+    if constexpr (requires { rows_spend.is_err(); }) {
+        if (rows_spend.is_err()) [[unlikely]] {
+            return err(PartitionRefusal::ScratchFull);
+        }
+    }
+    auto rows_run = detail::spent_run_(static_cast<decltype(rows_spend)&&>(rows_spend));
     View<std::size_t> const rows = rows_run.view();
     std::size_t* row = first_of_(detail::BaseLayerRead{}, rows);
     FixedArray<std::size_t, sizeof...(Shapes)> totals{};
@@ -790,7 +820,7 @@ mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of,
                                            std::make_index_sequence<width>{}, std::index_sequence_for<Shapes...>{});
         row += Plan::row_words;
     }
-    return Option<Plan>::some(Plan{View<std::size_t const>{rows}, totals});
+    return Plan{View<std::size_t const>{rows}, totals};
 }
 
 // A temporary scratch arena ends at the end of the statement, before the plan

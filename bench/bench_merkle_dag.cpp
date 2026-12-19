@@ -327,7 +327,8 @@ int run_bench(::fixy::os::Args const& arguments) {
                 csr_scratch.arena.with_epoch<TraceGraphPlan>(
                     [&](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                         const TraceGraphRef graph = build_trace_graph(test.alloc, epoch, std::move(graph_slot),
-                                                                      TraceGraphShape{.num_ops = NUM_OPS}, edges);
+                                                                      TraceGraphShape{.num_ops = NUM_OPS}, edges)
+                                                        .expect("the budget of the scratch holds the graph");
                         bench::do_not_optimize(graph);
                     });
             }));
