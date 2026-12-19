@@ -190,10 +190,16 @@ Steal time
     busy time is out of each claim, and a line names it (excluded_cores()).
     The share that judges it takes at least BUSY_FLOOR_S of busy time, so one
     tick in one short run does not put a core out.  A core out of the claims
-    runs no bench, so it stays out until its last runs pass RECORD_KEEP_S, or
-    until a person deletes the record.  The fence of the host, such as the
-    partition bench.slice, stays as the host sets it.  An A/B takes its cores
-    in the same order.
+    runs no bench, so a claim gives it a return probe of its own: a busy loop
+    of RETURN_PROBE_S on the core, in the placement of a bench
+    (returned_cores(), the way back).  When the loop loses at most
+    SHARE_OUT_PCT % of its time, 2 ms of 2 s, the core joins the claim, and
+    the probe goes into the record as a clean run that starts the runs of the
+    core again.  So a core near the share comes back at once, and a core that
+    the host truly steals stays out.  A core whose probe failed takes its
+    next probe after PROBE_AGAIN_S at the earliest.  The fence of the host,
+    such as the partition bench.slice, stays as the host sets it.  An A/B
+    takes its cores in the same order.
 
     The rounds of one bench hold one claim, so the record of a round puts a
     core out only of the next claim.  Between two rounds the command reads
@@ -315,6 +321,14 @@ BUSY_FLOOR_S = 100.0
 # self-test refuses two shares that differ.
 SHARE_OUT_PCT = bench_record.CLAIM_SHARE_PCT
 SHARE_LOW_PCT = 0.05
+# The busy loop of the probe that brings back a core that the record keeps out, in seconds, and the least time between
+# two such probes of one core, in seconds (the way back).  The loop can lose SHARE_OUT_PCT of its time, the share that
+# puts a core out, so a core comes back when 2 s of busy loop lose at most 2 ms.  A core whose probe failed waits
+# PROBE_AGAIN_S before its next probe, so a stolen core costs a claim 2 s at most once in 30 min.
+RETURN_PROBE_S = 2.0
+PROBE_AGAIN_S = 30 * 60
+# The word after the wall time of a line of the record that a return probe wrote (the way back).
+PROBE_WORD = "probe"
 HARNESS = Path("bench") / "bench_harness.h"
 SPIN_SHARE_LINE = "inline constexpr std::uint64_t kSpinLostShareDivisor = "
 # The lines of the harness that give the clean windows that a judged report needs and the most loss of a clean
@@ -865,6 +879,43 @@ def probe_bound_ns(seconds: float = PROBE_S) -> float:
     return seconds * 1e9 * PROBE_LOST_PCT / 100.0
 
 
+# The program of a return probe: a busy loop of the nanoseconds of its first argument, which prints the time that the
+# loop lost, its wall time minus its thread CPU time, in ns (the way back).
+RETURN_PROBE_PROGRAM = (
+    "import sys, time\n"
+    "wall = time.monotonic_ns()\n"
+    "cpu = time.thread_time_ns()\n"
+    "end = wall + int(sys.argv[1])\n"
+    "while time.monotonic_ns() < end:\n"
+    "    pass\n"
+    "print((time.monotonic_ns() - wall) - (time.thread_time_ns() - cpu))\n"
+)
+
+
+def placed_probe_lost(core: int, reserved: Reserved, taskset: str, seconds: float = RETURN_PROBE_S) -> int | None:
+    """Run the busy loop of a return probe on one core of the reservation, and return the time in ns that it lost, or
+    None when it does not run (the way back).
+
+    The loop runs as a program with the placement of a bench on that one core (placement_on()), so on a host whose
+    reserved cores are a partition it runs in the slice of the partition, where the command itself cannot run.
+    """
+    words = (sys.executable, "-I", "-c", RETURN_PROBE_PROGRAM, str(round(seconds * 1e9)))
+    done = proc.run(
+        proc.Command(
+            list(placement_on((core,), reserved, taskset).command(words)),
+            timeout_s=seconds + 30.0,
+            stdout=proc.Output.CAPTURE,
+            stderr=proc.Output.DISCARD,
+        )
+    )
+    if done.exit != 0:
+        return None
+    try:
+        return max(int(done.out.strip()), 0)
+    except ValueError:
+        return None
+
+
 def lock_dir_of(root: Path = REPO_ROOT) -> Path:
     """Return the directory of the lock files of the cores, in the main work tree of a tree (the core of a run)."""
     return heavy.main_work_tree(root) / CORE_LOCK_DIR
@@ -872,12 +923,14 @@ def lock_dir_of(root: Path = REPO_ROOT) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class CoreLoad:
-    """The last runs of one core in the record: the sum of their steal time in ms, the sum of their wall time in s, and
-    their count."""
+    """The last runs of one core in the record: the sum of their steal time in ms, the sum of their wall time in s,
+    their count, and the time of the last return probe of the core in seconds since the epoch, or None (the way
+    back)."""
 
     stolen_ms: float
     wall_s: float
     runs: int = 0
+    probed_at: float | None = None
 
     @property
     def share_pct(self) -> float:
@@ -903,20 +956,42 @@ RANK_RAISED = 2
 
 @dataclass(frozen=True, slots=True)
 class RunLine:
-    """One line of the record: the time of the run in seconds since the epoch, its core, its steal time in ms and its
-    wall time in s."""
+    """One line of the record: the time of the run in seconds since the epoch, its core, its steal time in ms, its
+    wall time in s, and for the line of a return probe the most time in ms that the probe could lose for its core to
+    come back, or None for the line of a run (the way back)."""
 
     stamp: float
     core: int
     stolen_ms: float
     wall_s: float
+    probe_bound_ms: float | None = None
+
+    @property
+    def is_probe(self) -> bool:
+        """Tell if the line is of a return probe (the way back)."""
+        return self.probe_bound_ms is not None
+
+    @property
+    def is_clean_probe(self) -> bool:
+        """Tell if the line is of a return probe that lost at most the bound of its line (the way back)."""
+        return self.probe_bound_ms is not None and self.stolen_ms <= self.probe_bound_ms
+
+
+def return_bound_ms(wall_s: float) -> float:
+    """Return the most time in ms that a return probe of wall_s seconds can lose for its core to come back: its share
+    of SHARE_OUT_PCT (the way back)."""
+    return wall_s * 1000.0 * SHARE_OUT_PCT / 100.0
 
 
 def run_line_of(line: str) -> RunLine | None:
-    """Return the run of one line of the record, such as "2026-12-19T01:00:00Z cpu228 40 ms 61.200 s", or None for a
-    line that does not read (the steal time)."""
+    """Return the run of one line of the record, such as "2026-12-19T01:00:00Z cpu228 40 ms 61.200 s", or of the line
+    of a return probe, such as "2026-12-19T01:00:00Z cpu242 0.500 ms 2.000 s probe 2.000 ms", or None for a line that
+    does not read (the steal time)."""
     words = line.split()
-    if len(words) != 6 or not words[1].startswith("cpu") or not words[1][3:].isdigit():
+    is_probe = len(words) == 9 and words[6] == PROBE_WORD and words[8] == "ms"
+    if len(words) != 6 and not is_probe:
+        return None
+    if not words[1].startswith("cpu") or not words[1][3:].isdigit():
         return None
     if words[3] != "ms" or words[5] != "s":
         return None
@@ -924,11 +999,12 @@ def run_line_of(line: str) -> RunLine | None:
         stamp = float(calendar.timegm(time.strptime(words[0], "%Y-%m-%dT%H:%M:%SZ")))
         stolen_ms = float(words[2])
         wall_s = float(words[4])
+        bound_ms = float(words[7]) if is_probe else None
     except ValueError:
         return None
-    if stolen_ms < 0 or wall_s < 0:
+    if stolen_ms < 0 or wall_s < 0 or (bound_ms is not None and bound_ms < 0):
         return None
-    return RunLine(stamp, int(words[1][3:]), stolen_ms, wall_s)
+    return RunLine(stamp, int(words[1][3:]), stolen_ms, wall_s, bound_ms)
 
 
 def read_steal_load(record: Path, moment: float | None = None) -> dict[int, CoreLoad]:
@@ -938,7 +1014,9 @@ def read_steal_load(record: Path, moment: float | None = None) -> dict[int, Core
     An idle vCPU in HLT accrues no steal, so a time with no run tells nothing of a core, and the last runs of a core
     stay its load however old they are, up to RECORD_KEEP_S.  A core with no run in that time has no load: its steal
     is not known.  The record holds its lines in the order of their writes, so the last lines of a core are its last
-    runs.  A line that does not read, and a record that does not exist, count nothing.
+    runs.  A clean return probe starts the runs of its core again, with its own line as the first run, so a core that
+    came back keeps no steal of before (the way back).  A failed return probe counts as a run.  A line that does not
+    read, and a record that does not exist, count nothing.
 
     Args:
         record: The record file
@@ -948,13 +1026,19 @@ def read_steal_load(record: Path, moment: float | None = None) -> dict[int, Core
     """
     oldest = (time.time() if moment is None else moment) - RECORD_KEEP_S
     last: dict[int, collections.deque[RunLine]] = {}
+    probed: dict[int, float] = {}
     for line in read_text(record).splitlines():
         found = run_line_of(line)
         if found is None or found.stamp < oldest:
             continue
-        last.setdefault(found.core, collections.deque(maxlen=CORE_RUNS)).append(found)
+        runs = last.setdefault(found.core, collections.deque(maxlen=CORE_RUNS))
+        if found.is_probe:
+            probed[found.core] = found.stamp
+        if found.is_clean_probe:
+            runs.clear()
+        runs.append(found)
     return {
-        core: CoreLoad(sum(run.stolen_ms for run in runs), sum(run.wall_s for run in runs), len(runs))
+        core: CoreLoad(sum(run.stolen_ms for run in runs), sum(run.wall_s for run in runs), len(runs), probed.get(core))
         for core, runs in last.items()
     }
 
@@ -979,26 +1063,41 @@ def rank_of(core: int, load: dict[int, CoreLoad]) -> tuple[int, float, int]:
     return (RANK_LOW if share <= SHARE_LOW_PCT else RANK_RAISED, share, core)
 
 
-def record_run(record: Path, core: int, stolen_ms: float, wall_s: float, moment: float | None = None) -> None:
+def record_run(
+    record: Path,
+    core: int,
+    stolen_ms: float,
+    wall_s: float,
+    moment: float | None = None,
+    probe_bound_ms: float | None = None,
+) -> None:
     """Add the line of one run on one core to the record, under an exclusive lock of flock(2) (the steal time).
 
-    When the record grows past RECORD_PRUNE_BYTES, the write keeps only the lines of the last RECORD_KEEP_S seconds,
-    under the same lock, so the record stays bounded.  Complexity: linear in the lines of the record for a write that
-    prunes, and constant for the others.
+    The line of a return probe holds its lost time in ms with three decimals, then its length, PROBE_WORD and its
+    bound in ms, so its verdict reads again from the line (the way back).  When the record grows past
+    RECORD_PRUNE_BYTES, the write keeps only the lines of the last RECORD_KEEP_S seconds, under the same lock, so the
+    record stays bounded.  Complexity: linear in the lines of the record for a write that prunes, and constant for the
+    others.
 
     Args:
         record: The record file
         core: The core of the run
-        stolen_ms: The steal time of the run on the core, in milliseconds
+        stolen_ms: The steal time of the run on the core, or the lost time of a return probe, in milliseconds
         wall_s: The wall time of the run, in seconds
         moment: The time of the run in seconds since the epoch, or None for the time of now
+        probe_bound_ms: The bound of a return probe in milliseconds, or None for the line of a run
     """
     now = time.time() if moment is None else moment
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     record.parent.mkdir(parents=True, exist_ok=True)
+    line = (
+        f"{stamp} cpu{core} {stolen_ms:.0f} ms {wall_s:.3f} s\n"
+        if probe_bound_ms is None
+        else f"{stamp} cpu{core} {stolen_ms:.3f} ms {wall_s:.3f} s {PROBE_WORD} {probe_bound_ms:.3f} ms\n"
+    )
     with open(record, "a+", encoding="ascii") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.write(f"{stamp} cpu{core} {stolen_ms:.0f} ms {wall_s:.3f} s\n")
+        handle.write(line)
         handle.flush()
         if handle.tell() <= RECORD_PRUNE_BYTES:
             return
@@ -1122,15 +1221,19 @@ def pools_of(
 
 @dataclass(frozen=True, slots=True)
 class Hooks:
-    """The parts of a claim that a test replaces: the probe of a core, the wait between two tries, and the clock.
+    """The parts of a claim that a test replaces: the probe of a core, the wait between two tries, the clock, and the
+    return probe.
 
     probe gives the lost time of a busy loop on a core in ns (probe_lost()).  clock gives the time of now in seconds
-    since the epoch, for the age of the lines of the record of the steal time.
+    since the epoch, for the age of the lines of the record of the steal time.  return_probe gives the lost time of
+    the return probe of a core that the record keeps out, in ns, or None when it does not run (the way back).  None in
+    its place is the probe of the host, placed_probe_lost() on the placement of the claim.
     """
 
     probe: Callable[[int], int | None] = probe_lost
     pause: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.time
+    return_probe: Callable[[int], int | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1148,6 +1251,52 @@ class Roots:
 # The roots and the hooks of a claim on the host.
 HOST_ROOTS = Roots()
 HOST_HOOKS = Hooks()
+
+
+def returned_cores(
+    excluded: dict[int, CoreLoad],
+    record: Path,
+    directory: Path,
+    probe: Callable[[int], int | None],
+    now: float,
+) -> frozenset[int]:
+    """Run the return probe of each core that the record keeps out, and give the cores that come back (the way back).
+
+    A core with a return probe in the last PROBE_AGAIN_S takes no probe, and it stays out.  A core that another holder
+    locks takes no probe either.  The probe holds the lock of its core while it runs.  Each probe that runs adds its
+    line to the record, so a clean probe starts the runs of its core again (read_steal_load()), and a failed one
+    counts as a run.  A core comes back when its probe of RETURN_PROBE_S lost at most return_bound_ms() of it.
+    Complexity: one probe of RETURN_PROBE_S for each excluded core with no recent probe.
+    """
+    bound_ms = return_bound_ms(RETURN_PROBE_S)
+    back: set[int] = set()
+    for core, found in excluded.items():
+        if found.probed_at is not None and now - found.probed_at < PROBE_AGAIN_S:
+            continue
+        descriptor = try_lock(directory, core)
+        if descriptor is None:
+            continue
+        try:
+            lost_ns = probe(core)
+        finally:
+            os.close(descriptor)
+        if lost_ns is None:
+            warn(f"cpu{core}: its return probe did not run, so it stays out of the claims")
+            continue
+        lost_ms = lost_ns / 1e6
+        record_run(record, core, lost_ms, RETURN_PROBE_S, now, probe_bound_ms=bound_ms)
+        if lost_ms <= bound_ms:
+            log(
+                f"cpu{core} comes back to the claims: its return probe of {RETURN_PROBE_S:g} s lost {lost_ms:.3f} ms, "
+                f"at most {bound_ms:g} ms"
+            )
+            back.add(core)
+        else:
+            warn(
+                f"cpu{core} stays out of the claims: its return probe of {RETURN_PROBE_S:g} s lost {lost_ms:.3f} ms, "
+                f"more than {bound_ms:g} ms"
+            )
+    return frozenset(back)
 
 
 @contextlib.contextmanager
@@ -1202,7 +1351,16 @@ def claimed(
                 f"cpu{core} is out of the claims: its last {bench_record.counted(kept_out.runs, 'run')} lost "
                 f"{kept_out.judged_pct:.3f} % of their busy time to steal, more than {SHARE_OUT_PCT:g} %"
             )
-        cores = tuple(core for core in cores if core not in excluded)
+
+        def host_probe(core: int) -> int | None:
+            """Run the return probe of the host on one core of the reservation."""
+            return placed_probe_lost(core, reserved, taskset)
+
+        return_probe = hooks.return_probe if hooks.return_probe is not None else host_probe
+        back = returned_cores(excluded, record, directory, return_probe, hooks.clock())
+        cores = tuple(core for core in cores if core not in excluded or core in back)
+        if back:
+            load = read_steal_load(record, hooks.clock())
     if count.value > len(cores):
         where = f"the reserved cores {format_cpu_list(cores)}" if reserved.source else "CRUCIBLE_BENCH_CORE"
         raise BenchError(
@@ -1796,8 +1954,13 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     plant(cgroup_root / "bench.slice" / "cpuset.cpus.partition", "isolated\n")
     plant(cgroup_root / "bench.slice" / "cpuset.cpus.exclusive.effective", f"{format_cpu_list((*group_a, *group_b))}\n")
 
-    def claim(count: int, lock_dir: Path = locks) -> contextlib.AbstractContextManager[Placement]:
-        hooks = Hooks(lambda core: 0, stop_waiting, lambda: now)
+    def claim(
+        count: int,
+        lock_dir: Path = locks,
+        return_probe: Callable[[int], int | None] = lambda core: None,
+        clock: Callable[[], float] = lambda: now,
+    ) -> contextlib.AbstractContextManager[Placement]:
+        hooks = Hooks(lambda core: 0, stop_waiting, clock, return_probe)
         roots = Roots(lock_dir, cpu_root, cgroup_root)
         return claimed(Settings("b", "p"), CoreCount(count), roots, hooks)
 
@@ -2040,6 +2203,68 @@ def exclusion_cases(
         f"{load.get(232)}",
         load.get(232) == CoreLoad(0.0, 10.0 * CORE_RUNS, CORE_RUNS) and 232 in each.cores,
     )
+    returned = work / "returned"
+    record_run(returned / STEAL_RECORD, 224, 3920.0, 60.0, now - 3600)
+    record_run(returned / STEAL_RECORD, 242, 150.0, 30.0, now - 3600)
+    probed: list[int] = []
+
+    def planted_probe(core: int) -> int | None:
+        """Give a planted lost time of the return probe of a core: 95 ms for cpu224, 0.5 ms for cpu242."""
+        probed.append(core)
+        return {224: 95_000_000, 242: 500_000}.get(core)
+
+    with (
+        contextlib.redirect_stdout(io.StringIO()) as told,
+        contextlib.redirect_stderr(io.StringIO()) as said,
+        claim(15, returned, planted_probe) as first,
+    ):
+        pass
+    load = read_steal_load(returned / STEAL_RECORD, now)
+    expect(
+        "a return probe of 2 s that lost at most 2 ms brings its core back at once, one that lost more keeps it out, "
+        f"and each probe goes into the record: {first.cores}",
+        sorted(probed) == [224, 242]
+        and 242 in first.cores
+        and 224 not in first.cores
+        and "cpu242 comes back to the claims: its return probe of 2 s lost 0.500 ms, at most 2 ms" in told.getvalue()
+        and "cpu224 stays out of the claims: its return probe of 2 s lost 95.000 ms, more than 2 ms" in said.getvalue()
+        and load[242] == CoreLoad(0.5, 2.0, 1, now)
+        and load[224].probed_at == now,
+    )
+    lines = read_text(returned / STEAL_RECORD)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    strict = run_line_of(f"{stamp} cpu242 1.500 ms 2.000 s probe 1.000 ms")
+    expect(
+        "the line of a return probe states its length and its bound, and its verdict reads again by its own bound",
+        f"{stamp} cpu242 0.500 ms 2.000 s probe 2.000 ms\n" in lines
+        and f"{stamp} cpu224 95.000 ms 2.000 s probe 2.000 ms\n" in lines
+        and strict is not None
+        and strict.is_probe
+        and not strict.is_clean_probe
+        and run_line_of(f"{stamp} cpu242 0.500 ms 2.000 s probe 2.000") is None
+        and run_line_of(f"{stamp} cpu242 0.500 ms 2.000 s probe -1 ms") is None,
+    )
+    probed.clear()
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+        claim(15, returned, planted_probe) as second,
+    ):
+        pass
+    expect(
+        "a core whose return probe failed takes no probe again for 30 min, and the core that came back needs none",
+        probed == [] and 242 in second.cores and 224 not in second.cores,
+    )
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+        claim(15, returned, planted_probe, lambda: now + PROBE_AGAIN_S + 1) as later,
+    ):
+        pass
+    expect(
+        "after 30 min the core whose return probe failed takes its probe again, and it stays out",
+        probed == [224] and 224 not in later.cores,
+    )
     busy = work / "busy"
     for core in (*group_a, *group_b):
         record_run(busy / STEAL_RECORD, core, 10.0, 60.0, now - 120)
@@ -2208,7 +2433,12 @@ def self_test() -> int:
             pause: Callable[[float], None] = time.sleep,
             count: CoreCount = ONE_CORE,
         ) -> contextlib.AbstractContextManager[Placement]:
-            return claimed(settings, count, Roots(locks, cpu_root, cgroup_root), Hooks(probe, pause, lambda: now))
+            return claimed(
+                settings,
+                count,
+                Roots(locks, cpu_root, cgroup_root),
+                Hooks(probe, pause, lambda: now, lambda core: None),
+            )
 
         for cpu in range(220, 256):
             plant(cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list", f"{cpu & ~1}-{cpu | 1}\n")
