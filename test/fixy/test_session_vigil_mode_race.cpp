@@ -14,9 +14,17 @@
 // The writer moves the cell in three phases: with the publishers of the
 // cell, with the edges of a session that holds the lent writer, and with
 // the publishers again after the session gives the writer back.
+//
+// Each thread waits for a step of the other on an event count of
+// fixy/concurrent/EventCount.h.  So the test takes no CPU while it waits on
+// a host with fewer free cores than threads.  A wake after a park orders the
+// two threads through the epoch of the event count, so a round with a park
+// hides a relaxed store in the cell.  A round that the spin catches keeps
+// only the order of the cell, and most rounds are such rounds.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/session/VigilMode.h>
 
@@ -55,7 +63,18 @@ namespace s = ::fixy::session;
 namespace vm = ::fixy::session::vigil_mode;
 namespace eff = ::foundation::effects;
 
-using BgCtx = ::fixy::BgDrainCtx;
+// The context of the two threads.  It owns Block, Nondet and Alloc, which
+// the waits of the test take.
+using BgCtx = ::fixy::BgLoadCtx;
+
+// A thread that waits for a step of its peer spins for kWaitSpinNanos, and
+// then parks on the event count that the peer notifies after the step.  The
+// spin is longer than a round when each thread has a core, so in most rounds
+// the reader reads the plain value with no park, and only the mode cell
+// orders the read.  A thread whose peer has no core parks, and its core runs
+// the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
 
 // The rounds of each phase of the writer.  Each session takes the edges of
 // kRoundsInASession rounds, so the recursion of take_edges below is that
@@ -108,6 +127,10 @@ public:
     ::foundation::core::Atomic<std::uint64_t> read_compiled{0};
     ::foundation::core::Atomic<std::uint64_t> read_recording{0};
     ::foundation::core::Atomic<std::uint64_t> wrong_reads{0};
+    // The writer notifies modes after each move of the cell, and the reader
+    // notifies replies after each reply.
+    ::fixy::concurrent::EventCount modes{};
+    ::fixy::concurrent::EventCount replies{};
 
 private:
     ::foundation::core::Atomic<bool> is_writer_claimed_{false};
@@ -117,9 +140,11 @@ static_assert(::foundation::transfer::Synchronized<Shared>);
 // Each write of a cell is atomic, and the identity of its writer is const.
 static_assert(::foundation::transfer::Synchronized<vm::ModeCell>);
 
-void wait_until(::foundation::core::Atomic<std::uint64_t> const& reply, std::uint64_t value) noexcept {
-    while (reply.load_acquire() != value)
-        CRUCIBLE_SPIN_PAUSE;
+// The writer waits for a reply of the reader.
+void wait_until(auto const& ctx, Shared& shared, ::foundation::core::Atomic<std::uint64_t> const& reply,
+                std::uint64_t value) noexcept {
+    ::fixy::concurrent::wait_for<WaitPolicy>(ctx, shared.replies,
+                                             [&reply, value]() noexcept { return reply.load_acquire() == value; });
 }
 
 // The transport of each Send step of the mode session.
@@ -129,27 +154,31 @@ constexpr auto apply = []<typename Transition>(vm::ModeLease& lease, Transition&
 
 // One round of the publishers of the cell.  The round number counts from
 // one, so the value zero of a reply names no round.
-void publish_one_round(vm::ModeCell& cell, vm::ModeWriter const& writer, Shared& shared, Shared::WriterKey& key,
-                       std::uint64_t round) noexcept {
+void publish_one_round(auto const& ctx, vm::ModeCell& cell, vm::ModeWriter const& writer, Shared& shared,
+                       Shared::WriterKey& key, std::uint64_t round) noexcept {
     shared.write_round(key, round);
     cell.publish_compiled(writer);
-    wait_until(shared.read_compiled, round);
+    shared.modes.notify_one(ctx);
+    wait_until(ctx, shared, shared.read_compiled, round);
     cell.publish_recording_after_divergence(writer);
-    wait_until(shared.read_recording, round);
+    shared.modes.notify_one(ctx);
+    wait_until(ctx, shared, shared.read_recording, round);
 }
 
 // The edges of the rounds from `round` up to `last`, on a session at its
 // choice.  It gives back the lease that the session closes.
 template <typename AtChoice>
-[[nodiscard]] vm::ModeLease take_edges(AtChoice at_choice, Shared& shared, Shared::WriterKey& key, std::uint64_t round,
-                                       std::uint64_t last) noexcept {
+[[nodiscard]] vm::ModeLease take_edges(auto const& ctx, AtChoice at_choice, Shared& shared, Shared::WriterKey& key,
+                                       std::uint64_t round, std::uint64_t last) noexcept {
     if (round > last) return std::move(at_choice).template select<2>(s::no_label).close();
     shared.write_round(key, round);
     auto compiled = std::move(at_choice).template select<0>(s::no_label).send(vm::ModeRecordingToCompiled{}, apply);
-    wait_until(shared.read_compiled, round);
+    shared.modes.notify_one(ctx);
+    wait_until(ctx, shared, shared.read_compiled, round);
     auto recording = std::move(compiled).template select<1>(s::no_label).send(vm::ModeCompiledToRecording{}, apply);
-    wait_until(shared.read_recording, round);
-    return take_edges(std::move(recording), shared, key, round + 1, last);
+    shared.modes.notify_one(ctx);
+    wait_until(ctx, shared, shared.read_recording, round);
+    return take_edges(ctx, std::move(recording), shared, key, round + 1, last);
 }
 
 // Lends the writer to kSessions sessions, one after the other, and gives it
@@ -158,7 +187,7 @@ template <typename AtChoice>
                                               Shared& shared, Shared::WriterKey& key, std::uint64_t session) noexcept {
     if (session == kSessions) return writer;
     const std::uint64_t first = kDirectRounds + (session * kRoundsInASession) + 1;
-    vm::ModeLease lease = take_edges(vm::mint_vigil_mode_bridge(ctx, cell, std::move(writer)), shared, key, first,
+    vm::ModeLease lease = take_edges(ctx, vm::mint_vigil_mode_bridge(ctx, cell, std::move(writer)), shared, key, first,
                                      first + kRoundsInASession - 1);
     return lend_to_sessions(ctx, cell, std::move(lease).return_writer(), shared, key, session + 1);
 }
@@ -168,31 +197,32 @@ template <typename AtChoice>
 void write_each_round(auto const& ctx, vm::ModeCell& cell, vm::ModeWriter writer, Shared& shared) noexcept {
     Shared::WriterKey key = shared.claim_writer();
     for (std::uint64_t round = 1; round <= kDirectRounds; ++round)
-        publish_one_round(cell, writer, shared, key, round);
+        publish_one_round(ctx, cell, writer, shared, key, round);
     const vm::ModeWriter returned = lend_to_sessions(ctx, cell, std::move(writer), shared, key, 0);
     const std::uint64_t after_sessions = kDirectRounds + (kSessions * kRoundsInASession);
     for (std::uint64_t round = after_sessions + 1; round <= kRounds; ++round)
-        publish_one_round(cell, returned, shared, key, round);
+        publish_one_round(ctx, cell, returned, shared, key, round);
 }
 
 // Waits for the mode of one round, and counts each read of DIVERGED, which
 // no writer of the test stores.
-void wait_for_mode(vm::ModeCell const& cell, vm::Mode mode, Shared& shared) noexcept {
-    for (;;) {
+void wait_for_mode(auto const& ctx, vm::ModeCell const& cell, vm::Mode mode, Shared& shared) noexcept {
+    ::fixy::concurrent::wait_for<WaitPolicy>(ctx, shared.modes, [&cell, mode, &shared]() noexcept {
         const vm::Mode seen = cell.load();
-        if (seen == mode) return;
         if (seen == vm::Mode::DIVERGED) static_cast<void>(shared.wrong_reads.fetch_add_acq_rel(1));
-        CRUCIBLE_SPIN_PAUSE;
-    }
+        return seen == mode;
+    });
 }
 
-void read_each_round(vm::ModeCell const& cell, Shared& shared) noexcept {
+void read_each_round(auto const& ctx, vm::ModeCell const& cell, Shared& shared) noexcept {
     for (std::uint64_t round = 1; round <= kRounds; ++round) {
-        wait_for_mode(cell, vm::Mode::COMPILED, shared);
+        wait_for_mode(ctx, cell, vm::Mode::COMPILED, shared);
         if (shared.read_round() != round) static_cast<void>(shared.wrong_reads.fetch_add_acq_rel(1));
         shared.read_compiled.store_release(round);
-        wait_for_mode(cell, vm::Mode::RECORDING, shared);
+        shared.replies.notify_one(ctx);
+        wait_for_mode(ctx, cell, vm::Mode::RECORDING, shared);
         shared.read_recording.store_release(round);
+        shared.replies.notify_one(ctx);
     }
 }
 
@@ -209,8 +239,8 @@ void read_each_round(vm::ModeCell const& cell, Shared& shared) noexcept {
                                                      auto const& ctx) mutable noexcept {
             write_each_round(ctx, cell, std::move(writer), shared);
         },
-        [&cell, &shared](WriteView<mode_race_tags::Reader, WholeBrand> const&, auto const&) noexcept {
-            read_each_round(cell, shared);
+        [&cell, &shared](WriteView<mode_race_tags::Reader, WholeBrand> const&, auto const& ctx) noexcept {
+            read_each_round(ctx, cell, shared);
         });
     auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     ::foundation::linear::drop(std::move(rebuilt));
