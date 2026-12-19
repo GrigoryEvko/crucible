@@ -8,13 +8,13 @@
 #include <fixy/os/Pages.h>
 #include <foundation/effects/Ctx.h>
 
-namespace {
+#include "../../door_keys.h"
 
-using UnlockGrants = ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::munlock>>;
+namespace {
 
 [[maybe_unused]] void attempt(::fixy::pages::PageRange range) {
     constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    auto const unlock = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munlock, UnlockGrants>();
+    auto const unlock = ::crucible::test::door_key_v<::crucible::test::DoorCall::munlock>;
     static_cast<void>(::fixy::pages::lock_pages(startup, unlock, range));
 }
 

@@ -59,6 +59,17 @@ using hardening_syscall_atoms =
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mincore>>;
 
+}  // namespace crucible::warden
+
+// The alias is the grant set of this header (the grant sets of
+// fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<crucible::warden::hardening_syscall_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace crucible::warden {
+
 // The enumeration of the system calls of the catalog (fixy/atoms/Syscall.h).
 using HardeningCall = ::fixy::atom::syscall::SyscallId;
 

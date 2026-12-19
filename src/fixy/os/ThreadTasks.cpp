@@ -32,6 +32,25 @@
 
 namespace fixy::thread::detail {
 
+// The calls that the door issues with no context: the read of the policy of
+// the starter at each start, and the wait and the wake of a start gate (the
+// wait at a start gate of fixy/os/ThreadTasks.h).  The keys come from this
+// grant set.
+using start_syscall_atoms =
+    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>>;
+
+}  // namespace fixy::thread::detail
+
+// The alias is the grant set of this file (the grant sets of
+// fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<fixy::thread::detail::start_syscall_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace fixy::thread::detail {
+
 namespace {
 
 static_assert(std::is_same_v<::pthread_t, std::uint64_t>,
@@ -86,14 +105,6 @@ using TaskPosition = ::foundation::core::Id<TaskPositionTag, std::uint64_t>;
     }
     return one;
 }
-
-// The calls that the door issues with no context: the read of the policy of
-// the starter at each start, and the wait and the wake of a start gate (the
-// wait at a start gate of fixy/os/ThreadTasks.h).  The keys come from this
-// grant set.
-using start_syscall_atoms =
-    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>>;
 
 // The key of the futex call of a start gate.
 [[nodiscard]] ::fixy::futex::FutexKey gate_futex_key() noexcept {

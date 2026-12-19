@@ -195,6 +195,18 @@ namespace detail {
 using affinity_query_atoms =
     ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>>;
 
+}  // namespace detail
+}  // namespace crucible::warden
+
+// The grant set of this header (the grant sets of fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<crucible::warden::detail::affinity_query_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace crucible::warden {
+namespace detail {
+
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard, gnu::cold]] inline ::fixy::topology::CpuListRead allowed_cpus_fallback(Ctx const& ctx) noexcept {

@@ -2583,6 +2583,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::GrantKeySet,
      "the keys of some system calls, each one from a mint: it holds no value, and it is never a template argument of "
      "a kernel signature"},
+    {^^::fixy::GrantSet,
+     "the statement of a Pack as a grant set of a module: it holds no value, and it is never a template argument of a "
+     "kernel signature"},
     {^^::fixy::topology::NumaDistanceTag, "the tag of the id of a NUMA distance: it holds no value and makes no claim"},
     {^^::fixy::topology::CoreSlotTag, "the tag of the slot of a core: it holds no value and makes no claim"},
     {^^::fixy::topology::L3SlotTag, "the tag of the slot of an L3 group: it holds no value and makes no claim"},

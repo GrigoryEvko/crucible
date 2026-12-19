@@ -409,6 +409,19 @@ using bench_syscall_atoms =
     ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::setpriority>>;
+
+}  // namespace detail
+}  // namespace bench
+
+// The grant set of the harness (the grant sets of fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<bench::detail::bench_syscall_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace bench {
+namespace detail {
+
 inline constexpr auto affinity_read_key =
     ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, bench_syscall_atoms>();
 inline constexpr auto affinity_set_key =

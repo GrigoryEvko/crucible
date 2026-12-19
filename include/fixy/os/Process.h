@@ -308,6 +308,17 @@ struct TestMainThreadDoor;
 
 }  // namespace detail
 
+}  // namespace fixy::process
+
+// The grant set of the test of the main thread (the grant sets of
+// fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<fixy::process::detail::main_thread_syscall_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace fixy::process {
+
 // True when the calling thread is the main thread of its process: the id of
 // the thread is the id of the process.  After a fork, the thread that called
 // fork is the main thread of the child.  Two system calls, which cannot fail.

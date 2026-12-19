@@ -6,12 +6,17 @@
 
 #include <type_traits>
 
+#include "../../../../door_keys.h"
+
 namespace fixy::detail::grant_key_invariants {
 
 namespace sc = ::fixy::atom::syscall;
 namespace os = ::foundation::os;
 
-using Grants = ::fixy::Pack<sc::per<sc::SyscallId::mlock>, sc::per<sc::SyscallId::madvise>>;
+// The grant set of the tests, which test/door_keys.h states, and a Pack of
+// two of its calls that no module states.
+using Grants = ::crucible::test::door_call_atoms;
+using UnstatedGrants = ::fixy::Pack<sc::per<sc::SyscallId::mlock>, sc::per<sc::SyscallId::madvise>>;
 
 template <sc::SyscallId S>
 concept has_key = requires { typename GrantKey<S>; };
@@ -22,11 +27,15 @@ static_assert(PrimitiveCall<sc::SyscallId::mlock>);
 static_assert(!PrimitiveCall<sc::SyscallId::getcpu_vdso>);
 static_assert(!has_key<sc::SyscallId::getcpu_vdso>);
 
-// The mint takes a call of its grant set, and only a Pack is a grant set.
+// The mint takes a call of its grant set, only a Pack is a grant set, and a
+// Pack that no module states grants no call.
 static_assert(GrantsCall<sc::SyscallId::mlock, Grants>);
 static_assert(GrantsCall<sc::SyscallId::madvise, Grants>);
-static_assert(!GrantsCall<sc::SyscallId::munlock, Grants>);
+static_assert(!GrantsCall<sc::SyscallId::futex, Grants>);
 static_assert(!GrantsCall<sc::SyscallId::mlock, sc::per<sc::SyscallId::mlock>>);
+static_assert(GrantSet<Grants>::is_stated);
+static_assert(!GrantSet<UnstatedGrants>::is_stated);
+static_assert(!GrantsCall<sc::SyscallId::mlock, UnstatedGrants>);
 
 // The mint gives the key of its call.
 static_assert(std::is_same_v<decltype(mint_grant_key<sc::SyscallId::mlock, Grants>()), GrantKey<sc::SyscallId::mlock>>);
@@ -45,18 +54,11 @@ static_assert(std::is_nothrow_copy_constructible_v<GrantKey<sc::SyscallId::mlock
 static_assert(!std::is_convertible_v<GrantKey<sc::SyscallId::mlock>, GrantKey<sc::SyscallId::madvise>>);
 
 // The primitive issues the call with the name of the key, for each call of
-// the doors of fixy/os/Sched.h, fixy/os/CpuPinned.h and fixy/os/Pages.h.
-using DoorGrants =
-    ::fixy::Pack<sc::per<sc::SyscallId::sched_setaffinity>, sc::per<sc::SyscallId::sched_getaffinity>,
-                 sc::per<sc::SyscallId::sched_setattr>, sc::per<sc::SyscallId::sched_getattr>,
-                 sc::per<sc::SyscallId::sched_setscheduler>, sc::per<sc::SyscallId::setpriority>,
-                 sc::per<sc::SyscallId::mlock>, sc::per<sc::SyscallId::mlock2>, sc::per<sc::SyscallId::munlock>,
-                 sc::per<sc::SyscallId::madvise>, sc::per<sc::SyscallId::mincore>, sc::per<sc::SyscallId::prctl>>;
-
-// The key of the primitive that granted_call gives names the call of the
-// grant key.
+// the doors of fixy/os/Sched.h, fixy/os/CpuPinned.h and fixy/os/Pages.h, which
+// the grant set of the tests holds.  The key of the primitive that
+// granted_call gives names the call of the grant key.
 template <sc::SyscallId S>
-inline constexpr os::Syscall granted_v = decltype(granted_call(mint_grant_key<S, DoorGrants>()))::call;
+inline constexpr os::Syscall granted_v = decltype(granted_call(mint_grant_key<S, Grants>()))::call;
 
 static_assert(granted_v<sc::SyscallId::sched_setaffinity> == os::Syscall::sched_setaffinity);
 static_assert(granted_v<sc::SyscallId::sched_getaffinity> == os::Syscall::sched_getaffinity);

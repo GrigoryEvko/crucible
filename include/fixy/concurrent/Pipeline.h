@@ -787,6 +787,19 @@ using pipeline_syscall_atoms =
     ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>>;
 
+}  // namespace detail
+}  // namespace fixy::concurrent
+
+// The grant set of the pins of the stages (the grant sets of
+// fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<fixy::concurrent::detail::pipeline_syscall_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace fixy::concurrent {
+namespace detail {
+
 // The CPUs that the calling thread can run on.  A core that the process must
 // not use, such as a reserved or an isolated core, is outside that mask, so
 // no stage goes there.  An unreadable mask is the empty mask, and each stage

@@ -6,12 +6,12 @@
 #include <fixy/os/GrantKey.h>
 #include <foundation/os/Syscall.h>
 
+#include "../../door_keys.h"
+
 namespace {
 
-using UnlockGrants = ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::munlock>>;
-
 [[maybe_unused]] void attempt() {
-    auto const unlock = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munlock, UnlockGrants>();
+    auto const unlock = ::crucible::test::door_key_v<::crucible::test::DoorCall::munlock>;
     [[maybe_unused]] ::foundation::os::SyscallKey<::foundation::os::Syscall::mlock> const refused =
         ::fixy::granted_call(unlock);
 }

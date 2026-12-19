@@ -4,8 +4,9 @@
 //   A GrantKey<S> is the proof that a grant set holds the system call S, or
 //   that the effect row of a context admits it.  Only the two mints make a
 //   key.  mint_grant_key<S, Grants>() refuses a call that the Pack Grants does
-//   not hold.  Grants is a Pack of the atoms syscall::per of
-//   fixy/atoms/Syscall.h, such as the grant alias of a module.
+//   not hold, and a Pack that no module states as a grant set.  Grants is a
+//   Pack of the atoms syscall::per of fixy/atoms/Syscall.h, such as the grant
+//   alias of a module.
 //   mint_grant_key<S>(ctx) refuses a context whose row does not admit the row
 //   of the atom per<S>, so a door that takes a context makes the key of each
 //   call that it issues from that context.  The type of a key names its call
@@ -76,10 +77,28 @@ template <::fixy::atom::syscall::SyscallId S>
 concept PrimitiveCall =
     ::foundation::core::has_enumerator_named<::foundation::os::Syscall>(detail::grant_call_name_v<S>);
 
-// True when the Pack Grants holds the atom of the call S, and the primitive
-// issues S.
+// Grant sets
+//   A Pack is a grant set only when a module states it.  GrantSet<Grants> is
+//   not stated for each Pack, and a module that mints keys from a Pack of its
+//   own states that Pack with a specialization in its own file, at the scope
+//   of the global namespace:
+//     template <>
+//     struct fixy::GrantSet<MODULE_ATOMS> final {
+//         static constexpr bool is_stated = true;
+//     };
+//   The home row of GrantSet in utils/rule-table.txt names those files, so
+//   the rule home refuses a specialization in each other file, and a Pack
+//   that no module states mints no key.  A Pack is a type of its atoms, so an
+//   equal Pack in a different file is the same grant set.
+template <class Grants>
+struct GrantSet {
+    static constexpr bool is_stated = false;
+};
+
+// True when the Pack Grants is a grant set that a module states, holds the
+// atom of the call S, and the primitive issues S.
 template <::fixy::atom::syscall::SyscallId S, class Grants>
-concept GrantsCall = ::foundation::reflect::PackType<Grants> && PrimitiveCall<S>
+concept GrantsCall = ::foundation::reflect::PackType<Grants> && PrimitiveCall<S> && GrantSet<Grants>::is_stated
                   && ::foundation::reflect::pack_contains_v<::fixy::atom::syscall::per<S>, Grants>;
 
 // True when the effect row of the context Ctx admits the row of the atom of
@@ -119,7 +138,8 @@ class DescriptorDropKey;
 
 // Makes the key of the call S from the grant set Grants.  A call that Grants
 // does not hold is a compile error: add the atom per<S> to the grant set of
-// the module, and do not make a second grant set for one call.
+// the module, and do not make a second grant set for one call.  A Pack that
+// no module states is a compile error too (the grant sets).
 template <::fixy::atom::syscall::SyscallId S, class Grants>
     requires GrantsCall<S, Grants>
 [[nodiscard]] constexpr auto mint_grant_key() noexcept -> GrantKey<S>;

@@ -45,11 +45,16 @@ Grants
     fixy/os/GrantKey.h among the parameters of each door function that the
     code calls.  It compares them with the enumerators that the alias grants
     (utils/tools/quarantine/expression.cpp, the grants).  The mint of a key
-    refuses a call that its grant set does not hold, so a key from the alias
-    names a granted call.  The kinds are:
-      `not-granted`   a system call of the code that the alias does not grant,
-                      such as the key of a second grant set
-      `not-issued`    a grant of the alias that the code does not issue
+    refuses a call that its grant set does not hold and a Pack that no module
+    states (the grant sets of fixy/os/GrantKey.h), so a key from the alias
+    names a granted call, and a second grant set is a compile error or a line
+    of the rule home.  The kinds are:
+      `not-granted`   a system call of the code that the alias does not grant:
+                      a key that the grant file takes from a context or from a
+                      source with no grant set, or a call of the code itself
+      `not-issued`    a grant of the alias that the code does not issue.  It
+                      is an absence, which no C++ form states, so the walk of
+                      the code holds it
       `unread-grant`  an alias, an enumeration, a grant set or a call set
                       that the unit cannot read
       `compared`      the line of each unit that compared the two sets.  It

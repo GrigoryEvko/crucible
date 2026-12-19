@@ -469,12 +469,17 @@ CRUCIBLE_KIND(padded_parameter, "padded-parameter", padded_list, by_rule, entity
 CRUCIBLE_KIND(refined_retest, "retest", refined_pre_subsumption, by_rule, entity, directory, no_owner)
 // The rule syscalls (expression.cpp, the grants): a system call that the
 // grant file issues and that its grant alias does not name.  A door call
-// issues the call of each grant key among its parameters, and the mint of a
-// key refuses a call of no grant set (fixy/os/GrantKey.h), so this kind
-// catches the key of a second grant set and a call of the code itself.
+// issues the call of each grant key among its parameters.  The mint of a key
+// from a Pack refuses a call that the Pack does not hold and a Pack that no
+// module states, and the rule home refuses a statement outside the files of
+// its row (the grant sets of fixy/os/GrantKey.h).  So a second grant set is a
+// compile error or a line of the rule home.  This kind keeps the rest: a key
+// that the grant file takes from a context or from a source with no grant
+// set, and a call of the code of the grant file itself.
 CRUCIBLE_KIND(grant_not_granted, "not-granted", syscalls, by_rule, entity, directory, no_owner)
 // A system call that the grant alias names and that the grant file does not
-// issue.
+// issue.  It is an absence: no C++ form states that the code of a file issues
+// each call of a Pack, so the walk of the code of the grant file holds it.
 CRUCIBLE_KIND(grant_not_issued, "not-issued", syscalls, by_rule, entity, directory, no_owner)
 // A grant file whose alias, enumeration, grants or calls the plugin cannot
 // read.

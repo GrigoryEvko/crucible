@@ -27,6 +27,16 @@ using door_call_atoms = ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::sy
                                      ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mincore>,
                                      ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
 
+}  // namespace crucible::test
+
+// The grant set of the tests (the grant sets of fixy/os/GrantKey.h).
+template <>
+struct fixy::GrantSet<crucible::test::door_call_atoms> final {
+    static constexpr bool is_stated = true;
+};
+
+namespace crucible::test {
+
 // The enumeration of the calls of the catalog.
 using DoorCall = ::fixy::atom::syscall::SyscallId;
 
