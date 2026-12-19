@@ -17,11 +17,11 @@
 //                    stack of its node (the life of a heap)
 //   tls_heap_end_    the door that ends the heap of each thread: the duty,
 //                    the exit hook of a foreign thread, or none yet
-//   purge_host_chunks(writer)
-//                    purges the older dirty generation of the host source,
-//                    for the one purger of the host (the purge of the host).
-//                    foundation/alloc/Purge.h declares it, so a purger reads
-//                    no header of the heap
+//   HostChunkPurge::step_()
+//                    one step of the purge of the older dirty generation of
+//                    the host source, for the one purger of the host (the
+//                    purge of the host).  foundation/alloc/Purge.h declares
+//                    it, so a purger reads no header of the heap
 //
 // Root
 //   libfoundation.a links into each shared library of the product, and the
@@ -110,11 +110,11 @@
 // Purge of the host
 //   The host source keeps the dirty chunks of each node in two generations,
 //   and a claim of a chunk takes a dirty chunk first (the dirty chunks of
-//   foundation/alloc/Window.h).  purge_host_chunks gives the pages of the
-//   older generation back to the kernel.  It takes the proof
-//   of the one purger of the host, and only the purger of
-//   fixy/os/ChunkPurger.h makes it.  That purger holds the singleton claim of
-//   its tag, so the process has one purger of the host at a time.
+//   foundation/alloc/Window.h).  Each step of HostChunkPurge gives the pages
+//   of the older generation back to the kernel, in a bounded step.  The step
+//   is a private member, and its one friend is the door of the purger of
+//   fixy/os/ChunkPurger.h.  That purger holds the singleton claim of its tag,
+//   so the process has one purger of the host at a time.
 //
 // Init after a fork
 //   A child of a fork holds only the thread that called fork.  A fork while

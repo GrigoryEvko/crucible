@@ -43,10 +43,11 @@
 //   trim waits a whole period again.
 //
 // One purger
-//   The purge of the host takes the proof of the one purger of the host
-//   (purge_host_chunks of foundation/alloc/Purge.h).  Only the definition of
-//   HostChunkPurgeDoor below makes it, and only for the purger, so no other
-//   code purges the host source.  The purger holds the singleton claim of
+//   The purge of the host is a private member of HostChunkPurge of
+//   foundation/alloc/Purge.h, which makes the proof of the one purger of the
+//   host.  HostChunkPurge befriends only HostChunkPurgeDoor, whose one
+//   definition below reaches the purge only for the purger, so no other code
+//   purges the host source.  The purger holds the singleton claim of
 //   HostChunkPurgerTag: a second mint gives no value while a purger lives,
 //   and the end of the purger frees the claim for the next mint.  The purger
 //   does not move, so the mint builds it in a Box, and one thread at a time
@@ -110,20 +111,16 @@ class HostChunkPurger;
 
 }  // namespace fixy::pages
 
-// The one definition of the owner of the proof of the one purger of the host
-// (foundation/alloc/Purge.h).  The home row of utils/rule-table.txt names
-// this header as its one home.  Its member is private, and its one friend is
-// the purger, so only the purger purges the host source.  No object of the
-// class exists.
+// The one definition of the door of the one purger of the host to the purge
+// of the host source (foundation/alloc/Purge.h).  HostChunkPurge befriends
+// it, and the home row of utils/rule-table.txt names this header as its one
+// home.  Its member is private, and its one friend is the purger, so only the
+// purger purges the host source.  No object of the class exists.
 class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostChunkPurgeDoor> {
     friend class ::fixy::pages::HostChunkPurger;
 
-    // One step of the purge of the host source, with the proof of the one
-    // purger.
-    [[nodiscard]] static PurgeStep purge_() noexcept {
-        ChunkPurgeWriter<HostChunkPurgeDoor> const writer{};
-        return purge_host_chunks(writer);
-    }
+    // One step of the purge of the host source.
+    [[nodiscard]] static PurgeStep purge_() noexcept { return HostChunkPurge::step_(); }
 };
 
 namespace fixy::pages {

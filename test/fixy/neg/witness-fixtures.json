@@ -87,6 +87,11 @@
       "constructor": "(?<!~)\\bHeapInboxConsumer\\("
     },
     {
+      "name": "neg_witness_alloc_hostchunkpurge_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bHostChunkPurge\\("
+    },
+    {
       "name": "neg_witness_alloc_hostchunkpurgedoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bHostChunkPurgeDoor\\("
@@ -2731,6 +2736,10 @@
     {
       "type": "foundation::alloc::HostChunkPurgeDoor",
       "header": "fixy/os/ChunkPurger.h"
+    },
+    {
+      "type": "foundation::alloc::HostChunkPurge",
+      "header": "foundation/alloc/Purge.h"
     },
     {
       "type": "foundation::os::BookingKey",

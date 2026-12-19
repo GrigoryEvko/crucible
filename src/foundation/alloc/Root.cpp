@@ -465,7 +465,7 @@ struct RootDoor {
     // One step of the purge of the host source, after the init, for the one
     // purger of the host (the purge of the host).
     [[nodiscard]] static PurgeStep purge_host(AllocRoot& root,
-                                              ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+                                              ChunkPurgeWriter<HostChunkPurge> const& writer) noexcept {
         return root.host_source_.get()->purge_step(writer);
     }
 
@@ -633,8 +633,11 @@ void ThreadHeapDuty::end() && noexcept {
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
-PurgeStep purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+PurgeStep HostChunkPurge::step_() noexcept {
     ensure_root();
+    // Only the door of the one purger of the host reaches this member, so the
+    // proof names the one purger of the host source.
+    ChunkPurgeWriter<HostChunkPurge> const writer{};
     return detail::RootDoor::purge_host(alloc_root_, writer);
 }
 

@@ -10,19 +10,18 @@
 //                            next step
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
-//   HostChunkPurgeDoor       the owner of the proof of the one purger of the
-//                            host source of the root
-//   purge_host_chunks(writer)
-//                            one step of the purge of the older dirty
-//                            generation of the host source, for the one
-//                            purger of the host (the purge of the host of
+//   HostChunkPurgeDoor       the door of the one purger of the host
+//   HostChunkPurge::step_()  one step of the purge of the older dirty
+//                            generation of the host source, which only the
+//                            door reaches (the purge of the host of
 //                            foundation/alloc/Root.h)
 //
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
 // F0_primitives of utils/rule-table.txt, and src/foundation/alloc/Root.cpp
-// holds the body of purge_host_chunks.
+// holds the body of HostChunkPurge::step_.
 
+#include <foundation/NoObject.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/Quantity.h>
 
@@ -83,20 +82,28 @@ struct ChunkSourcePurge final {};
 template <class Owner>
 using ChunkPurgeWriter = ::foundation::SoleWriterProof<Owner, ChunkSourcePurge>;
 
-// The owner of the proof of the one purger of the host source (the purge of
-// the host of foundation/alloc/Root.h).  Its one definition is in
-// fixy/os/ChunkPurger.h, which the home row of utils/rule-table.txt names.
-// It makes the proof only for the purger of that header, which holds the
-// singleton claim of the purger of the process.
+// The door of the one purger of the host to the purge of the host source
+// (the purge of the host of foundation/alloc/Root.h).  HostChunkPurge
+// befriends it.  Its one definition is in fixy/os/ChunkPurger.h, which the
+// home row of utils/rule-table.txt names, and it reaches the purge only for
+// the purger of that header, which holds the singleton claim of the purger of
+// the process.
 class HostChunkPurgeDoor;
 
-// One step of the purge of the older dirty generation of the host source of
-// the root (purge_step of foundation/alloc/Window.h).  The writer proves the
-// one purger of the host source, and only HostChunkPurgeDoor makes it.  No
-// other door purges the host source: the root gives the source out to no
-// caller.  The call initializes the root at its first use.  Complexity: one
-// step of the purge of the host source, at most kPurgeRunsPerStep madvise
-// calls.
-[[nodiscard]] PurgeStep purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept;
+// The purge of the host source of the root (the purge of the host).  Its one
+// member is private, and its one friend is HostChunkPurgeDoor, so no other
+// code purges the host source: the root gives the source out to no caller.
+// No object of the class exists.
+class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
+    friend class HostChunkPurgeDoor;
+
+    // One step of the purge of the older dirty generation of the host source
+    // of the root (purge_step of foundation/alloc/Window.h), with the proof
+    // of its one purger that this class makes.  The call initializes the
+    // root at its first use (src/foundation/alloc/Root.cpp).  Complexity: one
+    // step of the purge of the host source, at most kPurgeRunsPerStep madvise
+    // calls.
+    [[nodiscard]] static PurgeStep step_() noexcept;
+};
 
 }  // namespace foundation::alloc

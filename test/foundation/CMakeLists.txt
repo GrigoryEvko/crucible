@@ -3969,11 +3969,11 @@ foundation_neg_compile_test(neg_alloc_purge_writer_outside_its_owner
 foundation_neg_compile_test(neg_alloc_purge_with_no_writer
   "no matching function for call to .foundation::alloc::ChunkSource::purge_step\\(\\)."
   "neg_alloc_purge_with_no_writer\\.cpp:[0-9]+:[0-9]+: error:")
-# The purge of the host source takes only the proof of the door of the one
-# purger of the host.
-foundation_neg_compile_test(neg_alloc_purge_host_chunks_with_another_writer
-  "invalid initialization of reference of type .foundation::alloc::ChunkPurgeWriter<foundation::alloc::HostChunkPurgeDoor>&. .aka .const foundation::SoleWriterProof<foundation::alloc::HostChunkPurgeDoor, foundation::alloc::ChunkSourcePurge>&.. from expression of type .foundation::alloc::ChunkPurgeWriter<.anonymous.::SecondPurger>."
-  "neg_alloc_purge_host_chunks_with_another_writer\\.cpp:[0-9]+:[0-9]+: error:")
+# The purge of the host source is a private member, and only the door of the
+# one purger of the host reaches it.
+foundation_neg_compile_test(neg_alloc_host_purge_outside_its_door
+  "static foundation::alloc::PurgeStep foundation::alloc::HostChunkPurge::step_\\(\\). is private within this context"
+  "neg_alloc_host_purge_outside_its_door\\.cpp:[0-9]+:[0-9]+: error:")
 # A span source takes only the registry that reserve_span_registry makes, so
 # no source holds a reservation of more records than a link names.
 foundation_neg_compile_test(neg_alloc_span_source_over_a_plain_reservation
