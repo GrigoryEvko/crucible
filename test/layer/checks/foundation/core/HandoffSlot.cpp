@@ -47,4 +47,18 @@ static_assert(::foundation::reflect::ZeroImage<TicketSlot>);
 static_assert(::foundation::transfer::Synchronized<TicketSlot>);
 static_assert(static_cast<std::uint32_t>(HandoffState::empty) == 0);
 
+// The key of a held take comes only from its door, and no copy of bytes
+// builds one.
+static_assert(!std::is_default_constructible_v<HeldTakeKey>);
+static_assert(!std::is_trivially_copyable_v<HeldTakeKey>);
+
+// A held take takes the key and a body with no throw, and gives the value as
+// take does.
+template <class Slot, class Body>
+concept HoldsWith = requires(Slot& slot, HeldTakeKey const& key, Body& body) { slot.take_held(key, body); };
+static_assert(HoldsWith<TicketSlot, decltype([]() noexcept {})>);
+static_assert(std::is_same_v<decltype(std::declval<TicketSlot&>().take_held(std::declval<HeldTakeKey const&>(),
+                                                                            []() noexcept {})),
+                             Option<Ticket>>);
+
 }  // namespace foundation::core::detail::handoff_slot_self_test

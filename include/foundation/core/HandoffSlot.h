@@ -12,6 +12,8 @@
 //                             is not full
 //   slot.is_full()            true when the slot holds a value, with acquire
 //                             order
+//   slot.take_held(key, body) the take of a test: it calls body while the
+//                             slot still holds the state taking
 //
 // State
 //   One word holds the state of the slot: empty, full or taking.  Only the
@@ -45,7 +47,16 @@
 //   The end of a full slot ends its value.  A taker in the middle of its take
 //   holds the slot, so the owner of the slot ends it only when no thread
 //   takes from it.
+//
+// Held take
+//   A taker can lose its CPU between its compare-and-swap and its store of
+//   empty, and the slot then reads neither empty nor full for that time.  A
+//   filler must not take such a slot for a free one.  take_held lets a test
+//   hold that state: it takes as take does, and it calls its body before the
+//   store of empty.  It takes a HeldTakeKey, which only the door of a test
+//   makes (HeldTakeDoor), so no other code holds a slot.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
@@ -65,6 +76,21 @@ enum class HandoffState : std::uint32_t {
     empty = 0,
     full = 1,
     taking = 2,
+};
+
+// The door of a test to a held take (held take).  This header declares it,
+// and fixy/concurrent/HugePageBroker.h defines it, where its one friend makes
+// a key only for a context that owns Test.
+class HeldTakeDoor;
+
+// The key of a held take (held take).  Only HeldTakeDoor makes one, and no
+// copy of bytes builds one.
+class HeldTakeKey final {
+    friend class HeldTakeDoor;
+
+    constexpr HeldTakeKey() noexcept = default;
+
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // A value that a slot hands: an object that moves and ends with no throw.
@@ -111,6 +137,23 @@ public:
         T* const held = value_();
         Option<T> taken = Option<T>::some(static_cast<T&&>(*held));
         held->~T();
+        state_.store_release(HandoffState::empty);
+        return taken;
+    }
+
+    // The take of a test (held take): moves the value out of a full slot,
+    // calls body while the slot still holds the state taking, and then
+    // empties the slot.  No value and no call of body for a slot that is not
+    // full.  body holds no linear value by value.
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    [[nodiscard]] Option<T> take_held(HeldTakeKey const& /*key*/, Body&& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        if (state_.cas_acq_rel(HandoffState::full, HandoffState::taking).is_err()) return Option<T>{};
+        T* const held = value_();
+        Option<T> taken = Option<T>::some(static_cast<T&&>(*held));
+        held->~T();
+        ::foundation::linear::call_lent(body);
         state_.store_release(HandoffState::empty);
         return taken;
     }

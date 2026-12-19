@@ -525,6 +525,7 @@ home owner foundation::alloc::ChunkSourceTestingDoor include/fixy/os/ChunkSource
 home owner foundation::alloc::HostChunkPurgeDoor include/fixy/os/ChunkPurger.h | the door of the one purger of the host to the purge of the host source: HostChunkPurge befriends it, and its one definition reaches the purge only for the purger of the host, which holds the singleton claim of its tag
 home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
+home owner foundation::core::HeldTakeDoor include/fixy/concurrent/HugePageBroker.h | the door of a test to a held take of a slot: HeldTakeKey befriends it, and its one definition makes the key only for mint_held_take_key, which takes a context that owns Test
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
 home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the door of the span source to the reservation of a booked span: BookedSpan befriends it, and its one definition gives the reservation only to the feed of the span source, which moves an admitted span into a record
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
@@ -745,6 +746,11 @@ witness <foundation/os/FileReads.h> private | foundation::os::FileReads | founda
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}
 witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foundation::os::StatedCensusDoor{}
+# The key of a held take of a slot comes only from the test door of
+# fixy/concurrent/HugePageBroker.h, so no production code holds a slot in the
+# middle of a take.
+witness <foundation/core/HandoffSlot.h> private | foundation::core::HeldTakeKey | foundation::core::HeldTakeKey{}
+witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::core::HeldTakeDoor | foundation::core::HeldTakeDoor{}
 # The key of a refused decommit comes only from the test door of
 # fixy/os/DecommitRefusal.h.
 witness <foundation/os/PageSource.h> private | foundation::os::DecommitRefusalKey | foundation::os::DecommitRefusalKey{}

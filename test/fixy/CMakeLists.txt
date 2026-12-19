@@ -2563,6 +2563,14 @@ fixy_neg_compile_test(neg_os_test_census_without_context
 fixy_neg_compile_test(neg_os_test_census_context_not_test
   "no matching function for call to .mint_test_census\\("
   "required for the satisfaction of .CtxStatesCensus<Ctx>.")
+# The key of a held take of a slot of a stash takes a context that owns Test,
+# and a call with no context does not compile.
+fixy_neg_compile_test(neg_concurrent_held_take_without_context
+  "no matching function for call to .mint_held_take_key\\(\\)."
+  "candidate expects 1 argument, 0 provided")
+fixy_neg_compile_test(neg_concurrent_held_take_context_not_test
+  "no matching function for call to .mint_held_take_key\\("
+  "required for the satisfaction of .CtxHoldsTake<Ctx>.")
 # The test door of a refused decommit takes a context that owns Test, and a
 # reservation refuses its decommits only with the key of that door.
 fixy_neg_compile_test(neg_os_refuse_decommits_context_not_test

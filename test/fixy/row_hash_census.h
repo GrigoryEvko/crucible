@@ -1566,6 +1566,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::HandoffSlot,
      "a slot that hands one value from its filler to one taker: a cell of its payload, which makes no claim that a "
      "grade carries"},
+    {^^::foundation::core::HeldTakeKey, kPasskey},
+    {^^::foundation::core::HeldTakeDoor,
+     "a door of a test to the key of a held take of a slot: static members only, never a value"},
     {^^::foundation::core::Backoff,
      "the delay of a retry, a number of a range: it lives in the state of its retrier, and makes no claim that a "
      "grade carries"},

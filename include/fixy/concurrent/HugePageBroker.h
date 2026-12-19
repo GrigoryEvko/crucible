@@ -104,6 +104,39 @@ template <class Ctx>
 book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
                ::foundation::os::Placement placement) noexcept;
 
+// A context of a test that holds a take of a slot (the held take of
+// foundation/core/HandoffSlot.h): it owns Test.
+template <class Ctx>
+concept CtxHoldsTake = ::foundation::effects::IsCtx<Ctx>
+                    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
+
+// The key of a held take, for a context of a test.
+template <class Ctx>
+    requires CtxHoldsTake<Ctx>
+[[nodiscard]] ::foundation::core::HeldTakeKey mint_held_take_key(Ctx const& ctx) noexcept;
+
+}  // namespace fixy::concurrent
+
+// The one definition of the door of a test to a held take.  The home row of
+// utils/rule-table.txt names this header as its one home.  Its member is
+// private, and its one friend is the mint of the key below.  No object of the
+// class exists.
+class foundation::core::HeldTakeDoor final : ::foundation::NoObject<HeldTakeDoor> {
+    template <class Ctx>
+        requires ::fixy::concurrent::CtxHoldsTake<Ctx>
+    friend ::foundation::core::HeldTakeKey fixy::concurrent::mint_held_take_key(Ctx const& ctx) noexcept;
+
+    [[nodiscard]] static constexpr HeldTakeKey make_() noexcept { return HeldTakeKey{}; }
+};
+
+namespace fixy::concurrent {
+
+template <class Ctx>
+    requires CtxHoldsTake<Ctx>
+[[nodiscard]] ::foundation::core::HeldTakeKey mint_held_take_key(Ctx const& /*ctx*/) noexcept {
+    return ::foundation::core::HeldTakeDoor::make_();
+}
+
 class KernelHugePageSource;
 
 // The builder of a span of huge pages.  Its member is private, and its one
@@ -514,6 +547,23 @@ public:
     [[nodiscard]] ::foundation::core::Option<BackedHugeSpan> take(StashNode node) const noexcept {
         for (auto& slot : cells_->slots[node.raw()]) {
             ::foundation::core::Option<BackedHugeSpan> taken = slot->take();
+            if (taken.is_some()) return taken;
+        }
+        misses_.add(1);
+        parker_.notify(wake_word_());
+        return ::foundation::core::Option<BackedHugeSpan>{};
+    }
+
+    // The take of a test: take, with the held take of each slot, so body runs
+    // while the slot of the span holds the state taking, as when a taker loses
+    // its CPU inside take (the held take of foundation/core/HandoffSlot.h).
+    template <class Body>
+        requires std::is_nothrow_invocable_v<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    [[nodiscard]] ::foundation::core::Option<BackedHugeSpan> take_held(::foundation::core::HeldTakeKey const& key,
+                                                                       StashNode node, Body&& body) const noexcept {
+        ::foundation::linear::lend_kept(body);
+        for (auto& slot : cells_->slots[node.raw()]) {
+            ::foundation::core::Option<BackedHugeSpan> taken = slot->take_held(key, body);
             if (taken.is_some()) return taken;
         }
         misses_.add(1);
