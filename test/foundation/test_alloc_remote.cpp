@@ -45,6 +45,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/AsymmetricFence.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/Futex.h>
@@ -632,6 +633,34 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
         .expect("the host starts the waker");
 }
 
+// A wait of a pair latch that parks posts the outbox of its thread before its
+// park.  The waiter frees the blocks, which opens envelopes on its thread, and
+// waits.  The opener opens the latch only after the waiter parked, so the wait
+// takes the park path.  True when the waiter holds no open envelope after the
+// wait.
+[[nodiscard]] bool latch_park_posts_the_outbox(Blocks& blocks) noexcept {
+    ::fixy::concurrent::PairLatch latch{};
+    bool is_flushed = false;
+    auto waiter = [&latch, &blocks, &is_flushed]() noexcept {
+        free_open(blocks);
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        latch.wait<::fixy::concurrent::SpinThenPark<0>>(ctx, []() noexcept {});
+        is_flushed = open_envelopes_of_thread() == 0;
+    };
+    auto opener = [&latch]() noexcept {
+        while (!latch.is_parked_for_test(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}))
+            CRUCIBLE_SPIN_PAUSE;
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        latch.open(ctx);
+    };
+    ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                         ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                                         "the opener opens one latch after its waiter parks on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(opener))
+        .expect("the host starts the waiter and the opener");
+    return is_flushed;
+}
+
 // A waiter of a blocking lock that sleeps posts the outbox of its thread
 // before its sleep.  The waiter frees the blocks and takes the lock.  The
 // holder keeps the lock until it reads a futex sleep of the waiter, so the
@@ -675,8 +704,8 @@ constexpr std::uint64_t kDeadlineNanos = 10000000000ULL;
 // word flush the outbox of the thread before they can park.  The condition
 // of each one reads the count of the open envelopes of its thread at its call
 // after the flush, and holds, so no thread sleeps there.  A seat of a sleep
-// roster and a blocking lock flush it before they sleep, and those cases
-// sleep on purpose.
+// roster, a blocking lock and a pair latch flush it before they sleep, and
+// those cases sleep on purpose.
 void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
@@ -788,10 +817,16 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
             }
             heap.flush_bins();
             bool const is_flushed_by_lock = lock_sleep_posts_the_outbox(blocks);
+            bool const is_home_after_lock = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_flushed_by_latch = latch_park_posts_the_outbox(blocks);
             return is_flushed_by_wait && is_home_after_wait && is_flushed_by_lent_wait && is_home_after_lent_wait
                 && is_flushed_by_deadline_wait && is_home_after_deadline_wait && is_flushed_by_park
                 && is_home_after_park && is_flushed_by_roster && is_home_after_roster && is_flushed_by_lock
-                && holds_each_block(heap);
+                && is_home_after_lock && is_flushed_by_latch && holds_each_block(heap);
         });
         return is_posted;
     });
