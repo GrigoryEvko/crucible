@@ -1,7 +1,8 @@
 // Tests of foundation/core/Algorithms.h: equal, find, the scans with a
 // predicate, the lower bound of a key and the bytes of an object, over the
-// View of a FixedArray, and the text forms over a TextView, with the query of
-// a window of a text.  The properties against the std forms run on
+// View of a FixedArray, and the text forms over a TextView, with the words of
+// a text and the query of a window of a text.  The properties against the std
+// forms run on
 // fixy/check/Property.h, which shrinks a failure to a small input.
 
 #include <fixy/Core.h>
@@ -120,6 +121,26 @@ void test_text_search() {
     CRUCIBLE_TEST_ASSERT(kTest, !::foundation::core::ends_with(path, TextView{"cpumap"}));
     CRUCIBLE_TEST_ASSERT(kTest,
                          ::foundation::core::equal(path.window(1, 3).expect("the window fits"), TextView{"sys"}));
+}
+
+// The word cursor gives each run of characters with no space and no tab in
+// order, skips each run of blanks, keeps the tail after a word, and gives
+// none after the last word and on each later call.  A text of blanks holds
+// no word.
+void test_word_cursor() {
+    using ::foundation::core::WordCursor;
+    WordCursor words{TextView{"  cpu3 12\t\t 0  Local timer"}};
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_some_and([](TextView word) { return word == TextView{"cpu3"}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_some_and([](TextView word) { return word == TextView{"12"}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_some_and([](TextView word) { return word == TextView{"0"}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, words.rest() == TextView{"  Local timer"});
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_some_and([](TextView word) { return word == TextView{"Local"}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_some_and([](TextView word) { return word == TextView{"timer"}; }));
+    CRUCIBLE_TEST_ASSERT(kTest, words.next().is_none() && words.next().is_none());
+    WordCursor blanks{TextView{" \t "}};
+    CRUCIBLE_TEST_ASSERT(kTest, blanks.next().is_none());
+    WordCursor empty{};
+    CRUCIBLE_TEST_ASSERT(kTest, empty.next().is_none() && empty.rest().size() == 0);
 }
 
 // is_window_of reads the addresses of two texts: a part lies inside a whole
@@ -292,6 +313,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_find_lower_bound_by_key();
     test_bytes_of_a_record();
     test_text_search();
+    test_word_cursor();
     test_is_window_of();
     test_text_operations_agree_with_std(plan);
     test_is_window_of_agrees_with_offsets(plan);
