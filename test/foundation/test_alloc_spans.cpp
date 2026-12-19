@@ -117,7 +117,7 @@ void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == alloc::kSpanClassCount && counts.stack_takes == 0);
     CRUCIBLE_TEST_ASSERT(test, counts.stack_gives == alloc::kSpanClassCount && counts.unmaps == 0);
     for (std::size_t index = 0; index < alloc::kSpanClassCount; ++index) {
-        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(index)) == 1);
+        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(index)).raw() == 1);
     }
     pass(test, "  each_class_is_aligned_and_zero: PASSED\n");
 }
@@ -210,7 +210,7 @@ void one_size_maps_one_time(TestRunnerCtx const& test) {
     alloc::SpanCounts const counts = source.counts();
     CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 1 && counts.stack_takes == kOneSizeRounds - 1);
     CRUCIBLE_TEST_ASSERT(test, counts.stack_gives == kOneSizeRounds && counts.unmaps == 0);
-    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(2)) == 1);
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(2)).raw() == 1);
     pass(test, "  one_size_maps_one_time: PASSED\n");
 }
 
@@ -250,7 +250,7 @@ void tag_refuses_a_stale_head(TestRunnerCtx const& test) {
         alloc::NodeSpan second = source.take(request_of(core::kHugePageBytes.raw())).expect("a second span");
         CRUCIBLE_TEST_ASSERT(test, first.address() != second.address());
     }
-    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest) == 2);
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest).raw() == 2);
     alloc::StackHead const stale = source.stack_head(kNodeZeroStacks, smallest);
     std::uintptr_t top_address = 0;
     {
@@ -258,16 +258,16 @@ void tag_refuses_a_stale_head(TestRunnerCtx const& test) {
         alloc::NodeSpan below = source.take(request_of(core::kHugePageBytes.raw())).expect("the span below");
         top_address = top.address();
         CRUCIBLE_TEST_ASSERT(test, below.address() != top_address);
-        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest) == 0);
+        CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest).raw() == 0);
         // The end of the scope gives below back first, then top, so top is
         // the top again.
     }
-    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest) == 2);
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest).raw() == 2);
     CRUCIBLE_TEST_ASSERT(test, source.stack_head(kNodeZeroStacks, smallest) != stale);
     core::Option<alloc::NodeSpan> const refused =
         source.try_take_from(kNodeZeroStacks, smallest, stale, core::kHugePageBytes);
     CRUCIBLE_TEST_ASSERT(test, refused.is_none());
-    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest) == 2);
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, smallest).raw() == 2);
     alloc::NodeSpan again = source.take(request_of(core::kHugePageBytes.raw())).expect("the top span again");
     CRUCIBLE_TEST_ASSERT(test, again.address() == top_address);
     pass(test, "  tag_refuses_a_stale_head: PASSED\n");

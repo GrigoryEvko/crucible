@@ -169,21 +169,20 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
 
 NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
     auto taken = records_.view().at(record);
-    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= taken->mapped_bytes_);
+    CRUCIBLE_FATAL_INVARIANT(bytes <= taken->mapped_bytes_);
     taken->state_ = SpanState::live;
     std::uint8_t* const first = bytes_at(taken->first_);
     if (origin == SpanOrigin::stack) {
-        os::unpoison_bytes(first, taken->mapped_bytes_);
+        os::unpoison_bytes(first, taken->mapped_bytes_.raw());
         __builtin_memset(first, 0, bytes.raw());
     }
     return detail::NodeSpanDoor::make(*this, first, bytes, record);
 }
 
-core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, std::size_t mapped_bytes,
-                                                          std::uint8_t span_class, std::uint16_t node) noexcept {
+core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, core::ByteCount mapped_bytes,
+                                                          core::Option<SpanStack> stack) noexcept {
     CRUCIBLE_TRY(record, fresh_record_());
-    core::Result<os::Reservation, os::Errno> reserved =
-        os::reserve(core::ByteCount{mapped_bytes}, os::ReserveAlignment::huge_page);
+    core::Result<os::Reservation, os::Errno> reserved = os::reserve(mapped_bytes, os::ReserveAlignment::huge_page);
     if (reserved.is_err()) {
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
@@ -203,8 +202,7 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, s
     // collapse the span.  A span with huge pages comes from a booking.
     static_cast<void>(reservation.advise_no_huge(whole));
     auto filled = records_.view().at(record);
-    filled->node_ = node;
-    filled->span_class_ = span_class;
+    filled->stack_ = stack;
     filled->first_ = reservation.address_of(whole);
     filled->mapped_bytes_ = mapped_bytes;
     filled->huge_units_ = os::SpanUnitSet{};
@@ -236,7 +234,8 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     os::CommittedRange const range = span.range();
     if (!census.is_census_of(range) || !census.is_all_huge()) return core::some(std::move(span));
     std::size_t const units = census.units().raw();
-    core::Option<SpanClass> span_class = span_class_of(units);
+    core::Option<SpanClass> span_class =
+        span_class_of(core::NonZeroCount::check(core::ElementCount{units}).expect("a census holds one unit or more"));
     if (span_class.is_none()) return core::some(std::move(span));
     SpanClass const chosen = std::move(span_class).expect("a span of a class");
     core::Option<HugeSpanClass> huge_class = huge_class_of(chosen);
@@ -252,13 +251,12 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     NodeStackIndex const node = std::move(slot).expect("a node with stacks");
     HugeSpanClass const huge = std::move(huge_class).expect("a huge class");
     auto filled = records_.view().at(record);
-    filled->node_ = core::wrapping_narrow<std::uint16_t>(node.raw());
-    filled->span_class_ = core::wrapping_narrow<std::uint8_t>(chosen.raw());
+    filled->stack_ = core::Option<SpanStack>::some(SpanStack{node, chosen});
     filled->first_ = span.address();
-    filled->mapped_bytes_ = range.size().raw();
+    filled->mapped_bytes_ = range.size();
     filled->huge_units_ = first_units(units);
     filled->reservation_.fill(os::BookedSpanDoor::take_reservation_(std::move(span)));
-    os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_);
+    os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_.raw());
     filled->state_ = SpanState::held;
     push_(nodes_[node.raw()].huge_heads[huge.raw()], record);
     core::Atomic<std::uint32_t>& demand = nodes_[node.raw()].huge_demand[huge.raw()];
@@ -278,11 +276,12 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
     if (bytes > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
     std::size_t const unit_bytes = core::kHugePageBytes.raw();
     std::size_t const units = (bytes + (unit_bytes - 1)) / unit_bytes;
-    core::Option<SpanClass> span_class = span_class_of(units);
+    core::Option<SpanClass> span_class = span_class_of(
+        core::NonZeroCount::check(core::ElementCount{units}).expect("a request of one byte or more takes one unit"));
     NodeOfRequest node = node_of(request.placement);
     SpanRequest const placed{request.bytes, node.placement};
     bool const is_classed = span_class.is_some() && node.slot.is_some();
-    if (!is_classed) return map_fresh_(placed, units * unit_bytes, SpanRecord::kNoClass, 0);
+    if (!is_classed) return map_fresh_(placed, core::ByteCount{units * unit_bytes}, core::none);
     SpanClass const chosen = std::move(span_class).expect("a classed request has a class");
     NodeStackIndex const slot = std::move(node.slot).expect("a classed request has a node");
     // A huge class takes a span of huge pages first, and a miss raises the
@@ -302,8 +301,7 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
         static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
         return span_of_(std::move(popped).expect("a popped record"), request.bytes, SpanOrigin::stack);
     }
-    return map_fresh_(placed, span_class_bytes(chosen).raw(), core::wrapping_narrow<std::uint8_t>(chosen.raw()),
-                      core::wrapping_narrow<std::uint16_t>(slot.raw()));
+    return map_fresh_(placed, span_class_bytes(chosen), core::Option<SpanStack>::some(SpanStack{slot, chosen}));
 }
 
 void SpanSource::give_(SpanBuilt record) noexcept {
@@ -312,25 +310,27 @@ void SpanSource::give_(SpanBuilt record) noexcept {
     // The life of the record ends here, before a push lets another thread take
     // the record again, so a proof of this life reads as ended from then on.
     given->generation_.store_release(next_generation(given->generation_.load_acquire()));
-    if (given->span_class_ != SpanRecord::kNoClass) {
-        os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_);
-        given->state_ = SpanState::held;
-        // A span whose census holds each unit huge goes back to the huge
-        // stack of its class, and each other span to the stack of its class.
-        SpanClass const span_class = SpanClass::check(given->span_class_).expect("a record holds a class");
-        std::size_t const huge_index = huge_class_of(span_class)
-                                           .match([](HugeSpanClass huge) noexcept { return huge.raw(); },
-                                                  []() noexcept { return kHugeSpanClassCount; });
-        bool const is_huge_span = huge_index < kHugeSpanClassCount && given->huge_units_.size() == units_of(span_class);
-        NodeStacks& node = nodes_[given->node_];
-        if (is_huge_span) {
-            push_(node.huge_heads[huge_index], record);
-        } else {
-            push_(node.heads[span_class.raw()], record);
-        }
-        static_cast<void>(stack_gives_.fetch_add_acq_rel(1U));
-        return;
-    }
+    given->stack_.match([this, record](SpanStack stack) noexcept { hold_on_stack_(record, stack); },
+                        [this, record]() noexcept { unmap_span_(record); });
+}
+
+void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
+    auto given = records_.view().at(record);
+    os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_.raw());
+    given->state_ = SpanState::held;
+    // A span whose census holds each unit huge goes back to the huge stack of
+    // its class, and each other span to the stack of its class.
+    bool const is_all_huge = given->huge_units_.size() == units_of(stack.span_class);
+    core::Option<HugeSpanClass> const huge_class =
+        is_all_huge ? huge_class_of(stack.span_class) : core::Option<HugeSpanClass>{core::none};
+    NodeStacks& node = nodes_[stack.node.raw()];
+    huge_class.match([this, record, &node](HugeSpanClass huge) noexcept { push_(node.huge_heads[huge.raw()], record); },
+                     [this, record, &node, stack]() noexcept { push_(node.heads[stack.span_class.raw()], record); });
+    static_cast<void>(stack_gives_.fetch_add_acq_rel(1U));
+}
+
+void SpanSource::unmap_span_(SpanBuilt record) noexcept {
+    auto given = records_.view().at(record);
     {
         // The end of the taken reservation unmaps the span, before the record
         // goes to the stack of free records.
@@ -339,7 +339,7 @@ void SpanSource::give_(SpanBuilt record) noexcept {
     }
     given->state_ = SpanState::unused;
     given->first_ = 0;
-    given->mapped_bytes_ = 0;
+    given->mapped_bytes_ = core::ByteCount{std::size_t{0}};
     given->huge_units_ = os::SpanUnitSet{};
     push_(free_records_, record);
     static_cast<void>(unmaps_.fetch_add_acq_rel(1U));
@@ -363,7 +363,7 @@ os::SpanUnitSet NodeSpan::huge_units() const noexcept {
     return detail::NodeSpanDoor::huge_units_word(*state_.source, state_.record);
 }
 
-std::size_t SpanSource::held_on(NodeStackIndex node, SpanClass span_class) const noexcept {
+core::ElementCount SpanSource::held_on(NodeStackIndex node, SpanClass span_class) const noexcept {
     std::size_t count = 0;
     core::Option<SpanBuilt> next = nodes_[node.raw()].heads[span_class.raw()].load_acquire().link().built();
     while (next.is_some()) {
@@ -371,7 +371,7 @@ std::size_t SpanSource::held_on(NodeStackIndex node, SpanClass span_class) const
         next =
             records_.view().at(std::move(next).expect("the test above found a record"))->link_.load_acquire().built();
     }
-    return count;
+    return core::ElementCount{count};
 }
 
 StackHead SpanSource::stack_head(NodeStackIndex node, SpanClass span_class) const noexcept {

@@ -7,8 +7,10 @@
 //   SpanClass                      the class of a span that the stacks hold:
 //                                  2 MiB times 2^k for k of 0 to 9, so 2 MiB
 //                                  to 1 GiB
-//   span_class_of(units)           the class of a span of units units, or none
-//                                  past 1 GiB
+//   span_class_of(units)           the class of a span of units units, a
+//                                  NonZeroCount, or none past 1 GiB
+//   SpanStack                      the node and the class of the stacks of a
+//                                  span
 //   SpanRequest                    the bytes of a span and its placement
 //   SpanBuilt, SpanLink            the Built of the record of a span in the
 //                                  registry of its source, and a link to one
@@ -92,12 +94,13 @@
 //
 // Registry
 //   A source holds one record of 128 bytes for each span that it mapped: the
-//   link, the node, the class, the state, the first byte, the mapped bytes
-//   and the reservation of the span.  The record table of the source builds
-//   each record, and each read goes through the Built of a record, so the
-//   source casts no address.  A stack holds links, so a pop gives the Built
-//   of a record with no check.  A record lives for the life of its source,
-//   so a pop can read the link of each record that a stack ever held.  A
+//   link, the stacks (the node and the class, or none), the state, the first
+//   byte, the mapped bytes and the reservation of the span.  The record
+//   table of the source builds each record, and each read goes through the
+//   Built of a record, so the source casts no address.  A stack holds
+//   links, so a pop gives the Built of a record with no check.  A record
+//   lives for the life of its source, so a pop can read the link of each
+//   record that a stack ever held.  A
 //   span that the give unmaps gives its record to the stack of free records,
 //   and the next fresh span takes it.  The registry of the process holds
 //   kProcessSpanRecords records in a reservation of 32 MiB, which the table
@@ -125,6 +128,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/PageSource.h>
@@ -178,13 +182,14 @@ inline constexpr std::size_t kHugeDemandBytes = std::size_t{64} << 20;
     return spans == 0 ? 1U : ::foundation::core::wrapping_narrow<std::uint32_t>(spans);
 }
 
-// The class whose span holds units units, which are above zero: the power
-// of two at or above units, or none past 1 GiB.  Complexity: O(1).
-[[nodiscard]] constexpr ::foundation::core::Option<SpanClass> span_class_of(std::size_t units) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(units != 0);
+// The class whose span holds units units: the power of two at or above
+// units, or none past 1 GiB.  Complexity: O(1).
+[[nodiscard]] constexpr ::foundation::core::Option<SpanClass>
+span_class_of(::foundation::core::NonZeroCount units) noexcept {
+    std::size_t const count = units.raw();
     // The width of a count above zero lies in 1 to 64.
     std::size_t const width =
-        units == 1 ? 0 : ::foundation::core::wrapping_narrow<std::size_t>(::foundation::core::bit_width(units - 1));
+        count == 1 ? 0 : ::foundation::core::wrapping_narrow<std::size_t>(::foundation::core::bit_width(count - 1));
     return SpanClass::check(width);
 }
 
@@ -192,6 +197,14 @@ inline constexpr std::size_t kHugeDemandBytes = std::size_t{64} << 20;
 [[nodiscard]] constexpr ::foundation::core::ByteCount span_class_bytes(SpanClass span_class) noexcept {
     return ::foundation::core::ByteCount{::foundation::core::kHugePageBytes.raw() << span_class.raw()};
 }
+
+// The stacks of a span of a class on a node with stacks (the node stacks):
+// the position of the stacks of its node, and its class.  A span with no
+// stack is a mapping of its own, which the give unmaps.
+struct SpanStack final {
+    NodeStackIndex node{::foundation::core::StaticIndex<0>{}};
+    SpanClass span_class{::foundation::core::StaticIndex<0>{}};
+};
 
 // The bytes of a span and its placement.  The bytes are above zero.
 struct SpanRequest final {
@@ -269,18 +282,14 @@ public:
 private:
     friend class SpanSource;
 
-    // The class of a span that no stack holds.
-    static constexpr std::uint8_t kNoClass = 0xFF;
-
     // The next record of its stack, or none.  A pop reads it while another
     // thread can push the record, so it is atomic.
     ::foundation::core::Atomic<SpanLink> link_{};
-    std::uint16_t node_ = 0;
-    std::uint8_t span_class_ = kNoClass;
-    SpanState state_ = SpanState::unused;
+    // The stacks of the span, or none for a mapping of its own.
+    ::foundation::core::Option<SpanStack> stack_{};
     // The first byte and the mapped bytes of the span, and its reservation.
     std::uintptr_t first_ = 0;
-    std::size_t mapped_bytes_ = 0;
+    ::foundation::core::ByteCount mapped_bytes_{std::size_t{0}};
     ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
     // The units of the span that a census measured huge (huge stacks and
     // demand).  A fresh mapping, advised MADV_NOHUGEPAGE, holds none.
@@ -288,8 +297,13 @@ private:
     // The ended lives of the record.  Only the give of the span writes it, and
     // a check on another thread reads it.
     ::foundation::core::Atomic<LiveGeneration> generation_{LiveGeneration{0U}};
-    std::uint8_t spare_[128 - 24 - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
-                        - sizeof(::foundation::core::Atomic<LiveGeneration>) - sizeof(::foundation::os::SpanUnitSet)]{};
+    SpanState state_ = SpanState::unused;
+    std::uint8_t spare_[128 - sizeof(::foundation::core::Atomic<SpanLink>)
+                        - sizeof(::foundation::core::Option<SpanStack>) - sizeof(std::uintptr_t)
+                        - sizeof(::foundation::core::ByteCount)
+                        - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
+                        - sizeof(::foundation::os::SpanUnitSet) - sizeof(::foundation::core::Atomic<LiveGeneration>)
+                        - sizeof(SpanState)]{};
 };
 
 // The bytes of one record.
@@ -471,7 +485,7 @@ public:
     // walk of its links.  Only a test calls it, when no other thread takes or
     // gives a span of the stack.  Complexity: linear in the records of the
     // stack.
-    [[nodiscard]] std::size_t held_on(NodeStackIndex node, SpanClass span_class) const noexcept;
+    [[nodiscard]] ::foundation::core::ElementCount held_on(NodeStackIndex node, SpanClass span_class) const noexcept;
 
     // The head of the stack of the class on the node, read with acquire (the
     // testing door of the tag).
@@ -503,6 +517,11 @@ private:
     // its unmap.  The end of a NodeSpan calls it.
     void give_(SpanBuilt record) noexcept;
 
+    // The two arms of a give: the span of the record onto one of its stacks,
+    // or the unmap of the span and the record onto the stack of free records.
+    void hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept;
+    void unmap_span_(SpanBuilt record) noexcept;
+
     // The pieces of a take (src/foundation/alloc/Spans.cpp).
     [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_(::foundation::core::Atomic<StackHead>& head) noexcept;
     [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_from_(::foundation::core::Atomic<StackHead>& head,
@@ -510,7 +529,8 @@ private:
     void push_(::foundation::core::Atomic<StackHead>& head, SpanBuilt record) noexcept;
     [[nodiscard]] ::foundation::core::Result<SpanBuilt, AllocError> fresh_record_() noexcept;
     [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError>
-    map_fresh_(SpanRequest request, std::size_t mapped_bytes, std::uint8_t span_class, std::uint16_t node) noexcept;
+    map_fresh_(SpanRequest request, ::foundation::core::ByteCount mapped_bytes,
+               ::foundation::core::Option<SpanStack> stack) noexcept;
     [[nodiscard]] NodeSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes, SpanOrigin origin) noexcept;
 
     // The units that the census of the span of the record measured huge.
