@@ -183,13 +183,24 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
     return 0;
 }
 
+// A name of count characters 'a'.
+[[nodiscard]] ::foundation::os::PathText<300> name_of_length(std::size_t count) {
+    ::foundation::os::PathText<300> name{};
+    for (std::size_t index = 0; index < count; ++index) {
+        name.append('a').expect("the name fits its text");
+    }
+    return name;
+}
+
 // A name that is not one final name ends the file with einval, and no entry
-// appears.
+// appears.  A name of 256 bytes is no name of one entry either.  A name of
+// 255 bytes is one, and the keep commit links it with no temporary name.
 [[nodiscard]] int check_name_is_one_final_name() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const bytes = contents_of(kOldText);
-    fixy::FixedArray<fixy::CText, 4> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
-                                                 fixy::CText{".."}};
+    ::foundation::os::PathText<300> const too_long = name_of_length(256);
+    fixy::FixedArray<fixy::CText, 5> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
+                                                 fixy::CText{".."}, too_long.c_text()};
     for (fixy::CText const name : names) {
         if (!write_whole<Rename>(dir, name, bytes.view()).is_err_and([](fs::DurableFault const& ended) {
                 return ended.error == Errno::einval;
@@ -198,6 +209,9 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
         }
     }
     if (entry_count(dir) != 0) return 42;
+    ::foundation::os::PathText<300> const longest = name_of_length(255);
+    if (write_whole<Keep>(dir, longest.c_text(), bytes.view()).is_err()) return 43;
+    if (entry_count(dir) != 1) return 44;
     return 0;
 }
 

@@ -558,10 +558,11 @@ take_rename_fault_() noexcept;
 // with enoent to a process with no CAP_DAC_READ_SEARCH on a kernel before
 // 6.10.  The door then links through the absolute path /proc/self/fd/N of the
 // descriptor, with AT_SYMLINK_FOLLOW.  An entry at name gives eexist, so a
-// link never replaces an entry.  name is one final name.
+// link never replaces an entry.  name is one final name by its type, so the
+// link makes no entry in another directory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 link_beneath_(LinkKey key, ::foundation::os::OpenNumber descriptor, int directory,
-              ::foundation::core::CText name) noexcept;
+              ::foundation::os::EntryName name) noexcept;
 
 }  // namespace detail
 
@@ -2580,8 +2581,10 @@ read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::fou
 //   break it.
 //
 //   name and seven characters must fit in one entry of the file system, for
-//   the temporary name of the replace commit.  name is one final name: a name
-//   that is empty, that holds a slash, or that is "." or ".." gives einval.
+//   the temporary name of the replace commit, else the door gives
+//   enametoolong.  name is one final name (EntryName::try_from of
+//   foundation/os/EntryName.h): a name that is empty, that holds more than 255
+//   bytes, a slash or a zero, or that is "." or ".." gives einval.
 //   The new file has the permission bits owner_read_write_others_read.  The
 //   bytes are a View of bytes or the characters of a TextView, the buffers
 //   that write_full takes.
@@ -2617,17 +2620,6 @@ template <ReplaceCommit Commit>
 using ReplaceResult = ::foundation::core::Result<
     std::conditional_t<std::is_same_v<Commit, atomicity::Rename>, ::foundation::core::Unit, ReplaceOutcome>,
     ::foundation::os::Errno>;
-
-namespace detail {
-
-// True when name is one final name: it is not empty, it holds no slash, and it
-// is not "." or "..".
-[[nodiscard]] constexpr bool is_one_final_name_(::foundation::core::TextView name) noexcept {
-    return name.size() != 0 && ::foundation::core::find(name, '/').is_none()
-        && name != ::foundation::core::TextView{"."} && name != ::foundation::core::TextView{".."};
-}
-
-}  // namespace detail
 
 // Durable file
 //   A durable file is a file that a writer fills and then puts at a name
@@ -2914,16 +2906,21 @@ public:
         SyncAllKey const directory_sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
         bool const is_named = held.fallback_name_.is_some();
         DurableStep const entry_step = is_named ? DurableStep::rename : DurableStep::link;
+        // A name of a caller is one final name only after its check, which
+        // gives einval for each other text.
+        core::Option<::foundation::os::EntryName> const entry = ::foundation::os::EntryName::try_from(name);
         core::Result<ReplaceOutcome, Errno> placed{ReplaceOutcome::written};
-        if (!is_one_final_name_(name.view())) placed = core::err(Errno::einval);
+        if (entry.is_none()) placed = core::err(Errno::einval);
         if constexpr (CtxHasTestSource<Ctx>) {
             if (placed.is_ok()) {
                 placed = take_rename_fault_().map([](core::Unit) noexcept { return ReplaceOutcome::written; });
             }
         }
-        if (placed.is_ok()) {
-            placed =
-                is_named ? place_named_(rename_keys, held, name) : place_unnamed_(rename_keys, link_key, held, name);
+        for (::foundation::os::EntryName const& checked : entry) {
+            if (placed.is_ok()) {
+                placed = is_named ? place_named_(rename_keys, held, checked)
+                                  : place_unnamed_(rename_keys, link_key, held, checked);
+            }
         }
         Errno const failure = failure_of_(placed);
         if (failure != kStepPassed) {
@@ -3038,18 +3035,16 @@ private:
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
     place_named_(RenameKeysOf<Commit> keys, DurableFile<durable_state::Synced, Commit> const& held,
-                 ::foundation::core::CText name) noexcept {
+                 ::foundation::os::EntryName name) noexcept {
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
         ::foundation::core::Result<ReplaceOutcome, Errno> placed = ::foundation::core::err(Errno::einval);
         for (::foundation::os::PathText<kPathBytes> const& from : held.fallback_name_) {
             if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
-                placed =
-                    rename_replacing_beneath_(keys, at, from.c_text(), name).map([](::foundation::core::Unit) noexcept {
-                        return ReplaceOutcome::written;
-                    });
+                placed = rename_replacing_beneath_(keys, at, from.c_text(), name.c_text())
+                             .map([](::foundation::core::Unit) noexcept { return ReplaceOutcome::written; });
             } else {
-                placed = kept_or_written_(rename_no_replace_beneath_(keys, at, from.c_text(), name));
+                placed = kept_or_written_(rename_no_replace_beneath_(keys, at, from.c_text(), name.c_text()));
             }
         }
         return placed;
@@ -3061,7 +3056,7 @@ private:
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
     place_unnamed_(RenameKeysOf<Commit> keys, LinkKey link_key, DurableFile<durable_state::Synced, Commit> const& held,
-                   ::foundation::core::CText name) noexcept {
+                   ::foundation::os::EntryName name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
@@ -3078,7 +3073,7 @@ private:
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
     place_number_(RenameKeysOf<Commit> keys, LinkKey link_key, UnlinkKeys removal_keys,
-                  ::foundation::os::OpenNumber descriptor, int at, ::foundation::core::CText name) noexcept {
+                  ::foundation::os::OpenNumber descriptor, int at, ::foundation::os::EntryName name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Placed = core::Result<ReplaceOutcome, Errno>;
@@ -3089,15 +3084,20 @@ private:
         } else {
             for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
                 ::foundation::os::PathText<kPathBytes> temporary{};
-                bool const is_named = temporary.append(name).is_ok()
+                bool const is_named = temporary.append(name.view()).is_ok()
                                    && temporary.append(core::TextView{".tmp-"}).is_ok()
                                    && temporary.append_hex<2>(attempt).is_ok();
                 if (!is_named) return core::err(Errno::enametoolong);
+                // The temporary name is a name of one entry only when it fits
+                // the bound of a name, so the check gives enametoolong for a
+                // name of the caller that is too long for its suffix.
+                CRUCIBLE_LET_ELSE(linked_name, ::foundation::os::EntryName::try_from(temporary.c_text()),
+                                  core::err(Errno::enametoolong));
                 Placed const placed =
-                    link_beneath_(link_key, descriptor, at, temporary.c_text())
+                    link_beneath_(link_key, descriptor, at, linked_name)
                         .match(
                             [keys, removal_keys, at, name, &temporary](core::Unit) noexcept -> Placed {
-                                return rename_temporary_(keys, removal_keys, at, temporary.c_text(), name);
+                                return rename_temporary_(keys, removal_keys, at, temporary.c_text(), name.c_text());
                             },
                             [](Errno error) noexcept -> Placed { return core::err(error); });
                 bool const is_taken =
@@ -3177,8 +3177,9 @@ sync(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcep
 }
 
 // Puts file at name under the directory of its mint, and syncs the directory
-// (the durable file).  name is one final name: a name that is empty, that
-// holds a slash, or that is "." or ".." gives einval.
+// (the durable file).  name is one final name (EntryName::try_from of
+// foundation/os/EntryName.h): a name that is empty, that holds more than 255
+// bytes, a slash or a zero, or that is "." or ".." gives einval.
 template <ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsDurableCommit<Ctx, Commit>
 [[nodiscard]] inline ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
@@ -4182,7 +4183,9 @@ template <ReplaceCommit Commit, class Ctx, ::fixy::os::RightSet Rights, class Wr
 replace_file_steps_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Write&& write) noexcept {
     namespace core = ::foundation::core;
     using ::foundation::os::Errno;
-    if (!is_one_final_name_(name.view())) return core::err(Errno::einval);
+    // A name that is no name of one entry opens no file, and the commit checks
+    // the same name again before its entry.
+    if (::foundation::os::EntryName::try_from(name).is_none()) return core::err(Errno::einval);
     return DurableFileDoor::open_<Commit>(ctx, dir, FileMode::owner_read_write_others_read)
         .and_then([&write](DurableFile<durable_state::Open, Commit> opened) noexcept {
             return ::foundation::linear::call_lent(write, std::move(opened));

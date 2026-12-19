@@ -1,7 +1,8 @@
 #pragma once
 
 // The name of an entry of a directory: one final name that the kernel gave in
-// a listing (foundation/os/Directory.h).
+// a listing (foundation/os/Directory.h), or that try_from checked for a
+// caller.
 //
 // A name holds at most kMaxEntryNameBytes bytes and a zero after them.  It
 // holds no zero and no "/" before its end, and it is never "." or "..".  So a
@@ -10,17 +11,23 @@
 // and of join_absolute_path (foundation/os/PathText.h) with the capacity
 // kMaxEntryNameBytes, and the join needs no check at run time.
 //
-// A name borrows the bytes of its listing: the buffer of the door during the
-// call of a visitor, or the storage of a sorted list while the list lives.
-// So a name is valid only while its listing holds the bytes.  Only the door
-// of a listing makes a name, after its checks (DirectoryRecordDoor of
-// foundation/os/Directory.h), so a caller cannot forge a name that holds a
-// "/".  The seal refuses each byte route, such as std::bit_cast.
+// A name borrows its bytes: the buffer of a listing during the call of a
+// visitor, the storage of a sorted list while the list lives, or the text of
+// a caller.  So a name is valid only while those bytes live.  Two doors make
+// a name, each after the same checks, so no code forges a name that holds a
+// "/":
+//   - the door of a listing (DirectoryRecordDoor of
+//     foundation/os/Directory.h), for a name that the kernel gave
+//   - try_from, for a name that a caller gives, such as the name of the
+//     commit of a durable file.  A caller name can come from outside the
+//     process, so try_from is its one boundary check.
+// The seal refuses each byte route, such as std::bit_cast.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  It includes
 // no system header.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 
 #include <cstddef>
@@ -39,6 +46,14 @@ class EntryName final {
 public:
     // The most characters of a name, for the bound of a join.
     static constexpr std::size_t capacity = kMaxEntryNameBytes;
+
+    // The name of the characters of text, or no value when text is no name
+    // of one entry: an empty text, a text of more than kMaxEntryNameBytes
+    // characters, a text that holds a "/" or a zero, and "." and "..".  The
+    // name borrows the characters of text.  The result is an Option of the
+    // class, so the definition follows the class.  Complexity: linear in the
+    // characters of text.
+    [[nodiscard]] static constexpr auto try_from(core::CText text) noexcept;
 
     // The characters, with the zero after them, for a call of the kernel
     // under a directory.
@@ -62,5 +77,19 @@ private:
     core::CText text_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+constexpr auto EntryName::try_from(core::CText text) noexcept {
+    using Checked = core::Option<EntryName>;
+    core::TextView const characters = text.view();
+    std::size_t const count = characters.size();
+    if (count == 0 || count > kMaxEntryNameBytes) return Checked{};
+    for (char const character : characters) {
+        if (character == '/' || character == '\0') return Checked{};
+    }
+    bool const is_self = count == 1 && characters == core::TextView{"."};
+    bool const is_parent = count == 2 && characters == core::TextView{".."};
+    if (is_self || is_parent) return Checked{};
+    return Checked::some(EntryName{text});
+}
 
 }  // namespace foundation::os

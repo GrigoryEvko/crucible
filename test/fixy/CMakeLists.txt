@@ -9472,6 +9472,11 @@ fixy_neg_compile_test(neg_os_fs_list_without_list_right
 fixy_neg_compile_test(neg_os_fs_list_keeps_a_name
   "use of deleted function .void fixy::fs::for_each_entry\\(const Ctx&, DirectoryRef<Rights>, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
+# The link of a file with no name takes an EntryName, so a plain text with a
+# "/" or a ".." names no entry of the link.
+fixy_neg_compile_test(neg_os_fs_link_takes_no_text
+  "could not convert .foundation::core::CText\\(\"\\.\\./escape\"\\). from .foundation::core::CText. to .foundation::os::EntryName."
+  "neg_os_fs_link_takes_no_text\\.cpp:23:")
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_file_fsync
   "no matching function for call to .sync<fixy::fs::sync_op::Fsync>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir> \\[with SyncOp = fixy::fs::sync_op::Fsync\\]. evaluated to .false.")

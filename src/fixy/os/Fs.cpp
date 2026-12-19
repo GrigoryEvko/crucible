@@ -211,9 +211,9 @@ UnitResult rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, c
                           });
 }
 
-UnitResult link_beneath_(LinkKey key, os::OpenNumber number, int directory, core::CText name) noexcept {
+UnitResult link_beneath_(LinkKey key, os::OpenNumber number, int directory, os::EntryName name) noexcept {
     int const descriptor = number.raw();
-    char const* const entry = core::detail::c_text_first_(name);
+    char const* const entry = core::detail::c_text_first_(name.c_text());
     auto const call = ::fixy::granted_call(key);
     UnitResult const linked = os::unit_of(os::result_of_restarted([call, descriptor, directory, entry] {
         return os::raw_syscall(call, descriptor, "", directory, entry, os::kAtEmptyPath);

@@ -194,13 +194,24 @@ template <::fixy::os::RightSet Rights>
     return 0;
 }
 
+// A name of count characters 'a'.
+[[nodiscard]] ::foundation::os::PathText<300> name_of_length(std::size_t count) {
+    ::foundation::os::PathText<300> name{};
+    for (std::size_t index = 0; index < count; ++index) {
+        name.append('a').expect("the name fits its text");
+    }
+    return name;
+}
+
 // A name that is not one final name gives einval, and the door makes no file.
+// A name of 256 bytes is no name of one entry either.
 [[nodiscard]] int check_name_is_one_final_name() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const bytes = contents_of(kOldText);
     if (fs::make_directory_at(kCtx, dir.ref(), "inner").is_err()) return 31;
-    fixy::FixedArray<fixy::CText, 4> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
-                                                 fixy::CText{".."}};
+    ::foundation::os::PathText<300> const too_long = name_of_length(256);
+    fixy::FixedArray<fixy::CText, 5> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
+                                                 fixy::CText{".."}, too_long.c_text()};
     for (fixy::CText const name : names) {
         if (!fs::replace_file_at<Rename>(kCtx, dir.ref(), name, bytes.view()).is_err_and([](Errno const& error) {
                 return error == Errno::einval;

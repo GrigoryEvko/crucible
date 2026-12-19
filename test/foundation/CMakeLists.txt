@@ -7841,6 +7841,11 @@ foundation_neg_compile_test(neg_os_for_each_entry_without_nondet
 foundation_neg_compile_test(neg_os_entry_name_join_too_small
   "no matching function for call to .join_absolute_path<64>\\(foundation::core::TextLiteral<5>, const foundation::os::EntryName&\\)."
   "neg_os_entry_name_join_too_small\\.cpp:19:")
+# The check of the name of a caller gives an Option, so a text that the check
+# refused is no name.
+foundation_neg_compile_test(neg_os_entry_name_try_without_match
+  "conversion from .foundation::core::Option<foundation::os::EntryName>. to non-scalar type .const foundation::os::EntryName. requested"
+  "neg_os_entry_name_try_without_match\\.cpp:10:")
 foundation_neg_compile_test(neg_os_entry_list_of_a_temporary
   "use of deleted function .void foundation::os::EntryList::for_each\\(Visitor&&\\) const &&"
   "the entries borrow the list, and the full expression ends a temporary list")

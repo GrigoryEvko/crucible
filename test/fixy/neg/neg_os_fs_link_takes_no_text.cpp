@@ -1,0 +1,25 @@
+// The link of a file with no name takes the name of its entry as an
+// EntryName (link_beneath_ of fixy/os/Fs.h), so a name with a "/" or a ".."
+// cannot make an entry in another directory.  A plain CText is no EntryName,
+// so the link refuses it at its signature.
+
+#include <fixy/os/Fs.h>
+#include <foundation/core/Text.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+
+namespace eff = foundation::effects;
+namespace fs = fixy::fs;
+
+namespace {
+// Admits IO and Block: the row of each call of the file surface.
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+}  // namespace
+
+int main() {
+    IoBlockCtx ctx{eff::testing::test()};
+    fs::LinkKey const key = fixy::mint_grant_key<fixy::atom::syscall::SyscallId::linkat>(ctx);
+    foundation::os::OpenNumber const file = foundation::os::OpenNumber::admit(3).expect("a number at or past zero");
+    auto const linked = fs::detail::link_beneath_(key, file, 4, foundation::core::CText{"../escape"});
+    return static_cast<int>(linked.is_ok());
+}
