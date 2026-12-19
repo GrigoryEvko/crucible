@@ -72,11 +72,13 @@
 //     the process, because the door started and joins each thread one time.
 //
 // Wait at a start gate
-//     A new thread spins kStartGateSpins times at its gate, and then it sleeps
-//     on the word of the gate with a futex wait (fixy/os/Futex.h).  A start
-//     can take long while the door starts the other threads of the call, such
-//     as under ThreadSanitizer or on a loaded host, and a spin for that whole
-//     time would burn the CPU that the door needs.  The thread moves the word
+//     A new thread spins at its gate by the wait budget of the process
+//     (fixy/os/SpinBudget.h), one wake cost, so a gate that opens at once
+//     costs no call of the kernel.  Then it sleeps on the word of the gate
+//     with a futex wait (fixy/os/Futex.h).  A start can take long while the
+//     door starts the other threads of the call, such as under
+//     ThreadSanitizer or on a loaded host, and a spin for that whole time
+//     would burn the CPU that the door needs.  The thread moves the word
 //     from wait to parked before it sleeps, and the door wakes the waiters of
 //     a gate that it finds parked when it opens or closes the gate.  A start
 //     is cold, so the wait is on no hot path.
@@ -423,12 +425,6 @@ enum class StartGate : std::uint32_t {
     cancel,
     parked,
 };
-
-// The spins of a new thread at its start gate before it sleeps on the word of
-// the gate (the wait at a start gate).  A start of a thread takes some
-// microseconds, about the time of these spins, so a gate that opens at once
-// costs no call of the kernel.
-inline constexpr std::uint32_t kStartGateSpins = 1024;
 
 // One task.  The caller writes the frame and the function, and it can write
 // the name of the thread of the task.  The door writes the name of the

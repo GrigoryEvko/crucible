@@ -13,6 +13,7 @@
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
+#include <fixy/os/SpinBudget.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/core/Id.h>
@@ -20,6 +21,7 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/WaitEngine.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <pthread.h>
@@ -113,27 +115,23 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
 
 // The state of the start gate of a task once the door has opened or closed
 // it (the wait at a start gate of fixy/os/ThreadTasks.h).  The door opens or
-// closes each gate when the last start of the call returns.  A start takes
-// some microseconds, so the thread first spins kStartGateSpins times with a
-// pause between reads.  A start can take much longer, such as under
+// closes each gate when the last start of the call returns.  The thread
+// first spins by the wait budget of the process on the engine of
+// foundation/os/WaitEngine.h: one wake cost, or less when the engine reads
+// the sign of a lost core.  A start can take much longer, such as under
 // ThreadSanitizer or on a loaded host, while each early thread of a call of
 // many threads waits for the last start.  A spin for that whole time burns
-// the CPU that the door needs to start the rest, and on a loaded host it can
-// cost thousands of times the work of the start.  So the thread then moves
+// the CPU that the door needs to start the rest.  So the thread then moves
 // the gate from wait to parked and sleeps on its word until the door writes
-// run or cancel, and the door wakes it.
+// run or cancel, and the door wakes it.  A wake, a changed word and a handler
+// of a signal each lead to a read of the gate again.
 [[nodiscard]] StartGate wait_at_start_gate(thread_task& task) noexcept {
-    for (std::uint32_t spin = 0; spin < kStartGateSpins; ++spin) {
+    auto const is_decided = [&task]() noexcept {
         StartGate const gate = read_start_gate(task);
-        if (gate != StartGate::wait) return gate;
-        CRUCIBLE_SPIN_PAUSE;
-    }
-    if (!task.start_gate.try_move_acq_rel(StartGate::wait, StartGate::parked)) return read_start_gate(task);
-    for (;;) {
-        StartGate const gate = read_start_gate(task);
-        if (gate != StartGate::parked) return gate;
-        // A wake, a changed word and a handler of a signal each lead to a
-        // read of the gate again.
+        return gate != StartGate::wait && gate != StartGate::parked;
+    };
+    auto const park = [&task]() noexcept {
+        static_cast<void>(task.start_gate.try_move_acq_rel(StartGate::wait, StartGate::parked));
         ::fixy::futex::detail::wait_on(gate_futex_key(), task.start_gate, StartGate::parked, ::foundation::core::none)
             .match([](::fixy::futex::WaitEnd) noexcept {},
                    [](::foundation::os::Errno error) noexcept {
@@ -141,7 +139,11 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
                                                  "with the error {}",
                                                  static_cast<int>(error));
                    });
-    }
+        return ::foundation::os::ParkOutcome::woke;
+    };
+    static_cast<void>(
+        ::foundation::os::WaitEngine::spin_then_park(::fixy::time::detail::read_wait_budget_(), is_decided, park));
+    return read_start_gate(task);
 }
 
 // Closes the start gate of each started task and joins its thread, after a
