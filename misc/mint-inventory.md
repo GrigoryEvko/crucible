@@ -143,6 +143,7 @@ that the axis does not apply to the row.
 | `mint_sched_tp_btf` | `include/crucible/perf/SchedTpBtf.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_sense_hub` | `include/crucible/perf/SenseHub.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_sense_hub_v2` | `include/crucible/perf/SenseHubV2.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
+| `mint_steal_clock` | `include/crucible/perf/StealClock.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_syscall_latency` | `include/crucible/perf/SyscallLatency.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_syscall_tp_btf` | `include/crucible/perf/SyscallTpBtf.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_workload_profiler` | `include/crucible/perf/WorkloadProfiler.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
@@ -488,5 +489,5 @@ that the axis does not apply to the row.
 
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
-| crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
+| crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
 | substrate (`include/foundation/`, `include/fixy/`) | 240 | 92 | 144 | 4 | 0 | 0 |

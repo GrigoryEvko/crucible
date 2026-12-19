@@ -25,7 +25,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 namespace {
 
 static_assert(!std::is_copy_constructible_v<crucible::perf::Senses>,
-              "The aggregate owns seven kernel objects and seven mappings, so a "
+              "The aggregate owns eight kernel objects and seven mappings, so a "
               "copy would close each of them twice.");
 static_assert(std::is_move_constructible_v<crucible::perf::Senses>,
               "The aggregate must be movable, so that a factory can return one "
@@ -34,7 +34,7 @@ static_assert(!std::is_copy_assignable_v<crucible::perf::Senses>);
 static_assert(std::is_move_assignable_v<crucible::perf::Senses>);
 
 static_assert(crucible::perf::SensesMask{}.any() == false, "default-constructed SensesMask selects nothing");
-static_assert(crucible::perf::SensesMask::all().any() == true, "SensesMask::all() selects everything");
+static_assert(crucible::perf::SensesMask::all().any() == true, "SensesMask::all() selects each facade of the product");
 static_assert(crucible::perf::SensesMask::all().sense_hub == true);
 static_assert(crucible::perf::SensesMask::all().sched_switch == true);
 static_assert(crucible::perf::SensesMask::all().pmu_sample == true);
@@ -44,8 +44,13 @@ static_assert(crucible::perf::SensesMask::all().syscall_latency == true);
 // five older ones, so that loading everything means all seven.
 static_assert(crucible::perf::SensesMask::all().sched_tp_btf == true);
 static_assert(crucible::perf::SensesMask::all().syscall_tp_btf == true);
+// The steal clock is a facade of the benches and their tools, so the product
+// that loads all() loads no program of it.
+static_assert(crucible::perf::SensesMask::all().steal_clock == false,
+              "SensesMask::all() must not select the steal clock, which only a bench loads");
+static_assert(crucible::perf::SensesMask{.steal_clock = true}.any(), "a mask of the steal clock alone selects it");
 
-static_assert(sizeof(crucible::perf::SensesMask) <= 4, "The mask is seven single-bit fields and must stay packed.  "
+static_assert(sizeof(crucible::perf::SensesMask) <= 4, "The mask is eight single-bit fields and must stay packed.  "
                                                        "Anything larger means the packing was lost.");
 
 static_assert(crucible::perf::CoverageReport{}.attached_count() == 0,
@@ -101,6 +106,12 @@ int main() {
         ::fixy::report(::fixy::Sink::Err, "Senses: syscall_tp_btf coverage mismatch\n");
         return 1;
     }
+    // load_all loads the facades of the product, and the steal clock is no
+    // facade of the product.
+    if (s.steal_clock().is_some() || cov.steal_clock_attached) {
+        ::fixy::report(::fixy::Sink::Err, "Senses::load_all loaded the steal clock, which only a bench loads\n");
+        return 1;
+    }
     if (cov.attached_count() > 7) {
         ::fixy::report(::fixy::Sink::Err,
                        "Senses: attached_count out of range "
@@ -141,6 +152,10 @@ int main() {
     }
     if (sub.syscall_tp_btf().is_some() || sub_cov.syscall_tp_btf_attached) {
         ::fixy::report(::fixy::Sink::Err, "Senses::load_subset masked off syscall_tp_btf but it's loaded\n");
+        return 1;
+    }
+    if (sub.steal_clock().is_some() || sub_cov.steal_clock_attached) {
+        ::fixy::report(::fixy::Sink::Err, "Senses::load_subset masked off steal_clock but it is loaded\n");
         return 1;
     }
     // The two facades inside the mask may still have failed to load,
@@ -186,6 +201,10 @@ int main() {
         ::fixy::report(::fixy::Sink::Err, "Senses: moved-from syscall_tp_btf() not null\n");
         return 1;
     }
+    if (s.steal_clock().is_some()) {
+        ::fixy::report(::fixy::Sink::Err, "Senses: moved-from steal_clock() is not none\n");
+        return 1;
+    }
 
     // Move assignment owes the same guarantee as move construction,
     // and it is a separate piece of code, so it is checked separately.
@@ -225,6 +244,10 @@ int main() {
     }
     if (reloaded.syscall_tp_btf().is_some()) {
         ::fixy::report(::fixy::Sink::Err, "Senses: move-assigned-from syscall_tp_btf() not null\n");
+        return 1;
+    }
+    if (reloaded.steal_clock().is_some()) {
+        ::fixy::report(::fixy::Sink::Err, "Senses: move-assigned-from steal_clock() is not none\n");
         return 1;
     }
 

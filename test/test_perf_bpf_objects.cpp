@@ -64,6 +64,7 @@ void test_perf_programs() {
     expect_bpf_object("syscall_latency", detail::syscall_latency_bpf_object());
     expect_bpf_object("sched_tp_btf", detail::sched_tp_btf_bpf_object());
     expect_bpf_object("syscall_tp_btf", detail::syscall_tp_btf_bpf_object());
+    expect_bpf_object("steal_clock", detail::steal_clock_bpf_object());
     ::fixy::check::pass(kTest, "  test_perf_programs: PASSED\n");
 }
 

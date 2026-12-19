@@ -67,6 +67,7 @@ struct ForeignBytes {
 [[nodiscard]] ForeignBytes syscall_latency_bpf_object() noexcept;
 [[nodiscard]] ForeignBytes sched_tp_btf_bpf_object() noexcept;
 [[nodiscard]] ForeignBytes syscall_tp_btf_bpf_object() noexcept;
+[[nodiscard]] ForeignBytes steal_clock_bpf_object() noexcept;
 [[nodiscard]] ForeignBytes sense_hub_v2_bpf_object() noexcept;
 
 // The stubs of continuous monitoring, in the list of CMakeLists.txt.  A stub

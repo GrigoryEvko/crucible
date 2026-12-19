@@ -672,6 +672,12 @@ crucible_bpf_program(syscall_latency  include/crucible/perf/bpf/syscall_latency.
 crucible_bpf_program(sched_tp_btf     include/crucible/perf/bpf/sched_tp_btf.bpf.c)
 crucible_bpf_program(syscall_tp_btf   include/crucible/perf/bpf/syscall_tp_btf.bpf.c)
 
+# The steal clock of the host for each CPU of a list: a syscall program that
+# reads the per-CPU steal_time record of a KVM guest.  It attaches to
+# nothing, and its facade runs it with BPF_PROG_TEST_RUN.  Facade:
+# include/crucible/perf/StealClock.h.
+crucible_bpf_program(steal_clock      include/crucible/perf/bpf/steal_clock.bpf.c)
+
 # ─── The BPF stubs of continuous monitoring ──────────────────────────
 #
 # Each program of this list is a stub that the verifier can load.  It returns
@@ -796,6 +802,7 @@ if (CRUCIBLE_HAVE_BPF)
     src/perf/SyscallLatency.cpp
     src/perf/SchedTpBtf.cpp
     src/perf/SyscallTpBtf.cpp
+    src/perf/StealClock.cpp
     src/perf/Senses.cpp)
   if (CRUCIBLE_SENSE_HUB_V2)
     list(APPEND _CRUCIBLE_PERF_SOURCES

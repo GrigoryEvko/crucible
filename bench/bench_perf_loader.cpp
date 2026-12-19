@@ -129,10 +129,11 @@ void print_coverage(const crucible::perf::CoverageReport& cov) {
     }
     // Each flag prints as the C form %d of a bool printed it: 1 or 0.
     bench::print("\n  sense_hub={} sched_switch={} pmu_sample={} lock_contention={} syscall_latency={} "
-                 "sched_tp_btf={} syscall_tp_btf={}\n",
+                 "sched_tp_btf={} syscall_tp_btf={} steal_clock={}\n",
                  cov.sense_hub_attached ? 1 : 0, cov.sched_switch_attached ? 1 : 0, cov.pmu_sample_attached ? 1 : 0,
                  cov.lock_contention_attached ? 1 : 0, cov.syscall_latency_attached ? 1 : 0,
-                 cov.sched_tp_btf_attached ? 1 : 0, cov.syscall_tp_btf_attached ? 1 : 0);
+                 cov.sched_tp_btf_attached ? 1 : 0, cov.syscall_tp_btf_attached ? 1 : 0,
+                 cov.steal_clock_attached ? 1 : 0);
 }
 
 }  // namespace

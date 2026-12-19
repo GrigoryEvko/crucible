@@ -56,6 +56,7 @@ Senses Senses::load_subset(::fixy::InitLoadCtx const& init, SensesMask which) no
     if (which.syscall_latency) state.syscall_latency = load_syscall_latency(init);
     if (which.sched_tp_btf) state.sched_tp_btf = load_sched_tp_btf(init);
     if (which.syscall_tp_btf) state.syscall_tp_btf = load_syscall_tp_btf(init);
+    if (which.steal_clock) state.steal_clock = load_steal_clock(init);
 #else
     static_cast<void>(init);
     static_cast<void>(which);
@@ -136,6 +137,16 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init) noexcept { return load_
 #endif
 }
 
+::fixy::Option<::fixy::Ref<StealClock const>> Senses::steal_clock() const noexcept {
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+    using Borrow = ::fixy::Option<::fixy::Ref<StealClock const>>;
+    return state_.match([](State const& state) noexcept { return borrow_of(state.steal_clock); },
+                        []() noexcept { return Borrow{::fixy::none}; });
+#else
+    return ::fixy::none;
+#endif
+}
+
 CoverageReport Senses::coverage() const noexcept {
     CoverageReport report{};
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
@@ -148,6 +159,7 @@ CoverageReport Senses::coverage() const noexcept {
             report.syscall_latency_attached = state.syscall_latency.is_some();
             report.sched_tp_btf_attached = state.sched_tp_btf.is_some();
             report.syscall_tp_btf_attached = state.syscall_tp_btf.is_some();
+            report.steal_clock_attached = state.steal_clock.is_some();
         },
         []() noexcept {});
 #endif

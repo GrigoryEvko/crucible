@@ -29,6 +29,7 @@
 #include <crucible/perf/PmuSample.h>
 #include <crucible/perf/SchedSwitch.h>
 #include <crucible/perf/SenseHub.h>
+#include <crucible/perf/StealClock.h>
 #include <crucible/perf/SyscallLatency.h>
 #include <crucible/perf/detail/BpfHub.h>
 #include <crucible/perf/detail/BpfLoader.h>
@@ -405,6 +406,9 @@ template <>
 inline constexpr ::fixy::TextView kStructName<facade::TimelineLockEvent>{"timeline_lock_event"};
 template <>
 inline constexpr ::fixy::TextView kStructName<facade::PmuSampleEvent>{"pmu_sample_event"};
+// The context of the program of the steal clock, in steal_clock.bpf.c.
+template <>
+inline constexpr ::fixy::TextView kStructName<facade::StealClockArgs>{"steal_clock_args"};
 
 // The name of the C struct of the ring of each event.
 template <class Event>
@@ -538,7 +542,10 @@ void test_each_perf_object_agrees_with_its_facade() {
         "lock_contention", perf::lock_contention_bpf_object());
     compare_ring_object<facade::PmuSampleHeader, facade::PmuSampleEvent, facade::PMU_SAMPLE_CAPACITY>(
         "pmu_sample", perf::pmu_sample_bpf_object());
-    ::fixy::check::pass(kTest, "  test_each_perf_object_agrees_with_its_facade: 7 objects\n");
+    // The steal clock has no ring.  Its program takes its context, whose
+    // layout the facade fills and reads.
+    CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<facade::StealClockArgs>(btf_types_of(perf::steal_clock_bpf_object())));
+    ::fixy::check::pass(kTest, "  test_each_perf_object_agrees_with_its_facade: 8 objects\n");
 }
 
 }  // namespace

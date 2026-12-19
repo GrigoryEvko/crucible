@@ -5,6 +5,7 @@
 #include <crucible/perf/SchedSwitch.h>
 #include <crucible/perf/SchedTpBtf.h>
 #include <crucible/perf/SenseHub.h>
+#include <crucible/perf/StealClock.h>
 #include <crucible/perf/SyscallLatency.h>
 #include <crucible/perf/SyscallTpBtf.h>
 #include <fixy/Core.h>
@@ -18,6 +19,10 @@ namespace crucible::perf {
 // CONFIG_DEBUG_INFO_BTF=y.  They hook the same kernel events as
 // sched_switch and syscall_latency, so a mask that selects a BTF facade
 // together with its counterpart records every event twice.
+//
+// The steal clock (StealClock.h) is a facade of the benches and their tools.
+// all() selects each facade of the product and not the steal clock, so the
+// product loads no program of it.  A bench sets the bit by name.
 
 struct SensesMask {
     bool sense_hub : 1 = false;
@@ -27,6 +32,7 @@ struct SensesMask {
     bool syscall_latency : 1 = false;
     bool sched_tp_btf : 1 = false;
     bool syscall_tp_btf : 1 = false;
+    bool steal_clock : 1 = false;
 
     [[nodiscard]] static constexpr SensesMask all() noexcept {
         return SensesMask{
@@ -42,7 +48,7 @@ struct SensesMask {
 
     [[nodiscard]] constexpr bool any() const noexcept {
         return sense_hub || sched_switch || pmu_sample || lock_contention || syscall_latency || sched_tp_btf
-            || syscall_tp_btf;
+            || syscall_tp_btf || steal_clock;
     }
 };
 
@@ -54,11 +60,13 @@ struct CoverageReport {
     bool syscall_latency_attached = false;
     bool sched_tp_btf_attached = false;
     bool syscall_tp_btf_attached = false;
+    bool steal_clock_attached = false;
 
     [[nodiscard]] constexpr std::size_t attached_count() const noexcept {
         return (sense_hub_attached ? 1u : 0u) + (sched_switch_attached ? 1u : 0u) + (pmu_sample_attached ? 1u : 0u)
              + (lock_contention_attached ? 1u : 0u) + (syscall_latency_attached ? 1u : 0u)
-             + (sched_tp_btf_attached ? 1u : 0u) + (syscall_tp_btf_attached ? 1u : 0u);
+             + (sched_tp_btf_attached ? 1u : 0u) + (syscall_tp_btf_attached ? 1u : 0u)
+             + (steal_clock_attached ? 1u : 0u);
     }
 };
 
@@ -81,11 +89,12 @@ public:
     [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallLatency const>> syscall_latency() const noexcept;
     [[nodiscard]] ::fixy::Option<::fixy::Ref<SchedTpBtf const>> sched_tp_btf() const noexcept;
     [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallTpBtf const>> syscall_tp_btf() const noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<StealClock const>> steal_clock() const noexcept;
 
     [[nodiscard]] CoverageReport coverage() const noexcept;
 
-    Senses(const Senses&) = delete("Senses owns 7 BPF objects + mmaps; copying would double-close");
-    Senses& operator=(const Senses&) = delete("Senses owns 7 BPF objects + mmaps; copying would double-close");
+    Senses(const Senses&) = delete("Senses owns 8 BPF objects + mmaps; copying would double-close");
+    Senses& operator=(const Senses&) = delete("Senses owns 8 BPF objects + mmaps; copying would double-close");
     Senses(Senses&&) noexcept;
     Senses& operator=(Senses&&) noexcept;
     ~Senses() noexcept;
@@ -93,7 +102,7 @@ public:
 private:
     // State is inlined rather than held behind a pointer to heap
     // storage.  The load path is noexcept and cannot allocate.  This
-    // header already declares all seven facade types, so a heap
+    // header already declares all eight facade types, so a heap
     // indirection would hide no compile-time dependency either.
     //
     // Only a build with the BPF substrate defines the facades.  In a build
@@ -108,6 +117,7 @@ private:
         ::fixy::Option<SyscallLatency> syscall_latency{};
         ::fixy::Option<SchedTpBtf> sched_tp_btf{};
         ::fixy::Option<SyscallTpBtf> syscall_tp_btf{};
+        ::fixy::Option<StealClock> steal_clock{};
 #endif
     };
     // A State that holds a facade only moves, so the move of its Option

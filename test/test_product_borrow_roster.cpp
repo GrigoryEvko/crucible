@@ -89,7 +89,7 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 83 rows passes PaddedListFits of foundation/core/Scalar.h.
+// 84 rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 83;
+constexpr std::size_t kRosterRows = 84;
 
 using enum BorrowForm;
 
@@ -334,6 +334,8 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "src/perf/SenseHub.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::SenseHubV2::State", forms_of(unreadable),
               "src/perf/SenseHubV2.cpp defines it, and no header shows it."},
+    RosterRow{"crucible::perf::StealClock::State", forms_of(unreadable),
+              "src/perf/StealClock.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::SyscallLatency::State", forms_of(unreadable),
               "src/perf/SyscallLatency.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::SyscallTpBtf::State", forms_of(unreadable),

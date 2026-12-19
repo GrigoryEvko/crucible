@@ -308,6 +308,7 @@ PROBE_FILES: dict[str, str] = {
     ),
     "test/test_perf_sense_hub_smoke.cpp": "a moved-from SenseHub reads zero counters and reports no attachments",
     "test/test_perf_senses_smoke.cpp": "a moved-from Senses reports no attachments after a move and a move assignment",
+    "test/test_perf_steal_clock_smoke.cpp": "a moved-from StealClock refuses each read with the error moved_from",
     "test/test_perf_syscall_latency_smoke.cpp": (
         "a moved-from SyscallLatency reports zero for each accessor and an empty timeline"
     ),

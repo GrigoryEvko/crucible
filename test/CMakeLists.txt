@@ -917,6 +917,10 @@ crucible_test(test_perf_syscall_latency_smoke)
 crucible_test(test_perf_senses_smoke)
 crucible_test(test_perf_sched_tp_btf_smoke)
 crucible_test(test_perf_syscall_tp_btf_smoke)
+# perf::StealClock reads the steal of the host for each CPU of a list.  It
+# loads only on an x86 KVM guest whose host shares steal time, and the test
+# skips on any other host.
+crucible_test(test_perf_steal_clock_smoke)
 # Each embed unit of crucible_perf holds an ELF object of the BPF machine.  A
 # build with no BPF substrate writes no embed unit, so only a build with
 # CRUCIBLE_HAVE_BPF registers the test.  The test loads no program.
@@ -955,8 +959,8 @@ target_include_directories(test_bench_harness PRIVATE ${CMAKE_SOURCE_DIR}/bench)
 set_property(TEST
     test_perf_sense_hub_smoke test_perf_sched_switch_smoke test_perf_pmu_sample_smoke
     test_perf_lock_contention_smoke test_perf_syscall_latency_smoke test_perf_senses_smoke
-    test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_warden_deadline_watchdog_smoke
-    test_perf_workload_profiler_smoke
+    test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_perf_steal_clock_smoke
+    test_warden_deadline_watchdog_smoke test_perf_workload_profiler_smoke
   APPEND PROPERTY LABELS bpf)
 # A failed load is the common case in a restricted sandbox, and its
 # diagnostic would mislead there.  The environment door reads the switches
@@ -964,7 +968,7 @@ set_property(TEST
 set_tests_properties(
     test_perf_sense_hub_smoke test_perf_sched_switch_smoke test_perf_pmu_sample_smoke
     test_perf_lock_contention_smoke test_perf_syscall_latency_smoke test_perf_senses_smoke
-    test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke
+    test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_perf_steal_clock_smoke
   PROPERTIES ENVIRONMENT_MODIFICATION "CRUCIBLE_PERF_QUIET=set:1")
 
 # MetaLogSession.h — the typed-session facade over the production MetaLog
@@ -1500,6 +1504,12 @@ crucible_neg_compile_test(neg_sched_tp_btf_mint_bg_ctx
 crucible_neg_compile_test(neg_sched_tp_btf_mint_hot_fg_ctx
     "is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<>.. evaluated to .false."
     "required for the satisfaction of .CtxFitsSchedTpBtfMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg,")
+crucible_neg_compile_test(neg_steal_clock_mint_bg_ctx
+    "is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>.. evaluated to .false."
+    "required for the satisfaction of .CtxFitsStealClockMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
+crucible_neg_compile_test(neg_steal_clock_mint_hot_fg_ctx
+    "is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<>.. evaluated to .false."
+    "required for the satisfaction of .CtxFitsStealClockMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg,")
 crucible_neg_compile_test(neg_syscall_latency_mint_bg_ctx
     "is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) .with R1 = foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>. R2 = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>.. evaluated to .false."
     "required for the satisfaction of .CtxFitsSyscallLatencyMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
