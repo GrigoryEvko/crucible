@@ -15,15 +15,17 @@
 //
 // Order
 //   getdents64 gives the entries in an order of the file system.  ext4 gives
-//   the order of a hash with a seed of each volume, tmpfs gives the newest
-//   entry first, and procfs gives the order of the numbers.  So the order of
-//   for_each_entry changes from host to host and from run to run, and the
-//   door takes the tag Nondet of foundation/core/IoTag.h.  list_entries sorts
-//   the entries by the bytes of their names.  The names of one directory are
-//   unique, so that order has no freedom, and the door takes no Nondet.  A
-//   listing reads the directory in more than one call, so an entry that
-//   another thread adds or removes during the listing is listed or not, as
-//   getdents64(2) tells.
+//   the order of a hash with a seed of each volume, tmpfs gives an order of
+//   the time of creation, and procfs gives the order of the numbers.  So the
+//   order of for_each_entry changes from host to host and from run to run,
+//   and the door takes the tag Nondet of foundation/core/IoTag.h.
+//   list_entries sorts the entries by the bytes of their names.  The names of
+//   a directory that no one changes during the listing are unique, so that
+//   order has no freedom, and the door takes no Nondet.  A listing reads the
+//   directory in more than one call, so an entry that another thread adds or
+//   removes during the listing is listed or not, as getdents64(2) tells.  A
+//   rename during the listing can give one name twice, and the stable sort
+//   keeps the two in the order of the kernel.
 //
 // Entries
 //   An entry holds its name (foundation/os/EntryName.h), its type and its
@@ -170,9 +172,10 @@ private:
     constexpr DirectoryEntry(EntryName name, core::Option<FileType> type, InodeNumber inode) noexcept
         : name_{name}, type_{type}, inode_{inode} {}
 
+    // EntryName has no default value, so only the constructor gives the name.
     EntryName name_;
-    core::Option<FileType> type_;
-    InodeNumber inode_;
+    core::Option<FileType> type_{};
+    InodeNumber inode_{std::uint64_t{0}};
 };
 
 // A visitor of a listing: it takes each entry, answers Visit, and stores no

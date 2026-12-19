@@ -108,6 +108,9 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
                         is_done = true;
                         return;
                     }
+                    // getdents64 writes at most the count that it got, so the
+                    // view of the records ends in the buffer.
+                    CRUCIBLE_FATAL_INVARIANT(written <= kRecordBytes);
                     core::View<char const> const filled =
                         core::mint_foreign_view(records, core::ElementCount{static_cast<std::size_t>(written)});
                     walk_records_(filled, visit)
@@ -258,7 +261,7 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, Ab
                                      [&elements, &is_before](auto room) noexcept {
                                          core::sort_stably(static_cast<decltype(elements)&&>(elements),
                                                            static_cast<decltype(room)&&>(room), is_before)
-                                             .expect("the names of one directory are unique, so the order is strict");
+                                             .expect("the byte order of names is a strict weak order");
                                      });
         });
     return EntryList{static_cast<core::SegmentList<Stored>&&>(entries),
