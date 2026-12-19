@@ -17,6 +17,9 @@
 //                                  (foundation/alloc/RecordTable.h)
 //   StackHead                      the head of a node stack: a link to the
 //                                  top record and a tag
+//   SpanIdle, SpanLive             the states of a span record, which the
+//                                  leases of foundation/alloc/RecordLease.h
+//                                  hold (the lives of a span)
 //   SpanSource                     the registry of the records, the node
 //                                  stacks and the counts of one source
 //     source.take(request)         a NodeSpan of the request: a free span of
@@ -94,18 +97,25 @@
 //
 // Registry
 //   A source holds one record of 128 bytes for each span that it mapped: the
-//   link, the stacks (the node and the class, or none), the state, the first
-//   byte, the mapped bytes and the reservation of the span.  The record
-//   table of the source builds each record, and each read goes through the
-//   Built of a record, so the source casts no address.  A stack holds
-//   links, so a pop gives the Built of a record with no check.  A record
-//   lives for the life of its source, so a pop can read the link of each
-//   record that a stack ever held.  A
-//   span that the give unmaps gives its record to the stack of free records,
-//   and the next fresh span takes it.  The registry of the process holds
-//   kProcessSpanRecords records in a reservation of 32 MiB, which the table
-//   commits in steps of kSpanRegistryStepBytes.  So the process holds at
-//   most 2^18 spans at a time, at least 512 GiB of spans.
+//   link, the stacks (the node and the class, or none), the first byte, the
+//   mapped bytes, the reservation of the span and its lease cell.  The
+//   record table of the source builds each record, and each read goes
+//   through the Built of a record, so the source casts no address.  A stack
+//   holds links, so a pop gives the Built of a record with no check.  A
+//   record lives for the life of its source, so a pop can read the link of
+//   each record that a stack ever held.  A span that the give unmaps gives
+//   its record to the stack of free records, and the next fresh span takes
+//   it.  The registry of the process holds kProcessSpanRecords records in a
+//   reservation of 32 MiB, which the table commits in steps of
+//   kSpanRegistryStepBytes.  So the process holds at most 2^18 spans at a
+//   time, at least 512 GiB of spans.
+//
+// Lives of a span
+//   The lease cell of a record holds its generation and its state, idle or
+//   live (SpanIdle and SpanLive).  One life is one owner: the take starts it
+//   and parks the live lease in the record, and the give resumes the lease
+//   and ends the life, which steps the generation.  A give of a record that
+//   is not live ends the process at the resume.
 //
 // Threads
 //   Each thread takes and gives spans of each source.  A stack and the free
@@ -121,6 +131,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
@@ -218,12 +229,27 @@ inline constexpr std::size_t kProcessSpanRecords = std::size_t{1} << 18;
 class SpanRecord;
 class SpanVoucher;
 
+// The states of a span record (the lives of a span), which the leases of
+// foundation/alloc/RecordLease.h hold.  A record starts idle: no owner
+// holds its span.  One life of a record is one owner.  A take starts a life
+// from idle to live, and the owner, a NodeSpan, keeps the record by its
+// word, so the live lease waits parked in the record.  The give resumes the
+// lease and ends the life, which steps the generation, and the record goes
+// back to idle, on a stack or on the stack of free records.  So a proof of
+// the record names an ended life after the give.  A NodeSpan crosses
+// threads, and its live state with it.
+struct SpanIdle final {};
+struct[[= ::foundation::transfer::sendable{}]] SpanLive final {};
+
 // The tag of the record table of a registry, and the tokens of its records:
 // the Built of a record, a link to one, and the head of a node stack, a link
 // with a tag (foundation/alloc/Records.h, the node stacks).  The voucher of
 // the tag turns the word of the record of a NodeSpan back into its Built.
+// The tag names the two states of a record and their two edges.
 struct SpanRegistryTag final {
     using voucher = SpanVoucher;
+    using states = StateList<SpanIdle, SpanLive>;
+    using edges = EdgeList<Edge<SpanIdle, SpanLive>, Edge<SpanLive, SpanIdle>>;
 };
 using SpanBuilt = Built<SpanRecord, SpanRegistryTag>;
 using SpanChecked = CheckedBuilt<SpanRecord, SpanRegistryTag>;
@@ -236,16 +262,6 @@ enum class SpanOrigin : std::uint8_t {
     fresh,
     // A stack of its class, whose bytes the take wrote zero.
     stack,
-};
-
-// The state of a record.
-enum class SpanState : std::uint8_t {
-    // The record names no span: it is new, or on the stack of free records.
-    unused = 0,
-    // An owner holds the span.
-    live = 1,
-    // The span is on the stack of its class on its node.
-    held = 2,
 };
 
 // The counts of one source.  Each count of a take or a give is a tally
@@ -269,17 +285,24 @@ struct SpanCounts final {
 };
 
 // The record of one span (the registry): two cache lines.  Only the source
-// reads and writes a record.
+// reads and writes a field.  The lease cell is the one field that a caller
+// reaches in place, and only the edges of the leases write it (the lives of
+// a span).
 class alignas(64) SpanRecord final {
 public:
     constexpr SpanRecord() noexcept = default;
     SpanRecord(SpanRecord const&) = delete("a record lives at its place in the registry: the stacks link it there");
     SpanRecord& operator=(SpanRecord const&) = delete("a record lives at its place in the registry");
 
+    // The state word of the record, for LeasedRecord of
+    // foundation/alloc/RecordLease.h.  A reader asks it is_in<State>().
+    [[nodiscard]] LeaseCell<SpanRegistryTag>& state() noexcept { return lease_; }
+    [[nodiscard]] LeaseCell<SpanRegistryTag> const& state() const noexcept { return lease_; }
+
     // The count of the ended lives of the record, with acquire order (the
     // generations of foundation/alloc/Records.h).  A life ends when the
     // source takes the span back from its owner.
-    [[nodiscard]] LiveGeneration live_generation() const noexcept { return generation_.load_acquire(); }
+    [[nodiscard]] LiveGeneration live_generation() const noexcept { return lease_.live_generation(); }
 
 private:
     friend class SpanSource;
@@ -296,16 +319,15 @@ private:
     // The units of the span that a census measured huge (huge stacks and
     // demand).  A fresh mapping, advised MADV_NOHUGEPAGE, holds none.
     ::foundation::os::SpanUnitSet huge_units_{};
-    // The ended lives of the record.  Only the give of the span writes it, and
-    // a check on another thread reads it.
-    ::foundation::core::Atomic<LiveGeneration> generation_{LiveGeneration{0U}};
-    SpanState state_ = SpanState::unused;
+    // The generation and the state of the record in one word (the lives of a
+    // span).  The edges of its leases write it, and a check on another
+    // thread reads its generation.
+    LeaseCell<SpanRegistryTag> lease_{};
     std::uint8_t spare_[128 - sizeof(::foundation::core::Atomic<SpanLink>)
                         - sizeof(::foundation::core::Option<SpanStack>) - sizeof(std::uintptr_t)
                         - sizeof(::foundation::core::ByteCount)
                         - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
-                        - sizeof(::foundation::os::SpanUnitSet) - sizeof(::foundation::core::Atomic<LiveGeneration>)
-                        - sizeof(SpanState)]{};
+                        - sizeof(::foundation::os::SpanUnitSet) - sizeof(LeaseCell<SpanRegistryTag>)]{};
 };
 
 // The bytes of one record.

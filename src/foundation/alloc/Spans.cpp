@@ -7,6 +7,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -170,7 +171,9 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
 NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
     auto taken = records_.view().at(record);
     CRUCIBLE_FATAL_INVARIANT(bytes <= taken->mapped_bytes_);
-    taken->state_ = SpanState::live;
+    // A life of the record starts, and the NodeSpan keeps the record by its
+    // word, so the live lease parks in the record (the lives of a span).
+    mint_record_lease<SpanLive>(detail::RecordLeaseKey{}, records_.view(), record).park(detail::RecordLeaseKey{});
     std::uint8_t* const first = bytes_at(taken->first_);
     if (origin == SpanOrigin::stack) {
         os::unpoison_bytes(first, taken->mapped_bytes_.raw());
@@ -257,7 +260,6 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     filled->huge_units_ = first_units(units);
     filled->reservation_.fill(os::BookedSpanDoor::take_reservation_(std::move(span)));
     os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_.raw());
-    filled->state_ = SpanState::held;
     push_(nodes_[node.raw()].huge_heads[huge.raw()], record);
     core::Atomic<std::uint32_t>& demand = nodes_[node.raw()].huge_demand[huge.raw()];
     std::uint32_t seen = demand.load_acquire();
@@ -307,19 +309,19 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
 }
 
 void SpanSource::give_(SpanBuilt record) noexcept {
-    auto given = records_.view().at(record);
-    CRUCIBLE_FATAL_INVARIANT(given->state_ == SpanState::live);
     // The life of the record ends here, before a push lets another thread take
     // the record again, so a proof of this life reads as ended from then on.
-    given->generation_.store_release(next_generation(given->generation_.load_acquire()));
-    given->stack_.match([this, record](SpanStack stack) noexcept { hold_on_stack_(record, stack); },
-                        [this, record]() noexcept { unmap_span_(record); });
+    // A record that holds no live lease ends the process at the resume (the
+    // lives of a span).
+    resume_record_lease<SpanLive>(detail::RecordLeaseKey{}, records_.view(), record).end();
+    records_.view().at(record)->stack_.match(
+        [this, record](SpanStack stack) noexcept { hold_on_stack_(record, stack); },
+        [this, record]() noexcept { unmap_span_(record); });
 }
 
 void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
     auto given = records_.view().at(record);
     os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_.raw());
-    given->state_ = SpanState::held;
     // A span whose census holds each unit huge goes back to the huge stack of
     // its class, and each other span to the stack of its class.
     bool const is_all_huge = given->huge_units_.size() == units_of(stack.span_class);
@@ -339,7 +341,6 @@ void SpanSource::unmap_span_(SpanBuilt record) noexcept {
         core::Option<os::Reservation> const unmapped = given->reservation_.take();
         static_cast<void>(unmapped);
     }
-    given->state_ = SpanState::unused;
     given->first_ = 0;
     given->mapped_bytes_ = core::ByteCount{std::size_t{0}};
     given->huge_units_ = os::SpanUnitSet{};

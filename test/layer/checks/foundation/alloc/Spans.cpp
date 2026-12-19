@@ -15,11 +15,24 @@ namespace foundation::alloc {
 
 // A record is two cache lines, and each byte is a named member: the link,
 // the stacks, the first byte, the mapped bytes, the reservation, the huge
-// units, the generation, the state and the spare bytes.
+// units, the lease cell and the spare bytes.
 static_assert(sizeof(SpanRecord) == kSpanRecordBytes && alignof(SpanRecord) == 64);
 static_assert(::foundation::reflect::NamedBytes<SpanRecord>);
 // A span record counts its lives, so a span gives a proof of its record.
 static_assert(CountsLives<SpanRecord> && sizeof(SpanChecked) == 8);
+
+// The lives of a span: a record is a leased record of two states, which
+// starts idle.  A life starts from idle to live and ends from live to idle,
+// and the tag admits no other edge, so no take starts a second life of a
+// live record and no give skips the end of a life.
+static_assert(LeaseTag<SpanRegistryTag> && LeasedRecord<SpanRecord, SpanRegistryTag>);
+static_assert(std::is_same_v<lease_start_t<SpanRegistryTag>, SpanIdle>);
+static_assert(MintsRecordLease<SpanLive, SpanRecord, SpanRegistryTag>);
+static_assert(!MintsRecordLease<SpanIdle, SpanRecord, SpanRegistryTag>);
+static_assert(is_lease_edge_v<SpanRegistryTag, SpanLive, SpanIdle>);
+static_assert(!is_lease_edge_v<SpanRegistryTag, SpanLive, SpanLive>
+              && !is_lease_edge_v<SpanRegistryTag, SpanIdle, SpanIdle>);
+static_assert(sizeof(LeaseCell<SpanRegistryTag>) == 8);
 
 // The classes: 2 MiB times 2^k for k of 0 to 9.  A span of a whole power of
 // two of units takes its own class, one unit more takes the next class, and
