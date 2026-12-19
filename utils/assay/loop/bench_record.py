@@ -30,6 +30,18 @@ The judgment
     sampled loop is not seen.  A report whose other threads park is judged
     by those ticks alone, and a note says so.
 
+    The harness also judges each window of a report whose measuring thread
+    made no sleep and whose other threads each spun (the judgment of each
+    window of bench/bench_harness.h).  Such a report counts its clean
+    windows, and it gives the percentiles of the samples of its clean
+    windows.  The judgment drops it only when it has fewer clean windows than
+    it needs, CLEAN_WINDOWS or each window of a loop of fewer windows
+    (windows_needed()), and then for the kind DROP_WINDOWS.  The
+    steal ticks and the pause of its whole loop judge it no more, because the
+    windows place each loss.  A note names each such report whose loop saw a
+    tick of steal.  The record of the rounds takes the percentiles of the
+    clean windows of such a report as its p50, its p99 and its max.
+
 The rounds
     A report of record needs ROUNDS clean copies.  run_rounds() runs a bench
     again on its claim until each report has them, or until ROUNDS *
@@ -92,11 +104,17 @@ PAUSE_BOUND_MS = 1
 # harness bounds the loss of a spinning thread by the same share of its window (kSpinLostShareDivisor of
 # bench/bench_harness.h), and the self-test of assay.loop.bench refuses two shares that differ (the judgment).
 CLAIM_SHARE_PCT = 0.1
+# The clean windows that a report that the windows judged needs, kCleanWindowsNeeded of bench/bench_harness.h, and the
+# most time in us that a judged thread loses in a clean window, kWindowLostBoundNs there.  The self-test of
+# assay.loop.bench refuses a count that differs (the judgment).
+CLEAN_WINDOWS = 32
+WINDOW_BOUND_US = 100
 # The kinds of the drop of a report from a round: its cores lost a tick of steal in its sampled loop, a thread lost
-# more than the bound of the pause check, the round has a reason so no report of it counts, or the round has no such
-# report (the rounds).
+# more than the bound of the pause check, a report that the windows judged has too few clean windows, the round has a
+# reason so no report of it counts, or the round has no such report (the rounds).
 DROP_STEAL = "steal"
 DROP_PAUSE = "pause"
+DROP_WINDOWS = "windows"
 DROP_ROUND = "round"
 DROP_ABSENT = "absent"
 # The clean copies that a report of record needs by default, the most rounds for each copy that it needs, and the
@@ -188,6 +206,13 @@ def number_of(report: Mapping[str, float | str], key: str) -> float:
     return float(value) if isinstance(value, int | float) else 0.0
 
 
+def windows_needed(report: Mapping[str, float | str]) -> float:
+    """Return the clean windows that a report that the windows judged needs: the count that the harness gave, or
+    CLEAN_WINDOWS and at most each window of the loop for a report that gave none (the judgment)."""
+    given = number_of(report, "clean_windows_needed")
+    return given if given > 0 else min(float(CLEAN_WINDOWS), number_of(report, "window_count"))
+
+
 def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
     """Return the line of the drop of one report, with the facts of its fields (the judgment)."""
     if kind == DROP_STEAL:
@@ -203,11 +228,25 @@ def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
             f"{number_of(report, 'spin_paused_threads'):.0f} spinning threads passed the bound of their window, "
             f"with a largest loss of {number_of(report, 'spin_lost_ns') / 1e6:.2f} ms"
         )
+    if kind == DROP_WINDOWS:
+        return (
+            f"the report {name} is dropped: {number_of(report, 'clean_windows'):.0f} of "
+            f"{number_of(report, 'window_count'):.0f} windows of {number_of(report, 'window_ns') / 1e6:.2f} ms were "
+            f"clean, fewer than {windows_needed(report):.0f}: a judged thread lost more than {WINDOW_BOUND_US} us in "
+            "each other "
+            "window"
+        )
     return f"the report {name} is dropped: {kind}"
 
 
 def report_drop(report: bench_reader.Report) -> str | None:
-    """Return the kind of the drop of one report, DROP_STEAL before DROP_PAUSE, or None for a clean report."""
+    """Return the kind of the drop of one report, or None for a clean report (the judgment).
+
+    A report that the windows judged drops only for too few clean windows, DROP_WINDOWS.  Each other report drops for
+    DROP_STEAL before DROP_PAUSE.
+    """
+    if report.is_window_judged:
+        return DROP_WINDOWS if report.clean_windows < windows_needed(report_fields(report)) else None
     if report.is_stolen:
         return DROP_STEAL
     if report.is_paused:
@@ -283,13 +322,19 @@ def judgment_of(
         steal = f"the cores lost {total:.0f} ms to steal ({lost})"
         if not any(report.steal_cores > 0 for report in reports):
             reasons.append(f"{steal}: the hypervisor ran other work on their host cores")
-        elif DROP_STEAL not in drops.values():
+        elif not any(report.is_stolen for report in reports):
             notes.append(f"{steal} outside the sampled loops of the reports, so no sample holds it")
     notes += [
         f"the report {report.name} has {report.parked_threads:.0f} threads that park, so only the steal ticks of "
         f"{TICK_MS} ms judge their cores"
         for report in reports
         if report.parked_threads > 0
+    ]
+    notes += [
+        f"the report {report.name} saw {report.steal_ticks:.0f} ticks of steal or a pause in its sampled loop, and "
+        f"its windows placed each loss: {report.clean_windows:.0f} of {report.window_count:.0f} windows were clean"
+        for report in reports
+        if report.is_window_judged and (report.is_stolen or report.is_paused) and report.name not in drops
     ]
     return Judgment(tuple(reasons), tuple(notes), drops)
 
@@ -500,12 +545,18 @@ def quartiles(values: Sequence[float]) -> tuple[float, float, float]:
     return first, middle, third
 
 
+def copy_number(report: Mapping[str, float | str], key: str) -> float:
+    """Return the p50, the p99 or the max of a clean copy: of its clean windows when the windows judged the report,
+    and else of all its samples (the judgment)."""
+    return number_of(report, f"clean_{key}") if number_of(report, "window_judged") > 0 else number_of(report, key)
+
+
 def row_of(records: Sequence[RunRecord], name: str, needed: int) -> RowRecord:
     """Return the record of the report of a name over the rounds (the rounds)."""
     copies = [report for record in records if (report := record.clean_report(name)) is not None]
-    first, middle, third = quartiles([number_of(report, "p50") for report in copies])
-    p99 = statistics.median(number_of(report, "p99") for report in copies) if copies else 0.0
-    largest = max((number_of(report, "max") for report in copies), default=0.0)
+    first, middle, third = quartiles([copy_number(report, "p50") for report in copies])
+    p99 = statistics.median(copy_number(report, "p99") for report in copies) if copies else 0.0
+    largest = max((copy_number(report, "max") for report in copies), default=0.0)
     drops = Counter(kind for record in records if (kind := record.drop_of(name)) is not None)
     return RowRecord(
         name,
@@ -574,7 +625,9 @@ def tick_note() -> str:
     return (
         f"the steal column of /proc/stat counts in ticks of {TICK_MS} ms, so a sampled loop that lost less than one "
         f"tick to steal reads as clean.  The pause check judges the measuring thread at {PAUSE_BOUND_MS} ms, and each "
-        f"spinning thread at the larger of {PAUSE_BOUND_MS} ms and {CLAIM_SHARE_PCT:g} % of its window"
+        f"spinning thread at the larger of {PAUSE_BOUND_MS} ms and {CLAIM_SHARE_PCT:g} % of its window.  A report "
+        f"whose threads each spun is judged by each window, and it needs {CLEAN_WINDOWS} windows in which each thread "
+        f"lost at most {WINDOW_BOUND_US} us"
     )
 
 

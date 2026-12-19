@@ -106,6 +106,58 @@ def judgment_cases(expect: testing.Expect) -> None:
         and quiet_fenced.reasons == ()
         and len(quiet_fenced.notes) == 1,
     )
+    window_cases(expect)
+
+
+def window_cases(expect: testing.Expect) -> None:
+    """Hold the judgment of a report that the windows judged: it drops only for too few clean windows, a steal or a
+    pause of its loop is a note, and a row of record takes the percentiles of its clean windows."""
+    windowed = {"window_judged": 1, "window_count": 54, "window_ns": 2_000_000, "steal_cores": 2}
+    kept = report(**windowed, clean_windows=40, steal_ticks=3, stolen_cores=1, paused=1, clean_p50=9.0, clean_p99=11.0)
+    judged = bench_record.judgment_of(0, (kept,), {224: 30.0}, 2.0)
+    expect(
+        f"a judged report with 40 clean windows stays despite the steal and the pause of its loop, and a note names "
+        f"it: {judged}",
+        judged.reasons == ()
+        and judged.drops == {}
+        and judged.notes
+        == (
+            (
+                "the report push saw 3 ticks of steal or a pause in its sampled loop, and its windows placed each "
+                "loss: 40 of 54 windows were clean"
+            ),
+        ),
+    )
+    refused = report(**windowed, clean_windows=19, steal_ticks=12, stolen_cores=1)
+    dropped = bench_record.judgment_of(0, (refused,), {224: 120.0}, 2.0)
+    expect(
+        f"a judged report of a loop that lost 41 % of its time keeps 19 clean windows, fewer than 32, and is dropped "
+        f"for its windows: {dropped.skip_reasons((refused,))}",
+        dropped.drops == {"push": bench_record.DROP_WINDOWS}
+        and dropped.skip_reasons((refused,))
+        == (
+            (
+                "the report push is dropped: 19 of 54 windows of 2.00 ms were clean, fewer than 32: a judged thread "
+                "lost more than 100 us in each other window"
+            ),
+        ),
+    )
+    short = {"window_judged": 1, "window_count": 5, "clean_windows_needed": 5, "window_ns": 2_000_000}
+    whole = bench_record.judgment_of(0, (report(**short, clean_windows=5),), {224: 0.0}, 2.0)
+    broken = bench_record.judgment_of(0, (report(**short, clean_windows=4),), {224: 0.0}, 2.0)
+    expect(
+        f"a judged report of a short loop of 5 windows needs each of its 5 windows clean: {broken.drops}",
+        whole.drops == {} and broken.drops == {"push": bench_record.DROP_WINDOWS},
+    )
+    copy = bench_record.report_fields(kept)
+    plain = bench_record.report_fields(report())
+    expect(
+        "a row of record takes the p50 and the p99 of the clean windows of a judged copy, and of all the samples of "
+        "each other copy",
+        bench_record.copy_number(copy, "p50") == 9.0
+        and bench_record.copy_number(copy, "p99") == 11.0
+        and bench_record.copy_number(plain, "p50") == 10.0,
+    )
 
 
 def record_cases(expect: testing.Expect) -> None:
@@ -320,7 +372,8 @@ BARE_METAL_LINES = [
     (
         "loop bench: note: the steal column of /proc/stat counts in ticks of 10 ms, so a sampled loop that lost less "
         "than one tick to steal reads as clean.  The pause check judges the measuring thread at 1 ms, and each "
-        "spinning thread at the larger of 1 ms and 0.1 % of its window"
+        "spinning thread at the larger of 1 ms and 0.1 % of its window.  A report whose threads each spun is judged "
+        "by each window, and it needs 32 windows in which each thread lost at most 100 us"
     ),
 ]
 

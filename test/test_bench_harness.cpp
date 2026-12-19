@@ -1366,13 +1366,15 @@ void test_median_of_a_part() {
     CHECK(approx(median_of(3, 6), 3.0));
 }
 
-// A Run splits its sampled loop into five windows (the windows of
-// bench/bench_harness.h).  Ten samples give five windows and keep the ten
-// samples.  Three samples give one window for each sample.  A body of about
-// a millisecond with a cap of 50 ms ends each window at its part of the time
-// after its first 13 samples: the run keeps five windows and takes at least
-// 65 and far fewer than its 1000 samples.  A run of 12 samples under a cap of
-// 1 ms keeps each of its 12 samples.
+// A Run splits its sampled loop into windows of about 2 ms (the windows of
+// bench/bench_harness.h).  Ten samples of an empty body give five windows and
+// keep the ten samples.  Three samples give one window for each sample.  A
+// body of about a millisecond with a cap of 50 ms fits too few samples for
+// more windows, so it keeps five windows, ends each window at its part of the
+// time after its first 13 samples, and takes at least 65 and far fewer than
+// its 1000 samples.  A run of 12 samples under a cap of 1 ms keeps each of its
+// 12 samples.  A run with no cap whose warmup plans a loop of many windows
+// gets more than five windows, each with its loss of the measuring thread.
 void test_run_measures_in_windows() {
     const bench::Report ten = bench::Run("ten samples").samples(10).warmup(1).batch(1).measure([]() noexcept {});
     CHECK(ten.pct.n == 10u && ten.windows.windows == bench::kWindows);
@@ -1393,6 +1395,113 @@ void test_run_measures_in_windows() {
     const bench::Report short_run =
         bench::Run("short capped").samples(12).warmup(1).batch(1).max_wall_ms(1).measure(spin);
     CHECK(short_run.pct.n == 12u && short_run.windows.windows == bench::kWindows);
+
+    constexpr std::uint64_t kShortSpinSteps = 100000;
+    const auto short_spin = []() noexcept {
+        std::uint64_t sum = 0;
+        for (std::uint64_t step = 0; step < kShortSpinSteps; ++step) {
+            sum += step;
+            bench::do_not_optimize(sum);
+        }
+    };
+    const bench::Report long_run =
+        bench::Run("long").samples(2000).warmup(50).batch(1).max_wall_ms(0).measure(short_spin);
+    CHECK(long_run.pct.n == 2000u && long_run.windows.windows > bench::kWindows);
+    CHECK(long_run.window_count == long_run.windows.windows && long_run.window_count <= bench::kMaxWindows);
+    CHECK(long_run.window_lost_ns.size() >= long_run.window_count && long_run.window_ns > 0u);
+}
+
+// The count of the windows of a loop from its plan (window_count_of): five
+// windows with no plan, one window for each sample of a run of fewer than
+// five samples, the planned time over 2 ms, at most 256 windows, and five
+// windows when a cap leaves time for too few samples for more.
+void test_window_count_of_a_plan() {
+    using bench::detail::window_count_of;
+    constexpr std::uint64_t kMs = 1000000;
+    CHECK(window_count_of(10, 0, 0) == bench::kWindows);
+    CHECK(window_count_of(3, 0, 0) == 3u);
+    CHECK(window_count_of(1000000, 171 * kMs, 171 * kMs) == 85u);
+    CHECK(window_count_of(100000000, 10000 * kMs, 10000 * kMs) == bench::kMaxWindows);
+    CHECK(window_count_of(1000, 1000 * kMs, 49 * kMs) == bench::kWindows);
+    CHECK(window_count_of(12, 12 * kMs, 0) == bench::kWindows);
+    CHECK(window_count_of(300, 100 * kMs, 100 * kMs) == 300u / bench::kMinWindowSamples);
+    CHECK(bench::detail::planned_loop_ns(1000, 0, 10, 1) == 0u);
+    CHECK(bench::detail::planned_loop_ns(2000000, 100, 1000, 4) == 80000000u);
+}
+
+// The judgment of each window on planted losses (the judgment of each window
+// of bench/bench_harness.h), in microseconds of 50 windows:
+//   - a steal of 500 us of the measuring thread in window 10 drops window 10
+//     alone,
+//   - a steal of another thread at the end of window 19, which its clock shows
+//     in window 20, drops windows 19 and 20,
+//   - a loss of 100 us stays clean, and a loss of 101 us does not,
+//   - a loop that lost 41 % of its time in bursts of 2.95 ms every 7.3 ms keeps
+//     19 of 54 windows, fewer than the 32 that a report needs, so it is
+//     refused.
+void test_clean_windows_of_planted_losses() {
+    constexpr std::size_t kCount = 50;
+    constexpr std::uint64_t kUs = 1000;
+    ::fixy::FixedArray<std::uint64_t, kCount> own{};
+    ::fixy::FixedArray<std::uint64_t, kCount> other{};
+    own.set(::fixy::index<10>(), 500 * kUs);
+    const bench::WindowLosses alone{.own = own.view(), .others = {}, .threads = 0};
+    CHECK(bench::clean_windows_of(alone) == kCount - 1);
+    CHECK(!bench::is_clean_window(alone, 10) && bench::is_clean_window(alone, 9) && bench::is_clean_window(alone, 11));
+    CHECK(!bench::is_clean_window(alone, kCount));
+
+    ::fixy::FixedArray<std::uint64_t, kCount> quiet{};
+    other.set(::fixy::index<20>(), 300 * kUs);
+    const bench::WindowLosses remote{.own = quiet.view(), .others = other.view(), .threads = 1};
+    CHECK(bench::clean_windows_of(remote) == kCount - 2);
+    CHECK(!bench::is_clean_window(remote, 19) && !bench::is_clean_window(remote, 20));
+    CHECK(bench::is_clean_window(remote, 18) && bench::is_clean_window(remote, 21));
+
+    ::fixy::FixedArray<std::uint64_t, kCount> bounded{};
+    bounded.set(::fixy::index<3>(), bench::kWindowLostBoundNs);
+    bounded.set(::fixy::index<4>(), bench::kWindowLostBoundNs + 1);
+    const bench::WindowLosses edge{.own = bounded.view(), .others = {}, .threads = 0};
+    CHECK(bench::is_clean_window(edge, 3) && !bench::is_clean_window(edge, 4));
+
+    constexpr std::size_t kBurstWindows = 54;
+    constexpr std::uint64_t kWindowUs = 2000;
+    ::fixy::FixedArray<std::uint64_t, kBurstWindows> bursts{};
+    std::uint64_t lost_us = 0;
+    for (auto const window : ::fixy::IndexRange<kBurstWindows>{}) {
+        std::uint64_t const start = window.raw() * kWindowUs;
+        std::uint64_t const end = start + kWindowUs;
+        std::uint64_t overlap = 0;
+        for (std::uint64_t burst = 0; burst < 15; ++burst) {
+            std::uint64_t const burst_start = 7300 * burst;
+            std::uint64_t const burst_end = burst_start + 2950;
+            std::uint64_t const low = burst_start > start ? burst_start : start;
+            std::uint64_t const high = burst_end < end ? burst_end : end;
+            overlap += high > low ? high - low : 0;
+        }
+        bursts.set(window, overlap * kUs);
+        lost_us += overlap;
+    }
+    CHECK(lost_us * 100 / (kBurstWindows * kWindowUs) == 40u);
+    const bench::WindowLosses stolen{.own = bursts.view(), .others = {}, .threads = 0};
+    CHECK(bench::clean_windows_of(stolen) == 19u);
+    bench::Report refused{};
+    refused.is_window_judged = true;
+    refused.window_count = kBurstWindows;
+    refused.clean_windows = bench::clean_windows_of(stolen);
+    CHECK(!refused.has_clean_windows());
+    refused.clean_windows = bench::kCleanWindowsNeeded;
+    CHECK(refused.has_clean_windows());
+
+    // A short loop of five windows needs each of its five windows clean.
+    CHECK(bench::clean_windows_needed(bench::kWindows) == bench::kWindows);
+    CHECK(bench::clean_windows_needed(bench::kMaxWindows) == bench::kCleanWindowsNeeded);
+    bench::Report short_loop{};
+    short_loop.is_window_judged = true;
+    short_loop.window_count = bench::kWindows;
+    short_loop.clean_windows = bench::kWindows;
+    CHECK(short_loop.has_clean_windows());
+    short_loop.clean_windows = bench::kWindows - 1;
+    CHECK(!short_loop.has_clean_windows());
 }
 
 // The windows judge their lost time only when the check of the whole loop
@@ -1910,6 +2019,8 @@ int main() {
     test_spread_of_planted_windows();
     test_median_of_a_part();
     test_run_measures_in_windows();
+    test_window_count_of_a_plan();
+    test_clean_windows_of_planted_losses();
     test_windows_judge_no_sleep();
 
     // The count of the groups that main runs.  The group of the off-CPU top

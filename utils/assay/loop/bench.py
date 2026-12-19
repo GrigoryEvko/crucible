@@ -33,7 +33,10 @@ Record
     exit other than 0, a tail that does not read, no pin, a busy host, and
     steal time on a core that the reports do not judge.  A report whose
     sampled loop lost a tick to steal, or a pause over the bound of the
-    harness, is dropped from the run.  The evidence runner judges its runs
+    harness, is dropped from the run.  A report whose threads each spun is
+    judged by each window of its loop instead, and it is dropped only when
+    it has too few clean windows (the judgment of
+    assay.loop.bench_record).  The evidence runner judges its runs
     with the same function.  A run on the cores of a partition or of the
     isolated CPUs is fenced, and a busy host is then a note and not a
     reason.  The command writes the record of the run
@@ -157,7 +160,10 @@ Steal time
     tick is 10 ms, so a pause of a few milliseconds reads as no steal.  The
     harness measures such a pause in nanoseconds for each report, and it
     marks a report with a pause over its bound (the pause check of
-    bench/bench_harness.h).
+    bench/bench_harness.h).  It also places the steal of the core of each
+    thread of a report in each window of the sampled loop, from the CPU
+    clock of the thread, and a report whose threads each spun is judged by
+    its clean windows (the judgment of each window there).
 
     Each run adds one line to the record STEAL_RECORD in CORE_LOCK_DIR for
     each core of its claim, also with no steal: the date in UTC, the core, the
@@ -295,6 +301,10 @@ SHARE_OUT_PCT = bench_record.CLAIM_SHARE_PCT
 SHARE_LOW_PCT = 0.05
 HARNESS = Path("bench") / "bench_harness.h"
 SPIN_SHARE_LINE = "inline constexpr std::uint64_t kSpinLostShareDivisor = "
+# The lines of the harness that give the clean windows that a judged report needs and the most loss of a clean
+# window in ns, which CLEAN_WINDOWS and WINDOW_BOUND_US of assay.loop.bench_record state (the judgment).
+CLEAN_WINDOWS_LINE = "inline constexpr std::size_t kCleanWindowsNeeded = "
+WINDOW_BOUND_LINE = "inline constexpr std::uint64_t kWindowLostBoundNs = "
 # The age of the oldest line that a write of the record keeps, in seconds, and the size of the record in bytes above
 # which a write drops the older lines (the steal time).
 RECORD_KEEP_S = 24 * 3600
@@ -1959,14 +1969,24 @@ def self_test() -> int:
         and parse(["--cores", "2", "--command", "--", "python3", "-V"])
         == Request(False, False, (), (), CoreCount(2), ("python3", "-V")),
     )
-    shares = [
-        line.removeprefix(SPIN_SHARE_LINE).removesuffix(";")
-        for line in (REPO_ROOT / HARNESS).read_text(encoding="utf-8").splitlines()
-        if line.startswith(SPIN_SHARE_LINE)
-    ]
+    harness_lines = (REPO_ROOT / HARNESS).read_text(encoding="utf-8").splitlines()
+
+    def harness_values(prefix: str) -> list[str]:
+        """Return the value of each line of the harness that starts with the prefix."""
+        return [line.removeprefix(prefix).removesuffix(";") for line in harness_lines if line.startswith(prefix)]
+
+    shares = harness_values(SPIN_SHARE_LINE)
     expect(
         f"the harness bounds the loss of a spinning thread by the share of the claim, SHARE_OUT_PCT: {shares}",
         len(shares) == 1 and shares[0].isdigit() and int(shares[0]) == round(100 / SHARE_OUT_PCT),
+    )
+    clean_counts = harness_values(CLEAN_WINDOWS_LINE)
+    window_bounds = harness_values(WINDOW_BOUND_LINE)
+    expect(
+        f"the harness needs the clean windows of the judgment, CLEAN_WINDOWS, and bounds the loss of a clean window "
+        f"by WINDOW_BOUND_US: {clean_counts} {window_bounds}",
+        clean_counts == [str(bench_record.CLEAN_WINDOWS)]
+        and window_bounds == [str(bench_record.WINDOW_BOUND_US * 1000)],
     )
     planted_report: dict[str, float | str] = {"name": "push", "p50": 10.0, "p99": 12.0, "max": 20.0}
     planted_round = bench_record.RunRecord(

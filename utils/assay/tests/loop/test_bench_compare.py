@@ -162,6 +162,39 @@ def ab_cases(expect: testing.Expect) -> None:
         f"pairs that change in both directions give no decision: {lines[1]}",
         status == 0 and "no decision" in lines[1],
     )
+
+    def judged(record: bench_record.RunRecord, clean: int, clean_p50: float) -> bench_record.RunRecord:
+        """Give the record with a report that the windows judged: clean of 50 windows, and the p50 of the clean."""
+        fields = {"window_judged": 1, "window_count": 50, "clean_windows": clean, "clean_p50": clean_p50}
+        return replace(record, reports=tuple({**report, **fields} for report in record.reports))
+
+    near = bench_compare.AbResult(
+        (
+            (judged(record_of("a1", 10.0), 45, 9.0), judged(record_of("b1", 11.0), 42, 9.9)),
+            (judged(record_of("a2", 10.0), 44, 9.0), judged(record_of("b2", 11.0), 41, 9.9)),
+        )
+    )
+    status, lines = bench_compare.ab_lines(near, 2)
+    expect(
+        f"an A/B of judged copies compares the p50 of their clean windows and gives the share of the clean windows "
+        f"of each side: {lines[1]}",
+        status == 0
+        and "median p50 9.0 (A) and 9.9 (B) ns" in lines[1]
+        and lines[1].endswith("B is slower in each pair, clean windows 89.0 % (A) and 83.0 % (B)"),
+    )
+    apart = bench_compare.AbResult(
+        (
+            (judged(record_of("a1", 10.0), 45, 9.0), judged(record_of("b1", 11.0), 35, 9.9)),
+            (judged(record_of("a2", 10.0), 44, 9.0), judged(record_of("b2", 11.0), 34, 9.9)),
+        )
+    )
+    status, lines = bench_compare.ab_lines(apart, 2)
+    expect(
+        f"an A/B whose two sides keep shares of clean windows more than 10 points apart marks the report SUSPECT: "
+        f"{lines[1]}",
+        status == 0
+        and "clean windows 89.0 % (A) and 69.0 % (B), SUSPECT: the shares are more than 10 points apart" in lines[1],
+    )
     order.clear()
     stolen_at.clear()
     said.clear()

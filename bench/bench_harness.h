@@ -1499,6 +1499,16 @@ constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<Co
     }
 }
 
+// True when a thread spun between two readings: it was on a CPU or ready for
+// one at the first reading and made no voluntary switch until the second, so
+// it slept at no time in the window (the pause check).
+[[nodiscard]] constexpr bool has_spun_between(ThreadDelay const& early, ThreadDelay const& late) noexcept {
+    const std::uint64_t switches =
+        grown(::fixy::side_as<side::ReadingBefore>(static_cast<std::uint64_t>(early.switches)),
+              ::fixy::side_as<side::ReadingAfter>(static_cast<std::uint64_t>(late.switches)));
+    return early.state == ThreadRunState::Running && late.state != ThreadRunState::Unread && switches == 0;
+}
+
 // The pause between two readings of one thread (the pause check).  The
 // measuring thread is judged by its run delay when it made a voluntary switch,
 // and else by its lost time.  The other threads that both readings hold give
@@ -1537,12 +1547,7 @@ constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<Co
             const bool was_paused = is_run_delay_paused(pause.other);
             const bool is_longer = window.run_delay_ns > pause.other.run_delay_ns;
             if ((is_paused && (!was_paused || is_longer)) || (!was_paused && is_longer)) pause.other = window;
-            // A thread spins when it was on a CPU or ready for one at the first
-            // reading and made no voluntary switch until the second: it slept
-            // at no time in the window.
-            const bool is_spinning = early.state == ThreadRunState::Running && late.state != ThreadRunState::Unread
-                                  && static_cast<std::uint64_t>(window.switches) == 0;
-            if (!is_spinning) {
+            if (!has_spun_between(early, late)) {
                 pause.parked_threads += 1;
                 continue;
             }
@@ -1742,6 +1747,80 @@ inline void read_thread_delays(::fixy::FixedList<ThreadDelay, kPauseThreads>& de
     return WindowClock{.wall_ns = std::move(wall_read).expect("the test above found the reading").peek(),
                        .cpu_ns = std::move(cpu_read).expect("the test above found the reading").peek(),
                        .is_read = true};
+}
+
+// One other thread of the process that the windows watch (the judgment of
+// each window): its id, and the clocks of its last reading.  is_read is false
+// after a read that failed, such as the read of a thread that ended.
+struct WatchedThread {
+    ::fixy::process::ThreadId tid{};
+    std::uint32_t pad_after_tid = 0;
+    std::uint64_t cpu_ns = 0;
+    std::uint64_t wall_ns = 0;
+    bool is_read = false;
+    ::fixy::FixedArray<std::uint8_t, 7> pad_after_flag{};
+};
+
+// The other threads of the first reading of the pause check that a window
+// watches: each one in the state R, which can spin, and not the measuring
+// thread (the judgment of each window).  Each keeps the clocks of that
+// reading.  Complexity: linear in the threads of the reading.
+inline void watch_running_threads(PauseReading const& first,
+                                  ::fixy::FixedList<WatchedThread, kPauseThreads>& watched) noexcept {
+    for (ThreadDelay const& other : first.others) {
+        if (other.tid == first.own.tid || other.state != ThreadRunState::Running) continue;
+        static_cast<void>(watched.append(
+            WatchedThread{.tid = other.tid, .cpu_ns = other.cpu_ns, .wall_ns = other.wall_ns, .is_read = true}));
+    }
+}
+
+// The places in the list of the watched threads of each thread that spun over
+// the whole sampled loop: it is in the two readings of the pause check, and it
+// spun between them (has_spun_between, the judgment of each window).
+// Complexity: O(n * m) in the watched threads and the threads of the readings.
+inline void spun_watched(PauseReading const& before, PauseReading const& after,
+                         ::fixy::View<WatchedThread const> watched,
+                         ::fixy::FixedList<std::size_t, kPauseThreads>& spun) noexcept {
+    std::size_t place = 0;
+    for (WatchedThread const& thread : watched) {
+        bool has_spun = false;
+        for (ThreadDelay const& early : before.others) {
+            if (early.tid != thread.tid) continue;
+            for (ThreadDelay const& late : after.others) {
+                if (late.tid == thread.tid && has_spun_between(early, late)) has_spun = true;
+            }
+        }
+        if (has_spun) static_cast<void>(spun.append(place));
+        ++place;
+    }
+}
+
+// Reads the CPU clock of a watched thread and the monotonic clock beside it,
+// keeps the two readings, and gives the time that the thread lost since its
+// last reading: the growth of the wall time minus the growth of its CPU time
+// (the judgment of each window).  A read that fails gives the most time, so
+// no window that holds it is clean.  One read of a clock of another thread is
+// a system call that does not sleep, and no file of procfs.
+[[nodiscard, gnu::noinline]] inline std::uint64_t read_watched(WatchedThread& thread) noexcept {
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::foundation::effects::cap::Nondet nondet = ::foundation::effects::testing::test().nondet;
+    const auto cpu = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
+    const auto wall = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(startup);
+    auto cpu_read = cpu.read_of(nondet, thread.tid);
+    auto wall_read = wall.read(nondet);
+    if (!thread.is_read || cpu_read.is_err() || wall_read.is_err()) {
+        thread.is_read = false;
+        return UINT64_MAX;
+    }
+    std::uint64_t const cpu_ns = std::move(cpu_read).expect("the test above found the reading").peek();
+    std::uint64_t const wall_ns = std::move(wall_read).expect("the test above found the reading").peek();
+    std::uint64_t const wall_grown =
+        grown(::fixy::side_as<side::ReadingBefore>(thread.wall_ns), ::fixy::side_as<side::ReadingAfter>(wall_ns));
+    std::uint64_t const cpu_grown =
+        grown(::fixy::side_as<side::ReadingBefore>(thread.cpu_ns), ::fixy::side_as<side::ReadingAfter>(cpu_ns));
+    thread.cpu_ns = cpu_ns;
+    thread.wall_ns = wall_ns;
+    return wall_grown > cpu_grown ? wall_grown - cpu_grown : 0;
 }
 
 // A file of procfs that the measuring thread holds open for the readings of
@@ -2379,17 +2458,18 @@ struct CI {
 
 // ── Windows ────────────────────────────────────────────────────
 //
-// Run::measure splits its sampled loop into kWindows consecutive windows.
-// Each window takes its part of the samples and its part of the time that
-// the wall cap leaves after the warmup, so the samples and the time of a run
-// do not grow.  A window ends after its part of the samples, or at the first
+// Run::measure splits its sampled loop into consecutive windows of about
+// kWindowNs each.  The count of the windows comes from the cost of one sample
+// in the warmup: the planned time of the loop over kWindowNs, at least
+// kWindows and at most kMaxWindows, and at most one window for each
+// kMinWindowSamples samples.  With no warmup the loop has kWindows windows.
+// Each window takes its part of the samples and its part of the time that the
+// wall cap leaves after the warmup, so the samples and the time of a run do
+// not grow.  A window ends after its part of the samples, or at the first
 // sample past the end of its part of the time after its first
-// kMinWindowSamples samples.  So a run under the cap takes at least
-// kWindows * kMinWindowSamples samples, and a run that asks for at most that
-// count takes each sample that it asks for.  A heavy body, such as a walk of
-// threads, keeps the samples of its run, and a body of nanoseconds never
-// meets the cap.  A run of fewer than kWindows samples has one window for
-// each sample.
+// kMinWindowSamples samples.  A heavy body, such as a walk of threads, keeps
+// the samples of its run, and a body of nanoseconds never meets the cap.  A
+// run of fewer than kWindows samples has one window for each sample.
 //
 // Each window has its own pause check: the time that the measuring thread
 // lost in the window, its wall time minus its CPU time, against kPauseBoundNs
@@ -2404,13 +2484,38 @@ struct CI {
 // The pause of a report is the check of the whole loop, with the run delays of
 // the threads.
 //
-// The steal of the cores of the claim and the lost time of the spinning
-// threads are read only at the start and at the end of the sampled loop, so
-// they judge the whole report and not each window.  A read of /proc/stat at
-// each end of a window could sleep, for the reason above.  It would also pull
-// about 22 KB of text into the cache of the measuring core between two
-// windows, which would change the cache state of the next window, a bias that
-// no counter shows.
+// Judgment of each window
+//   The kernel leaves the stolen time out of the thread CPU clock (the pause
+//   check), and a read of the clock of a running thread brings that clock up
+//   to the time of the read.  So the wall time of a window minus the CPU time
+//   of a thread in it holds the steal of the core of that thread in that
+//   window, in nanoseconds.  At each end of a window the measuring thread
+//   also reads the CPU clock of each other thread that ran at the start of the
+//   loop (ClockReader::read_of of fixy/os/Time.h), with the monotonic clock
+//   beside it: one read of a clock for each thread and no file of procfs.
+//   The steal ticks of /proc/stat count in 10 ms and the kernel adds the
+//   steal of a spinning thread on a core with no tick only at its next entry,
+//   so a tick cannot be placed in one window.
+//
+//   A window is clean when the measuring thread lost at most
+//   kWindowLostBoundNs in it, and each spinning thread lost at most that
+//   bound in it and in the next window.  A read of the clock of another thread
+//   while the host has stolen its vCPU sees that steal only after the vCPU
+//   runs again, so that loss can land in the next window.  A report needs
+//   kCleanWindowsNeeded clean windows, or each window of a loop of fewer
+//   windows (clean_windows_needed), and then it holds the percentiles of the
+//   samples of its clean windows beside the percentiles of all its samples.
+//   The windows judge only a report whose measuring thread made no sleep and
+//   whose other threads each spun.  A thread that slept lost the time of its
+//   sleep, so each other report keeps the judgment of the whole loop, with the
+//   steal ticks of the cores of the claim.
+//
+// The steal ticks of the cores of the claim are read only at the start and
+// at the end of the sampled loop.  A read of /proc/stat at each end of a
+// window could sleep, for the reason above.  It would also pull about 22 KB
+// of text into the cache of the measuring core between two windows, which
+// would change the cache state of the next window, a bias that no counter
+// shows.
 //
 // The fields of a report before the windows keep their meaning: each
 // percentile is over all the samples of the run.  The report adds the count
@@ -2419,10 +2524,107 @@ struct CI {
 // moves between the windows of one run shows a large spread, as a row that
 // moves between two runs does.
 
-// The windows of a sampled loop, and the samples that a window takes before
-// the end of its time can end it: five windows take at least 65 samples.
+// The windows of a sampled loop: at least kWindows of them, at most
+// kMaxWindows, about kWindowNs each, and the samples that a window takes
+// before the end of its time can end it.  Five windows take at least 65
+// samples.
 inline constexpr std::size_t kWindows = 5;
+inline constexpr std::size_t kMaxWindows = 256;
+inline constexpr std::uint64_t kWindowNs = 2000000;
 inline constexpr std::size_t kMinWindowSamples = 13;
+
+// The most time that a judged thread can lose in one window that stays
+// clean, and the clean windows that a report needs for the percentiles of its
+// clean windows (the judgment of each window).  An isolated core loses a few
+// microseconds to an interrupt, and a host that runs other work on the host
+// core takes milliseconds.  The claim of utils/assay/loop/bench_record.py
+// reads kCleanWindowsNeeded (CLEAN_WINDOWS), and its self-test refuses two
+// counts that differ.
+inline constexpr std::uint64_t kWindowLostBoundNs = 100000;
+inline constexpr std::size_t kCleanWindowsNeeded = 32;
+
+// The clean windows that a loop of `windows` windows needs (the judgment of
+// each window): kCleanWindowsNeeded, or each window of a loop of fewer
+// windows, such as a short loop of kWindows windows.
+[[nodiscard]] constexpr std::size_t clean_windows_needed(std::size_t windows) noexcept {
+    return windows < kCleanWindowsNeeded ? windows : kCleanWindowsNeeded;
+}
+
+namespace detail {
+
+// The planned time of a sampled loop from its warmup (the windows): the cost
+// of one call of the body in the warmup, times the calls of the samples, or
+// zero with no warmup.  The product saturates.
+[[nodiscard]] constexpr std::uint64_t planned_loop_ns(std::uint64_t warmup_ns, std::size_t warmed, std::size_t samples,
+                                                      std::size_t batch) noexcept {
+    if (warmed == 0) return 0;
+    std::uint64_t const calls = ::fixy::saturating_mul(std::uint64_t{samples}, std::uint64_t{batch});
+    return ::fixy::saturating_mul(warmup_ns / std::uint64_t{warmed}, calls);
+}
+
+// The count of the windows of a sampled loop (the windows).  budget_ns is the
+// planned time of the loop, or the time that the cap leaves when that is
+// less.  The count is the budget over kWindowNs, at least kWindows and at most
+// kMaxWindows, or kWindows with no plan.  Each window takes kMinWindowSamples
+// samples before its time can end it, so the count is also at most one window
+// for each kMinWindowSamples of the samples that fit in the budget, but at
+// least kWindows, as a run with no plan has.  It is at most one window for each
+// sample.
+[[nodiscard]] constexpr std::size_t window_count_of(std::size_t samples, std::uint64_t planned_ns,
+                                                    std::uint64_t budget_ns) noexcept {
+    std::uint64_t const by_time = budget_ns / kWindowNs;
+    std::size_t count = planned_ns == 0       ? kWindows
+                      : by_time < kWindows    ? kWindows
+                      : by_time > kMaxWindows ? kMaxWindows
+                                              : static_cast<std::size_t>(by_time);
+    std::uint64_t const fitting = planned_ns == 0 || budget_ns >= planned_ns
+                                    ? std::uint64_t{samples}
+                                    : ::fixy::saturating_mul(std::uint64_t{samples}, budget_ns) / planned_ns;
+    std::uint64_t const by_samples = fitting / kMinWindowSamples;
+    if (count > by_samples) count = by_samples > kWindows ? static_cast<std::size_t>(by_samples) : kWindows;
+    return count < samples ? count : samples;
+}
+
+}  // namespace detail
+
+// The time that the judged threads of a sampled loop lost in each window (the
+// judgment of each window).  own holds the loss of the measuring thread in
+// each window.  others holds the loss of each spinning thread, `windows`
+// values for each thread, one thread after another.
+struct WindowLosses {
+    ::fixy::View<std::uint64_t const> own{};
+    ::fixy::View<std::uint64_t const> others{};
+    std::size_t threads = 0;
+};
+
+// True when a window is clean (the judgment of each window): the measuring
+// thread lost at most kWindowLostBoundNs in it, and each other thread lost at
+// most that bound in it and in the window after it.  A window past the end of
+// the losses is not clean.  Complexity: linear in the threads.
+[[nodiscard]] constexpr bool is_clean_window(WindowLosses const& losses, std::size_t window) noexcept {
+    std::size_t const windows = losses.own.size();
+    if (window >= windows) return false;
+    if (*losses.own.get(window).expect("the test above found the window") > kWindowLostBoundNs) return false;
+    std::size_t const last = window + 1 < windows ? window + 1 : window;
+    for (std::size_t thread = 0; thread < losses.threads; ++thread) {
+        for (std::size_t seen = window; seen <= last; ++seen) {
+            std::size_t const position = ::fixy::strict_add(::fixy::strict_mul(thread, windows), seen);
+            if (position >= losses.others.size()) return false;
+            if (*losses.others.get(position).expect("the test above found the loss") > kWindowLostBoundNs) return false;
+        }
+    }
+    return true;
+}
+
+// The count of the clean windows of a sampled loop (the judgment of each
+// window).  Complexity: linear in the windows times the threads.
+[[nodiscard]] constexpr std::size_t clean_windows_of(WindowLosses const& losses) noexcept {
+    std::size_t clean = 0;
+    for (std::size_t window = 0; window < losses.own.size(); ++window) {
+        clean += is_clean_window(losses, window) ? std::size_t{1} : std::size_t{0};
+    }
+    return clean;
+}
 
 // The values of the windows of one run, summed up (the windows).  The values
 // of a Report are the p50 of its windows in nanoseconds.  A bench can sum up
@@ -2762,6 +2964,30 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     PauseBasis window_basis = PauseBasis::NotMeasured;
     std::size_t paused_windows = 0;
 
+    // The judgment of each window.  is_window_judged is true when the windows
+    // judged each thread of the run: the measuring thread made no sleep, and
+    // each other thread spun.  window_count counts the windows, clean_windows
+    // the clean ones, judged_threads the other threads that the windows
+    // judged, and window_ns is the planned length of a window.  clean_pct holds
+    // the percentiles of the samples of the clean windows when the report has
+    // the clean windows that it needs (clean_windows_needed), and else no
+    // sample.
+    // window_lost_ns holds the loss of the measuring thread in each window,
+    // then the loss of each judged thread in each window.
+    bool is_window_judged = false;
+    std::size_t window_count = 0;
+    std::size_t clean_windows = 0;
+    std::size_t judged_threads = 0;
+    std::uint64_t window_ns = 0;
+    Percentiles clean_pct{};
+    ::fixy::HeapArray<std::uint64_t> window_lost_ns{};
+
+    // True when the windows judged the report and it has the clean windows
+    // that its percentiles of the clean windows need.
+    [[nodiscard]] bool has_clean_windows() const noexcept {
+        return is_window_judged && window_count > 0 && clean_windows >= clean_windows_needed(window_count);
+    }
+
     // Kernel-side context via eBPF sense hub. All zero when BPF is
     // unavailable. Deltas over the measured run (monotonic counters).
     //
@@ -2885,6 +3111,7 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         }
         ::fixy::report(Sink::Out, "\n");
         if (pause.is_over_bound()) print_pause_();
+        if (is_window_judged) print_clean_windows_();
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         // One-line sensory summary. When BPF is attached and every
@@ -2932,6 +3159,14 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        "\"spinning_threads\":{},\"parked_threads\":{},\"spin_paused_threads\":{}",
                        pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
                        pause.spinning_threads, pause.parked_threads, pause.spin_paused_threads);
+        ::fixy::report(Sink::Out,
+                       ",\"window_judged\":{},\"window_count\":{},\"clean_windows\":{},\"clean_windows_needed\":{},"
+                       "\"judged_threads\":{},\"window_ns\":{},\"clean_samples\":{},\"clean_p50\":{},\"clean_p99\":{},"
+                       "\"clean_max\":{}",
+                       is_window_judged ? 1 : 0, window_count, clean_windows, clean_windows_needed(window_count),
+                       judged_threads, window_ns, clean_pct.n, Fixed<3>{clean_pct.p50}, Fixed<3>{clean_pct.p99},
+                       Fixed<3>{clean_pct.max});
+        print_window_losses_json_();
         // The text of the host profile needs no escape (detail::host_profile_text).
         const detail::HostProfileText host_profile = detail::host_profile_text();
         ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\"", host_profile.view());
@@ -2966,6 +3201,62 @@ private:
         ::fixy::report(Sink::Out, "  win={} w50={}.{}{}{} spread={}.{}%", windows.windows, hundredths / 100,
                        hundredths % 100 / 10, hundredths % 10, unit, tenths / 10, tenths % 10);
         if (paused_windows > 0) ::fixy::report(Sink::Out, "  [paused windows {}]", paused_windows);
+    }
+
+    // Prints the judgment of each window on a line of its own after the row,
+    // to standard output, which each caller of print_text gives (the judgment
+    // of each window): the clean windows, the planned length of a window, and
+    // the percentiles of the samples of the clean windows when the report has
+    // the clean windows that it needs (clean_windows_needed).
+    void print_clean_windows_() const noexcept {
+        using ::fixy::Sink;
+        ::fixy::report(Sink::Out, "     └─ [clean windows {} of {}, {} us each, {} judged threads]", clean_windows,
+                       window_count, window_ns / 1000, judged_threads);
+        if (has_clean_windows()) {
+            const detail::NsText p50_text = detail::ns_text(clean_pct.p50);
+            const detail::NsText p99_text = detail::ns_text(clean_pct.p99);
+            const detail::NsText max_text = detail::ns_text(clean_pct.max);
+            ::fixy::report(Sink::Out, " clean p50={} clean p99={} clean max={} of {} samples\n", p50_text.view(),
+                           p99_text.view(), max_text.view(), clean_pct.n);
+        } else {
+            ::fixy::report(Sink::Out, " fewer than {}, so the report has no percentiles of clean windows\n",
+                           clean_windows_needed(window_count));
+        }
+    }
+
+    // Writes the loss of the measuring thread in each window, and the largest
+    // loss of the judged threads in each window, as two JSON arrays of
+    // microseconds in the array window_lost_us (the judgment of each window).
+    // A loss of a read that failed prints as -1.
+    void print_window_losses_json_() const noexcept {
+        using ::fixy::Sink;
+        const ::fixy::View<const std::uint64_t> losses{window_lost_ns.view()};
+        const auto print_us = [](std::uint64_t lost) noexcept {
+            if (lost == UINT64_MAX) {
+                ::fixy::report(Sink::Out, "-1");
+            } else {
+                ::fixy::report(Sink::Out, "{}", lost / 1000);
+            }
+        };
+        ::fixy::report(Sink::Out, ",\"window_lost_us\":[[");
+        for (std::size_t index = 0; index < window_count && index < losses.size(); ++index) {
+            if (index > 0) ::fixy::report(Sink::Out, ",");
+            print_us(*losses.get(index).expect("the losses hold the measuring thread"));
+        }
+        ::fixy::report(Sink::Out, "],[");
+        for (std::size_t index = 0; index < window_count; ++index) {
+            std::uint64_t largest = 0;
+            for (std::size_t thread = 0; thread < judged_threads; ++thread) {
+                std::size_t const position = ::fixy::strict_add(
+                    ::fixy::strict_mul(::fixy::strict_add(thread, std::size_t{1}), window_count), index);
+                if (position >= losses.size()) break;
+                std::uint64_t const lost = *losses.get(position).expect("the test above found the loss");
+                largest = lost > largest ? lost : largest;
+            }
+            if (index > 0) ::fixy::report(Sink::Out, ",");
+            print_us(largest);
+        }
+        ::fixy::report(Sink::Out, "]]");
     }
 
     // Prints the pause of a run over kPauseBoundNs on a line of its own after
@@ -3585,8 +3876,10 @@ public:
         const std::uint64_t wall_budget_ns = ::fixy::saturating_mul(std::uint64_t{wall_cap_ms}, kNsPerMs);
         const std::uint64_t warmup_budget_ns = wall_budget_ns / 4;
 
+        std::size_t warmed = 0;
         for (size_t i = 0; i < warmup_; ++i) {
             body();
+            warmed = i + 1;
             // Budget check every 64 iterations — a read of the clock is
             // ~20 ns, amortizing it keeps overhead under 1% for ≥2 µs
             // bodies and invisible for anything heavier.
@@ -3596,6 +3889,9 @@ public:
                 }
             }
         }
+        // The time of the warmup, from which the plan reads the cost of one
+        // call of the body (the windows).
+        const std::uint64_t warmup_ns = detail::read_monotonic_ns() - start_all_ns;
 
         // Pre-sized to S; if the wall-cap cutoff fires early, we trim to
         // `filled` below so downstream stats (sort, percentile) only see
@@ -3612,7 +3908,9 @@ public:
             .samples = S,
             .cap = wall_cap_ms > 0 ? WallCap::On : WallCap::Off,
             .remaining_ns = wall_budget_ns > used_ns ? wall_budget_ns - used_ns : 0,
+            .planned_ns = detail::planned_loop_ns(warmup_ns, warmed, S, batch),
         });
+        window.window_ns = plan.window_ns;
 
         for (WindowBound const& bound : plan.bounds) {
             for (size_t taken = 0; taken < bound.samples; ++taken) {
@@ -3673,12 +3971,15 @@ private:
         On,
     };
 
-    // What plan_windows_ splits: the samples of the run, and the time that
-    // the cap leaves after the warmup, which can be zero.
+    // What plan_windows_ splits: the samples of the run, the time that the cap
+    // leaves after the warmup, which can be zero, and the planned time of the
+    // sampled loop from the warmup, or zero with no warmup
+    // (detail::planned_loop_ns).
     struct WindowRequest {
         std::size_t samples = 0;
         WallCap cap = WallCap::Off;
         std::uint64_t remaining_ns = 0;
+        std::uint64_t planned_ns = 0;
     };
 
     // What the sampled loop gives close_: the count of the samples that it
@@ -3695,15 +3996,17 @@ private:
         std::uint64_t deadline_tsc = 0;
     };
 
-    // The windows of the sampled loop, in order.
+    // The windows of the sampled loop, in order, and the planned length of a
+    // window.
     struct WindowPlan {
-        ::fixy::FixedList<WindowBound, kWindows> bounds{};
+        ::fixy::FixedList<WindowBound, kMaxWindows> bounds{};
+        std::uint64_t window_ns = 0;
     };
 
     // What start_window_ reads just before the sampled loop: the clock of
     // the pinned CPU and, with BPF, the counters that close_ subtracts.  The
     // loop adds the end of each window, and close_window_ adds the time that
-    // the measuring thread lost in it.
+    // the measuring thread and each watched thread lost in it.
     struct SampleWindow {
         uint64_t freq_start = 0;
         // The monotonic clock at the start of the sampled loop, in
@@ -3717,8 +4020,15 @@ private:
         // samples at the end of each window with the time that the measuring
         // thread lost in it (the windows).
         WindowClock clock_last{};
-        ::fixy::FixedList<std::size_t, kWindows> ends{};
-        ::fixy::FixedList<std::uint64_t, kWindows> lost_ns{};
+        ::fixy::FixedList<std::size_t, kMaxWindows> ends{};
+        ::fixy::FixedList<std::uint64_t, kMaxWindows> lost_ns{};
+        // The other threads that ran at the first reading, with the clocks of
+        // their last reading, and the time that each of them lost in each
+        // window, kMaxWindows values for each thread (the judgment of each
+        // window).  window_ns is the planned length of a window.
+        ::fixy::FixedList<detail::WatchedThread, kPauseThreads> watched{};
+        ::fixy::HeapArray<std::uint64_t> watched_lost_ns{};
+        std::uint64_t window_ns = 0;
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         ::fixy::Option<::fixy::Ref<::crucible::perf::SenseHub const>> hub{};
         // SchedSwitch — see detail::senses_instance() docblock for cost
@@ -3763,25 +4073,35 @@ private:
 #endif
         window.pause_files = detail::open_pause_files();
         window.pause_before = detail::read_pause_before(window.pause_files);
+        // The watched threads and the room of their losses come before the
+        // clocks of the start, so the loop makes no allocation.
+        detail::watch_running_threads(window.pause_before.value(), window.watched);
+        window.watched_lost_ns =
+            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                    ::fixy::ElementCount{kPauseThreads * kMaxWindows}, std::uint64_t{0});
         window.clock_last = detail::read_window_clock();
         window.start_ns = detail::read_monotonic_ns();
         return window;
     }
 
-    // The windows of the sampled loop (the windows): min(samples, kWindows)
-    // windows, the first samples % count of them with one more sample, and
+    // The windows of the sampled loop (the windows): window_count_of() of the
+    // request, the first samples % count of them with one more sample, and
     // each window with the end of its part of the time, from the TSC of now.
     // With no cap, or with no calibration of the TSC, a window has no end of
-    // its time.
+    // its time.  The planned length of a window is its part of the planned
+    // time of the loop, or of the time that the cap leaves when that is less.
     [[nodiscard, gnu::noinline]] static WindowPlan plan_windows_(WindowRequest const& request) noexcept {
         WindowPlan plan{};
-        std::size_t const count = request.samples < kWindows ? request.samples : kWindows;
-        if (count == 0) return plan;
         double const nspc = Timer::ns_per_cycle();
         bool const is_timed = request.cap == WallCap::On && nspc > 0.0;
+        std::uint64_t const budget_ns =
+            is_timed && request.remaining_ns < request.planned_ns ? request.remaining_ns : request.planned_ns;
+        std::size_t const count = detail::window_count_of(request.samples, request.planned_ns, budget_ns);
+        if (count == 0) return plan;
         auto const remaining_ns = static_cast<double>(request.remaining_ns);
         std::uint64_t const span_tsc =
             is_timed ? static_cast<std::uint64_t>(remaining_ns / nspc / static_cast<double>(count)) : 0;
+        plan.window_ns = budget_ns / count;
         std::size_t const base = request.samples / count;
         std::size_t const extra = request.samples % count;
         std::uint64_t const start_tsc = rdtsc_start();
@@ -3802,6 +4122,91 @@ private:
         static_cast<void>(window.lost_ns.append(detail::lost_between(
             ::fixy::side_as<side::ReadingBefore>(window.clock_last), ::fixy::side_as<side::ReadingAfter>(clock))));
         window.clock_last = clock;
+        // The losses of the watched threads in the window that ends here (the
+        // judgment of each window): one read of a clock for each thread.
+        std::size_t const closed = window.lost_ns.size() - 1;
+        for (::fixy::Index<kPauseThreads> const place : ::fixy::IndexRange<kPauseThreads>{}) {
+            if (place.raw() >= window.watched.size()) break;
+            detail::WatchedThread watched =
+                *window.watched.view().get(place.raw()).expect("the test above found the watched thread");
+            std::uint64_t const lost = detail::read_watched(watched);
+            window.watched.set(place, watched);
+            window.watched_lost_ns.set(::fixy::strict_add(::fixy::strict_mul(place.raw(), kMaxWindows), closed), lost);
+        }
+    }
+
+    // The judgment of each window, into the report (the judgment of each
+    // window).  It keeps the loss of the measuring thread in each window and
+    // the loss of each watched thread that spun over the whole loop.  The
+    // windows judge a report whose measuring thread made no sleep and whose
+    // other threads each spun.  A judged report with the clean windows that it
+    // needs (clean_windows_needed) gets the percentiles of the samples of its
+    // clean windows, from loop_order, the samples in the order of the loop.
+    // Complexity: linear in the samples and in the windows times the judged
+    // threads.
+    static void judge_windows_(SampleWindow const& window, PauseReading const& after,
+                               ::fixy::View<const double> loop_order, Report& r) noexcept {
+        std::size_t const count = window.lost_ns.size();
+        r.window_count = count;
+        r.window_ns = window.window_ns;
+        if (count == 0) return;
+        ::fixy::FixedList<std::size_t, kPauseThreads> spun{};
+        detail::spun_watched(window.pause_before.value(), after, window.watched.view(), spun);
+        r.judged_threads = spun.size();
+        r.is_window_judged = r.pause.basis == PauseBasis::LostTime && r.pause.parked_threads == 0;
+        const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
+        r.window_lost_ns = ::fixy::mint_heap_array(
+            alloc, ::fixy::ElementCount{::fixy::strict_mul(count, ::fixy::strict_add(std::size_t{1}, spun.size()))},
+            std::uint64_t{0});
+        std::size_t place = 0;
+        for (std::uint64_t const lost : window.lost_ns) {
+            r.window_lost_ns.set(place, lost);
+            ++place;
+        }
+        const ::fixy::View<const std::uint64_t> watched_lost{window.watched_lost_ns.view()};
+        for (std::size_t const watched_place : spun) {
+            for (std::size_t index = 0; index < count; ++index) {
+                r.window_lost_ns.set(
+                    place, *watched_lost.get(::fixy::strict_add(::fixy::strict_mul(watched_place, kMaxWindows), index))
+                                .expect("a watched thread has a loss for each window"));
+                ++place;
+            }
+        }
+        if (!r.is_window_judged) return;
+        const ::fixy::View<const std::uint64_t> losses_view{r.window_lost_ns.view()};
+        const WindowLosses losses{
+            .own = losses_view.window(0, count).expect("the losses hold the window of the measuring thread"),
+            .others = spun.size() == 0 ? ::fixy::View<const std::uint64_t>{}
+                                       : losses_view.window(count, ::fixy::strict_mul(count, spun.size()))
+                                             .expect("the losses hold each judged thread"),
+            .threads = spun.size(),
+        };
+        r.clean_windows = clean_windows_of(losses);
+        if (!r.has_clean_windows()) return;
+        std::size_t clean_samples = 0;
+        std::size_t begin = 0;
+        std::size_t index = 0;
+        for (std::size_t const end : window.ends) {
+            if (is_clean_window(losses, index) && end > begin) clean_samples += end - begin;
+            begin = end;
+            ++index;
+        }
+        if (clean_samples == 0) return;
+        ::fixy::HeapArray<double> clean = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{clean_samples}, 0.0);
+        std::size_t filled = 0;
+        begin = 0;
+        index = 0;
+        for (std::size_t const end : window.ends) {
+            if (is_clean_window(losses, index)) {
+                for (std::size_t sample = begin; sample < end; ++sample) {
+                    clean.set(filled, *loop_order.get(sample).expect("a window holds samples of the loop"));
+                    ++filled;
+                }
+            }
+            begin = end;
+            ++index;
+        }
+        r.clean_pct = Percentiles::compute(clean);
     }
 
     // Ends the measurement and builds its report from the samples that the
@@ -3862,7 +4267,7 @@ private:
 
         // The median of each window, from its samples in the order of the
         // loop, before the sort of all the samples (the windows).
-        ::fixy::FixedList<double, kWindows> window_medians{};
+        ::fixy::FixedList<double, kMaxWindows> window_medians{};
         std::size_t window_begin = 0;
         for (std::size_t const window_end : window.ends) {
             if (window_end > window_begin) {
@@ -3881,8 +4286,6 @@ private:
         r.drift_pct = drift;
         r.drift_flag = drift_flag;
         r.wall_ns = static_cast<double>(end_ns - window.start_ns);
-        r.pct = Percentiles::compute(ns_samples);
-        r.samples = std::move(ns_samples);
         // The arm takes the two readings by value, so it reaches no writer of
         // the sum through the window.
         r.pause = planted_switches_.match(
@@ -3893,6 +4296,11 @@ private:
             [&window, &pause_after]() noexcept { return detail::pause_between(window.pause_before, pause_after); });
         r.window_basis = r.pause.basis == PauseBasis::LostTime ? PauseBasis::LostTime : PauseBasis::NotMeasured;
         r.paused_windows = detail::paused_windows_of(window.lost_ns.view(), r.pause.basis);
+        // The judgment of each window reads the samples in the order of the
+        // loop, so it comes before the sort of all the samples.
+        judge_windows_(window, pause_after.value(), loop_order, r);
+        r.pct = Percentiles::compute(ns_samples);
+        r.samples = std::move(ns_samples);
 
         // Sysfs-based freq drift check.
         r.freq_start_hz = freq_start;

@@ -290,6 +290,7 @@ that the axis does not apply to the row.
 | `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 10 |
 | `mint_grant_keys` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
+| `mint_host_chunk_purger` | `include/fixy/os/ChunkPurger.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_immutable_memory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_io_uring_ring` | `include/fixy/os/Io.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_locked_mmap` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
@@ -487,4 +488,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 238 | 90 | 144 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 239 | 91 | 144 | 4 | 0 | 0 |

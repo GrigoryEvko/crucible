@@ -39,6 +39,17 @@ Report
     A report with no such field reads as a report with no steal and no other
     thread.
 
+    The fields of the judgment of each window are optional for the same
+    reason (the judgment of each window of bench/bench_harness.h).
+    window_judged is 1 when the windows judged each thread of the run,
+    window_count counts the windows, clean_windows the clean ones,
+    clean_windows_needed is the count that a report needs, judged_threads
+    counts the other threads that the windows judged, and window_ns is the
+    planned length of a window.  clean_samples, clean_p50, clean_p99 and
+    clean_max are the samples of the clean windows and their percentiles,
+    each zero for a report with fewer clean windows than it needs.  A report
+    with no such field reads as a report that the windows did not judge.
+
     The field host_profile is an optional text: the host profile and the
     trust of each level of the topology that the placement of the run read
     (host_profile_text() of bench/bench_harness.h).  A report of a program
@@ -68,6 +79,16 @@ OPTIONAL_NUMBERS = (
     "spinning_threads",
     "parked_threads",
     "spin_paused_threads",
+    "window_judged",
+    "window_count",
+    "clean_windows",
+    "clean_windows_needed",
+    "judged_threads",
+    "window_ns",
+    "clean_samples",
+    "clean_p50",
+    "clean_p99",
+    "clean_max",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -80,8 +101,8 @@ class BenchError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
-    pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads and the
-    host profile of its run."""
+    pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads, the
+    judgment of each of its windows and the host profile of its run."""
 
     name: str
     n: float
@@ -101,6 +122,16 @@ class Report:
     spinning_threads: float = 0.0
     parked_threads: float = 0.0
     spin_paused_threads: float = 0.0
+    window_judged: float = 0.0
+    window_count: float = 0.0
+    clean_windows: float = 0.0
+    clean_windows_needed: float = 0.0
+    judged_threads: float = 0.0
+    window_ns: float = 0.0
+    clean_samples: float = 0.0
+    clean_p50: float = 0.0
+    clean_p99: float = 0.0
+    clean_max: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
@@ -109,6 +140,11 @@ class Report:
     def is_paused(self) -> bool:
         """True when a thread of the run lost more time than the bound of the harness."""
         return self.paused > 0
+
+    @property
+    def is_window_judged(self) -> bool:
+        """True when the windows of the sampled loop judged each thread of the run."""
+        return self.window_judged > 0
 
     @property
     def is_stolen(self) -> bool:

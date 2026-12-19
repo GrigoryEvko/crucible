@@ -34,6 +34,12 @@ The A/B
     medians, and the range of the change of each pair.  It decides only
     when each pair changes in one direction.  It also gives the range of
     the shares of the other processes of the host over the usable runs.
+    The p50 of a copy that the windows judged is the p50 of its clean
+    windows (copy_number of assay.loop.bench_record).  For a report whose
+    copies the windows judged, the line gives the share of the clean windows
+    of each side over its clean pairs.  When the two shares are more than
+    CLEAN_SHARE_GAP_PCT points apart, the line marks the report SUSPECT: the
+    windows that drop follow one side, which is a bias of the compare.
     `loop bench --ab` of assay.loop.bench holds one claim for each run of
     the A/B.
 
@@ -67,6 +73,9 @@ OTHERS_GAP_PCT = 25.0
 AB_PAIRS = bench_record.ROUNDS
 AB_RUN_FACTOR = bench_record.ROUND_FACTOR
 AB_ORDER = ("A", "B", "B", "A")
+# The largest gap of the shares of the clean windows of the two sides of an A/B, in points, above which the report is
+# suspect (the A/B).
+CLEAN_SHARE_GAP_PCT = 10.0
 
 
 def number(report: Mapping[str, float | str], key: str) -> float:
@@ -164,6 +173,33 @@ def compare_main(first: str, second: str) -> int:
 
 Pair = tuple[bench_record.RunRecord, bench_record.RunRecord]
 ReportPair = tuple[dict[str, float | str], dict[str, float | str]]
+
+
+def clean_share_pct(reports: list[dict[str, float | str]]) -> float | None:
+    """Return the clean windows of the copies of one side of an A/B as a share of their windows, in percent, or None
+    when the windows judged none of them (the A/B)."""
+    judged = [report for report in reports if number(report, "window_judged") > 0]
+    windows = sum(number(report, "window_count") for report in judged)
+    if not judged or windows <= 0:
+        return None
+    return PERCENT * sum(number(report, "clean_windows") for report in judged) / windows
+
+
+def clean_share_text(kept: list[ReportPair]) -> str:
+    """Return the text of the shares of the clean windows of the two sides of the clean pairs of a report, with the
+    mark SUSPECT when they are more than CLEAN_SHARE_GAP_PCT points apart, or "" when the windows judged no copy (the
+    A/B)."""
+    share_a = clean_share_pct([before for before, _ in kept])
+    share_b = clean_share_pct([after for _, after in kept])
+    if share_a is None or share_b is None:
+        return ""
+    text = f", clean windows {share_a:.1f} % (A) and {share_b:.1f} % (B)"
+    if abs(share_a - share_b) > CLEAN_SHARE_GAP_PCT:
+        text += (
+            f", SUSPECT: the shares are more than {CLEAN_SHARE_GAP_PCT:g} points apart, so the windows that drop "
+            "follow one side"
+        )
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,9 +300,12 @@ def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
     lines = [f"{VOICE}: each of the {len(names)} reports has {pairs} clean pairs after {len(result.pairs)} pairs"]
     for name in sorted(names):
         kept = result.clean_pairs(name)
-        changes = [change_pct(number(before, "p50"), number(after, "p50")) for before, after in kept]
-        median_a = statistics.median(number(before, "p50") for before, _ in kept)
-        median_b = statistics.median(number(after, "p50") for _, after in kept)
+        changes = [
+            change_pct(bench_record.copy_number(before, "p50"), bench_record.copy_number(after, "p50"))
+            for before, after in kept
+        ]
+        median_a = statistics.median(bench_record.copy_number(before, "p50") for before, _ in kept)
+        median_b = statistics.median(bench_record.copy_number(after, "p50") for _, after in kept)
         if all(change > 0 for change in changes):
             verdict = "B is slower in each pair"
         elif all(change < 0 for change in changes):
@@ -276,7 +315,7 @@ def ab_lines(result: AbResult, pairs: int) -> tuple[int, list[str]]:
         lines.append(
             f"{VOICE}: {name}: median p50 {median_a:.1f} (A) and {median_b:.1f} (B) ns over {len(kept)} clean pairs, "
             f"{change_pct(median_a, median_b):+.2f} %, pairs from {min(changes):+.2f} to {max(changes):+.2f} %: "
-            f"{verdict}"
+            f"{verdict}{clean_share_text(kept)}"
         )
     named = ", ".join(f"{first.run} and {second.run}" for first, second in result.pairs)
     lines.append(f"{VOICE}: the records of the pairs (A and B): {named}")
