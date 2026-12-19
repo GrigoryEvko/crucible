@@ -119,11 +119,14 @@ MARGIN = 1.10
 # the cost: release, bench, verify and vessel (native), release-v4, release-v3, release-v2 and release-v1.  The
 # doors of a holder are the measures on main be89a7c84, the higher one of two compiles where a run gave two.
 # Each door calls its body through call_lent of foundation/Linear.h, which adds 11 to 15 % to one call.  The
-# kinds tsan, native and x86-64-v3 are the measures with call_lent, the higher one of two compiles.  No gate
-# builds x86-64-v4, x86-64-v2 or x86-64, so these levels take the rise of native for each door.  The owner
+# kinds native and x86-64-v3 are the measures with call_lent, the higher one of two compiles.  No gate
+# builds x86-64-v4, x86-64-v2 or x86-64, so these levels take the rise of native for each door.  The kind tsan
+# holds the highest measure of the tsan runs of the gate and of the preflights on main eb55772ac to 81337a95e:
+# 0.0384 G for HolderWriter and 0.0439 G for HolderSummer.  The compile of one unit gives a count that differs
+# by some percent from run to run, and one run in a loaded suite read 0.0409 G for HolderWriter.  The owner
 # decision of 2026-11-15 lets a correct change raise its limit.
 MEASURED_CALLS = {
-    "tsan": {"HolderWriter": 0.0347, "HolderSummer": 0.0411},
+    "tsan": {"HolderWriter": 0.0384, "HolderSummer": 0.0439},
     "optimized native": {"HolderWriter": 0.0374, "HolderSummer": 0.0456},
     "optimized x86-64-v4": {"HolderWriter": 0.0374, "HolderSummer": 0.0457},
     "optimized x86-64-v3": {"HolderWriter": 0.0383, "HolderSummer": 0.0465},
