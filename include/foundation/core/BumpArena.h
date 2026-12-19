@@ -124,17 +124,17 @@
 //   apart.
 //
 // Epochs
-//   The epoch arenas of foundation/alloc/EpochArena.h hold the core of this
-//   header, detail::BumpArenaCore, and give its bytes only in epochs.  Their
-//   one door to the private members of the core is EpochCoreDoor of that
-//   header.
+//   The epoch arenas of foundation/alloc/EpochArena.h hold a reservation of
+//   their own, and give its bytes only in epochs.  Their one door to the
+//   private doors of this header (the lend of a Ref, the build key, the run
+//   and the lease of write_array) is EpochCoreDoor of that header.
 //
-//   With AddressSanitizer, a new block and the end of an epoch poison each
-//   block, and each allocation unpoisons only the bytes that it gives
-//   (foundation/os/Poison.h).  A read of an ended epoch, or past the bytes of
-//   an allocation, then ends the process with a report.
+//   With AddressSanitizer, a new block poisons each of its bytes, and each
+//   allocation unpoisons only the bytes that it gives (foundation/os/Poison.h).
+//   A read past the bytes of an allocation then ends the process with a
+//   report.
 //
-// The cold path, the end of an epoch and the end of the arena are in
+// The cold path and the end of the arena are in
 // src/foundation/os/BumpArena.cpp, which calls the allocation door and the
 // poison door.  The poison door is in a layer above this header, so this
 // header declares the one call that the bump needs.
@@ -172,8 +172,9 @@
 
 namespace foundation::alloc {
 
-// The door of the epoch arenas to the private members of the core of an
-// arena.  The class has no definition here.  Its one definition is in
+// The door of the epoch arenas to the private doors of this header: the lend
+// of a Ref, the build key, the run and the lease of write_array.  The class
+// has no definition here.  Its one definition is in
 // foundation/alloc/EpochArena.h, which the home row of utils/rule-table.txt
 // names.
 class EpochCoreDoor;
@@ -516,10 +517,12 @@ private:
 // constructor of an ArenaRun.  The invariant: the bump of the arena gave
 // count * sizeof(T) bytes at the alignment of T, and its loop built each
 // element.  So the run of the count elements holds live elements only.  The
-// core of the arena is the one friend, and a home owner row of
+// core of the arena and the door of the epochs (EpochCoreDoor of
+// foundation/alloc/EpochArena.h) are the friends, and a home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class ArenaArrayDoor final : ::foundation::NoObject<ArenaArrayDoor> {
     friend class detail::BumpArenaCore;
+    friend class ::foundation::alloc::EpochCoreDoor;
 
     // The count elements that the arena built from first, as a run of the
     // brand of the arena.
@@ -557,9 +560,10 @@ class [[nodiscard]] ArenaWriteLease final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     friend class detail::BumpArenaCore;
+    friend class ::foundation::alloc::EpochCoreDoor;
 
-    // The count new elements from first.  Only the core of an arena makes a
-    // lease, over the bytes that its bump gave.
+    // The count new elements from first.  Only the core of an arena and the
+    // door of the epochs make a lease, over the bytes that a bump gave.
     constexpr ArenaWriteLease(T* first, std::size_t count) noexcept : next_{first}, remaining_{count} {}
 
     // The one compare at the end of the lease: no element with no write, and
@@ -622,18 +626,11 @@ namespace detail {
           unwritten, count, refused);
 }
 
-// The state of an arena of each brand and its cold bodies.  Only BumpArena,
-// the doors of ArenaBuilds and the door of the epoch arenas (EpochCoreDoor of
-// foundation/alloc/EpochArena.h) reach it.  The arena owns its blocks, and no
+// The state of an arena of each brand and its cold bodies.  Only BumpArena
+// and the doors of ArenaBuilds reach it.  The arena owns its blocks, and no
 // door stores a pointer or a borrow that a caller gives.
 class BumpArenaCore final {
 public:
-    // The bytes of blocks that an epoch arena keeps when an epoch ends, until
-    // set_retained_limit sets a different limit.  An arena that holds more
-    // gives back each block but the first, so one epoch with an unusual peak
-    // does not pin its peak for the life of the arena.
-    static constexpr std::size_t default_retained_bytes_limit = std::size_t{64} << 20;
-
     // The count of blocks that one arena can hold.
     static constexpr std::uint32_t max_blocks = 64;
 
@@ -658,7 +655,6 @@ public:
 private:
     template <ArenaBrand Brand>
     friend class ::foundation::core::BumpArena;
-    friend class ::foundation::alloc::EpochCoreDoor;
     template <class Arena, class Brand>
         requires ArenaOfBrand<Arena, Brand>
     friend class ::foundation::core::ArenaBuilds;
@@ -777,28 +773,21 @@ private:
                                                                                    std::size_t alignment) noexcept;
 
     // Makes the first block from first_index that holds needed bytes the
-    // current block.  A block of an earlier epoch serves again when it holds
-    // needed bytes, and a smaller one stays for a later epoch.
+    // current block.
     void enter_block_(std::uint32_t first_index, std::size_t needed) noexcept;
 
     // Gives each block from first_index to the end of the list back to the
     // allocation door.
     void free_blocks_from_(std::uint32_t first_index) noexcept;
 
-    // Each byte that the arena gave out dies.  Above the retained limit, each
-    // block but the first goes back to the door.  The blocks that stay are
-    // poisoned, and the first block becomes the current block.
-    void end_epoch_() noexcept;
-
     // The hot fields, read on each bump, share one cache line.
     std::byte* cur_block_ = nullptr;
     std::size_t offset_ = 0;
     std::size_t end_offset_ = 0;
 
-    // The cold fields, read on the cold path, by the epoch and by the query.
+    // The cold fields, read on the cold path and by the query.
     std::size_t block_size_ = 0;
     std::size_t retained_bytes_ = 0;
-    std::size_t retained_limit_ = default_retained_bytes_limit;
     std::uint32_t cur_index_ = 0;
     std::uint32_t block_count_ = 0;
     // The blocks in the order of their allocation, and the bytes of each.

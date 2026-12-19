@@ -6,7 +6,11 @@
 #include <cstddef>
 
 struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
     ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };

@@ -64,9 +64,14 @@ struct alignas(64) Wide {
 struct[[= ::foundation::brand::arena_family_brand{}]] TestFamily final {};
 
 // The owner of one epoch arena.  Each test holds its own owner, and two
-// owners share the brand of the arena.
+// owners share the brand of the arena.  The budget holds the largest epoch of
+// the tests: the default retained limit and some pages more.
 struct Scratch {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{std::size_t{128} << 20};
+        }
+    };
 
     explicit Scratch(::foundation::core::ArenaBlockSize block) noexcept
         : arena{::foundation::alloc::mint_epoch_arena<Arena>(block)} {}
@@ -410,8 +415,8 @@ void test_object_of_a_frame_body_outlives_the_frame() {
 }
 
 // The second epoch gets the addresses of the first epoch, and the arena
-// takes no block for it.
-void test_end_keeps_the_blocks() {
+// commits no step for it.
+void test_end_keeps_the_addresses() {
     Scratch scratch{Bytes{4096}};
     struct Addresses {
         Address small;
@@ -423,34 +428,58 @@ void test_end_keeps_the_blocks() {
     };
     Addresses const first = scratch.arena.with_epoch(fill);
     std::size_t const retained = scratch.arena.retained_bytes();
+    std::size_t const committed = scratch.arena.committed_bytes();
     Addresses const second = scratch.arena.with_epoch(fill);
     CRUCIBLE_FATAL_INVARIANT(first.small == second.small);
     CRUCIBLE_FATAL_INVARIANT(first.large == second.large);
     CRUCIBLE_FATAL_INVARIANT(first.after == second.after);
     CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == retained);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.committed_bytes() == committed);
 }
 
-// An end above the limit gives back each block but the first, and the arena
-// then serves the next epoch.  The body reads the arena through a const
-// reference, which opens no epoch.
-void test_end_above_the_limit_keeps_one_block() {
-    constexpr std::size_t block = std::size_t{1} << 20;
+// An end above the limit gives back the frames of the touched pages past the
+// limit, and the arena then serves the next epoch from the same bytes.  The
+// pages keep their access, so the committed bytes stay.  The body reads the
+// arena through a const reference, which opens no epoch.
+void test_end_above_the_limit_gives_back_the_tail() {
     constexpr std::size_t limit = EpochArena<Scratch::Arena>::default_retained_bytes_limit;
-    Scratch scratch{Bytes{block}};
+    Scratch scratch{Bytes{std::size_t{1} << 20}};
     scratch.arena.with_epoch([&arena = std::as_const(scratch.arena)](ScratchEpoch& epoch) noexcept {
         static_cast<void>(take(epoch, 64));
         static_cast<void>(take(epoch, limit));
         CRUCIBLE_FATAL_INVARIANT(arena.retained_bytes() > limit);
     });
-    CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == block);
+    std::size_t const committed = scratch.arena.committed_bytes();
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == limit && committed > limit);
     scratch.arena.with_epoch([](ScratchEpoch& epoch) noexcept { static_cast<void>(take(epoch, 64)); });
-    CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == block);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == limit);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.committed_bytes() == committed && scratch.arena.refused_decommits() == 0);
 }
 
-// A retained limit that set_retained_limit sets refuses each block but the
-// first at the end of an epoch above it.  The same epoch under the default
-// limit keeps each block.
-void test_set_limit_refuses_the_blocks_above_it() {
+// The mint commits the first step, rounded up to whole pages.  A spend past
+// the committed bytes commits at least twice the committed bytes, and at
+// least the end of the spend.  The committed bytes stay a whole count of
+// pages and stay inside the reservation, which holds the budget of the tag.
+void test_commits_double_from_the_first_step() {
+    Scratch scratch{Bytes{4096}};
+    std::size_t const reserved = scratch.arena.reserved_bytes();
+    std::size_t const first = scratch.arena.committed_bytes();
+    CRUCIBLE_FATAL_INVARIANT(reserved >= Scratch::Arena::epoch_budget().raw() && first >= 4096 && first < reserved);
+    scratch.arena.with_epoch([&arena = std::as_const(scratch.arena), first](ScratchEpoch& epoch) noexcept {
+        static_cast<void>(take(epoch, first + 1));
+        std::size_t const doubled = arena.committed_bytes();
+        CRUCIBLE_FATAL_INVARIANT(doubled >= 2 * first && doubled % first == 0);
+        static_cast<void>(take(epoch, 8 * doubled));
+        CRUCIBLE_FATAL_INVARIANT(arena.committed_bytes() >= first + 1 + 8 * doubled);
+    });
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.committed_bytes() <= reserved);
+}
+
+// A retained limit that set_retained_limit sets gives back the frames of the
+// touched pages above it at the end of an epoch.  The same epoch under the
+// default limit keeps each touched page.  A limit of zero gives back each
+// touched page.
+void test_set_limit_gives_back_the_pages_above_it() {
     Scratch kept{Bytes{4096}};
     CRUCIBLE_FATAL_INVARIANT(kept.arena.retained_limit()
                              == Bytes{EpochArena<Scratch::Arena>::default_retained_bytes_limit});
@@ -470,16 +499,18 @@ void test_set_limit_refuses_the_blocks_above_it() {
     Scratch zero{Bytes{4096}};
     zero.arena.set_retained_limit(Bytes{0});
     zero.arena.with_epoch([](ScratchEpoch& epoch) noexcept { static_cast<void>(take(epoch, 64)); });
-    CRUCIBLE_FATAL_INVARIANT(zero.arena.retained_bytes() == 4096);
+    CRUCIBLE_FATAL_INVARIANT(zero.arena.retained_bytes() == 0);
 }
 
-// A long run of epochs with a mix of sizes takes its blocks in its first
-// period, and no later epoch adds a block.  The sizes repeat with a period
-// of 3000 turns, because 7919 and 3000 have no common factor.
-void test_long_run_keeps_its_blocks() {
+// A long run of epochs with a mix of sizes commits its steps in its first
+// period, and no later epoch commits a step or keeps more pages.  The sizes
+// repeat with a period of 3000 turns, because 7919 and 3000 have no common
+// factor.
+void test_long_run_keeps_its_steps() {
     constexpr std::uint32_t period = 3000;
     Scratch scratch{Bytes{4096}};
     std::size_t retained_after_one_period = 0;
+    std::size_t committed_after_one_period = 0;
     for (std::uint32_t turn = 0; turn < 2 * period; ++turn) {
         std::size_t const count = 1 + (std::size_t{turn} * 7919) % period;
         scratch.arena.with_epoch([count](ScratchEpoch& epoch) noexcept {
@@ -489,10 +520,12 @@ void test_long_run_keeps_its_blocks() {
         });
         if (turn == period - 1) {
             retained_after_one_period = scratch.arena.retained_bytes();
+            committed_after_one_period = scratch.arena.committed_bytes();
         }
     }
     CRUCIBLE_FATAL_INVARIANT(retained_after_one_period > 0);
     CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes() == retained_after_one_period);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.committed_bytes() == committed_after_one_period);
     CRUCIBLE_FATAL_INVARIANT(scratch.arena.retained_bytes()
                              <= EpochArena<Scratch::Arena>::default_retained_bytes_limit);
 }
@@ -525,9 +558,21 @@ void test_block_size_stays_above_zero() {
     });
 }
 
+// The owner of an epoch arena of a budget of one page of 4 KiB.  The
+// reservation rounds it up to a whole page of the host.
+struct PageScratch {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
+    EpochArena<Arena> arena = ::foundation::alloc::mint_epoch_arena<Arena>(Bytes{4096});
+};
+
 // Each wrong use that a type cannot refuse ends the process: an array past
-// the largest View.  The wrong use runs in a child through expect_dies of the
-// Check family.
+// the largest View, and a spend of an epoch past the budget of its tag.  The
+// spend of 1 MiB passes each page size of the host.  Each wrong use runs in
+// a child through expect_dies of the Check family.
 void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -540,6 +585,16 @@ void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
         ::foundation::core::TextView{
             "foundation: fatal: an array of 4611686018427387903 elements of 8 bytes in an arena is longer than "
             "the largest View"});
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            PageScratch scratch{};
+            scratch.arena.with_epoch([](Epoch<EpochOf<PageScratch::Arena>>& epoch) noexcept {
+                static_cast<void>(take(epoch, std::size_t{1} << 20));
+            });
+        },
+        ::foundation::core::TextView{"foundation: fatal: a spend of 1048576 bytes of an epoch passes the budget of the "
+                                     "tag of its arena: the epoch gave out 0 of its "});
 }
 
 // The property: arrays of random counts and alignments in random epochs sit
@@ -603,10 +658,11 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_family_arena_lives_in_a_box();
     test_position_names_its_object_in_its_arena();
     test_object_of_a_frame_body_outlives_the_frame();
-    test_end_keeps_the_blocks();
-    test_end_above_the_limit_keeps_one_block();
-    test_set_limit_refuses_the_blocks_above_it();
-    test_long_run_keeps_its_blocks();
+    test_end_keeps_the_addresses();
+    test_end_above_the_limit_gives_back_the_tail();
+    test_commits_double_from_the_first_step();
+    test_set_limit_gives_back_the_pages_above_it();
+    test_long_run_keeps_its_steps();
     test_block_size_stays_above_zero();
     test_wrong_uses_end_the_process(test);
     test_agrees_with_plain_model(test, plan);

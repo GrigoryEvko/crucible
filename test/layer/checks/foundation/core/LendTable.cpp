@@ -188,7 +188,9 @@ struct BitTag final {};
 struct AppendRole final {};
 class LogWriter;
 struct[[= ::foundation::brand::arena_family_brand{}]] Family final {};
-struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+struct[[= ::foundation::brand::arena_member_brand{}]] Member final {
+    static consteval ByteCount epoch_budget() noexcept { return ByteCount{4096}; }
+};
 
 using Words = FixedArray<int, 4>;
 using Heap = HeapArray<int>;

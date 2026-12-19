@@ -17,7 +17,11 @@ struct Other {
 };
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Other::Values>{}]]
-        Scratch final {};
+        Scratch final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
     ::foundation::alloc::EpochArena<Scratch> scratch = ::foundation::alloc::mint_epoch_arena<Scratch>(Bytes{4096});
 };
 using ScratchEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>;

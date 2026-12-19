@@ -496,10 +496,10 @@ static FamilyRun run_family_a(crucible::PipelineLimits const& limits, uint32_t i
 
 // A long run keeps the bytes of its scratch arenas.  The build stage ends an
 // epoch of its scratch arena after each work item, and the publish stage ends
-// an epoch of its own after each memory plan.  Each arena then holds the
-// blocks of its largest epoch, and no more blocks for each region.  A short
-// run of the same trace has the same largest epoch, so the two runs hold the
-// same bytes.  The run has no foreground, so the region store releases each
+// an epoch of its own after each memory plan.  Each arena then keeps the
+// pages of its largest epoch, and no more pages for each region.  A short run
+// of the same trace has the same largest epoch, so the two runs keep the same
+// bytes.  The run has no foreground, so the region store releases each
 // region that neither the uncompiled queue nor the last publish holds.
 void test_long_run_keeps_its_scratch() {
     constexpr uint32_t LONG_RUN_ITERS = 10000;
@@ -527,8 +527,8 @@ void test_long_run_keeps_its_scratch() {
 // The limits of a pipeline refuse what passes them.  The uncompiled queue
 // holds each region that the store holds, so a store of two regions holds the
 // first two, and it discards each later region and counts it.  Each scratch
-// arena takes the retained limit of the limits, and keeps only its first
-// block after an epoch above it (test_core_bump_arena pins the refusal).
+// arena takes the retained limit of the limits, and keeps at most the limit
+// after an epoch above it (test_core_bump_arena pins the decommit).
 void test_limits_refuse_what_passes_them(::fixy::TestRunnerCtx const& test) {
     constexpr uint32_t ITERS = 64;
     crucible::PipelineLimits limits{};

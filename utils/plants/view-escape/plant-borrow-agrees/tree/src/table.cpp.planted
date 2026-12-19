@@ -50,7 +50,7 @@ struct BitTag final {};
 struct AppendRole final {};
 class LogWriter;
 struct [[= ::foundation::brand::arena_family_brand{}]] Family final {};
-struct [[= ::foundation::brand::arena_member_brand{}]] Member final {};
+struct [[= ::foundation::brand::arena_member_brand{}]] Member final { static consteval ::foundation::core::ByteCount epoch_budget() noexcept { return ::foundation::core::ByteCount{4096}; } };
 struct FrameScope final {};
 struct WordAuthority final {};
 enum class Fault : std::uint8_t {

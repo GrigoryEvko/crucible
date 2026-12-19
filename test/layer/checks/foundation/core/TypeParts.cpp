@@ -467,7 +467,9 @@ struct Holding {
 
 // The one member arena of a member tag that the class nests.
 struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
+        static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{4096}; }
+    };
     struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
     ::foundation::alloc::EpochArena<Scratch> scratch =
         ::foundation::alloc::mint_epoch_arena<Scratch>(core::Quantity<core::unit::Byte, std::size_t>{4096});

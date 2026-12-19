@@ -4721,6 +4721,16 @@ foundation_neg_compile_test(neg_core_epoch_arena_mint_family_tag
 foundation_neg_compile_test(neg_core_epoch_arena_mint_unmarked_tag
   "no matching function for call to .mint_epoch_arena<Unmarked>\\(foundation::core::Quantity<foundation::core::unit::Byte, long unsigned int>\\)."
   "required for the satisfaction of .ArenaMemberTag<Tag>. \\[with Tag = Unmarked\\]")
+# The mint of an epoch arena takes a member tag with a budget only, and the
+# budget is above zero bytes: a member tag that states no budget and a budget
+# of zero bytes do not compile.
+foundation_neg_compile_test(neg_alloc_epoch_arena_mint_tag_with_no_budget
+  "no matching function for call to .mint_epoch_arena<Owner::Scratch>\\(foundation::core::Quantity<foundation::core::unit::Byte, long unsigned int>\\)."
+  "required for the satisfaction of .EpochBudgetTag<Tag>. \\[with Tag = Owner::Scratch\\]")
+foundation_neg_compile_test(neg_alloc_epoch_arena_mint_budget_of_zero_bytes
+  "call to non-.constexpr. function .void foundation::alloc::detail::epoch_budget_must_be_above_zero_and_at_most_one_tebibyte\\(\\)."
+  "call to consteval function .foundation::alloc::detail::budget_bytes_of_<Owner::Scratch>\\(\\). is not a constant expression"
+  "budget_bytes_of_\\(\\) \\[with Tag = Owner::Scratch; std::size_t = long unsigned int\\]. called in a constant expression")
 foundation_neg_compile_test(neg_core_bump_arena_cross_family
   "conversion from .Ref<\\[...\\],Family>. to non-scalar type .Ref<\\[...\\],Other>. requested"
   "neg_core_bump_arena_cross_family\\.cpp:[0-9]+:[0-9]+: error")

@@ -14,7 +14,11 @@ struct Wrapper {
 };
 
 struct Holder {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
     Wrapper<Wrapper<::foundation::alloc::EpochArena<Scratch>>> scratch;
 };
 

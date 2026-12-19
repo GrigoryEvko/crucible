@@ -1,8 +1,8 @@
 // The cold bodies of the core of the arenas of the Ref family
 // (foundation/core/BumpArena.h).
 //
-// The file is in the door layer, because the end of an epoch calls the poison
-// door of foundation/os/Poison.h.  The blocks come from the allocation door
+// The file is in the door layer, because a new block calls the poison door of
+// foundation/os/Poison.h.  The blocks come from the allocation door
 // of foundation/core/Heap.h, so the file calls no function of the C library.
 
 #include <foundation/core/BumpArena.h>
@@ -70,8 +70,7 @@ void* BumpArenaCore::bump_slow_(std::size_t bytes, std::size_t alignment) noexce
 
 // Block k holds at least block_size << k bytes, which bounds the count of
 // blocks.  A new block is poisoned, so each of its bytes that the bump did
-// not give out is not addressable, also before the first epoch ends.  A block
-// of an earlier epoch is poisoned already.  Complexity: O(max_blocks).
+// not give out is not addressable.  Complexity: O(max_blocks).
 void BumpArenaCore::enter_block_(std::uint32_t first_index, std::size_t needed) noexcept {
     std::uint32_t index = first_index;
     while (index < block_count_ && block_bytes_[index] < needed) {
@@ -95,8 +94,8 @@ void BumpArenaCore::enter_block_(std::uint32_t first_index, std::size_t needed) 
     end_offset_ = block_bytes_[index];
 }
 
-// The end of an epoch can leave a block poisoned, so each block becomes
-// addressable before it goes back to the door.
+// The bytes of a block that the bump did not give out are poisoned, so each
+// block becomes addressable before it goes back to the door.
 void BumpArenaCore::free_blocks_from_(std::uint32_t first_index) noexcept {
     for (std::uint32_t index = first_index; index < block_count_; ++index) {
         ::foundation::os::unpoison_bytes(blocks_[index], block_bytes_[index]);
@@ -107,21 +106,6 @@ void BumpArenaCore::free_blocks_from_(std::uint32_t first_index) noexcept {
     }
     if (first_index < block_count_) {
         block_count_ = first_index;
-    }
-}
-
-void BumpArenaCore::end_epoch_() noexcept {
-    if (retained_bytes_ > retained_limit_) {
-        free_blocks_from_(1);
-    }
-    for (std::uint32_t index = 0; index < block_count_; ++index) {
-        ::foundation::os::poison_bytes(blocks_[index], block_bytes_[index]);
-    }
-    cur_index_ = 0;
-    offset_ = 0;
-    if (block_count_ > 0) {
-        cur_block_ = blocks_[0];
-        end_offset_ = block_bytes_[0];
     }
 }
 

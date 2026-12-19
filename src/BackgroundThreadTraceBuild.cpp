@@ -38,7 +38,55 @@ using InputPartShape = ::foundation::core::PartShape<1>;
 // partition: the scalars, the metadata, the producers and the slot ids.
 using RegionRunShapes = ::foundation::core::RunShapes<0, 1, 2, 1>;
 
+// The plan of the partition of a work, as build_trace_columns_ mints it.  The
+// brand of the scope of the rows changes no word of a row, so the tag of the
+// scratch stands in for it, and build_trace_columns_ checks that its plan has
+// the words of a row of this one.
+using BuildPlan = ::foundation::core::PartitionPlan<TraceScratch::Arena, OpCounts::size(), ScalarPartShape,
+                                                    TensorPartShape, InputPartShape>;
+
+// An op whose nest is open, for the rule of the same storage of the fill.
+struct NestMark {
+    uint32_t op = 0;
+    OpDepth depth{};
+};
+
 }  // namespace
+
+// The bytes of one build epoch: the sum of each spend of a build of a work of
+// the record path, at its largest.  The detect stage cuts a work of at most
+// IterationDetector::MAX_PERIOD ops.  The trust ladder holds each op at most
+// Edge::kMaxPort + 1 inputs and as many outputs.  Each spend of a count of
+// tensors comes after the build finds the run of the metadata of the work in
+// the log (mint_published_run), so the tensors of a work are also at most the
+// records of the largest log, MetaLog::MAX_CAPACITY.  So a work that the record
+// path gives meets no spend past the budget.  Complexity: compile time only.
+consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
+    constexpr std::size_t ops = IterationDetector::MAX_PERIOD;
+    constexpr std::size_t ports = ::fixy::strict_add(std::size_t{Edge::kMaxPort}, std::size_t{1});
+    constexpr std::size_t tensors = ::fixy::min(::fixy::strict_mul(::fixy::strict_mul(std::size_t{2}, ports), ops),
+                                                std::size_t{MetaLog::MAX_CAPACITY});
+    // build_trace_columns_: the plan of the partition and the local edges.
+    std::size_t const plan = ::fixy::epoch_run_bytes<std::size_t>(::fixy::strict_mul(ops, BuildPlan::row_words));
+    std::size_t const local_edges = ::fixy::epoch_run_bytes<Edge>(tensors);
+    // fill_region_runs_: the slots and the nest marks.
+    std::size_t const slots = ::fixy::epoch_run_bytes<BackgroundThread::SlotInfo>(tensors);
+    std::size_t const nest = ::fixy::epoch_run_bytes<NestMark>(ops);
+    // build_trace_graph of src/TraceGraph.cpp: the graph, and for each of the
+    // two directions its edges, its offsets and its cursors.
+    std::size_t const graph = ::fixy::epoch_run_bytes<TraceGraph>(1);
+    std::size_t const direction = ::fixy::strict_add(
+        ::fixy::strict_add(::fixy::epoch_run_bytes<Edge>(tensors),
+                           ::fixy::epoch_run_bytes<uint32_t>(::fixy::strict_add(ops, std::size_t{1}))),
+        ::fixy::epoch_run_bytes<uint32_t>(ops));
+    std::size_t total = ::fixy::strict_add(plan, local_edges);
+    total = ::fixy::strict_add(total, ::fixy::strict_add(slots, nest));
+    total = ::fixy::strict_add(total, ::fixy::strict_add(graph, ::fixy::strict_mul(std::size_t{2}, direction)));
+    return ::fixy::ByteCount{total};
+}
+
+TraceScratch::TraceScratch(::fixy::ArenaBlockSize first_step) noexcept
+    : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
 
 void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
     ::foundation::effects::Alloc a, ::fixy::Quantity<::fixy::unit::Element, uint32_t> total_outputs) {
@@ -148,6 +196,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerVi
                       (::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape, InputPartShape>(
                           trace_data, scan_op, a, scratch)),
                       ::fixy::err(BuildRefusal::RunCountMismatch));
+    // The budget of the scratch counts the words of a row of BuildPlan.
+    static_assert(decltype(plan)::row_words == BuildPlan::row_words,
+                  "the budget of the build epoch counts the words of a row of the plan of the partition");
     if (has_overflow) {
         return ::fixy::err(BuildRefusal::MetaLogOverflow);
     }
@@ -358,10 +409,6 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
 
     // The ops whose nest is open, for the rule of the same storage below.
     // Each op pushes one mark, so the stack holds at most count marks.
-    struct NestMark {
-        uint32_t op = 0;
-        OpDepth depth{};
-    };
     auto nest_stack_run = scratch.array(a, count, NestMark{});
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<NestMark> nest_stack = nest_stack_run.view();

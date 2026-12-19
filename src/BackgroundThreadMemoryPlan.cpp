@@ -18,6 +18,26 @@
 
 namespace crucible {
 
+// The bytes of one plan epoch: the sum of each spend of the sweep of a plan of
+// a region of the record path, at its largest.  A region has at most
+// IterationDetector::MAX_PERIOD ops, so each death op is below that count, and
+// the sweep reads at most that count and one op more (num_ops below).  The
+// planner refuses more slots than PoolAllocator::kMaxNumSlots before any
+// spend.  The sweep spends two counts and two offsets for each op, and two
+// positions for each internal slot.  Complexity: compile time only.
+consteval ::fixy::ByteCount PlanScratch::Arena::epoch_budget() noexcept {
+    constexpr std::size_t ops = ::fixy::strict_add(std::size_t{IterationDetector::MAX_PERIOD}, std::size_t{1});
+    constexpr std::size_t slots = PoolAllocator::kMaxNumSlots;
+    std::size_t const counts = ::fixy::epoch_run_bytes<uint32_t>(ops);
+    std::size_t const offsets = ::fixy::epoch_run_bytes<uint32_t>(::fixy::strict_add(ops, std::size_t{1}));
+    std::size_t const positions = ::fixy::epoch_run_bytes<uint32_t>(slots);
+    std::size_t const one_of_each = ::fixy::strict_add(::fixy::strict_add(counts, offsets), positions);
+    return ::fixy::ByteCount{::fixy::strict_mul(std::size_t{2}, one_of_each)};
+}
+
+PlanScratch::PlanScratch(::fixy::ArenaBlockSize first_step) noexcept
+    : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
+
 ::fixy::Result<DagRef<MemoryPlan>, BackgroundThread::PlanRefusal>
 BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target,
                                       DagRef<MemoryPlan> plan_storage, PlanScratch::Epoch& scratch,

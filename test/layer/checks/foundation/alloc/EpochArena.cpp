@@ -39,9 +39,12 @@ struct HoldsLinearEnd {
     int count = 0;
 };
 
-// The tags of the checks: a member tag nested in its owner, and a family tag.
+// The tags of the checks: a member tag with a budget nested in its owner, and
+// a family tag.
 struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {
+        static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{std::size_t{1} << 20}; }
+    };
     EpochArena<Member> arena = mint_epoch_arena<Member>(Bytes{4096});
 };
 struct[[= ::foundation::brand::arena_family_brand{}]] Family final {};
@@ -50,9 +53,34 @@ using MemberEpoch = Epoch<EpochOf<Member>>;
 
 static_assert(EpochBrand<EpochOf<Member>> && !EpochBrand<Member> && !EpochBrand<Family>);
 
-// An epoch arena is the core of a BumpArena and nothing more, and an epoch
-// is one pointer to that core.
-static_assert(sizeof(EpochArena<Member>) == sizeof(core::detail::BumpArenaCore));
+// A budget tag is a member tag that states epoch_budget(), with no throw, as a
+// ByteCount.  A member tag with no budget, a budget of another type and a
+// budget that can throw are no budget tags, and an epoch brand needs only a
+// member tag.
+struct[[= ::foundation::brand::arena_member_brand{}]] NoBudget final {};
+struct[[= ::foundation::brand::arena_member_brand{}]] WordBudget final {
+    static consteval std::size_t epoch_budget() noexcept { return 4096; }
+};
+struct[[= ::foundation::brand::arena_member_brand{}]] ThrowingBudget final {
+    static consteval core::ByteCount epoch_budget() { return core::ByteCount{4096}; }
+};
+struct[[= ::foundation::brand::arena_family_brand{}]] FamilyBudget final {
+    static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{4096}; }
+};
+static_assert(EpochBudgetTag<Member>);
+static_assert(!EpochBudgetTag<NoBudget> && !EpochBudgetTag<WordBudget> && !EpochBudgetTag<ThrowingBudget>);
+static_assert(!EpochBudgetTag<FamilyBudget> && EpochBrand<EpochOf<NoBudget>>);
+static_assert(detail::budget_bytes_of_<Member>() == Member::epoch_budget().raw());
+
+// A run of an epoch takes the bytes of its elements and the alignment of its
+// element, for the bump of its first element.
+static_assert(epoch_run_bytes<std::uint64_t>(3) == 3 * sizeof(std::uint64_t) + alignof(std::uint64_t));
+static_assert(epoch_run_bytes<std::uint8_t>(0) == alignof(std::uint8_t));
+
+// An epoch arena is its core and nothing more, and an epoch is one pointer to
+// that core.  The bump reads the first three fields of the core, which share
+// one cache line.
+static_assert(sizeof(EpochArena<Member>) == sizeof(detail::EpochCore));
 static_assert(sizeof(MemberEpoch) == sizeof(void*));
 
 // An epoch arena has no public constructor and does not move, and an epoch
@@ -105,7 +133,9 @@ static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().build_array<P
 // epoch.
 using EpochRef = core::Ref<int, EpochOf<Member>>;
 struct StatingOwner {
-    struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Family>{}]] Tag final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Family>{}]] Tag final {
+        static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{4096}; }
+    };
     EpochArena<Tag> arena = mint_epoch_arena<Tag>(Bytes{4096});
 };
 static_assert(core::ArenaKeeps<EpochRef, EpochOf<Member>> && !core::ArenaKeeps<EpochRef, Family>);
@@ -126,14 +156,14 @@ static_assert(keeps_no_scope_brand_in_an_epoch());
 // tag.
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<EpochOf<Member>>{}]]
     StatesAnEpoch final {};
-static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch> && core::ArenaKeeps<core::Ref<int, StatesAnEpoch>, StatesAnEpoch>);
+static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch>
+              && core::ArenaKeeps<core::Ref<int, StatesAnEpoch>, StatesAnEpoch>);
 static_assert(!core::detail::is_arena_tag_(^^EpochOf<Member>));
 
 // Each door of an epoch takes a type that it can keep, and no other one.  A
 // BumpArena keeps no borrow of an epoch.
 template <class Arena, class T>
-concept FillsHeld =
-    requires { std::declval<Arena>().array(std::declval<core::Alloc>(), 2, std::declval<T const&>()); };
+concept FillsHeld = requires { std::declval<Arena>().array(std::declval<core::Alloc>(), 2, std::declval<T const&>()); };
 template <class Arena, class T, class Make>
 concept BuildsHeld = requires {
     std::declval<Arena>().template build_array<T>(std::declval<core::Alloc>(), core::ElementCount{2},
@@ -265,14 +295,13 @@ static_assert(!core::StoresNoEpochBorrowOutside<ViewBehindFamilyRefBody>);
 static_assert(core::detail::brand_statement_v<EpochArena<Member>> == core::detail::BrandStatement::of_owner);
 static_assert(core::detail::brand_statement_v<MemberEpoch> == core::detail::BrandStatement::of_owner);
 template <class Object, class Tag>
-constexpr bool has_brand_of_tag =
-    std::is_same_v<decltype(core::to(std::declval<Object&>())), core::Ref<Object, Tag>>;
+constexpr bool has_brand_of_tag = std::is_same_v<decltype(core::to(std::declval<Object&>())), core::Ref<Object, Tag>>;
 static_assert(!has_brand_of_tag<EpochArena<Member>, Member> && !has_brand_of_tag<MemberEpoch, EpochOf<Member>>);
 
 // The closed surface of an epoch arena.
-inline constexpr core::TextView epoch_arena_names{"EpochArena with_epoch retained_bytes set_retained_limit "
-                                                  "retained_limit default_retained_bytes_limit max_blocks "
-                                                  "block_alignment brand_type"};
+inline constexpr core::TextView epoch_arena_names{"EpochArena with_epoch retained_bytes committed_bytes "
+                                                  "reserved_bytes refused_decommits set_retained_limit "
+                                                  "retained_limit default_retained_bytes_limit brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
 
 // The doors of an epoch.  An epoch states keeps_own_borrows{}, so the store

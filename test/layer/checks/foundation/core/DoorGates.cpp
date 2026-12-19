@@ -278,7 +278,9 @@ static_assert(!LinearTwinBody<BrokenFrameCall, Scope> && !StoringTwinBody<Broken
 // token and takes the Epoch, and it reads no call of a body that holds no
 // linear value.
 struct EpochOwner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {
+        static consteval ByteCount epoch_budget() noexcept { return ByteCount{4096}; }
+    };
     ::foundation::alloc::EpochArena<Member> arena =
         ::foundation::alloc::mint_epoch_arena<Member>(Quantity<unit::Byte, std::size_t>{4096});
 };

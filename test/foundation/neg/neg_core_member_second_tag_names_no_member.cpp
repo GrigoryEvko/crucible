@@ -9,7 +9,11 @@
 #include <cstddef>
 
 struct Holder {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Named final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Named final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
     struct[[= ::foundation::brand::arena_member_brand{}]] Spare final {};
     ::foundation::alloc::EpochArena<Named> named = ::foundation::alloc::mint_epoch_arena<Named>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});

@@ -63,10 +63,20 @@ namespace crucible {
 // brand of the arena, which no type tells apart.
 class PlanScratch {
 public:
-    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        // The bytes of one plan epoch: each spend of the sweep of a plan of a
+        // region of the record path, at its largest.  The body sums the spends
+        // of the sweep, so it stands in src/BackgroundThreadMemoryPlan.cpp,
+        // beside the sweep.  Only the constructor of PlanScratch, in the same
+        // file, reads it.
+        [[nodiscard]] static consteval ::fixy::ByteCount epoch_budget() noexcept;
+    };
     using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
-    explicit PlanScratch(::fixy::ArenaBlockSize block_size) noexcept
-        : arena{::fixy::mint_epoch_arena<Arena>(block_size)} {}
+
+    // The scratch of the budget of the tag, with first_step bytes committed
+    // (mint_epoch_arena of foundation/alloc/EpochArena.h).
+    explicit PlanScratch(::fixy::ArenaBlockSize first_step) noexcept;
+
     ::fixy::EpochArena<Arena> arena;
 };
 
@@ -74,9 +84,10 @@ public:
 // construction, and they stay for the life of the pipeline.  Vigil::Config
 // holds one, with these defaults.
 //
-//   scratch_retained  the bytes of blocks that each of the two scratch arenas
-//                     keeps when an epoch ends.  An arena that holds more
-//                     gives back each block but the first
+//   scratch_retained  the bytes that can hold a frame in each of the two
+//                     scratch arenas when an epoch ends.  The end of an epoch
+//                     gives back the frames of the pages past it that the
+//                     epoch touched, with one call of the kernel
 //                     (EpochArena::set_retained_limit)
 //   region_store      the count of regions that the region store holds.  A
 //                     publish into a full store sweeps the store one time
@@ -2275,9 +2286,10 @@ public:
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
         region_bytes(PublishStage const& stage) const noexcept;
 
-        // The bytes of blocks that the scratch arena of the publish stage
-        // holds.  A job of run_on_publish_stage writes the arena, so the read
-        // takes the proof of the publish stage.
+        // The bytes that the scratch arena of the publish stage keeps able to
+        // hold a frame (EpochArena::retained_bytes).  A job of
+        // run_on_publish_stage writes the arena, so the read takes the proof
+        // of the publish stage.
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
         publish_scratch_retained_bytes(PublishStage const& /*stage*/) const noexcept {
             return ::fixy::Quantity<::fixy::unit::Byte, size_t>{owner_.publish_scratch_.arena.retained_bytes()};
@@ -2422,8 +2434,9 @@ private:
     struct BuildState {
         // The arena of the trace graph and its CSR arrays.  An epoch covers
         // one work item: the build stage ends it after it moves the parts of
-        // the region into the message.  The constructor of BackgroundThread
-        // sets its retained limit (PipelineLimits::scratch_retained).
+        // the region into the message.  The mint commits its first 1 MiB.  The
+        // constructor of BackgroundThread sets its retained limit
+        // (PipelineLimits::scratch_retained).
         TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
 
         // The state of the trace build.
@@ -3004,7 +3017,8 @@ public:
         return held_().detect_state_(DetectStage{}).pending_ops.size();
     }
 
-    // The bytes of blocks that the scratch arena of the build stage holds.
+    // The bytes that the scratch arena of the build stage keeps able to hold
+    // a frame (EpochArena::retained_bytes).
     [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> build_scratch_retained_bytes() const noexcept {
         return ::fixy::Quantity<::fixy::unit::Byte, size_t>{
             held_().build_state_(BuildStage{}).scratch.arena.retained_bytes()};

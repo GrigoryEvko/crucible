@@ -420,8 +420,9 @@ target_link_libraries(crucible PUBLIC crucible_dialect)
 # claim of its root, src/foundation/alloc/Root.cpp, the slab heap,
 # src/foundation/alloc/SlabHeap.cpp, the refill and the flush of the bins of a
 # heap, src/foundation/alloc/Refill.cpp and Flush.cpp, the remote free,
-# src/foundation/alloc/Remote.cpp, and the node stacks of the huge spans,
-# src/foundation/alloc/Spans.cpp.  foundation starts no
+# src/foundation/alloc/Remote.cpp, the node stacks of the huge spans,
+# src/foundation/alloc/Spans.cpp, and the reservation and the commits of the
+# epoch arenas, src/foundation/alloc/EpochArena.cpp.  foundation starts no
 # thread.  `fixy` is a static
 # library for the same reason: it holds the cold bodies of fixy headers, the
 # probe of the machine topology, the door that starts and joins each thread of
@@ -438,6 +439,7 @@ add_library(foundation STATIC
   src/foundation/SingletonRoots.cpp
   src/foundation/SlotCell.cpp
   src/foundation/ThreadSlot.cpp
+  src/foundation/alloc/EpochArena.cpp
   src/foundation/alloc/Flush.cpp
   src/foundation/alloc/Refill.cpp
   src/foundation/alloc/Remote.cpp

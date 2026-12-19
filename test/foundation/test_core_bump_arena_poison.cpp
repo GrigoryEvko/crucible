@@ -27,7 +27,11 @@ namespace {
 
 // The owner of the epoch arena of the program.
 struct Scratch {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4096};
+        }
+    };
 
     ::foundation::alloc::EpochArena<Arena> arena = ::foundation::alloc::mint_epoch_arena<Arena>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});

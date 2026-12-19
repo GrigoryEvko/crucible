@@ -263,7 +263,9 @@ static_assert(!is_refused<CapturesMarkedOwnerOfTheBase>());
 // would be a borrow slot.  A class outside the base with the same mark is read
 // member by member below.
 struct EpochOwner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
+        static consteval ByteCount epoch_budget() noexcept { return ByteCount{4096}; }
+    };
     ::foundation::alloc::EpochArena<Scratch> arena;
 };
 struct CapturesEpoch {

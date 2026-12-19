@@ -56,10 +56,20 @@ struct Edge {
 // arena, which no type tells apart.
 class TraceScratch {
 public:
-    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        // The bytes of one build epoch: each spend of the build of a work of
+        // the record path, at its largest.  The body sums the spends of the
+        // build, so it stands in src/BackgroundThreadTraceBuild.cpp, after
+        // the types that it sums.  Only the constructor of TraceScratch, in
+        // the same file, reads it.
+        [[nodiscard]] static consteval ::fixy::ByteCount epoch_budget() noexcept;
+    };
     using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
-    explicit TraceScratch(::fixy::ArenaBlockSize block_size) noexcept
-        : arena{::fixy::mint_epoch_arena<Arena>(block_size)} {}
+
+    // The scratch of the budget of the tag, with first_step bytes committed
+    // (mint_epoch_arena of foundation/alloc/EpochArena.h).
+    explicit TraceScratch(::fixy::ArenaBlockSize first_step) noexcept;
+
     ::fixy::EpochArena<Arena> arena;
 };
 
