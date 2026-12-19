@@ -182,8 +182,12 @@ class SpinDeadline {
 public:
     // The deadline budget after now.  A sum past the last value of the
     // counter gives the last value.  The read takes the bare tag of Nondet
-    // (the gate).
+    // (the gate).  A budget of zero gives passed() with no read of the
+    // counter or of the rate, so a policy of no spin, such as
+    // SpinThenPark<0> of fixy/concurrent/EventCount.h, parks after one read
+    // of its condition.
     [[nodiscard]] static SpinDeadline after(eff::cap::Nondet /*nondet*/, SpinBudget budget) noexcept {
+        if (budget.raw() == 0) return passed();
         std::uint64_t end = 0;
         if (__builtin_add_overflow(::foundation::os::read_spin_counter(),
                                    ticks_of(detail::read_tick_rate_(), budget).raw(), &end)) {
@@ -197,9 +201,11 @@ public:
     [[nodiscard]] static constexpr SpinDeadline passed() noexcept { return SpinDeadline{0}; }
 
     // True when the counter is at the deadline or past it.  The read takes
-    // the bare tag of Nondet (the gate).
+    // the bare tag of Nondet (the gate).  The deadline of passed() is the
+    // value zero, which each value of the counter passes, so its check reads
+    // no counter.
     [[nodiscard]] bool has_passed(eff::cap::Nondet /*nondet*/) const noexcept {
-        return ::foundation::os::read_spin_counter() >= ticks_;
+        return ticks_ == 0 || ::foundation::os::read_spin_counter() >= ticks_;
     }
 
 private:
