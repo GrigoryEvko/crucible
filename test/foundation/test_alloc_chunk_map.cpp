@@ -70,6 +70,28 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 constexpr std::size_t kMapsBytes = std::size_t{1} << 20;
 constinit ::foundation::core::FixedText<kMapsBytes> maps_text{};
 
+// The owner of a window table of a test.  The test holds the table alone, so
+// the owner makes the proof of the one writer of the table at each publish
+// (the writers of a table of foundation/alloc/Window.h).
+class TestTable final {
+public:
+    [[nodiscard]] alloc::WindowTable const& table() const noexcept { return table_; }
+
+    void publish_host(alloc::WindowRecord record) noexcept {
+        alloc::WindowTableWriter<TestTable> const writer{};
+        alloc::publish_host_window(record, table_, writer);
+    }
+
+    [[nodiscard]] ::foundation::core::Result<alloc::WindowSlot, alloc::WindowTableError>
+    publish_device(alloc::WindowRecord record) noexcept {
+        alloc::WindowTableWriter<TestTable> const writer{};
+        return alloc::publish_device_window(record, table_, writer);
+    }
+
+private:
+    alloc::WindowTable table_{};
+};
+
 [[nodiscard]] alloc::Window reserve_capped(std::size_t cap) noexcept {
     alloc::WindowDiagnostic diagnostic{};
     return alloc::reserve_window(os::ReserveCap{cap}, ::foundation::core::to(diagnostic))
@@ -326,8 +348,9 @@ void mappings_follow_extents(TestRunnerCtx const& test) {
 
 void host_slot_only(TestRunnerCtx const& test) {
     alloc::Window const window = reserve_capped(4 * kGibibyte);
-    alloc::WindowTable table{};
-    alloc::publish_host_window(window.record(), table);
+    TestTable owner{};
+    owner.publish_host(window.record());
+    alloc::WindowTable const& table = owner.table();
     CRUCIBLE_TEST_ASSERT(test, table.host().base() == window.record().base());
     CRUCIBLE_TEST_ASSERT(test, table.host().chunk_map() == window.record().chunk_map());
     bool is_other_empty = true;
@@ -343,23 +366,23 @@ void host_slot_only(TestRunnerCtx const& test) {
 // compare records, so one window stands for each device here.
 void device_slots_fill_then_refuse(TestRunnerCtx const& test) {
     alloc::Window const window = reserve_capped(4 * kGibibyte);
-    alloc::WindowTable table{};
-    alloc::publish_host_window(window.record(), table);
+    TestTable owner{};
+    owner.publish_host(window.record());
     bool is_in_order = true;
     for (std::size_t device = 1; device < alloc::kWindowSlots; ++device) {
         alloc::WindowSlot const expected = alloc::WindowSlot::check(device).expect("a slot below kWindowSlots");
-        bool const is_expected = alloc::publish_device_window(window.record(), table)
+        bool const is_expected = owner.publish_device(window.record())
                                      .match([expected](alloc::WindowSlot slot) noexcept { return slot == expected; },
                                             [](alloc::WindowTableError) noexcept { return false; });
         is_in_order = is_in_order && is_expected;
     }
     CRUCIBLE_TEST_ASSERT(test, is_in_order);
     bool const is_full =
-        alloc::publish_device_window(window.record(), table)
+        owner.publish_device(window.record())
             .match([](alloc::WindowSlot) noexcept { return false; },
                    [](alloc::WindowTableError error) noexcept { return error == alloc::WindowTableError::table_full; });
     CRUCIBLE_TEST_ASSERT(test, is_full);
-    CRUCIBLE_TEST_ASSERT(test, table.host().base() == window.record().base());
+    CRUCIBLE_TEST_ASSERT(test, owner.table().host().base() == window.record().base());
     pass(test, "  device_slots_fill_then_refuse: PASSED\n");
 }
 

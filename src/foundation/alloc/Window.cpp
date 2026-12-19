@@ -358,13 +358,14 @@ core::Option<OwnedChunk> ChunkSource::take_dirty_chunk_of_other_node(os::NumaNod
         restart_dirty_chunk_(std::move(popped).expect("the test above found a dirty chunk"), owner));
 }
 
-void publish_host_window(WindowRecord record, WindowTable& table) noexcept {
+void detail::publish_host_window_(WindowRecord record, WindowTable& table) noexcept {
     CRUCIBLE_FATAL_INVARIANT(!record.is_empty());
     CRUCIBLE_FATAL_INVARIANT(table.host().is_empty());
     detail::WindowRecordDoor::place(table, kHostWindow, record);
 }
 
-core::Result<WindowSlot, WindowTableError> publish_device_window(WindowRecord record, WindowTable& table) noexcept {
+core::Result<WindowSlot, WindowTableError> detail::publish_device_window_(WindowRecord record,
+                                                                          WindowTable& table) noexcept {
     CRUCIBLE_FATAL_INVARIANT(!record.is_empty());
     for (WindowSlot const slot : core::IndexRange<kWindowSlots>{}) {
         if (slot == kHostWindow || !table.record(slot).is_empty()) continue;

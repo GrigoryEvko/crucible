@@ -130,11 +130,14 @@ struct RootDoor {
     // starting.
     static void start(AllocRoot& root) noexcept {
         WindowDiagnostic diagnostic{};
-        // The init publishes the host window through the Ref of its fill.
+        // The init publishes the host window through the Ref of its fill.  It
+        // runs on the one thread that moved the state word to starting, so it
+        // is the one writer of the window table.
+        WindowTableWriter<RootDoor> const writer{};
         reserve_window(core::to(diagnostic))
             .match(
-                [&root](Window window) noexcept {
-                    publish_host_window(root.host_source_.fill(std::move(window))->record(), root.windows_);
+                [&root, &writer](Window window) noexcept {
+                    publish_host_window(root.host_source_.fill(std::move(window))->record(), root.windows_, writer);
                 },
                 [&diagnostic](WindowFull) noexcept { core::fatal("{}", diagnostic.text()); });
         core::ByteCount const table_bytes{kHeapTableGuardBytes + kHeapTableSlotsBytes + kHeapTableGuardBytes};

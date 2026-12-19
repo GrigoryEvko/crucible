@@ -50,13 +50,23 @@
 //                                    a dirty chunk of the node, or of the
 //                                    first other node that holds one, as an
 //                                    OwnedChunk of a new life, or none
-//   publish_host_window(record, table)
+//   WindowTableWriter<Owner>         the proof of the one writer of a window
+//                                    table that Owner holds (the writers of a
+//                                    table)
+//   publish_host_window(record, table, writer)
 //                                    writes the record of the host window into
 //                                    the host slot of the table
-//   publish_device_window(record, table)
+//   publish_device_window(record, table, writer)
 //                                    writes the record of the window of a
 //                                    device into the first empty slot of a
 //                                    device, or gives table_full
+//
+// Writers of a table
+//   The window table holds the record of each window, and each reader of a
+//   slot reads it with a plain load (foundation/alloc/ChunkMap.h).  So each
+//   write needs the one writer of the table, before any heap of its window
+//   reads it.  Each publisher takes a WindowTableWriter, the proof of the
+//   one writer that only the owner of the table makes.
 //
 // Ladder
 //   The sizes are 1 TiB, 256 GiB, 64 GiB, 16 GiB, 4 GiB and 1 GiB.  A build
@@ -159,6 +169,7 @@
 // utils/rule-table.txt, and src/foundation/alloc/Window.cpp holds the
 // bodies.
 
+#include <foundation/SoleWriterProof.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Orphans.h>
@@ -456,18 +467,43 @@ reserve_window(::foundation::os::ReserveCap cap, ::foundation::core::Ref<WindowD
     return detail::reserve_window_(cap, *diagnostic);
 }
 
+// The proof of the one writer of a window table that Owner holds (the
+// writers of a table).  Only Owner makes one, and its own types keep one
+// writer of the table: the init of the root makes it on the thread that
+// moved the state word of the root, and a test makes it for a table of its
+// own.  A proof does not copy or move, so no holder keeps it past the call
+// that the owner made it for (foundation/SoleWriterProof.h).
+template <class Owner>
+using WindowTableWriter = ::foundation::SoleWriterProof<Owner, WindowTable>;
+
+namespace detail {
+
+// The bodies of the two publishers (src/foundation/alloc/Window.cpp).
+void publish_host_window_(WindowRecord record, WindowTable& table) noexcept;
+[[nodiscard]] ::foundation::core::Result<WindowSlot, WindowTableError>
+publish_device_window_(WindowRecord record, WindowTable& table) noexcept;
+
+}  // namespace detail
+
 // Writes the record of the host window into the host slot of the table.  The
-// record is not empty.  Only the init of the root calls it, one time, before
-// it gives a block of the window.
-void publish_host_window(WindowRecord record, WindowTable& table) noexcept;
+// record is not empty, and the host slot is empty.  Only the init of the
+// root calls it, one time, before it gives a block of the window.  The
+// writer proves the one writer of the table.
+template <class Owner>
+void publish_host_window(WindowRecord record, WindowTable& table, WindowTableWriter<Owner> const& /*writer*/) noexcept {
+    detail::publish_host_window_(record, table);
+}
 
 // Writes the record of the window of a device into the first empty slot after
 // the host slot, and gives that slot.  When each of the kWindowSlots - 1
 // slots of a device holds a record, the door writes nothing and gives
 // table_full.  The record is not empty.  Only the init of the window of a
-// device calls it, one time for each device, and the caller holds the table
-// alone.  Complexity: O(kWindowSlots).
+// device calls it, one time for each device, and the writer proves the one
+// writer of the table.  Complexity: O(kWindowSlots).
+template <class Owner>
 [[nodiscard]] ::foundation::core::Result<WindowSlot, WindowTableError>
-publish_device_window(WindowRecord record, WindowTable& table) noexcept;
+publish_device_window(WindowRecord record, WindowTable& table, WindowTableWriter<Owner> const& /*writer*/) noexcept {
+    return detail::publish_device_window_(record, table);
+}
 
 }  // namespace foundation::alloc

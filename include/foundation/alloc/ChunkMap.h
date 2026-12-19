@@ -446,8 +446,10 @@ enum class WindowTableError : std::uint8_t {
 // in each slot.  The window door writes the record of a slot one time, before
 // it gives a block of the window: the record of the host at the init of the
 // root, and the record of a device at the init of the window of the device.
-// The caller of each write holds the table alone, and each reader of a slot
-// got a heap of its window after the write.  So each read is a plain load.
+// Each write takes the proof of the one writer of the table, which only the
+// owner of the table makes (the writers of a table of
+// foundation/alloc/Window.h), and each reader of a slot got a heap of its
+// window after the write.  So each read is a plain load.
 class WindowTable final {
 public:
     constexpr WindowTable() noexcept = default;

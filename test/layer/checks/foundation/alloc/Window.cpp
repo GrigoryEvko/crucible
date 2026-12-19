@@ -37,6 +37,16 @@ template <class Chunk>
 concept GivesTheChunk = requires(ChunkSource& source, Chunk chunk) { source.set_owner(chunk, ChunkOwner::none); };
 static_assert(GivesTheChunk<OwnedChunk> && !GivesTheChunk<ChunkIndex> && !GivesTheChunk<ClaimedChunk>);
 
+// The writers of a table: the proof of an owner does not copy or move, so no
+// holder keeps it past its call, and only the owner of the proof makes one.
+// The fixtures neg_alloc_window_publish_with_no_writer and
+// neg_alloc_window_table_writer_outside_its_owner refuse a publish with no
+// proof and a proof outside its owner.
+struct SampleTableOwner final {};
+static_assert(!std::is_copy_constructible_v<WindowTableWriter<SampleTableOwner>>);
+static_assert(!std::is_move_constructible_v<WindowTableWriter<SampleTableOwner>>);
+static_assert(!std::is_default_constructible_v<WindowTableWriter<SampleTableOwner>>);
+
 // The diagnostic gives its text only to a caller that holds it.
 template <class D>
 concept ReadsTheText = requires(D&& diagnostic) { static_cast<D&&>(diagnostic).text(); };
