@@ -339,7 +339,6 @@ test/ | opted-out | 2 | ABI[meta-encode-inverts-decode] | -
 test/ | opted-out | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
 test/ | opted-out | 3 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | opted-out | 13 | ORACLE[block-std-philox4x32] | -
-test/ | opted-out | 16 | ORACLE[kernel-lists-threads] | the test of the thread names of a Vigil reads /proc/self/task, because no door of the base lists a directory
 test/ | opted-out | 2 | PROBE[address-body-tells] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions.  The count is the bound of the row before the split of its key, and the first write that reads each unit of the row lowers it
 test/ | opted-out | 2 | PROBE[case-compares-bytes] | -
 test/ | opted-out | 3 | PROBE[case-door-pointer] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, and the door test gives misaligned and null pointers
@@ -377,7 +376,6 @@ test/ | region | 1 | ABI[meta-encode-inverts-decode] | -
 test/ | region | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
 test/ | region | 1 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | region | 1 | ORACLE[block-std-philox4x32] | -
-test/ | region | 1 | ORACLE[kernel-lists-threads] | the test of the thread names of a Vigil reads /proc/self/task, because no door of the base lists a directory
 test/ | region | 1 | PROBE[address-body-tells] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions
 test/ | region | 1 | PROBE[arm-full-frame] | -
 test/ | region | 1 | PROBE[arm-outer-frame] | -
