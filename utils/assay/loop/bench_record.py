@@ -86,6 +86,10 @@ HASH_BLOCK = 1 << 20
 TICK_MS = 10
 # The bound of the pause check of the harness in ms, kPauseBoundNs of bench/bench_harness.h (the judgment).
 PAUSE_BOUND_MS = 1
+# The share of steal in percent by which the claim of assay.loop.bench still admits a core (SHARE_OUT_PCT there).  The
+# harness bounds the loss of a spinning thread by the same share of its window (kSpinLostShareDivisor of
+# bench/bench_harness.h), and the self-test of assay.loop.bench refuses two shares that differ (the judgment).
+CLAIM_SHARE_PCT = 0.1
 # The kinds of the drop of a report from a round: its cores lost a tick of steal in its sampled loop, a thread lost
 # more than the bound of the pause check, the round has a reason so no report of it counts, or the round has no such
 # report (the rounds).
@@ -190,9 +194,10 @@ def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
         )
     if kind == DROP_PAUSE:
         return (
-            f"the report {name} is dropped: it lost {number_of(report, 'pause_ns') / 1e6:.2f} ms to a pause, and a "
-            f"spinning thread {number_of(report, 'spin_lost_ns') / 1e6:.2f} ms, more than the bound of "
-            f"{PAUSE_BOUND_MS} ms of the pause check of the harness"
+            f"the report {name} is dropped: the measuring thread lost {number_of(report, 'pause_ns') / 1e6:.2f} ms "
+            f"to a pause, against a bound of {PAUSE_BOUND_MS} ms, and "
+            f"{number_of(report, 'spin_paused_threads'):.0f} spinning threads passed the bound of their window, "
+            f"with a largest loss of {number_of(report, 'spin_lost_ns') / 1e6:.2f} ms"
         )
     return f"the report {name} is dropped: {kind}"
 
@@ -537,8 +542,8 @@ def tick_note() -> str:
     """Return the note of the resolution of the judgment of a report, which each record of rounds states."""
     return (
         f"the steal column of /proc/stat counts in ticks of {TICK_MS} ms, so a sampled loop that lost less than one "
-        f"tick to steal reads as clean.  The pause check judges the measuring thread and each spinning thread at "
-        f"{PAUSE_BOUND_MS} ms"
+        f"tick to steal reads as clean.  The pause check judges the measuring thread at {PAUSE_BOUND_MS} ms, and each "
+        f"spinning thread at the larger of {PAUSE_BOUND_MS} ms and {CLAIM_SHARE_PCT:g} % of its window"
     )
 
 

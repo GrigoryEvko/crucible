@@ -1596,7 +1596,7 @@ void test_thread_delays_read_the_calling_thread() {
     for (bench::ThreadDelay const& delay : delays) {
         if (delay.tid != self) continue;
         ++found;
-        CHECK(delay.state == bench::ThreadRunState::Running && delay.cpu_ns > 0u);
+        CHECK(delay.state == bench::ThreadRunState::Running && delay.cpu_ns > 0u && delay.wall_ns > 0u);
     }
     CHECK(found == 1u);
 }
@@ -1632,10 +1632,11 @@ void test_pause_between_counts_steal_and_spinning_threads() {
     CHECK(unmeasured.basis == bench::PauseBasis::NotMeasured && unmeasured.steal_ticks == 2u);
 
     // The thread 7 runs at the first reading and makes no voluntary switch: it
-    // ran 8 ms of 10 ms, so it lost 2 ms.  The thread 9 waits at the first
+    // ran 8 ms of its 10 ms, so it lost 2 ms.  The thread 9 waits at the first
     // reading, and the thread 11 switches in the window: both park.
     using bench::ThreadRunState;
-    const bench::ThreadDelay running{.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 1000};
+    const bench::ThreadDelay running{
+        .tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 1000, .wall_ns = 1000};
     const bench::ThreadDelay waiting{.tid = ::fixy::process::ThreadId{9}, .state = ThreadRunState::Waiting};
     const bench::ThreadDelay switching{.tid = ::fixy::process::ThreadId{11},
                                        .state = ThreadRunState::Running,
@@ -1646,22 +1647,63 @@ void test_pause_between_counts_steal_and_spinning_threads() {
         with_threads({.wall_ns = 10000000, .cpu_ns = 10000000, .voluntary_switches = bench::VoluntarySwitches{4}});
     const bench::PauseReading late = with_other_delay(
         with_other_delay(
-            with_other_delay(busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 8001000}),
+            with_other_delay(
+                busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 8001000, .wall_ns = 10001000}),
             {.tid = ::fixy::process::ThreadId{9}, .state = ThreadRunState::Waiting}),
         {.tid = ::fixy::process::ThreadId{11},
          .state = ThreadRunState::Running,
          .switches = bench::VoluntarySwitches{4}});
     const bench::Pause spun = planted_pause(::fixy::side_as<ReadingBefore>(early), ::fixy::side_as<ReadingAfter>(late));
     CHECK(spun.spinning_threads == 1u && spun.parked_threads == 2u && spun.spin_lost_ns == 2000000u);
-    CHECK(spun.is_over_bound() && !spun.has_steal());
+    CHECK(spun.spin_paused_threads == 1u && spun.is_over_bound() && !spun.has_steal());
 
     // The same spinning thread that ran 9.5 ms of 10 ms lost 0.5 ms, under the
     // bound.
-    const bench::PauseReading close =
-        with_other_delay(busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 9501000});
-    const bench::Pause near = planted_pause(::fixy::side_as<ReadingBefore>(with_other_delay(quiet, running)),
-                                            ::fixy::side_as<ReadingAfter>(close));
+    const bench::Pause near = planted_pause(
+        ::fixy::side_as<ReadingBefore>(with_other_delay(quiet, running)),
+        ::fixy::side_as<ReadingAfter>(with_other_delay(
+            busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 9501000, .wall_ns = 10001000})));
     CHECK(near.spinning_threads == 1u && near.spin_lost_ns == 500000u && !near.is_over_bound());
+
+    // The thread is read before the clocks of the measuring thread at the first
+    // reading, and after them at the second, so its window is 12 ms and the
+    // window of the measuring thread 10 ms.  It ran 10 ms of its 12 ms, so it
+    // lost 2 ms, which the window of the measuring thread would hide.
+    const bench::Pause hidden = planted_pause(
+        ::fixy::side_as<ReadingBefore>(with_other_delay(quiet, running)),
+        ::fixy::side_as<ReadingAfter>(with_other_delay(
+            busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 10001000, .wall_ns = 12001000})));
+    CHECK(hidden.wall_ns == 10000000u && hidden.spin_lost_ns == 2000000u && hidden.is_over_bound());
+}
+
+// The bound of the loss of a spinning thread is 1 ms, or the share of the
+// claim of its window when that is larger: 0.1 % of 2 s is 2 ms.  A thread
+// that lost 3 ms of a window of 5 s stays under its bound of 5 ms, and a loss
+// of 6 ms passes it.
+void test_spin_bound_follows_the_share_of_the_claim() {
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    using bench::ThreadRunState;
+    CHECK(bench::spin_bound_ns(0) == bench::kPauseBoundNs);
+    CHECK(bench::spin_bound_ns(100000000) == bench::kPauseBoundNs);
+    CHECK(bench::spin_bound_ns(2000000000) == 2000000u);
+    constexpr std::uint64_t kLongNs = 5000000000;
+    const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
+    const bench::PauseReading start =
+        with_other_delay(quiet, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 1000, .wall_ns = 1000});
+    const bench::PauseReading end =
+        with_threads({.wall_ns = kLongNs, .cpu_ns = kLongNs, .voluntary_switches = bench::VoluntarySwitches{4}});
+    const auto lost_of = [&](std::uint64_t lost_ns) noexcept {
+        return planted_pause(::fixy::side_as<ReadingBefore>(start),
+                             ::fixy::side_as<ReadingAfter>(with_other_delay(end, {.tid = kOtherTid,
+                                                                                  .state = ThreadRunState::Running,
+                                                                                  .cpu_ns = 1000 + kLongNs - lost_ns,
+                                                                                  .wall_ns = 1000 + kLongNs})));
+    };
+    const bench::Pause admitted = lost_of(3000000);
+    CHECK(admitted.spin_lost_ns == 3000000u && admitted.spin_paused_threads == 0u && !admitted.is_over_bound());
+    const bench::Pause dropped = lost_of(6000000);
+    CHECK(dropped.spin_lost_ns == 6000000u && dropped.spin_paused_threads == 1u && dropped.is_over_bound());
 }
 
 // A plant replaces the count of voluntary switches of a reading and keeps
@@ -1854,6 +1896,7 @@ int main() {
     test_core_steals_read_the_real_stat();
     test_thread_delays_read_the_calling_thread();
     test_pause_between_counts_steal_and_spinning_threads();
+    test_spin_bound_follows_the_share_of_the_claim();
     test_planted_switches_replace_only_the_count();
     test_planted_pause_is_caught();
     test_planted_sleep_is_judged_by_run_delay();

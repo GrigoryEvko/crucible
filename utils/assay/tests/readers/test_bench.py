@@ -57,6 +57,7 @@ def read_cases(expect: testing.Expect) -> None:
                 spin_lost_ns=40_000,
                 spinning_threads=2,
                 parked_threads=1,
+                spin_paused_threads=1,
             ),
             REPORT,
         ]
@@ -68,9 +69,10 @@ def read_cases(expect: testing.Expect) -> None:
         and second is not None
         and first.is_stolen
         and (first.steal_cores, first.stolen_cores, first.spin_lost_ns) == (3, 1, 40_000)
-        and (first.spinning_threads, first.parked_threads) == (2, 1)
+        and (first.spinning_threads, first.parked_threads, first.spin_paused_threads) == (2, 1, 1)
         and not second.is_stolen
-        and second.steal_cores == 0,
+        and second.steal_cores == 0
+        and second.spin_paused_threads == 0,
     )
 
 

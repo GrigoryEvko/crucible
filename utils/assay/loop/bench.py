@@ -276,8 +276,12 @@ STEAL_RECORD = "steal-record.txt"
 RECENT_S = 30 * 60
 # The share of the busy time of a core, in percent, above which its recent steal puts it out of each claim, and the
 # share at most which it is low.  The vCPUs of luks-a lose a p90 of 0.030 % of their time to steal (the steal time).
-SHARE_OUT_PCT = 0.1
+# The harness bounds the loss of a spinning thread by the same share (kSpinLostShareDivisor of HARNESS), and the
+# self-test refuses two shares that differ.
+SHARE_OUT_PCT = bench_record.CLAIM_SHARE_PCT
 SHARE_LOW_PCT = 0.05
+HARNESS = Path("bench") / "bench_harness.h"
+SPIN_SHARE_LINE = "inline constexpr std::uint64_t kSpinLostShareDivisor = "
 # The age of the oldest line that a write of the record keeps, in seconds, and the size of the record in bytes above
 # which a write drops the older lines (the steal time).
 RECORD_KEEP_S = 24 * 3600
@@ -1706,6 +1710,15 @@ def self_test() -> int:
         parse(["--cores", "2", "bench_arena"]) == Request(True, False, ("bench_arena",), (), CoreCount(2))
         and parse(["--cores", "2", "--command", "--", "python3", "-V"])
         == Request(False, False, (), (), CoreCount(2), ("python3", "-V")),
+    )
+    shares = [
+        line.removeprefix(SPIN_SHARE_LINE).removesuffix(";")
+        for line in (REPO_ROOT / HARNESS).read_text(encoding="utf-8").splitlines()
+        if line.startswith(SPIN_SHARE_LINE)
+    ]
+    expect(
+        f"the harness bounds the loss of a spinning thread by the share of the claim, SHARE_OUT_PCT: {shares}",
+        len(shares) == 1 and shares[0].isdigit() and int(shares[0]) == round(100 / SHARE_OUT_PCT),
     )
     planted_report: dict[str, float | str] = {"name": "push", "p50": 10.0, "p99": 12.0, "max": 20.0}
     planted_round = bench_record.RunRecord(

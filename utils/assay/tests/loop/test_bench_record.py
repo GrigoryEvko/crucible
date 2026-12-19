@@ -222,7 +222,7 @@ def rounds_cases(expect: testing.Expect) -> None:
         [item.run for item in records] == ["r1", "r2", "r3", "r4", "r5"]
         and any("the round r3 does not count" in line for line in said)
         and any("in the round r2, the report pop is dropped: its cores lost 0 ticks" in line for line in said)
-        and any("in the round r5, the report push is dropped: it lost" in line for line in said),
+        and any("in the round r5, the report push is dropped: the measuring thread lost" in line for line in said),
     )
     expect(
         f"each report has its copies, the rounds that it needed and its drops by kind: {rows}",
@@ -274,8 +274,8 @@ BARE_METAL_LINES = [
     "loop bench: pop: p50 11.2 ns (q1 11.1, q3 11.3), p99 20.4 ns, max 31.2 ns, 5 clean copies, 5 rounds needed",
     (
         "loop bench: note: the steal column of /proc/stat counts in ticks of 10 ms, so a sampled loop that lost less "
-        "than one tick to steal reads as clean.  The pause check judges the measuring thread and each spinning thread "
-        "at 1 ms"
+        "than one tick to steal reads as clean.  The pause check judges the measuring thread at 1 ms, and each "
+        "spinning thread at the larger of 1 ms and 0.1 % of its window"
     ),
 ]
 

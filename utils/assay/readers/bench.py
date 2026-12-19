@@ -32,8 +32,10 @@ Report
     of the growth of the steal ticks of the cores of the claim over the
     sampled loop, steal_cores the count of the cores with a reading at both
     ends, and stolen_cores the count of them whose steal grew.  spin_lost_ns
-    is the longest time that a spinning thread did not run, and
-    spinning_threads and parked_threads count the other threads of each kind.
+    is the longest time that a spinning thread did not run, spinning_threads
+    and parked_threads count the other threads of each kind, and
+    spin_paused_threads counts the spinning threads whose loss passed the
+    bound of their window.
     A report with no such field reads as a report with no steal and no other
     thread.
 
@@ -59,6 +61,7 @@ OPTIONAL_NUMBERS = (
     "spin_lost_ns",
     "spinning_threads",
     "parked_threads",
+    "spin_paused_threads",
 )
 
 
@@ -88,6 +91,7 @@ class Report:
     spin_lost_ns: float = 0.0
     spinning_threads: float = 0.0
     parked_threads: float = 0.0
+    spin_paused_threads: float = 0.0
 
     @property
     def is_paused(self) -> bool:
