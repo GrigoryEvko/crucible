@@ -36,6 +36,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/CpuPinned.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Sched.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -2197,29 +2198,81 @@ void test_steal_windows_judge_the_window_and_the_next() {
     CHECK(bench::is_clean_steal_window(at_bound.view(), 0));
 }
 
+// How the thread of measure_parked comes to its wait: at once, or late, after
+// a spin of kLateParkNs in the state R, as a thread that the load of the host
+// keeps from its wait.
+enum class ParkStart : std::uint8_t {
+    at_once,
+    late
+};
+
+// The cap of the sampled loop of the Run of measure_parked, and the spin of a
+// late thread before its wait, two times the cap.  So a Run that starts while
+// the late thread spins ends while the thread still spins.
+constexpr std::size_t kParkedCapMs = 200;
+constexpr std::uint64_t kLateParkNs = 2 * kParkedCapMs * 1000000;
+
+// Polls the states of the threads of the process until the thread of
+// measure_parked has published its id at its wait and the harness reads that
+// thread in a state other than R.  The poll ends the process after kMostPolls
+// polls, with a nap of kNapNs between two polls: 10 s and the time of the
+// reads.  Complexity: O(n) in the threads of the process for each poll.
+void wait_for_park(::fixy::Atomic<::fixy::process::ThreadId> const& waiting_tid) noexcept {
+    constexpr std::uint64_t kNapNs = 100000;
+    constexpr std::uint32_t kMostPolls = 100000;
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const auto nap = ::fixy::time::mint_bounded_sleep<kNapNs>(startup);
+    for (std::uint32_t poll = 0; poll < kMostPolls; ++poll) {
+        const ::fixy::process::ThreadId tid = waiting_tid.load_acquire();
+        ::fixy::FixedList<bench::ThreadDelay, bench::kPauseThreads> delays{};
+        if (tid != ::fixy::process::ThreadId{}) bench::detail::read_thread_delays(delays);
+        for (bench::ThreadDelay const& delay : delays) {
+            if (delay.tid == tid && delay.state == bench::ThreadRunState::Waiting) return;
+        }
+        static_cast<void>(nap.sleep_for(kNapNs));
+    }
+    ::fixy::fatal("the parked thread of the fixture did not wait after {} polls of {} us", kMostPolls, kNapNs / 1000);
+}
+
 // The report of one Run with a thread that parks, and the steal that the test
 // plants in place of the steal clock (Run::steal_for_test), or no plant.  The
-// parked thread naps until the Run ends, so the first reading holds it and the
-// loop reads the steal at each end of a window.
-[[nodiscard]] bench::Report measure_parked(::fixy::Option<bench::PlantedSteal> plant) {
+// parked thread blocks in one futex wait, and the end of the Run wakes it.
+// The Run starts only after the harness reads the thread in that wait
+// (wait_for_park).  So the first reading holds the thread parked at each load
+// of the host, and the loop reads the steal at each end of a window.
+[[nodiscard]] bench::Report measure_parked(::fixy::Option<bench::PlantedSteal> plant, ParkStart start) {
     namespace eff = ::foundation::effects;
     using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-    constexpr std::uint64_t kNapNs = 50000;
-    ::fixy::Atomic<bool> is_measured{false};
-    auto parked = [&is_measured]() noexcept {
+    using Waiter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
+    ::fixy::Atomic<::fixy::process::ThreadId> waiting_tid{::fixy::process::ThreadId{}};
+    ::fixy::futex::FutexWord end_word{0};
+    auto parked = [&waiting_tid, &end_word, start]() noexcept {
         const ::fixy::InitLoadCtx startup{eff::testing::init()};
-        const auto nap = ::fixy::time::mint_bounded_sleep<kNapNs>(startup);
-        while (!is_measured.load_acquire()) {
-            static_cast<void>(nap.sleep_for(kNapNs));
+        const Waiter waiter{eff::testing::bg()};
+        if (start == ParkStart::late) {
+            const auto wall = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(startup);
+            const auto now = [&wall]() noexcept {
+                return wall.read(eff::testing::test().nondet).expect("a read of the monotonic clock").peek();
+            };
+            const std::uint64_t begin = now();
+            while (now() - begin < kLateParkNs) {}
+        }
+        waiting_tid.store_release(::fixy::process::current_thread(startup));
+        while (end_word.load_acquire() == 0) {
+            static_cast<void>(
+                ::fixy::futex::wait(waiter, end_word, 0).expect("the parked thread waits on the word of the end"));
         }
     };
-    auto measure = [&is_measured, plant]() noexcept {
-        bench::Run run = bench::Run("parked steal").samples(400).warmup(1).batch(1).max_wall_ms(200);
+    auto measure = [&waiting_tid, &end_word, plant]() noexcept {
+        const Waiter waker{eff::testing::bg()};
+        wait_for_park(waiting_tid);
+        bench::Run run = bench::Run("parked steal").samples(400).warmup(1).batch(1).max_wall_ms(kParkedCapMs);
         for (bench::PlantedSteal const& steal : plant) {
             static_cast<void>(run.steal_for_test(kTest, steal));
         }
         bench::Report report = run.measure([]() noexcept {});
-        is_measured.store_release(true);
+        end_word.store_release(1);
+        static_cast<void>(::fixy::futex::wake_all(waker, end_word).expect("the kernel wakes the parked thread"));
         return report;
     };
     auto values = ::fixy::thread::run_beside(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
@@ -2239,8 +2292,8 @@ void test_steal_windows_judge_the_window_and_the_next() {
 // so no window judges the report, as before the clock.
 void test_planted_steal_judges_parked_windows() {
     constexpr std::uint64_t kStolenNs = 500000;
-    bench::Report const stolen =
-        measure_parked(::fixy::some(bench::PlantedSteal{.cores = 2, .stolen_window = 3, .stolen_ns = kStolenNs}));
+    bench::Report const stolen = measure_parked(
+        ::fixy::some(bench::PlantedSteal{.cores = 2, .stolen_window = 3, .stolen_ns = kStolenNs}), ParkStart::at_once);
     if (stolen.pause.basis == bench::PauseBasis::NotMeasured) return;
     CHECK(stolen.pause.parked_threads >= 1u);
     CHECK(stolen.pause.steal_source == bench::StealSource::Clock && stolen.pause.clock_cores == 2u);
@@ -2251,18 +2304,33 @@ void test_planted_steal_judges_parked_windows() {
     CHECK(*stolen.window_steal_ns.view().get(2).expect("the report has window 2") == 0u);
     CHECK(stolen.clean_windows + 2 == stolen.window_count && stolen.steal_unknown_windows == 0u);
 
-    bench::Report const torn = measure_parked(::fixy::some(bench::PlantedSteal{.cores = 2, .torn_window = 1}));
+    bench::Report const torn =
+        measure_parked(::fixy::some(bench::PlantedSteal{.cores = 2, .torn_window = 1}), ParkStart::at_once);
     if (torn.pause.basis == bench::PauseBasis::NotMeasured) return;
     CHECK(torn.window_rule == bench::WindowRule::Park && torn.steal_unknown_windows == 2u);
     CHECK(*torn.window_steal_ns.view().get(1).expect("the report has window 1") == bench::kStealNotKnown);
     CHECK(torn.clean_windows + 3 == torn.window_count);
 
-    bench::Report const unplanted = measure_parked(::fixy::none);
-    CHECK(unplanted.pause.parked_threads >= 1u);
+    bench::Report const unplanted = measure_parked(::fixy::none, ParkStart::at_once);
+    CHECK(unplanted.pause.parked_threads >= 1u && unplanted.pause.spinning_threads == 0u);
     CHECK(unplanted.window_rule == bench::WindowRule::None && !unplanted.is_window_judged);
     ::fixy::report(::fixy::Sink::Err,
                    "test_bench_harness: the planted steal of {} us in window 3 left {} of {} windows clean\n",
                    kStolenNs / 1000, stolen.clean_windows, stolen.window_count);
+}
+
+// A thread that comes late to its wait still parks in the report.  The late
+// thread spins in the state R for two times the cap of the Run before its
+// wait, as a thread that the load of the host keeps from its wait.  The
+// fixture starts the Run only after the harness reads the thread in its wait,
+// so the first reading holds the thread parked.  A Run that starts at once
+// reads the thread in R at its first reading, and the thread makes no switch
+// before the last reading, so the report counts it as spun.
+void test_late_park_counts_the_thread_parked() {
+    bench::Report const late = measure_parked(::fixy::none, ParkStart::late);
+    if (late.pause.basis == bench::PauseBasis::NotMeasured) return;
+    CHECK(late.pause.parked_threads >= 1u && late.pause.spinning_threads == 0u);
+    CHECK(late.window_rule == bench::WindowRule::None && !late.is_window_judged);
 }
 
 }  // namespace
@@ -2308,6 +2376,7 @@ int main() {
     test_steal_clock_judges_a_run_with_no_windows();
     test_steal_windows_judge_the_window_and_the_next();
     test_planted_steal_judges_parked_windows();
+    test_late_park_counts_the_thread_parked();
     test_processor_of_stat();
     test_environment_values();
     test_texts_of_reports();
