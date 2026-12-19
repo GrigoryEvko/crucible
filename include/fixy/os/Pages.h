@@ -86,6 +86,7 @@
 #include <fixy/Tags.h>
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/ThpMode.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Pinned.h>
 #include <foundation/core/Array.h>
@@ -123,39 +124,6 @@ enum class ThpSetting : std::uint32_t {
     allowed = 0,
     refused = 1,
 };
-
-// The THP mode of the system (THP mode).  always gives a huge page to each
-// fault of an aligned range that one fits, madvise only to a range of
-// MADV_HUGEPAGE, and never to no range.
-enum class ThpMode : std::uint8_t {
-    always,
-    madvise,
-    never,
-};
-
-// The text of the file of the THP mode: three words and an end of line, with
-// room to spare.
-inline constexpr std::size_t kThpModeTextBytes = 64;
-
-// The text of the file of the THP mode, as the kernel wrote it: a value from
-// outside the process (fixy/Tagged.h).
-using ThpModeText = ::fixy::Tagged<::foundation::core::FixedText<kThpModeTextBytes>, ::fixy::tags::source::External>;
-
-// The validator of the text of the THP mode (fixy/Tagged.h): the mode that
-// the first bracket pair of the text names, or einval for a text with no pair
-// or a word that names no mode.  Complexity: linear in the text.
-struct ThpModeOfText {
-    using earned_tag = ::fixy::tags::source::Sanitized;
-    [[nodiscard]] static ::foundation::core::Result<ThpMode, ::foundation::os::Errno>
-    check(::foundation::core::FixedText<kThpModeTextBytes>&& text) noexcept;
-};
-
-// The THP mode that the text names, through its validator (THP mode).
-[[nodiscard]] inline ::foundation::core::Result<ThpMode, ::foundation::os::Errno>
-parse_thp_mode(ThpModeText&& text) noexcept {
-    return ::fixy::validate<ThpModeOfText>(std::move(text))
-        .map([](::fixy::Tagged<ThpMode, ::fixy::tags::source::Sanitized> mode) noexcept { return mode.value(); });
-}
 
 // A context that reads the THP mode: one that owns IO and Block (THP mode).
 template <typename Ctx>

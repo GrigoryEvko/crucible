@@ -1263,15 +1263,15 @@ probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, Li
     return traits;
 }
 
-// The mode of transparent huge pages: the kernel writes each mode and brackets
-// the active one, as in "always [madvise] never".
-[[nodiscard]] ThpMode probe_thp_mode_(PathBuilder const& root) noexcept {
+// The mode of transparent huge pages of the file of the tree, through the one
+// parse of fixy/os/ThpMode.h, or no value for a file that the probe cannot
+// read or that names no mode.  A text past the capacity of the parse names no
+// mode.
+[[nodiscard]] Option<::fixy::pages::ThpMode> probe_thp_mode_(PathBuilder const& root) noexcept {
     Value const contents = read_value(PathBuilder{root}.add("/kernel/mm/transparent_hugepage/enabled"));
-    base_core::TextView const text = text_of(contents.text());
-    if (base_core::find(text, base_core::TextView{"[always]"}).is_some()) return ThpMode::Always;
-    if (base_core::find(text, base_core::TextView{"[madvise]"}).is_some()) return ThpMode::Madvise;
-    if (base_core::find(text, base_core::TextView{"[never]"}).is_some()) return ThpMode::Never;
-    return ThpMode::Unknown;
+    FixedText<::fixy::pages::kThpModeTextBytes> text{};
+    if (text.append(text_of(contents.text())).is_err()) return none;
+    return ::fixy::pages::parse_thp_mode(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(text))).ok();
 }
 
 // The sizes of the huge pages of the host, in ascending order, from the names
@@ -1441,7 +1441,8 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
 
     topology_detail::PathBuilder const root{alloc, io, block, sysfs_root};
     thp_mode_ = topology_detail::probe_thp_mode_(root);
-    hugepage_2mb_ = thp_mode_ == ThpMode::Always || thp_mode_ == ThpMode::Madvise;
+    hugepage_2mb_ = thp_mode_.is_some_and(
+        [](::fixy::pages::ThpMode mode) noexcept { return ::fixy::pages::gives_huge_pages(mode); });
     huge_page_sizes_ = topology_detail::probe_huge_page_sizes_(root);
 
     topology_detail::CpuNames const names = topology_detail::probe_cpu_vendor_and_model_(io, block);

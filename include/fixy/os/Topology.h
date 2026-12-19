@@ -25,6 +25,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/os/CpuList.h>
+#include <fixy/os/ThpMode.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -254,15 +255,6 @@ private:
     CoreType type_ = CoreType::Uniform;
 };
 
-// The mode of transparent huge pages: always, on a request of the madvise
-// call, or never.  Unknown when the probe read no mode.
-enum class ThpMode : std::uint8_t {
-    Unknown,
-    Always,
-    Madvise,
-    Never,
-};
-
 // How near two CPUs are: the finest level of the topology that holds both.
 // Same is one CPU, Sibling is one core, L3Group is one L3 cache, Node is one
 // NUMA node and Package is one socket.  Remote shares none of them, and a
@@ -460,8 +452,9 @@ public:
     // ask-for-it mode.
     [[nodiscard]] bool hugepage_2mb_available() const noexcept { return hugepage_2mb_; }
 
-    // The mode of transparent huge pages.
-    [[nodiscard]] ThpMode thp_mode() const noexcept { return thp_mode_; }
+    // The mode of transparent huge pages that the tree names (fixy/os/ThpMode.h),
+    // or no value when the probe read no mode.
+    [[nodiscard]] Option<::fixy::pages::ThpMode> thp_mode() const noexcept { return thp_mode_; }
 
     // The most sizes of huge pages that the probe keeps.
     static constexpr std::size_t huge_page_size_capacity = 8;
@@ -686,7 +679,7 @@ private:
     HeapArray<AffinityMask> clusters_{};
     HeapArray<CpuTraits> traits_{};
     AffinityMask present_{};
-    ThpMode thp_mode_ = ThpMode::Unknown;
+    Option<::fixy::pages::ThpMode> thp_mode_{};
     FixedList<std::size_t, huge_page_size_capacity> huge_page_sizes_{};
 
     // The position of a node id, or no value for an id that names no node.

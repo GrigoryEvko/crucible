@@ -96,7 +96,9 @@ void test_one_group_without_smt() {
     CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 0).core_type() == CoreType::Uniform);
     CRUCIBLE_TEST_ASSERT(kTest, traits(topo, 0).capacity().is_none() && traits(topo, 0).preferred_rank().is_none());
     CRUCIBLE_TEST_ASSERT(kTest, topo.present_cpus() == topo.online_cpus());
-    CRUCIBLE_TEST_ASSERT(kTest, topo.thp_mode() == ThpMode::Madvise && topo.hugepage_2mb_available());
+    CRUCIBLE_TEST_ASSERT(kTest, topo.thp_mode()
+                                    == ::fixy::Option<::fixy::pages::ThpMode>::some(::fixy::pages::ThpMode::madvise));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.hugepage_2mb_available());
     CRUCIBLE_TEST_ASSERT(kTest, topo.huge_page_sizes().size() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.huge_page_sizes().get(0).expect("two sizes") == 2 * kMiB);
     CRUCIBLE_TEST_ASSERT(kTest, *topo.huge_page_sizes().get(1).expect("two sizes") == 1024 * kMiB);
@@ -118,9 +120,11 @@ void test_one_group_with_smt() {
     tree.cpu_file(15, "online", "0");
     tree.write("devices/system/cpu/present", "0-15");
     tree.node(0, "0-14", "10");
+    tree.write("kernel/mm/transparent_hugepage/enabled", "always madvise never");
 
     Topology const topo = probe(tree);
     CRUCIBLE_TEST_ASSERT(kTest, topo.num_smt_threads() == 15 && topo.num_cores() == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.thp_mode().is_none() && !topo.hugepage_2mb_available());
     CRUCIBLE_TEST_ASSERT(kTest, count_caches(topo, 2, CacheKind::Unified) == 8);
     CRUCIBLE_TEST_ASSERT(kTest, is_cache(topo, 9, 2, CacheKind::Unified, 1024 * kKiB, "1,9"));
     // The list of a cache keeps only the online CPUs.
