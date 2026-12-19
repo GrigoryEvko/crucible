@@ -1,7 +1,8 @@
 // The calibration of the profile of a host (fixy/os/HostProfile.h).  The run
-// measures the host one time and writes the profile into the directory of its
-// first argument, under the name of the identity of the host, and it prints the
-// text of the profile.
+// measures the host one time and writes the profile into the directory of the
+// host profiles of the user, or into the directory of its first argument,
+// under the name of the identity of the host, and it prints the text of the
+// profile.
 //
 // Measures
 //   handoff     the median one-way latency of a cache line between a CPU of
@@ -33,27 +34,49 @@
 //               wait on another core of one group, for a waiter that sleeps
 //               in the kernel: the waker waits 50 microseconds before each
 //               wake.
+//   trust       the confidence of the SMT level from the first allowed CPU
+//               with a sibling: the handoff of the pair against the handoff
+//               of two cores of one group, and the speed of two loops on the
+//               multiplier of the pair at once against one alone.  A pair
+//               that hands off as two cores at 80 % or more of their time and
+//               keeps 90 % of its speed shares no core: contradicted.  A pair
+//               at half the time or less that keeps 80 % or less: measured.
+//               The L3 group level is measured when the handoff in each group
+//               is below three quarters of each handoff out of it, and
+//               contradicted else.  Each answer folds into the trust of the
+//               kept profile of the host (observe_confidence of
+//               fixy/os/MachineModel.h), so a second run that measures the
+//               same answer makes the level stable.
 //   The clock under load stays unmeasured: it needs the APERF and MPERF
 //   registers, which a process with no root cannot read.
 //
 // Stability
 //   On a VM whose vCPUs float over the cores of the host, the matrix of one
 //   run can differ from the matrix of the next.  The profile of such a host
-//   holds the measures of its one run.
+//   holds the measures of its one run, and the trust of each run since the
+//   identity of the host last changed.  A run is thus also the probe of the
+//   drift: a contradicted SMT level whose pairs start to slow each other
+//   becomes measured again.
 //
 // Command
 //   On a quiet host with no claim, so the run can pin a thread to each CPU:
 //
-//       ./build-bench/bench/bench_host_calibrate /home/user/.cache/crucible
+//       ./build-bench/bench/bench_host_calibrate
+//       ./build-bench/bench/bench_host_calibrate /scratch/profiles
 //
-//   With no argument, the run prints the profile and writes no file.
+//   With no argument, the run writes the profile into the directory of the
+//   host profiles of the user (host_profile_directory_of), which the load of
+//   the host facts of each process reads.  An argument names another
+//   directory.  The run makes each missing directory of the path first.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Args.h>
+#include <fixy/os/Environment.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/HostProfile.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Topology.h>
@@ -180,15 +203,22 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
     return ::fixy::narrow<std::uint32_t>(latency).value_or(0xFFFFFFFF);
 }
 
-// A CPU of the group on another core than first, else the SMT sibling of
-// first, else no CPU.
-[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> partner_in(Topology const& topology, AffinityMask const& group,
-                                                          ::fixy::CpuIndex first) noexcept {
+// A CPU of the group on another core than first, or no CPU.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> core_partner_in(Topology const& topology, AffinityMask const& group,
+                                                               ::fixy::CpuIndex first) noexcept {
     AffinityMask const siblings = topology.siblings_of(first);
     for (::fixy::CpuIndex const cpu : group) {
         if (cpu != first && !siblings.holds(cpu)) return ::fixy::Option<::fixy::CpuIndex>::some(cpu);
     }
-    return siblings.first();
+    return ::fixy::none;
+}
+
+// A CPU of the group on another core than first, else the SMT sibling of
+// first, else no CPU.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> partner_in(Topology const& topology, AffinityMask const& group,
+                                                          ::fixy::CpuIndex first) noexcept {
+    ::fixy::Option<::fixy::CpuIndex> const core = core_partner_in(topology, group, first);
+    return core.is_some() ? core : topology.siblings_of(first).first();
 }
 
 // The groups of the matrix (the measures), each cut to the CPUs that the
@@ -462,13 +492,75 @@ struct alignas(256) InterferenceBlock {
     return near * 100 > far * 115 ? 128 : 64;
 }
 
-// The release of the running kernel, or "unknown".
-[[nodiscard]] ::fixy::FixedText<64> kernel_release() noexcept {
-    ::fixy::FixedText<64> text{};
-    if (os::read_file(kTest.cap().io, kTest.cap().block, "/proc/sys/kernel/osrelease", text).is_err()) {
-        text.append(::fixy::TextView{"unknown"}).expect("a word fits 64 characters");
+// The rounds of the loop of one thread of a co-run on the multiplier.
+constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
+
+// The time of a loop bound on the multiplier of the core of the CPU: eight
+// chains of multiplies with no dependence between them, so the loop fills the
+// multiplier and a second thread on the same core halves it.
+[[nodiscard]] std::uint64_t run_multiplier(::fixy::CpuIndex cpu, ::fixy::Atomic<std::uint64_t>& arrivals,
+                                           std::uint64_t target) noexcept {
+    pin_to(cpu);
+    arrive(arrivals, target);
+    std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    ::fixy::FixedArray<std::uint64_t, 8> chains{1, 2, 3, 4, 5, 6, 7, 8};
+    for (std::size_t round = 0; round < kMultiplierRounds; ++round) {
+        for (::fixy::Index<8> const chain : ::foundation::core::IndexRange<8>{}) {
+            chains.set(chain, chains.at(chain) * 6364136223846793005ULL + 1442695040888963407ULL);
+        }
     }
-    return text;
+    bench::do_not_optimize(chains);
+    return bench::detail::read_monotonic_ns() - started_ns;
+}
+
+// The time of one loop on the multiplier alone, over the time of the slower
+// of two loops on the two CPUs at once (CoRunSpeed of fixy/os/HostProfile.h).
+[[nodiscard]] CoRunSpeed measure_co_run(::fixy::CpuIndex first, ::fixy::CpuIndex second) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    ::fixy::Atomic<std::uint64_t> alone_arrivals{0};
+    auto const alone = ::fixy::thread::run_joined_raw_probe(
+                           ctx, kTest, "one loop on the multiplier alone", ::fixy::thread::ThreadOptions{},
+                           [first, &alone_arrivals]() noexcept { return run_multiplier(first, alone_arrivals, 1); })
+                           .expect("the loop starts and joins");
+    ::fixy::Atomic<std::uint64_t> pair_arrivals{0};
+    auto const pair = ::fixy::thread::run_joined_raw_probe(
+                          ctx, kTest, "two loops on the multiplier at once", ::fixy::thread::ThreadOptions{},
+                          [first, &pair_arrivals]() noexcept { return run_multiplier(first, pair_arrivals, 2); },
+                          [second, &pair_arrivals]() noexcept { return run_multiplier(second, pair_arrivals, 2); })
+                          .expect("the two loops start and join");
+    std::uint64_t const slower =
+        ::fixy::max(pair.at(::foundation::core::index<0>()), pair.at(::foundation::core::index<1>()));
+    std::uint64_t const permille = slower == 0 ? 0 : alone.at(::foundation::core::index<0>()) * 1000 / slower;
+    return CoRunSpeed{::fixy::narrow<std::uint32_t>(permille).value_or(0xFFFFFFFF)};
+}
+
+// The confidence of the SMT level from the first allowed CPU with an allowed
+// sibling and with a CPU of another core in its group, or declared when the
+// host has no such CPU.  Complexity: two handoffs and three loops on the
+// multiplier, after a walk of the allowed CPUs.
+[[nodiscard]] LevelConfidence measure_sibling_level(Topology const& topology, ::fixy::View<AffinityMask const> groups,
+                                                    AffinityMask const& allowed) noexcept {
+    os::OfferedSpinArm const plain_word = os::spin_choice_of_process().word;
+    for (::fixy::CpuIndex const cpu : allowed) {
+        AffinityMask own_group{};
+        for (AffinityMask const& group : groups) {
+            if (group.holds(cpu)) own_group = group;
+        }
+        ::fixy::Option<::fixy::CpuIndex> sibling = AffinityLattice::meet(topology.siblings_of(cpu), allowed).first();
+        ::fixy::Option<::fixy::CpuIndex> core = core_partner_in(topology, own_group, cpu);
+        if (sibling.is_none() || core.is_none()) continue;
+        ::fixy::CpuIndex const pair = std::move(sibling).value_or(cpu);
+        ::fixy::CpuIndex const other = std::move(core).value_or(cpu);
+        SiblingMeasure const measure{
+            .pair_handoff = Nanoseconds{measure_handoff(cpu, pair, WaitKind::Pause, plain_word)},
+            .core_handoff = Nanoseconds{measure_handoff(cpu, other, WaitKind::Pause, plain_word)},
+            .co_run = measure_co_run(cpu, pair),
+        };
+        bench::print("  sibling pair {} {}: handoff {} ns against {} ns of two cores, co-run {} permille\n", cpu.raw(),
+                     pair.raw(), measure.pair_handoff.raw(), measure.core_handoff.raw(), measure.co_run.raw());
+        return sibling_confidence_of(measure);
+    }
+    return LevelConfidence::declared;
 }
 
 // The arm of the profile of a spin arm of the core, or no slot.
@@ -503,13 +595,77 @@ void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::f
                  is_written ? ::fixy::TextView{"is written"} : ::fixy::TextView{"is not written"});
 }
 
+// Makes each directory of the absolute path directory that is missing, from
+// the root down.  A directory that exists stays, and a make that fails for
+// another reason leaves the write after it to report the failure.
+// Complexity: one make for each part of the path.
+void make_directories(::fixy::TextView directory) noexcept {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    ::fixy::AbsolutePath const root =
+        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/"}))
+            .expect("the root is an absolute path");
+    ::fixy::fs::open_root_directory(ctx, root).match(
+        [&ctx, directory](::fixy::fs::DirectoryHandle handle) noexcept {
+            auto const make_up_to = [&ctx, &handle, directory](std::size_t end) noexcept {
+                os::PathText<::fixy::kPathBytes> part{};
+                part.append(directory.prefix_up_to(end).suffix_after(1)).expect("a part of a path fits a path");
+                if (part.size() == 0) return;
+                static_cast<void>(
+                    ::fixy::fs::make_directory_at(ctx, handle.ref(), part.c_text(), ::fixy::fs::FileMode::owner_all));
+            };
+            std::size_t position = 0;
+            for (char const character : directory) {
+                if (character == '/' && position > 0) make_up_to(position);
+                ++position;
+            }
+            make_up_to(directory.size());
+        },
+        [](os::Errno) noexcept {});
+}
+
+// The directory of the profile of the run: the first argument, else the
+// directory of the host profiles of the user, else no directory.
+[[nodiscard]] ::fixy::Option<ProfileDirectory> profile_directory_of_run() noexcept {
+    return ::fixy::os::args().get(1).match(
+        [](::fixy::CText argument) noexcept -> ::fixy::Option<ProfileDirectory> {
+            ProfileDirectory directory{};
+            if (directory.append(argument.view()).is_err()) return ::fixy::none;
+            return ::fixy::Option<ProfileDirectory>::some(directory);
+        },
+        []() noexcept { return host_profile_directory_of(*::fixy::env::switches()); });
+}
+
+// The trust of the kept profile of the identity in the directory, with the
+// declaration of a trusted SMT level for each level that it did not measure,
+// or the declaration alone when the directory holds no such profile.
+// Complexity: one read of a file and its parse.
+[[nodiscard]] LevelTrust kept_trust_in(::fixy::Option<ProfileDirectory> const& directory, Topology const& topology,
+                                       HostIdentity const& identity) noexcept {
+    LevelTrust const declared = LevelTrust::of_declaration(SmtDeclaration::trusted);
+    return directory.match(
+        [&topology, &identity, declared](ProfileDirectory const& kept) noexcept {
+            ::fixy::FixedText<32> const name = profile_file_name(identity);
+            ProfileDirectory path = kept;
+            path.append(::fixy::TextView{"/"}).expect("a directory and a name fit a path");
+            path.append(name.view()).expect("a directory and a name fit a path");
+            return os::mint_absolute_path_text(path).match(
+                [&topology, &identity](auto absolute) noexcept {
+                    HostProfile const kept_profile = load_host_profile(
+                        kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(), topology, identity);
+                    return trust_of(kept_profile, SmtDeclaration::trusted);
+                },
+                [declared](os::Errno) noexcept { return declared; });
+        },
+        [declared]() noexcept { return declared; });
+}
+
 }  // namespace
 
 int main() {
     bench::elevate_priority();
     ::fixy::InitLoadCtx const init{eff::testing::init()};
     Topology const topology = Topology::load(init);
-    ::fixy::FixedText<64> const kernel = kernel_release();
+    ::fixy::FixedText<64> const kernel = read_kernel_release(kTest.cap().io, kTest.cap().block);
     HostIdentity const identity = host_identity_of(topology, kernel.view());
     AffinityMask const allowed = ::fixy::sched::read_affinity(init, bench::detail::affinity_read_key)
                                      .map([&topology](AffinityMask mask) noexcept {
@@ -571,11 +727,21 @@ int main() {
         profile.set_futex_wake(Nanoseconds{::fixy::max(std::uint32_t{1}, measure_futex_wake(first_core, other))});
     }
 
+    // The trust: the measures of the SMT level and of the L3 group level fold
+    // into the trust of the kept profile of the host (the drift).
+    ::fixy::Option<ProfileDirectory> const directory = profile_directory_of_run();
+    profile.set_trust(kept_trust_in(directory, topology, identity)
+                          .observe(TopologyLevel::l3_group, group_confidence_of(profile))
+                          .observe(TopologyLevel::sibling, measure_sibling_level(topology, groups.view(), allowed)));
+
     ::foundation::core::HeapText const text =
         format_host_profile(kTest.cap().alloc, profile).expect("the profile of the host fits its capacity");
     bench::print("{}", text.view());
-    for (::fixy::CText const directory : ::fixy::os::args().get(1)) {
-        write_profile(directory.view(), identity, text.view());
-    }
+    directory.match(
+        [&identity, &text](ProfileDirectory const& kept) noexcept {
+            make_directories(kept.c_text().view());
+            write_profile(kept.c_text().view(), identity, text.view());
+        },
+        []() noexcept { bench::print("  the run has no directory of the profiles, so it writes no profile\n"); });
     return 0;
 }
