@@ -11,6 +11,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/AsymmetricFence.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/os/Membarrier.h>
 #include <fixy/os/ThreadTasks.h>
 
@@ -30,15 +31,26 @@ using ::foundation::core::Atomic;
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 
 // A context of a background thread that can block, which admits the
-// membarrier call and starts the threads of the race.
+// membarrier call of a mint.  The threads of the race start from a
+// BgLoadCtx, whose Nondet and Alloc the waits of the race take.
 using RaceCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
 
 constexpr std::uint32_t kRounds = 20000;
 
+// A thread that waits for a step of its peer spins for kWaitSpinNanos, and
+// then parks on the event count that the peer notifies after the step.  The
+// spin is longer than a round when each thread has a core, so the threads
+// race with no park.  A thread whose peer has no core parks, and its core
+// runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
+
 // The words of the race, and the handshake of its rounds.  The heavy thread
 // clears A and B, then opens the round, and the light thread runs the round
 // that it sees open.  Each round reports the load of the light thread, and
-// the heavy thread compares it with its own load.
+// the heavy thread compares it with its own load.  The open and the report
+// each notify an event count.  The fence of a notify or of a wait comes
+// before the store of a thread or after its load, so it hides no lost order.
 struct Race {
     Atomic<std::uint32_t> first{0};
     Atomic<std::uint32_t> second{0};
@@ -46,36 +58,41 @@ struct Race {
     Atomic<std::uint32_t> light_round{0};
     Atomic<std::uint32_t> light_saw{0};
     Atomic<std::uint32_t> lost{0};
+    ::fixy::concurrent::EventCount opened{};
+    ::fixy::concurrent::EventCount reported{};
 };
 
 // The count of the rounds in which both loads read zero, over kRounds rounds
 // of the race on the fence.
 [[nodiscard]] std::uint32_t lost_orders(::fixy::concurrent::AsymmetricFence const& fence) {
     Race race{};
-    auto light = [&race, &fence]() noexcept {
+    auto light = [&race, &fence](auto const& thread_ctx) noexcept {
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
-            while (race.open_round.load_acquire() != round)
-                CRUCIBLE_SPIN_PAUSE;
+            ::fixy::concurrent::wait_for<WaitPolicy>(
+                thread_ctx, race.opened, [&race, round]() noexcept { return race.open_round.load_acquire() == round; });
             race.first.store_release(1);
             fence.light();
             race.light_saw.store_release(race.second.load_acquire());
             race.light_round.store_release(round);
+            race.reported.notify_one(thread_ctx);
         }
     };
-    auto heavy = [&race, &fence]() noexcept {
+    auto heavy = [&race, &fence](auto const& thread_ctx) noexcept {
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
             race.first.store_release(0);
             race.second.store_release(0);
             race.open_round.store_release(round);
+            race.opened.notify_one(thread_ctx);
             race.second.store_release(1);
             fence.heavy();
             std::uint32_t const heavy_saw = race.first.load_acquire();
-            while (race.light_round.load_acquire() != round)
-                CRUCIBLE_SPIN_PAUSE;
+            ::fixy::concurrent::wait_for<WaitPolicy>(thread_ctx, race.reported, [&race, round]() noexcept {
+                return race.light_round.load_acquire() == round;
+            });
             if (heavy_saw == 0 && race.light_saw.load_acquire() == 0) static_cast<void>(race.lost.fetch_add_acq_rel(1));
         }
     };
-    ::fixy::thread::run_joined(RaceCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(light),
+    ::fixy::thread::run_joined(::fixy::BgLoadCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(light),
                                std::move(heavy))
         .expect("the test starts the two threads of the race");
     return race.lost.load_acquire();
