@@ -15,7 +15,8 @@ namespace eff = ::foundation::effects;
 namespace {
 struct AccountTag final {};
 using Account = ::fixy::spin::BlockingLocked<std::uint64_t, AccountTag, ::fixy::GateLevel{1}>;
-using BlockCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
+using BlockCtx =
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 
 void transfer(BlockCtx const& ctx, Account& from, Account& to) noexcept {
     from.with(ctx, [&to](auto const& held, std::uint64_t& source) noexcept {

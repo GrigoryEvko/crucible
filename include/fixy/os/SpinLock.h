@@ -98,6 +98,7 @@
 //     the rule owners refuses a door of a context outside the entry points.
 
 #include <fixy/os/Futex.h>
+#include <fixy/os/SpinBudget.h>
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
@@ -105,6 +106,7 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
 #include <foundation/algebra/lattices/WaitLattice.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -230,10 +232,11 @@ private:
     ::foundation::core::Atomic<bool> is_held_{false};
 };
 
-// A lock whose waiter sleeps on a futex until the holder releases.  The
-// state word is the three-state mutex from Drepper's "Futexes Are
-// Tricky": free, held with no waiter, and held with a waiter that the
-// release must wake.  An uncontended acquisition and release cost one
+// A lock whose waiter spins one wake cost and then sleeps on a futex until
+// the holder releases (lock_contended_).  The state word is the three-state
+// mutex from Drepper's "Futexes Are Tricky": free, held with no waiter, and
+// held with a waiter that the release must wake.  An uncontended acquisition
+// and release cost one
 // compare-exchange and one exchange, and no system call.  The sleep and
 // the wake go through the futex door of fixy/os/Futex.h, with the key of the
 // futex call that the gate door minted.  Its gate is the blocking gate below,
@@ -265,12 +268,25 @@ private:
     template <class>
     friend class LockHold;
 
+    // Takes the lock for a gate door with a context.  A wait that sleeps
+    // first posts the open envelopes of the heap of the thread, so no remote
+    // free waits in its outbox while it sleeps (foundation/alloc/Outbox.h).
+    void lock(key_type key, ::foundation::effects::cap::Alloc alloc) noexcept {
+        if (state_.cas_acq_rel(kFree, kHeld).is_ok()) return;
+        auto const before_sleep = [alloc]() noexcept {
+            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
+            static_cast<void>(flushed);
+        };
+        lock_contended_(key, before_sleep);
+    }
+
+    // Takes the lock for the owner door with no context
+    // (with_at_owner_start_or_end), which has no tag of Alloc for a flush.
+    // That door runs at the start or the end of its owner.
     void lock(key_type key) noexcept {
-        state_.cas_acq_rel(kFree, kHeld)
-            .match([](::foundation::core::Unit) noexcept {},
-                   [this, key](::foundation::core::CasRefusal<std::uint32_t> refusal) noexcept {
-                       lock_contended_(key, refusal.observed);
-                   });
+        if (state_.cas_acq_rel(kFree, kHeld).is_ok()) return;
+        auto const before_sleep = []() noexcept {};
+        lock_contended_(key, before_sleep);
     }
 
     [[nodiscard]] bool try_lock() noexcept { return state_.cas_acq_rel(kFree, kHeld).is_ok(); }
@@ -285,18 +301,40 @@ private:
     static constexpr std::uint32_t kHeld = 1;
     static constexpr std::uint32_t kContended = 2;
 
-    // The contended path marks the word contended before each sleep, so
-    // the holder's release knows to wake a waiter.  The loop ends when an
-    // exchange finds the word free: the thread then holds the lock, and
-    // the word stays contended, because another waiter may still sleep.
-    // Each end of a sleep reads the word again with the exchange, so the
-    // way that the sleep ended does not matter.  The word is a cell of this
-    // lock, so the kernel can refuse a sleep only for a broken process.
-    [[gnu::cold, gnu::noinline]] void lock_contended_(key_type key, std::uint32_t observed) noexcept {
-        if (observed != kContended) {
-            observed = state_.exchange_acq_rel(kContended);
-        }
+    // The contended path first spins by the wait budget of the process on
+    // the engine of foundation/os/WaitEngine.h, one wake cost.  The spin reads
+    // the word, and it takes the lock with a compare-exchange only when a read
+    // finds the word free.  A holder of a short section thus gives the lock
+    // to a waiter with no system call on either side.  A read that finds the
+    // word contended ends the spin at once: a sleeper waits, so the spinner
+    // queues behind it in the futex and takes no lock ahead of it.  A release
+    // leaves the word free when it wakes a sleeper, so a spinner that reads
+    // free at that moment can still take the lock first.  The woken sleeper
+    // then marks the word contended again and sleeps once more.  After the
+    // spin, the path runs before_sleep, and then marks the word contended
+    // with an exchange before each sleep, so the holder's release knows to
+    // wake a waiter.  The loop ends when an exchange finds the word free: the
+    // thread then holds the lock, and the word stays contended, because
+    // another waiter may still sleep.  Each end of a sleep reads the word
+    // again with the exchange, so the way that the sleep ended does not
+    // matter.  The word is a cell of this lock, so the kernel can refuse a
+    // sleep only for a broken process.
+    template <class BeforeSleep>
+    [[gnu::cold, gnu::noinline]] void lock_contended_(key_type key, BeforeSleep& before_sleep) noexcept {
+        bool is_taken = false;
+        auto const takes_a_free_lock = [this, &is_taken]() noexcept {
+            std::uint32_t const seen = state_.load_acquire();
+            if (seen == kFree) is_taken = state_.cas_acq_rel(kFree, kHeld).is_ok();
+            return is_taken || seen == kContended;
+        };
+        auto const ends_the_spin = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
+        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(::fixy::time::detail::read_wait_budget_(),
+                                                                       takes_a_free_lock, ends_the_spin));
+        if (is_taken) return;
+        before_sleep();
+        std::uint32_t observed = state_.exchange_acq_rel(kContended);
         while (observed != kFree) {
+            static_cast<void>(sleeps_.fetch_add_acq_rel(1U));
             static_cast<void>(::fixy::futex::detail::wait_on(key, state_, kContended, ::foundation::core::none)
                                   .expect("the kernel refused the futex wait of a blocking lock on its own word"));
             observed = state_.exchange_acq_rel(kContended);
@@ -308,7 +346,13 @@ private:
                               .expect("the kernel refused the futex wake of a blocking lock on its own word"));
     }
 
+    // The futex sleeps of the waiters, for a test (count_sleeps_for_test of
+    // Locked).  Each waiter adds one before each sleep, and only the
+    // contended path writes it, so the hot path pays no add.
+    [[nodiscard]] std::uint32_t count_sleeps_() const noexcept { return sleeps_.load_acquire(); }
+
     ::fixy::futex::FutexWord state_{kFree};
+    ::foundation::core::Atomic<std::uint32_t> sleeps_{0};
 };
 
 // The hold of a bare lock that a gate door took: its end gives the lock back
@@ -401,9 +445,10 @@ concept CtxMayAcquireSpin = eff::IsCtx<CtxT> && eff::CtxOwnsCapability<CtxT, eff
 
 // A context that may wait on a blocking gate: one that may use the futex door
 // (CtxMayUseFutex of fixy/os/Futex.h), so the door mints the key of the futex
-// call from it.
+// call from it, and that owns Alloc, because a wait that sleeps posts the
+// outbox of the heap of the thread first (foundation/alloc/Outbox.h).
 template <typename CtxT>
-concept CtxMayBlock = ::fixy::futex::CtxMayUseFutex<CtxT>;
+concept CtxMayBlock = ::fixy::futex::CtxMayUseFutex<CtxT> && eff::CtxOwnsCapability<CtxT, eff::Effect::Alloc>;
 
 // The rule of design note 2, one clause for both strategies.
 // A strategy on either side of the kernel split picks its rule, so the
@@ -714,7 +759,11 @@ public:
     constexpr auto with(CtxT const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
         LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
-        substrate_.lock(key);
+        if constexpr (waits_in_kernel(Strategy)) {
+            substrate_.lock(key, eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));
+        } else {
+            substrate_.lock(key);
+        }
         LockHold<substrate_t> const hold{substrate_, key};
         return detail::call_gate_body_(held, static_cast<Body&&>(body));
     }
@@ -898,7 +947,7 @@ public:
     constexpr auto with(CtxT const& ctx, Body&& body) & noexcept {
         LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
-        substrate_.lock(key);
+        take_with_(key, ctx);
         LockHold<substrate_t> const hold{substrate_, key};
         return detail::call_gate_body_(held, static_cast<Body&&>(body), data_);
     }
@@ -907,7 +956,7 @@ public:
     constexpr auto with(CtxT const& ctx, Body&& body) const& noexcept {
         LockedCtx<CtxT, Level> const held = eff::mint_held_context<Level>(ctx);
         auto const key = detail::lock_key_<substrate_t>(ctx);
-        substrate_.lock(key);
+        take_with_(key, ctx);
         LockHold<substrate_t> const hold{substrate_, key};
         T const& data = data_;
         return detail::call_gate_body_(held, static_cast<Body&&>(body), data);
@@ -1074,6 +1123,29 @@ private:
         }
     }
 
+    // Takes the bare lock for a door with a context.  A blocking lock gets the
+    // tag of Alloc of the context, so a wait that sleeps posts the outbox of
+    // the thread first.
+    template <typename CtxT>
+    constexpr void take_with_(typename substrate_t::key_type key, CtxT const& ctx) const noexcept {
+        if constexpr (waits_in_kernel(Strategy)) {
+            substrate_.lock(key, eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));
+        } else {
+            substrate_.lock(key);
+        }
+    }
+
+public:
+    // The futex sleeps of the waiters of a blocking lock, for a test that
+    // makes a waiter sleep past the spin of its budget.  The door takes a
+    // context that owns Test.
+    template <class CtxT>
+        requires(waits_in_kernel(Strategy)) && eff::CtxOwnsCapability<CtxT, eff::Effect::Test>
+    [[nodiscard]] std::uint32_t count_sleeps_for_test(CtxT const& /*ctx*/) const noexcept {
+        return substrate_.count_sleeps_();
+    }
+
+private:
     // The lock word changes under a const Locked, so it is mutable.  The data
     // follows the lock, on the same line when it fits.
     mutable substrate_t substrate_{};

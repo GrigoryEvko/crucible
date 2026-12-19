@@ -1,7 +1,8 @@
 // Locks that own their data (Locked of fixy/os/SpinLock.h).  A body gets the
 // data only inside the lock, a body that takes two arguments gets the held
 // context first, a try runs no body while another holder has the lock, and
-// four threads that add to one count under the lock lose no step.  A held
+// four threads that add to one count under the lock lose no step, and a
+// waiter of a blocking lock sleeps on the futex past its spin.  A held
 // context takes a lock of a deeper level: a chain of three levels, and a
 // blocking lock that narrows its context to take a spin lock.
 //
@@ -165,6 +166,38 @@ void check_blocking_lock_excludes(::fixy::BgLoadCtx const& bg) {
                          locked.with(bg, [](Counts const& counts) noexcept { return counts.added; }) == 4 * per_thread);
 }
 
+// A holder that keeps a blocking lock past the spin of each waiter makes the
+// waiters sleep on the futex.  The holder keeps the lock until it reads a
+// futex sleep of a waiter, so the test does not depend on the time of a spin:
+// with no futex path, the holder keeps the lock for ever and the timeout of
+// ctest ends the test.  Each waiter then takes the lock after the release,
+// and no step is lost.
+void check_blocking_lock_sleeps_past_its_spin(::fixy::BgLoadCtx const& bg) {
+    spin::BlockingLocked<Counts, CountTag, kCountLevel> locked{};
+    ::fixy::Atomic<bool> is_holding{false};
+    auto holder = [&locked, &is_holding](auto const& ctx) noexcept {
+        locked.with(ctx, [&locked, &is_holding](Counts& counts) noexcept {
+            is_holding.store_release(true);
+            while (locked.count_sleeps_for_test(kTest) == 0) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            ++counts.added;
+        });
+    };
+    auto waiter = [&locked, &is_holding](auto const& ctx) noexcept {
+        while (!is_holding.load_acquire()) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        locked.with(ctx, [](Counts& counts) noexcept { ++counts.added; });
+    };
+    ::fixy::thread::run_joined_raw_probe(bg, kTest, "a holder keeps one lock until a waiter sleeps on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(holder), auto{waiter},
+                                         std::move(waiter))
+        .expect("the thread door starts the holder and the waiters");
+    CRUCIBLE_TEST_ASSERT(kTest, locked.count_sleeps_for_test(kTest) >= 1);
+    CRUCIBLE_TEST_ASSERT(kTest, locked.with(bg, [](Counts const& counts) noexcept { return counts.added; }) == 3);
+}
+
 // The same for a spin lock.  Each thread makes a context that may spin, and
 // a body of the thread door holds no context.
 void check_spin_lock_excludes(::fixy::BgLoadCtx const& bg) {
@@ -196,6 +229,7 @@ int main() {
     check_blocking_lock_narrows_to_a_spin_lock();
     check_try_of_a_held_lock_runs_no_body(bg);
     check_blocking_lock_excludes(bg);
+    check_blocking_lock_sleeps_past_its_spin(bg);
     check_spin_lock_excludes(bg);
     ::fixy::check::pass(kTest, "test_os_locked: PASSED\n");
     return 0;

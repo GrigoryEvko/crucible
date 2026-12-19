@@ -4790,7 +4790,7 @@ fixy_neg_compile_test(neg_sess_event_log_returned_events_of_local
   "neg_sess_event_log_returned_events_of_local\\.cpp:19:[0-9]+: error: this function gives back a borrow of the local log"
   "and that object ends with the frame of the function")
 fixy_neg_compile_test(neg_locked_body_keeps_a_view_of_events
-  "neg_locked_body_keeps_a_view_of_events\\.cpp:42:16: error: use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) &"
+  "neg_locked_body_keeps_a_view_of_events\\.cpp:43:16: error: use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 
 # An event exists only through a factory or the decoder, and a log does

@@ -48,6 +48,7 @@
 #include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/Futex.h>
+#include <fixy/os/SpinLock.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/Platform.h>
@@ -631,6 +632,41 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
         .expect("the host starts the waker");
 }
 
+// A waiter of a blocking lock that sleeps posts the outbox of its thread
+// before its sleep.  The waiter frees the blocks and takes the lock.  The
+// holder keeps the lock until it reads a futex sleep of the waiter, so the
+// waiter takes the sleep path.  True when the waiter holds no open envelope
+// after it took the lock.
+[[nodiscard]] bool lock_sleep_posts_the_outbox(Blocks& blocks) noexcept {
+    struct LockTag final {};
+    ::fixy::spin::BlockingLocked<std::uint64_t, LockTag, ::fixy::GateLevel{1}> locked{};
+    core::Atomic<bool> is_holding{false};
+    bool is_flushed = false;
+    auto holder = [&locked, &is_holding]() noexcept {
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        locked.with(ctx, [&locked, &is_holding](std::uint64_t& count) noexcept {
+            is_holding.store_release(true);
+            while (locked.count_sleeps_for_test(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}) == 0)
+                CRUCIBLE_SPIN_PAUSE;
+            ++count;
+        });
+    };
+    auto waiter = [&locked, &is_holding, &blocks, &is_flushed]() noexcept {
+        free_open(blocks);
+        ParkCtx const ctx{::foundation::effects::testing::bg()};
+        while (!is_holding.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
+        locked.with(ctx, [](std::uint64_t& count) noexcept { ++count; });
+        is_flushed = open_envelopes_of_thread() == 0;
+    };
+    ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                         ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                                         "the holder keeps one lock until its waiter sleeps on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(holder), std::move(waiter))
+        .expect("the host starts the holder and the waiter");
+    return is_flushed;
+}
+
 // The deadline of the wait with a deadline: 10 s, which the wait never
 // reaches, because its condition holds at its second call.
 constexpr std::uint64_t kDeadlineNanos = 10000000000ULL;
@@ -638,7 +674,9 @@ constexpr std::uint64_t kDeadlineNanos = 10000000000ULL;
 // A wait of an event count, in each of its three forms, and a park of a park
 // word flush the outbox of the thread before they can park.  The condition
 // of each one reads the count of the open envelopes of its thread at its call
-// after the flush, and holds, so no thread sleeps in the test.
+// after the flush, and holds, so no thread sleeps there.  A seat of a sleep
+// roster and a blocking lock flush it before they sleep, and those cases
+// sleep on purpose.
 void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
@@ -744,9 +782,16 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 free_open(blocks);
                 return search_until_the_outbox_is_empty();
             });
+            bool const is_home_after_roster = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
+            bool const is_flushed_by_lock = lock_sleep_posts_the_outbox(blocks);
             return is_flushed_by_wait && is_home_after_wait && is_flushed_by_lent_wait && is_home_after_lent_wait
                 && is_flushed_by_deadline_wait && is_home_after_deadline_wait && is_flushed_by_park
-                && is_home_after_park && is_flushed_by_roster && holds_each_block(heap);
+                && is_home_after_park && is_flushed_by_roster && is_home_after_roster && is_flushed_by_lock
+                && holds_each_block(heap);
         });
         return is_posted;
     });
