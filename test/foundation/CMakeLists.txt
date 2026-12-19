@@ -3885,6 +3885,11 @@ target_link_libraries(test_alloc_extent_claim PRIVATE fixy)
 # and a wake ends the wait of each waiter of a word.
 foundation_test(test_os_word_wait)
 target_link_libraries(test_os_word_wait PRIVATE fixy)
+# The claim registry of foundation/os/ClaimRegistry.h: claims and finds on one
+# thread, four racers on eight keys, a waiter that parks on a claim in the
+# middle, and a child of a fork that takes a claim of its parent over.
+foundation_test(test_os_claim_registry)
+target_link_libraries(test_os_claim_registry PRIVATE fixy)
 # The dirty chunks of foundation/alloc/Window.h: the census of a release, the
 # new life of a take, the stacks of the nodes, and eight threads that send
 # chunks through one stack.  The tsan preset runs it with no suppression.
