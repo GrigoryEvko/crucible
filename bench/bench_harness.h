@@ -1189,6 +1189,16 @@ template <class Fn>
 // thread by its run delay, and the mean wait of its arrivals can fall below
 // kWaitBoundNs.
 //
+// The order of the own reads: the first reading reads the files of the
+// measuring thread after its clocks, and the second reads them before its
+// clocks.  So each wait that the run delay of the thread counts ends inside
+// the wall window, and it starts inside it too, because a thread that waits
+// reads nothing.  The run delay and the CPU time of the thread then fit in
+// its wall window.  With the files read outside the clock pair, a wait beside
+// a read counted in the run delay and not in the window: under a load of
+// twelve sleepers on its CPU, a run delay of 43863 us came out of a window of
+// 29252 us.
+//
 // Each other thread of the process that lives at the start and at the end of
 // the sampled loop gives its run delay from /proc/self/task/TID/schedstat.  A
 // run delay shows two threads on one core.  A thread that starts and ends in
@@ -1347,6 +1357,23 @@ struct PlantedSwitches {
     VoluntarySwitches before{};
     VoluntarySwitches after{};
 };
+
+// A wait that a test plants in each reading of the pause check of a Run,
+// between the clock pair and the files of the measuring thread
+// (Run::pause_gap_for_test).  At the gap, the reading spins until it has lost
+// lost_ns of its wall time, its wall time minus its CPU time, or until
+// kPlantedGapCapNs of wall time pass.  A thread of the test that spins on the
+// CPU of the measuring thread takes that CPU from the reading, so the loss is
+// a run delay of the measuring thread at a known place of the reading.  The
+// plant is a value and no borrow, so a frame body that captures a Run by
+// reference still stores no borrow.
+struct PlantedGap {
+    std::uint64_t lost_ns = 0;
+};
+
+// The most wall time of one planted wait: a plant that no thread contends
+// ends after 1 s, and its reading lost less than the plant asks.
+inline constexpr std::uint64_t kPlantedGapCapNs = 1000000000;
 
 // The pause of one Run (the pause check).
 struct Pause {
@@ -1835,12 +1862,14 @@ using ProcFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
 // handle, and a reading of it is not measured.  stat is /proc/stat, which
 // each reading reads for the steal of the cores of the claim: the cores of
 // CRUCIBLE_BENCH_CORE_ORDER, which loop bench sets.  A run with no such
-// variable, as under ctest, reads no steal.
+// variable, as under ctest, reads no steal.  gap is the wait that a test
+// plants in each reading, or none.
 struct PauseFiles {
     ProcFile status{};
     ProcFile schedstat{};
     ProcFile stat{};
     CoreOrder cores{};
+    ::fixy::Option<PlantedGap> gap{};
 };
 
 // Opens the file of procfs at the absolute path for a read, under the root
@@ -1948,34 +1977,59 @@ inline void fill_own_pause(OwnTexts const& texts, WindowClock const& clock, Paus
     reading.basis = PauseBasis::LostTime;
 }
 
+// The planted wait of a test at the gap of one reading (PlantedGap): a spin
+// until the calling thread has lost the planted time of its wall time, or
+// until kPlantedGapCapNs pass.  A clock that does not read ends the wait.  A
+// reading with no plant waits for nothing.
+inline void wait_planted_gap(::fixy::Option<PlantedGap> const& gap) noexcept {
+    for (PlantedGap const& planted : gap) {
+        WindowClock const start = read_window_clock();
+        while (start.is_read) {
+            WindowClock const now = read_window_clock();
+            if (!now.is_read) break;
+            std::uint64_t const wall_ns = now.wall_ns - start.wall_ns;
+            std::uint64_t const cpu_ns = now.cpu_ns - start.cpu_ns;
+            std::uint64_t const lost_ns = wall_ns > cpu_ns ? wall_ns - cpu_ns : 0;
+            if (lost_ns >= planted.lost_ns || wall_ns >= kPlantedGapCapNs) break;
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    }
+}
+
 // The first reading of the pause check (the pause check): the steal of the
 // cores of the claim, the run delay of each thread of the process, then the
-// files and the clocks of the measuring thread.  The listing and its opens
+// clocks and the files of the measuring thread.  The listing and its opens
 // then come before the window, and the steal reading holds each of them.  The
-// reads cost a read of /proc/stat, a listing of /proc/self/task and some reads
-// of procfs, outside the timed regions.
+// clocks come before the files, so the run delay of the measuring thread
+// starts inside its wall window (the order of the own reads).  The reads cost
+// a read of /proc/stat, a listing of /proc/self/task and some reads of procfs,
+// outside the timed regions.
 [[nodiscard, gnu::noinline]] inline ::fixy::Side<side::ReadingBefore, PauseReading>
 read_pause_before(PauseFiles const& files) noexcept {
     PauseReading reading{};
     read_core_steals(files, reading.steal);
     read_thread_delays(reading.others);
+    WindowClock const clock = read_window_clock();
+    wait_planted_gap(files.gap);
     OwnTexts texts{};
     const bool is_read = read_own_files(files, texts).is_ok();
-    WindowClock const clock = read_window_clock();
     if (is_read) fill_own_pause(texts, clock, reading);
     return ::fixy::side_as<side::ReadingBefore>(std::move(reading));
 }
 
-// The second reading of the pause check (the pause check): the clocks and the
-// files of the measuring thread, then the run delay of each thread of the
+// The second reading of the pause check (the pause check): the files and the
+// clocks of the measuring thread, then the run delay of each thread of the
 // process, then the steal of the cores of the claim.  The listing and its
-// opens then come after the window, inside the steal reading.
+// opens then come after the window, inside the steal reading.  The files come
+// before the clocks, so the run delay of the measuring thread ends inside its
+// wall window (the order of the own reads).
 [[nodiscard, gnu::noinline]] inline ::fixy::Side<side::ReadingAfter, PauseReading>
 read_pause_after(PauseFiles const& files) noexcept {
     PauseReading reading{};
-    WindowClock const clock = read_window_clock();
     OwnTexts texts{};
     const bool is_read = read_own_files(files, texts).is_ok();
+    wait_planted_gap(files.gap);
+    WindowClock const clock = read_window_clock();
     read_thread_delays(reading.others);
     read_core_steals(files, reading.steal);
     if (is_read) fill_own_pause(texts, clock, reading);
@@ -3764,6 +3818,19 @@ public:
         return *this;
     }
 
+    // A door for a test of the order of the readings of the pause check.
+    // Each reading of the Run waits by the planted gap between its clock pair
+    // and the files of the measuring thread (PlantedGap).  A test that spins a
+    // thread on the CPU of the measuring thread plants a run delay there, and
+    // the order of the own reads keeps it out of the run delay and in the
+    // lost time.  A Run with no plant waits for nothing.
+    [[nodiscard("builder chain result is discarded — did you forget .measure(...)?")]]
+    Run& pause_gap_for_test(::fixy::TestRunnerCtx const& test, PlantedGap gap) noexcept {
+        static_cast<void>(test);
+        planted_gap_ = ::fixy::some(gap);
+        return *this;
+    }
+
     // Cap the Run's total wall time. `ms=0` disables the cap (fall
     // back to the raw samples_ × batch iteration count). Default
     // budget is 10 seconds per Run — enough for stable p99.9 on any
@@ -3900,7 +3967,7 @@ public:
             ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{S}, 0.0);
         size_t filled = 0;
 
-        SampleWindow window = start_window_(pinned_cpu);
+        SampleWindow window = start_window_(pinned_cpu, planted_gap_);
         // The windows share the samples and the time that the cap leaves
         // after the warmup (the windows).
         const std::uint64_t used_ns = window.start_ns - start_all_ns;
@@ -4059,7 +4126,8 @@ private:
         return opening;
     }
 
-    [[nodiscard, gnu::noinline]] static SampleWindow start_window_(::fixy::Option<::fixy::CpuIndex> pinned_cpu) {
+    [[nodiscard, gnu::noinline]] static SampleWindow start_window_(::fixy::Option<::fixy::CpuIndex> pinned_cpu,
+                                                                   ::fixy::Option<PlantedGap> const& gap) {
         SampleWindow window{};
         window.freq_start = detail::read_cpu_freq_hz(pinned_cpu);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
@@ -4072,6 +4140,7 @@ private:
             window.sched_pre_idx = sw->timeline_write_index();
 #endif
         window.pause_files = detail::open_pause_files();
+        window.pause_files.gap = gap;
         window.pause_before = detail::read_pause_before(window.pause_files);
         // The watched threads and the room of their losses come before the
         // clocks of the start, so the loop makes no allocation.
@@ -4407,6 +4476,10 @@ private:
     // The counts of voluntary switches that a test plants in the two
     // readings of the pause check (pause_switches_for_test), or none.
     ::fixy::Option<PlantedSwitches> planted_switches_{};
+
+    // The wait that a test plants in the two readings of the pause check
+    // (pause_gap_for_test), or none.
+    ::fixy::Option<PlantedGap> planted_gap_{};
 
     // CRUCIBLE_BENCH_HARDENING=production|cloud_vm|dev_quiet|none —
     // applies the named profile to every Run that doesn't call

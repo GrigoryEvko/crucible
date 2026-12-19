@@ -1980,6 +1980,150 @@ void test_planted_sleep_is_judged_by_run_delay() {
             []() noexcept {});
 }
 
+// The run delay and the CPU time of the measuring thread fit in its wall
+// window, under a planted load (the order of the own reads).  Twelve sleepers
+// share the CPU of the measuring thread, and each spins 30 us after each nap
+// of 5 us, so the CPU has more work than time.  The measuring thread then
+// waits long times behind them, also in a gap of a reading.  Each reading
+// reads the files of the measuring thread inside its clock pair, so each wait
+// that its run delay counts is inside the wall window, where the thread did
+// not run.  The rates of the clock of the scheduler and of the monotonic clock
+// differ at most by the slew of NTP, 500 parts per million, and the loop lasts
+// at most kWindowCapMs, so kReadErrorNs bounds the difference of the two.
+// With the files read outside the clock pair, 1 run of 10 read a run delay of
+// 89733 us in a window of 72808 us.
+void test_run_delay_fits_the_wall_window_under_load() {
+    namespace eff = ::foundation::effects;
+    constexpr std::uint64_t kNapNs = 5000;
+    constexpr std::uint64_t kSleeperSpinNs = 30000;
+    constexpr std::uint64_t kSpinNs = 20000;
+    constexpr std::size_t kWindowCapMs = 200;
+    constexpr std::uint64_t kReadErrorNs = 100000;
+    constexpr std::uint32_t kSleepers = 12;
+    CRUCIBLE_LET_ELSE(
+        first_cpu,
+        []() noexcept {
+            constexpr ::fixy::InitLoadCtx startup{eff::testing::init()};
+            return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
+        }(),
+        static_cast<void>(0));
+    ::fixy::Atomic<bool> is_measured{false};
+    // A body of run_beside_each gets no context, and a context names the
+    // thread of its owner, so each sleeper makes its own.
+    auto sleeper = [&is_measured, first_cpu](::fixy::thread::BesideIndex /*index*/) noexcept {
+        const ::fixy::InitLoadCtx startup{eff::testing::init()};
+        const auto nap = ::fixy::time::mint_bounded_sleep<kNapNs>(startup);
+        const auto cpu = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
+        const auto now = [&cpu]() noexcept {
+            return cpu.read(eff::testing::test().nondet).expect("the read of the CPU time of the thread").peek();
+        };
+        if (bench::pin_calling_thread_to(first_cpu).is_err()) return;
+        while (!is_measured.load_acquire()) {
+            static_cast<void>(nap.sleep_for(kNapNs));
+            const std::uint64_t start = now();
+            while (now() - start < kSleeperSpinNs) {}
+        }
+    };
+    auto measure = [&is_measured, first_cpu]() noexcept {
+        const ::fixy::InitLoadCtx startup{eff::testing::init()};
+        const auto cpu = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
+        bench::Report report = bench::Run("loaded window")
+                                   .core(first_cpu)
+                                   .samples(300)
+                                   .warmup(1)
+                                   .batch(1)
+                                   .max_wall_ms(kWindowCapMs)
+                                   .measure([&cpu]() noexcept {
+                                       const auto now = [&cpu]() noexcept {
+                                           return cpu.read(eff::testing::test().nondet)
+                                               .expect("the read of the CPU time of the thread")
+                                               .peek();
+                                       };
+                                       const std::uint64_t start = now();
+                                       while (now() - start < kSpinNs) {}
+                                   });
+        is_measured.store_release(true);
+        return report;
+    };
+    using Count = ::fixy::thread::BesideCount<kSleepers>;
+    bench::Report const loaded =
+        ::fixy::thread::run_beside_each(eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>{eff::testing::bg()},
+                                        ::fixy::thread::ThreadOptions{},
+                                        Count::check(kSleepers).expect("the count is the bound"), sleeper, measure)
+            .expect("the thread door starts the sleepers");
+    if (loaded.pinned_cpu.is_none() || loaded.pause.basis == bench::PauseBasis::NotMeasured) return;
+    bench::Pause const& pause = loaded.pause;
+    std::uint64_t const ran_ns = pause.wall_ns - pause.lost_ns;
+    CHECK(pause.own.run_delay_ns + ran_ns <= pause.wall_ns + kReadErrorNs);
+    ::fixy::report(::fixy::Sink::Err,
+                   "test_bench_harness: the loaded window of {} us ran {} us and waited {} us in {} arrivals\n",
+                   pause.wall_ns / 1000, ran_ns / 1000, pause.own.run_delay_ns / 1000, pause.own.arrivals);
+}
+
+// A run delay planted in each reading, between the clock pair and the files
+// of the measuring thread (Run::pause_gap_for_test), stays out of the run
+// delay and lands in the lost time (the order of the own reads).  A hog
+// spins on the CPU of the measuring thread for the whole Run, and each
+// reading spins at its gap until it has lost kGapNs of its wall time to the
+// hog, so each reading waits at least kGapNs on the run queue.  The first
+// reading reads its clocks before the gap and its files after it, and the
+// second reading reads its files before the gap and its clocks after it.  So
+// the two waits are inside the wall window and outside the two reads of the
+// schedstat.  With the files read outside the clock pair, the two waits would
+// count in the run delay and not in the window, and the run delay with the
+// CPU time would pass the window by at least two times kGapNs.
+void test_planted_gap_stays_out_of_the_run_delay() {
+    namespace eff = ::foundation::effects;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+    constexpr std::uint64_t kGapNs = 3000000;
+    constexpr std::uint64_t kReadErrorNs = 100000;
+    CRUCIBLE_LET_ELSE(
+        first_cpu,
+        []() noexcept {
+            constexpr ::fixy::InitLoadCtx startup{eff::testing::init()};
+            return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
+        }(),
+        static_cast<void>(0));
+    ::fixy::Atomic<bool> is_measured{false};
+    ::fixy::Atomic<bool> is_hog_pinned{false};
+    // The hog spins on the CPU of the measuring thread until the Run ends, so
+    // the reading loses its CPU to the hog at each planted gap.
+    auto hog = [&is_measured, &is_hog_pinned, first_cpu]() noexcept {
+        is_hog_pinned.store_release(bench::pin_calling_thread_to(first_cpu).is_ok());
+        while (!is_measured.load_acquire()) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    };
+    auto measure = [&is_measured, first_cpu]() noexcept {
+        bench::Report report = bench::Run("planted gap")
+                                   .core(first_cpu)
+                                   .samples(100)
+                                   .warmup(1)
+                                   .batch(1)
+                                   .max_wall_ms(200)
+                                   .pause_gap_for_test(kTest, bench::PlantedGap{.lost_ns = kGapNs})
+                                   .measure([]() noexcept {});
+        is_measured.store_release(true);
+        return report;
+    };
+    auto values = ::fixy::thread::run_beside(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                             std::move(hog), measure)
+                      .expect("the thread door starts the thread of the planted gap");
+    auto [hog_end, gapped] = std::move(values);
+    if (gapped.pinned_cpu.is_none() || gapped.pause.basis == bench::PauseBasis::NotMeasured) return;
+    CHECK(is_hog_pinned.load_acquire());
+    bench::Pause const& pause = gapped.pause;
+    std::uint64_t const ran_ns = pause.wall_ns - pause.lost_ns;
+    CHECK(pause.own.run_delay_ns + ran_ns <= pause.wall_ns + kReadErrorNs);
+    // Each planted wait is inside the window, so the lost time holds both.
+    CHECK(pause.lost_ns >= 2 * kGapNs * 9 / 10);
+    ::fixy::report(::fixy::Sink::Err,
+                   "test_bench_harness: the planted gaps of 2 x {} us gave a window of {} us, lost {} us, a run "
+                   "delay of {} us in {} arrivals\n",
+                   kGapNs / 1000, pause.wall_ns / 1000, pause.lost_ns / 1000, pause.own.run_delay_ns / 1000,
+                   pause.own.arrivals);
+}
+
 }  // namespace
 
 int main() {
@@ -2018,6 +2162,8 @@ int main() {
     test_planted_switches_replace_only_the_count();
     test_planted_pause_is_caught();
     test_planted_sleep_is_judged_by_run_delay();
+    test_run_delay_fits_the_wall_window_under_load();
+    test_planted_gap_stays_out_of_the_run_delay();
     test_processor_of_stat();
     test_environment_values();
     test_texts_of_reports();
