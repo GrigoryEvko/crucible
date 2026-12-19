@@ -6,9 +6,10 @@
 // stages), before it runs its stage.  The publish of a region is the work of
 // the last stage, and that stage runs on the output of each other stage.  So
 // after a region is published, each of the five threads has its name.  The
-// test reads the name of each thread of the process from /proc/self/task:
-// each of the five names names one thread while the Vigil lives, and no
-// thread after its end.
+// test lists /proc/self/task with the directory door of the base, and reads
+// the name of each thread from its file comm with the file door: each of the
+// five names names one thread while the Vigil lives, and no thread after its
+// end.
 
 #include "vigil_rig.h"
 
@@ -18,45 +19,12 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Directory.h>
+#include <foundation/os/File.h>
+#include <foundation/os/PathText.h>
 #include "test_harness.h"
 
 #include <cstdint>
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-lists-threads]: the kernel lists the threads of the process and their names in /proc")
-#include <dirent.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-
-namespace {
-
-// The count of the threads of the process whose name is name.  The kernel
-// gives each name with a line feed after it.  Complexity: linear in the
-// threads of the process.
-std::uint32_t count_threads_named(char const* name) noexcept {
-    std::uint32_t count = 0;
-    DIR* const tasks = ::opendir("/proc/self/task");
-    if (tasks == nullptr) return 0;
-    while (dirent const* const entry = ::readdir(tasks)) {
-        if (entry->d_name[0] == '.') continue;
-        // The prefix, a name of a directory entry (at most 255 bytes) and /comm.
-        char path[16 + 256 + 8]{};
-        ::snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
-        int const file = ::open(path, O_RDONLY | O_CLOEXEC);
-        if (file < 0) continue;
-        char text[32]{};
-        ssize_t const length = ::read(file, text, sizeof(text) - 1);
-        static_cast<void>(::close(file));
-        if (length > 0 && text[length - 1] == '\n') text[length - 1] = '\0';
-        if (length > 0 && ::strcmp(text, name) == 0) ++count;
-    }
-    static_cast<void>(::closedir(tasks));
-    return count;
-}
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
@@ -71,6 +39,50 @@ constexpr ::fixy::FixedArray<::fixy::thread::ThreadName, 5> kPipelineNames{
     BackgroundThread::build_thread_name,    BackgroundThread::publish_thread_name,
 };
 
+// The bytes of the path of the file comm of a task: "/proc/self/task/", the
+// name of the task, and "/comm".
+constexpr std::size_t kCommPathBytes = 1 + 15 + ::foundation::os::kMaxEntryNameBytes + 5;
+
+// The characters of a thread name, without the zero bytes after them.
+[[nodiscard]] ::fixy::FixedText<::fixy::thread::ThreadName::capacity>
+text_of(::fixy::thread::ThreadName const& name) noexcept {
+    ::fixy::FixedText<::fixy::thread::ThreadName::capacity> text{};
+    for (char const character : name.text) {
+        if (character == '\0') break;
+        bool const is_kept = text.append(character).is_ok();
+        CRUCIBLE_TEST_ASSERT(kTest, is_kept);
+    }
+    return text;
+}
+
+// The count of the threads of the process whose name is name.  The kernel
+// gives each name with a line feed after it.  A task that ends during the
+// listing has no file comm, and it counts no name.  Complexity: linear in the
+// threads of the process.
+[[nodiscard]] std::uint32_t count_threads_named(::fixy::thread::ThreadName const& name) noexcept {
+    ::fixy::FixedText<::fixy::thread::ThreadName::capacity> const wanted = text_of(name);
+    std::uint32_t count = 0;
+    auto count_task = [&count, &wanted](::foundation::os::DirectoryEntry const& entry) noexcept {
+        ::foundation::os::AbsolutePathText<kCommPathBytes> const path =
+            ::foundation::os::join_absolute_path<kCommPathBytes>(::fixy::TextLiteral{"proc/self/task/"}, entry.name(),
+                                                                 ::fixy::TextLiteral{"/comm"});
+        ::fixy::FixedText<32> comm{};
+        if (::foundation::os::read_file(kTest.cap().io, kTest.cap().block, path.c_text(), comm).is_err()) {
+            return ::foundation::os::Visit::proceed;
+        }
+        ::fixy::TextView const read = comm.view();
+        ::fixy::TextView const named =
+            ::fixy::ends_with(read, ::fixy::TextView{"\n"}) ? read.prefix_up_to(read.size() - 1) : read;
+        if (named == wanted.view()) ++count;
+        return ::foundation::os::Visit::proceed;
+    };
+    bool const is_listed = ::foundation::os::for_each_entry(kTest.cap().io, kTest.cap().block, kTest.cap().nondet,
+                                                            "/proc/self/task", count_task)
+                               .is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_listed);
+    return count;
+}
+
 }  // namespace
 
 namespace test_vigil {
@@ -81,11 +93,11 @@ void test_each_pipeline_thread_has_its_name() {
         divrig::feed_one_region(vigil, 0);
         crucible::test::flush_and_wait_region_published(kTest, vigil);
         for (::fixy::thread::ThreadName const& name : kPipelineNames.view())
-            CRUCIBLE_TEST_ASSERT(kTest, count_threads_named(name.c_str()) == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, count_threads_named(name) == 1);
     }
     // The end of the Vigil joins each thread of its pipeline.
     for (::fixy::thread::ThreadName const& name : kPipelineNames.view())
-        CRUCIBLE_TEST_ASSERT(kTest, count_threads_named(name.c_str()) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, count_threads_named(name) == 0);
     ::fixy::check::pass(kTest, "each thread of the pipeline of a Vigil has its name, and none is left after the end\n");
 }
 
