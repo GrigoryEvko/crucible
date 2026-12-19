@@ -67,6 +67,7 @@
 #include <foundation/diag/RowHash.h>
 #include <foundation/diag/FailClosed.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/ClaimRegistry.h>
 #include <foundation/permissions/FederationDoor.h>
 #include <foundation/permissions/Fwd.h>
 #include <foundation/reflect/Hash.h>
@@ -1215,8 +1216,10 @@ template <typename Tag, typename Brand>
 // a copy in each library, because the hidden visibility of the tree hides
 // each instance, so no template holds a count.  One registry with
 // CRUCIBLE_PROCESS_WIDE (foundation/Platform.h) holds a slot for each tag.
-// The first mint of a tag claims a slot, the same slot in each library, and
-// the tag keeps it for the life of the process.
+// The first mint of a tag claims a slot of the claim registry of
+// foundation/os/ClaimRegistry.h, the same slot in each library, and the tag
+// keeps it for the life of the process.  A mint that meets the claim of
+// another thread waits for its publish with a bounded spin and a futex wait.
 //
 // Key.  The key of a slot has 128 bits, as the key of ThreadLocalRef
 // (foundation/ThreadLocalRef.h) has: the stable type id of the tag
@@ -1227,36 +1230,26 @@ template <typename Tag, typename Brand>
 
 namespace detail {
 
-// The slots of the registry.  A raise of the count costs 25 bytes of the
+// The slots of the registry.  A raise of the count costs 21 bytes of the
 // process for each slot.
 inline constexpr std::uint32_t singleton_root_slot_count = 64;
 
-// The state of the key of a slot.
-inline constexpr std::uint32_t singleton_slot_free = 0;
-inline constexpr std::uint32_t singleton_slot_claiming = 1;
-inline constexpr std::uint32_t singleton_slot_published = 2;
+// The slot of one tag in the registry.
+using SingletonRootSlot = ::foundation::core::Index<singleton_root_slot_count>;
 
-// Slot I holds the key of one tag and the live count of that tag: true while
-// its singleton root lives.  A thread that claims a free slot writes the key
-// and then publishes the slot with release, so a reader that sees the slot
-// published with acquire sees the key.  Each thread can take and release a
-// live count, and the take and the end of a claim of with_singleton_root are
-// its only writers.  The exchange of a take acquires what the last release
+// Slot I of the claim registry holds the key of one tag, and live[I] holds
+// the live count of that tag: true while its singleton root lives.  A reader
+// that finds a published slot with acquire sees its key (the claim of
+// foundation/os/ClaimRegistry.h).  Each thread can take and release a live
+// count, and the take and the end of a claim of with_singleton_root are its
+// only writers.  The exchange of a take acquires what the last release
 // released, so a new holder sees each write of the last one.
 struct SingletonRootRegistry {
-    ::foundation::core::Atomic<std::uint32_t> states[singleton_root_slot_count]{};
-    ::foundation::core::Atomic<std::uint64_t> type_ids[singleton_root_slot_count]{};
-    ::foundation::core::Atomic<std::uint64_t> name_hashes[singleton_root_slot_count]{};
+    ::foundation::os::ClaimRegistry<singleton_root_slot_count> keys{};
     ::foundation::core::Atomic<bool> live[singleton_root_slot_count]{};
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit SingletonRootRegistry singleton_root_registry_{};
-
-// The two words of the key of one tag.
-struct SingletonRootIds {
-    std::uint64_t type_id = 0;
-    std::uint64_t name_hash = 0;
-};
 
 // A class whose stable name is the stable name of the tag after a fixed
 // prefix.  It has no object.
@@ -1269,50 +1262,25 @@ struct singleton_name_of {};
 // so an accidental collision of the first word does not carry over to the
 // second word.
 template <typename Tag>
-[[nodiscard]] consteval SingletonRootIds singleton_ids_() noexcept {
-    return SingletonRootIds{.type_id = ::foundation::reflect::stable_type_id(^^Tag),
-                            .name_hash = ::foundation::reflect::stable_type_id(^^singleton_name_of<Tag>)};
+[[nodiscard]] consteval ::foundation::os::RegistryIds singleton_ids_() noexcept {
+    return ::foundation::os::RegistryIds{.type_id = ::foundation::reflect::stable_type_id(^^Tag),
+                                         .name_hash = ::foundation::reflect::stable_type_id(^^singleton_name_of<Tag>)};
 }
 
-// The slot of the key in the registry.  The first use of a key claims the
-// first free slot.  A thread that finds a slot in the middle of its claim
-// waits for its publication, which is a few stores away.  Complexity: linear
-// in singleton_root_slot_count, on each mint and each release of a singleton
+// The slot of the key in the registry: the first use of a key claims the
+// first free slot, and a thread that meets the claim of another thread waits
+// for its publish (the claim and the wait of foundation/os/ClaimRegistry.h).
+// A collision of two names, or a full registry, ends the process.  The body
+// is in src/foundation/SingletonRoots.cpp, so a unit that includes this
+// header compiles none of the claim.  Complexity: linear in
+// singleton_root_slot_count, on each mint and each release of a singleton
 // root, which are cold.
-[[nodiscard, gnu::cold, gnu::noinline]] inline std::uint32_t singleton_slot_of_(SingletonRootIds ids) noexcept {
-    SingletonRootRegistry& registry = singleton_root_registry_;
-    for (std::uint32_t index = 0; index < singleton_root_slot_count; ++index) {
-        ::foundation::core::Atomic<std::uint32_t>& state = registry.states[index];
-        if (state.load_acquire() == singleton_slot_free
-            && state.cas_acq_rel(singleton_slot_free, singleton_slot_claiming).is_ok()) {
-            registry.type_ids[index].store_release(ids.type_id);
-            registry.name_hashes[index].store_release(ids.name_hash);
-            state.store_release(singleton_slot_published);
-            return index;
-        }
-        while (state.load_acquire() != singleton_slot_published) {
-            CRUCIBLE_SPIN_PAUSE;
-        }
-        if (registry.type_ids[index].load_acquire() != ids.type_id) continue;
-        if (registry.name_hashes[index].load_acquire() != ids.name_hash) {
-            ::foundation::core::fatal("two permission tags have the stable type id {} and two names, so they "
-                                      "cannot share a singleton root slot.  Rename one tag.",
-                                      ids.type_id);
-        }
-        return index;
-    }
-    ::foundation::core::fatal("the singleton root of the permission tag of the stable type id {} finds no free "
-                              "slot: the process already has singleton_root_slot_count tags with a singleton root.  "
-                              "Raise singleton_root_slot_count of foundation/permissions/Permission.h.",
-                              ids.type_id);
-}
+[[nodiscard]] SingletonRootSlot singleton_slot_of_(::foundation::os::RegistryIds key) noexcept;
 
 // The live count of the singleton root of Tag.
 template <typename Tag>
 [[nodiscard]] ::foundation::core::Atomic<bool>& singleton_live_of_() noexcept {
-    const std::uint32_t index = singleton_slot_of_(singleton_ids_<Tag>());
-    [[assume(index < singleton_root_slot_count)]];
-    return singleton_root_registry_.live[index];
+    return singleton_root_registry_.live[singleton_slot_of_(singleton_ids_<Tag>()).raw()];
 }
 
 // A view of a text in static storage, with a zero after it, so the view
