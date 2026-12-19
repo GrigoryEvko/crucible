@@ -16,14 +16,26 @@
 // Each handle lives in the body of a frame door.  A case that reads the
 // channel after the end of a producer ends that producer in the body, so the
 // read runs in the frame.
+//
+// The threaded rounds run kPlainRounds times on the plain channel, whose
+// threads spin on a full or an empty ring, so its concurrent end of the stream
+// stays covered.  They run kParkedRounds times on the parked form of the same
+// channels (fixy/concurrent/ParkedChannel.h), whose threads park after a
+// short spin.  So a thread whose peer does not run sleeps in the kernel, and
+// the count of the instructions of the test does not grow with the load of
+// the host.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ChannelEnd.h>
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/ParkedChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/Stage.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
@@ -245,9 +257,17 @@ void push_one_item(In&&, Out&& out) noexcept {
 
 // ── Threads, in many rounds ──────────────────────────────────────────────
 
-constexpr int kRounds = 400;
+constexpr int kPlainRounds = 8;
+constexpr int kParkedRounds = 400;
 constexpr int kItemsOfProducer = 64;
 constexpr int kMpscProducers = 3;
+
+// A thread of a parked round that finds the ring full or empty spins for
+// kWaitSpinNanos, and then parks.  A drain that waits for an item wakes at
+// kItemWaitNanos at the latest, and then it receives again.
+constexpr std::uint32_t kWaitSpinNanos = 2000;
+using WaitPolicy = cc::SpinThenPark<kWaitSpinNanos>;
+constexpr std::uint64_t kItemWaitNanos = 1000000000;
 
 // The producer of one round, on a thread of its own: it pushes base + i for
 // each i, in order, ends its handle at the drop door, and counts its end.
@@ -295,6 +315,22 @@ struct DrainCount {
     int failures = 0;
 };
 
+// The next item of each producer of a drain.
+using NextItems = ::foundation::core::FixedArray<int, kMpscProducers>;
+
+// The check of one item of a drain: an item of a producer below producers, in
+// the order of the pushes of that producer.  It counts the item, and each
+// failure, into count.
+void check_item(int code, int producers, NextItems& next_of_producer, DrainCount& count) noexcept {
+    int const producer = code / kItemsOfProducer;
+    if (producer >= producers) ++count.failures;
+    for (auto const slot : ::fixy::Index<kMpscProducers>::check(static_cast<std::size_t>(producer))) {
+        if (next_of_producer.at(slot) != code % kItemsOfProducer) ++count.failures;
+        next_of_producer.set(slot, next_of_producer.at(slot) + 1);
+    }
+    ++count.received;
+}
+
 // The consumer of one round, on a thread of its own: it receives each item
 // until Closed and checks the order of the items of each producer.  An Empty
 // after the end of each producer is a failure, and the drain then stops.  It
@@ -305,7 +341,7 @@ struct RoundDrain {
     Consumer handle;
     ::fixy::Ref<Atomic<int>, Brand> ended_producers;
     int producers = 0;
-    ::foundation::core::FixedArray<int, kMpscProducers> next_of_producer{};
+    NextItems next_of_producer{};
 
     RoundDrain(Consumer&& consumer, ::fixy::Ref<Atomic<int>, Brand> ended, int producer_count) noexcept
         : handle{std::move(consumer)}, ended_producers{ended}, producers{producer_count} {}
@@ -313,8 +349,7 @@ struct RoundDrain {
     // The thread calls the drain one time as an rvalue, and the drain ends
     // its handle at the drop door.
     [[nodiscard]] DrainCount operator()() && noexcept {
-        int received = 0;
-        int failures = 0;
+        DrainCount count{};
         bool is_draining = true;
         while (is_draining) {
             bool const had_ended = ended_producers->load_acquire() == producers;
@@ -324,22 +359,88 @@ struct RoundDrain {
             } else if (code == kEmpty) {
                 if (had_ended) {
                     ::fixy::report(::fixy::Sink::Err, "the consumer saw Empty after its producers ended\n");
-                    ++failures;
+                    ++count.failures;
                     is_draining = false;
                 }
                 CRUCIBLE_SPIN_PAUSE;
             } else {
-                int const producer = code / kItemsOfProducer;
-                if (producer >= producers) ++failures;
-                for (auto const slot : ::fixy::Index<kMpscProducers>::check(static_cast<std::size_t>(producer))) {
-                    if (next_of_producer.at(slot) != code % kItemsOfProducer) ++failures;
-                    next_of_producer.set(slot, next_of_producer.at(slot) + 1);
-                }
-                ++received;
+                check_item(code, producers, next_of_producer, count);
             }
         }
         ::foundation::linear::drop(std::move(handle));
-        return DrainCount{.received = received, .failures = failures};
+        return count;
+    }
+};
+
+// The producer of one parked round, on a thread of its own: it pushes base + i
+// for each i, in order, with push_waiting, closes its handle, and counts its
+// end.  Each end of a parked channel is linear, and close notifies the drain.
+template <class Producer, class Brand>
+struct ParkedRoundFeeder {
+    Producer handle;
+    ::fixy::Ref<Atomic<int>, Brand> ended_producers;
+    int base = 0;
+
+    ParkedRoundFeeder(Producer&& producer, ::fixy::Ref<Atomic<int>, Brand> ended, int first_item) noexcept
+        : handle{std::move(producer)}, ended_producers{ended}, base{first_item} {}
+
+    // The thread calls the feeder one time as an rvalue with the context of
+    // the thread, and the call operator gives up its handle.
+    template <class Ctx>
+    void operator()(Ctx const& bg) && noexcept {
+        {
+            Producer local = std::move(handle);
+            for (int item = 0; item < kItemsOfProducer; ++item) {
+                CRUCIBLE_FATAL_INVARIANT(local.template push_waiting<WaitPolicy>(bg, base + item).is_ok());
+            }
+            std::move(local).close(bg);
+        }
+        static_cast<void>(ended_producers->fetch_add_acq_rel(1));
+    }
+};
+
+// The consumer of one parked round, on a thread of its own.  It receives with
+// try_receive, as RoundDrain does, so an Empty after the end of each producer
+// is a failure.  On an Empty before that end, it waits for an item or for the
+// end with wait_for_item_until in place of a spin.  It closes its handle.
+template <class Consumer, class Brand>
+struct ParkedRoundDrain {
+    Consumer handle;
+    ::fixy::Ref<Atomic<int>, Brand> ended_producers;
+    int producers = 0;
+    NextItems next_of_producer{};
+
+    ParkedRoundDrain(Consumer&& consumer, ::fixy::Ref<Atomic<int>, Brand> ended, int producer_count) noexcept
+        : handle{std::move(consumer)}, ended_producers{ended}, producers{producer_count} {}
+
+    template <class Ctx>
+    [[nodiscard]] DrainCount operator()(Ctx const& bg) && noexcept {
+        auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(bg);
+        DrainCount count{};
+        bool is_draining = true;
+        while (is_draining) {
+            bool const had_ended = ended_producers->load_acquire() == producers;
+            int const code = code_of(handle.try_receive(bg));
+            if (code == kClosed) {
+                is_draining = false;
+            } else if (code == kEmpty) {
+                if (had_ended) {
+                    ::fixy::report(::fixy::Sink::Err, "the parked consumer saw Empty after its producers ended\n");
+                    ++count.failures;
+                    is_draining = false;
+                } else {
+                    ::fixy::futex::Deadline const deadline =
+                        ::fixy::futex::Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(bg),
+                                                       kItemWaitNanos)
+                            .expect("the monotonic clock gives a reading");
+                    static_cast<void>(handle.template wait_for_item_until<WaitPolicy>(bg, deadline));
+                }
+            } else {
+                check_item(code, producers, next_of_producer, count);
+            }
+        }
+        std::move(handle).close(bg);
+        return count;
     }
 };
 
@@ -427,10 +528,93 @@ struct RoundDrain {
         });
 }
 
+// One SPSC round on the parked form of the wire: the producer pushes its
+// items and closes, and the consumer receives each item, in order, before
+// Closed.
+[[nodiscard]] int parked_spsc_round() noexcept {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, SpscTag>>();
+    using Spsc = cc::ParkedChannel<cc::channel_t<int, 8, decltype(root)>>;
+    Spsc channel{};
+    auto [producer_perm, consumer_perm] =
+        perm::mint_permission_split<typename Spsc::producer_tag, typename Spsc::consumer_tag>(std::move(root));
+    Atomic<int> ended_producers{0};
+    return cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                         [&ended_producers](auto producer, auto consumer) noexcept {
+                             ParkedRoundFeeder feed{std::move(producer), ::foundation::core::to(ended_producers), 0};
+                             ParkedRoundDrain drain{std::move(consumer), ::foundation::core::to(ended_producers), 1};
+                             auto const joined =
+                                 ::fixy::thread::run_joined(::fixy::BgLoadCtx{eff::testing::bg()},
+                                                            ::fixy::thread::ThreadOptions{}, std::move(feed),
+                                                            std::move(drain))
+                                     .expect("the test starts the producer thread and the consumer thread");
+                             return expect_drained("a parked SPSC round", joined.at(::fixy::index<1>()), 1);
+                         });
+}
+
+// The opens of the producer frames of a parked MPSC round.  A merge with no
+// open producer frame reads as closed after its last producer, so each
+// producer counts its open and waits for each other one before its first push.
+// The wait parks on events, and each open notifies it.
+struct OpenGate {
+    Atomic<int> opened{0};
+    cc::EventCount events{};
+};
+
+// One MPSC round on the parked form of the merge: three producers push their
+// items and close, and the consumer receives each item, in the order of each
+// producer, before Closed.  Each producer opens its frame on its own thread,
+// so its parked handle stays in the frame that opened it.
+[[nodiscard]] int parked_mpsc_round() noexcept {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
+    using Mpsc = cc::ParkedChannel<cc::channel_t<int, 8, decltype(root)>>;
+    auto [producer_root, consumer_perm] =
+        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
+    Mpsc channel{std::move(producer_root)};
+    Atomic<int> ended_producers{0};
+    OpenGate gate{};
+    return cc::with_consumer(
+        channel, std::move(consumer_perm), [&channel, &ended_producers, &gate](auto consumer) noexcept {
+            auto feed = [&channel, &ended_producers, &gate](int base) noexcept {
+                return [&channel, &ended_producers, &gate, base](auto const& bg) noexcept {
+                    static_cast<void>(expect_lent(cc::with_producer(
+                        channel, eff::extract_bare_from_ctx<eff::Effect::Nondet>(bg),
+                        [&bg, &gate, base](auto handle) noexcept {
+                            static_cast<void>(gate.opened.fetch_add_acq_rel(1));
+                            gate.events.notify_all(bg);
+                            cc::wait_for<WaitPolicy>(bg, gate.events, [&gate]() noexcept {
+                                return gate.opened.load_acquire() == kMpscProducers;
+                            });
+                            for (int item = 0; item < kItemsOfProducer; ++item) {
+                                CRUCIBLE_FATAL_INVARIANT(
+                                    handle.template push_waiting<WaitPolicy>(bg, base + item).is_ok());
+                            }
+                            std::move(handle).close(bg);
+                        })));
+                    static_cast<void>(ended_producers.fetch_add_acq_rel(1));
+                };
+            };
+            ParkedRoundDrain drain{std::move(consumer), ::foundation::core::to(ended_producers), kMpscProducers};
+            auto const joined = ::fixy::thread::run_joined(
+                                    ::fixy::BgLoadCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, feed(0),
+                                    feed(kItemsOfProducer), feed(2 * kItemsOfProducer), std::move(drain))
+                                    .expect("the test starts the producer threads and the consumer thread");
+            return expect_drained("a parked MPSC round", joined.at(::fixy::index<3>()), kMpscProducers);
+        });
+}
+
+// The plain rounds keep the concurrent end of the plain channel covered, and
+// the parked rounds give the many rounds of the race.
 [[nodiscard]] int rounds_receive_each_item_before_closed() noexcept {
-    for (int round = 0; round < kRounds; ++round) {
+    for (int round = 0; round < kPlainRounds; ++round) {
         if (int const failures = spsc_round() + mpsc_round(); failures != 0) {
-            ::fixy::report(::fixy::Sink::Err, "round {} of {} had {} failures\n", round, kRounds, failures);
+            ::fixy::report(::fixy::Sink::Err, "plain round {} of {} had {} failures\n", round, kPlainRounds, failures);
+            return failures;
+        }
+    }
+    for (int round = 0; round < kParkedRounds; ++round) {
+        if (int const failures = parked_spsc_round() + parked_mpsc_round(); failures != 0) {
+            ::fixy::report(::fixy::Sink::Err, "parked round {} of {} had {} failures\n", round, kParkedRounds,
+                           failures);
             return failures;
         }
     }
