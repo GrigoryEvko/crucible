@@ -22,6 +22,11 @@
 //   spin_nanoseconds_of(facts), check_pauses_of(facts), gap_nanoseconds_of(facts)
 //                          the three facts of a budget in nanoseconds and
 //                          pauses, before the conversion to ticks
+//   WakeWeight             the count of wake costs that a waiter spins when
+//                          its waker pays the wake
+//   weighted_by(facts, weight)
+//                          the facts of such a waiter: the wake cost times
+//                          the weight
 //
 // Rule
 //   A wait spins while it has cost less than one park and its wake, and then
@@ -31,6 +36,14 @@
 //   A wait in a context with no park, such as the spin of a lock of a Div
 //   context, reads no budget: it backs off with back_off_until of
 //   foundation/os/WaitEngine.h.
+//
+// Wake weight
+//   The bound of two holds for the cost of the waiter, and the waiter pays
+//   the park.  The wake falls on the waker: a notify that finds the waiter
+//   parked makes the futex call.  When the waker runs a hot path, such as the
+//   record of an op, its time costs more than the time of a waiter on a core
+//   of its own.  Such a waiter spins weight wake costs (weighted_by), so a
+//   waker whose events come some wake costs apart finds the waiter awake.
 //
 // Reads of the counter
 //   A spin reads the counter once each check_pauses pauses.  The pauses aim
@@ -122,12 +135,32 @@ struct WaitFacts final {
 
 // The spin of a budget in nanoseconds (the rule): the wake cost, shortened by
 // the steal share.  A steal share past the whole time counts as the whole.
+// The product splits the wake cost into whole shares and a rest, so it does
+// not overflow for each wake cost.
 [[nodiscard]] constexpr WaitNanoseconds spin_nanoseconds_of(WaitFacts const& facts) noexcept {
     std::uint64_t const wake = detail::fact_or_(facts.wake, kDefaultWakeNanos).raw();
     std::uint64_t const share = detail::fact_or_(facts.steal, StealShare{std::uint32_t{0}}).raw();
     std::uint64_t const whole = kWholeShare.raw();
-    std::uint64_t const steal = share < whole ? share : whole;
-    return WaitNanoseconds{wake * (whole - steal) / whole};
+    std::uint64_t const kept = whole - (share < whole ? share : whole);
+    return WaitNanoseconds{wake / whole * kept + wake % whole * kept / whole};
+}
+
+// The domain of the weight of a wake (wake weight).
+struct WakeWeightDomain final {};
+
+// The count of wake costs that a waiter spins when its waker pays the wake
+// (wake weight).
+using WakeWeight = ::foundation::core::CountOf<WakeWeightDomain, std::uint32_t>;
+
+// The facts of a waiter whose waker pays the wake (wake weight): the wake
+// cost, or its default, times weight.  A product past the largest value of
+// WaitNanoseconds counts as that value.  The other facts stay.
+[[nodiscard]] constexpr WaitFacts weighted_by(WaitFacts facts, WakeWeight weight) noexcept {
+    std::uint64_t const wake = detail::fact_or_(facts.wake, kDefaultWakeNanos).raw();
+    std::uint64_t weighted = 0;
+    if (__builtin_mul_overflow(wake, std::uint64_t{weight.raw()}, &weighted)) weighted = ~std::uint64_t{0};
+    facts.wake = ::foundation::core::Option<WaitNanoseconds>::some(WaitNanoseconds{weighted});
+    return facts;
 }
 
 // The pauses between two reads of the counter (reads of the counter): one

@@ -29,6 +29,21 @@ static_assert(spin_nanoseconds_of(WaitFacts{core::none, core::none,
                   .raw()
               == 0);
 
+// The weight of a wake multiplies the wake cost, or its default, and keeps
+// the other facts.  A product past the largest value saturates, and the spin
+// of that wake cost with a steal share does not overflow: it keeps 3/4 of
+// the whole shares of the wake cost.
+static_assert(spin_nanoseconds_of(weighted_by(WaitFacts{}, WakeWeight{std::uint32_t{32}})).raw()
+              == 32 * kDefaultWakeNanos.raw());
+static_assert(check_pauses_of(weighted_by(facts_of_pause(33), WakeWeight{std::uint32_t{32}})).raw() == 30);
+inline constexpr std::uint64_t kLargestNanos = ~std::uint64_t{0};
+inline constexpr WaitFacts kSaturated{core::Option<WaitNanoseconds>::some(WaitNanoseconds{kLargestNanos / 2}),
+                                      core::none, core::Option<StealShare>::some(StealShare{std::uint32_t{250}})};
+static_assert(weighted_by(kSaturated, WakeWeight{std::uint32_t{4}}).wake.value_or(WaitNanoseconds{0}).raw()
+              == kLargestNanos);
+static_assert(spin_nanoseconds_of(weighted_by(kSaturated, WakeWeight{std::uint32_t{4}})).raw()
+              == kLargestNanos / 1000 * 750 + kLargestNanos % 1000 * 750 / 1000);
+
 // The pauses between two reads aim at one read in each microsecond, and the
 // clamp holds them in the range at each pause cost of 0 to 255 ns, at the
 // two edges and between them.
