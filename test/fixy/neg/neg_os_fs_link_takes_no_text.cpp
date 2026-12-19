@@ -18,8 +18,12 @@ using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    fs::LinkKey const key = fixy::mint_grant_key<fixy::atom::syscall::SyscallId::linkat>(ctx);
+    fs::LinkKeys const keys{
+        .key = fixy::mint_grant_key<fixy::atom::syscall::SyscallId::linkat>(ctx),
+        .io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+        .block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
+    };
     foundation::os::OpenNumber const file = foundation::os::OpenNumber::admit(3).expect("a number at or past zero");
-    auto const linked = fs::detail::link_beneath_(key, file, 4, foundation::core::CText{"../escape"});
+    auto const linked = fs::detail::link_beneath_(keys, file, 4, foundation::core::CText{"../escape"});
     return static_cast<int>(linked.is_ok());
 }

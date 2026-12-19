@@ -88,6 +88,7 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
+#include <foundation/os/ProcessPath.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -285,9 +286,6 @@ using RenameNoReplaceKeys =
 using OwnerReadKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::fstat>;
 
-// The key of the status read of the namespace file of the process.
-using PidNamespaceKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::newfstatat>;
-
 // The keys of the calls on an open descriptor: the syncs, the read, the
 // write, the read at an offset, the status read and the change of the size,
 // and the link of a file with no name.
@@ -299,6 +297,16 @@ using ReadAtKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pread>;
 using StatusReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat>;
 using SizeSetKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ftruncate>;
 using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
+
+// The key of the link of a file with no name, and the tags of its fallback
+// through the magic link of the descriptor (link_through_proc of
+// foundation/os/ProcessPath.h).  The commit of a durable file makes them from
+// its context.
+struct LinkKeys {
+    LinkKey key;
+    ::foundation::core::IO io;
+    ::foundation::core::Block block;
+};
 
 // The keys of the make of sealed memory: the memory file, its pages and its
 // seals.
@@ -342,8 +350,9 @@ namespace detail {
 // of foundation/os/Errno.h): the door of a call reads the number of its borrow
 // one time (HandleDoor::number_of of fixy/os/Handle.h), and the borrow of a
 // closed handle gives EBADF there with no system call.  The directory is the
-// descriptor of a directory, and a call reads path relative to it, or
-// relative to the current directory for kAtCurrentDirectory.
+// descriptor of a directory, and a call reads path relative to it.  No call
+// here reads a path relative to the current directory: an absolute path goes
+// through foundation/os/ProcessPath.h.
 
 // Flushes the data of descriptor, with the metadata that a read of the data
 // needs (fdatasync).
@@ -556,12 +565,12 @@ take_rename_fault_() noexcept;
 // Links the file of descriptor, a file with no name, to the entry name under
 // directory (linkat with AT_EMPTY_PATH).  The kernel refuses the empty path
 // with enoent to a process with no CAP_DAC_READ_SEARCH on a kernel before
-// 6.10.  The door then links through the absolute path /proc/self/fd/N of the
-// descriptor, with AT_SYMLINK_FOLLOW.  An entry at name gives eexist, so a
-// link never replaces an entry.  name is one final name by its type, so the
-// link makes no entry in another directory.
+// 6.10.  The door then links through the magic link of the descriptor
+// (link_through_proc of foundation/os/ProcessPath.h).  An entry at name gives
+// eexist, so a link never replaces an entry.  name is one final name by its
+// type, so the link makes no entry in another directory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-link_beneath_(LinkKey key, ::foundation::os::OpenNumber descriptor, int directory,
+link_beneath_(LinkKeys keys, ::foundation::os::OpenNumber descriptor, int directory,
               ::foundation::os::EntryName name) noexcept;
 
 }  // namespace detail
@@ -1078,6 +1087,21 @@ template <eff::IsCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
 adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descriptor) noexcept;
 
+}  // namespace fixy::fs
+
+// The one definition of the root door to the open of a caller path
+// (foundation/os/ProcessPath.h).  The home row of utils/rule-table.txt names
+// this header as its one home.  Its member is private, and its one friend is
+// FileDoor, whose open of a root runs after the gate of open_root_directory.
+// No object of the class exists.
+class foundation::os::RootOpenDoor final : ::foundation::NoObject<RootOpenDoor> {
+    friend class ::fixy::fs::FileDoor;
+
+    [[nodiscard]] static constexpr ProcessPathKey key_() noexcept { return ProcessPathKey{}; }
+};
+
+namespace fixy::fs {
+
 // The door to the open of a path and to a new memory file.  No object of it
 // exists.  Its members are private, and its friends are the gated mints that
 // open a path, open_root_directory, mint_file_at, open_directory_at,
@@ -1179,10 +1203,14 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
             });
     }
 
-    // The descriptor is what a later fsync flushes the entry through.
+    // Opens the directory at the absolute path root, through the root door of
+    // foundation/os/ProcessPath.h.  The descriptor is what a later fsync
+    // flushes the entry through.
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
-    open_directory_(PathOpenKey key, const char* dir_path) noexcept {
-        return detail::open_descriptor_(key, dir_path, directory_flags_, 0);
+    open_directory_(AbsolutePath const& root) noexcept {
+        return ::foundation::os::detail::open_absolute_(::foundation::os::RootOpenDoor::key_(), root.value().c_text(),
+                                                        directory_flags_)
+            .map([](::foundation::os::OpenNumber opened) noexcept { return opened.raw(); });
     }
 
     // Opens path beneath the directory of the descriptor directory with Flags,
@@ -1284,10 +1312,8 @@ sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsRootOpen<Ctx, Rights>
 [[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
-open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept {
-    return FileDoor::own_<RootHandle<Rights>>(
-        FileDoor::open_directory_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat>(ctx),
-                                  ::foundation::core::detail::c_text_first_(root.value().c_text().c_text())));
+open_root_directory(Ctx const& /*ctx*/, AbsolutePath const& root) noexcept {
+    return FileDoor::own_<RootHandle<Rights>>(FileDoor::open_directory_(root));
 }
 
 // Calls under a directory
@@ -1901,20 +1927,23 @@ parse_temporary_name_(::foundation::core::TextView name) noexcept {
 [[nodiscard]] ::foundation::core::Result<::fixy::process::UserId, ::foundation::os::Errno>
 directory_owner_beneath_(OwnerReadKeys keys, int directory, ::foundation::core::CText name) noexcept;
 
-// The inode number of /proc/self/ns/pid (newfstatat), which follows the link
-// of the namespace file to the namespace.
+// The inode number of /proc/self/ns/pid, the named file own_pid_namespace of
+// foundation/os/ProcessPath.h: the open of the named file, which follows the
+// link of the namespace file to the namespace, fstat and the close.
 [[nodiscard]] ::foundation::core::Result<::fixy::process::PidNamespaceId, ::foundation::os::Errno>
-read_pid_namespace_(PidNamespaceKey key) noexcept;
+read_pid_namespace_(StatusReadKey key, ::foundation::core::IO io, ::foundation::core::Block block) noexcept;
 
 }  // namespace detail
 
-// The read of the id of the pid namespace of the process: the status read of
-// the namespace file, and the row of an identity read of fixy/os/Process.h.
-// The door gives the id to its caller, and the id changes from host to host,
-// so the row of the identity read gives the gate its Nondet.
+// The read of the id of the pid namespace of the process: the open of the
+// namespace file, the status read of its descriptor, and the row of an
+// identity read of fixy/os/Process.h.  The door gives the id to its caller,
+// and the id changes from host to host, so the row of the identity read
+// gives the gate its Nondet.
 template <typename Ctx>
 concept CtxFitsPidNamespaceRead =
-    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::newfstatat> && ::fixy::process::CtxFitsIdentityRead<Ctx>;
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::fstat>
+    && ::fixy::process::CtxFitsIdentityRead<Ctx>;
 
 // A context that can make a temporary directory and sweep the trees of
 // ended processes: the read of the namespace, the open and the listing of
@@ -1929,14 +1958,16 @@ concept CtxFitsTemporaryDirectoryMint =
     && CtxFitsEntryListing<Ctx, directory_rights>;
 
 // The id of the pid namespace of the process (the identity door of
-// fixy/os/Process.h).  The door reads the status of the namespace file
-// /proc/self/ns/pid, so its context admits the file call as well as an
-// identity read.  A host with no /proc gives enoent.
+// fixy/os/Process.h).  The door opens the namespace file /proc/self/ns/pid
+// and reads the status of its descriptor, so its context admits the file
+// calls as well as an identity read.  A host with no /proc gives enoent.
 template <eff::IsCtx Ctx>
     requires CtxFitsPidNamespaceRead<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::fixy::process::PidNamespaceId, ::foundation::os::Errno>
 read_pid_namespace(Ctx const& ctx) noexcept {
-    return detail::read_pid_namespace_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::newfstatat>(ctx));
+    return detail::read_pid_namespace_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx),
+                                       eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
 }
 
 class TemporaryDirectoryDoor;
@@ -2902,7 +2933,11 @@ public:
         DurableFile<durable_state::Synced, Commit> held{std::move(file)};
         RenameKeysOf<Commit> const rename_keys =
             ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, rename_call_v<Commit>>(ctx);
-        LinkKey const link_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::linkat>(ctx);
+        LinkKeys const link_keys{
+            .key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::linkat>(ctx),
+            .io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+            .block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
+        };
         SyncAllKey const directory_sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
         bool const is_named = held.fallback_name_.is_some();
         DurableStep const entry_step = is_named ? DurableStep::rename : DurableStep::link;
@@ -2919,7 +2954,7 @@ public:
         for (::foundation::os::EntryName const& checked : entry) {
             if (placed.is_ok()) {
                 placed = is_named ? place_named_(rename_keys, held, checked)
-                                  : place_unnamed_(rename_keys, link_key, held, checked);
+                                  : place_unnamed_(rename_keys, link_keys, held, checked);
             }
         }
         Errno const failure = failure_of_(placed);
@@ -3055,15 +3090,15 @@ private:
     // rename of that name onto name.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-    place_unnamed_(RenameKeysOf<Commit> keys, LinkKey link_key, DurableFile<durable_state::Synced, Commit> const& held,
-                   ::foundation::os::EntryName name) noexcept {
+    place_unnamed_(RenameKeysOf<Commit> keys, LinkKeys link_keys,
+                   DurableFile<durable_state::Synced, Commit> const& held, ::foundation::os::EntryName name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
         UnlinkKeys const removal_keys = held.removal_keys_;
         return ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
-            .and_then([keys, link_key, removal_keys, at, name](::foundation::os::OpenNumber descriptor) noexcept {
-                return place_number_<Commit>(keys, link_key, removal_keys, descriptor, at, name);
+            .and_then([keys, link_keys, removal_keys, at, name](::foundation::os::OpenNumber descriptor) noexcept {
+                return place_number_<Commit>(keys, link_keys, removal_keys, descriptor, at, name);
             });
     }
 
@@ -3072,7 +3107,7 @@ private:
     // names, and a temporary name that an entry holds gives the next one.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-    place_number_(RenameKeysOf<Commit> keys, LinkKey link_key, UnlinkKeys removal_keys,
+    place_number_(RenameKeysOf<Commit> keys, LinkKeys link_keys, UnlinkKeys removal_keys,
                   ::foundation::os::OpenNumber descriptor, int at, ::foundation::os::EntryName name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
@@ -3080,7 +3115,7 @@ private:
         if constexpr (std::is_same_v<Commit, atomicity::RenameAt2NoReplace>) {
             static_cast<void>(keys);
             static_cast<void>(removal_keys);
-            return kept_or_written_(link_beneath_(link_key, descriptor, at, name));
+            return kept_or_written_(link_beneath_(link_keys, descriptor, at, name));
         } else {
             for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
                 ::foundation::os::PathText<kPathBytes> temporary{};
@@ -3094,7 +3129,7 @@ private:
                 CRUCIBLE_LET_ELSE(linked_name, ::foundation::os::EntryName::try_from(temporary.c_text()),
                                   core::err(Errno::enametoolong));
                 Placed const placed =
-                    link_beneath_(link_key, descriptor, at, linked_name)
+                    link_beneath_(link_keys, descriptor, at, linked_name)
                         .match(
                             [keys, removal_keys, at, name, &temporary](core::Unit) noexcept -> Placed {
                                 return rename_temporary_(keys, removal_keys, at, temporary.c_text(), name.c_text());

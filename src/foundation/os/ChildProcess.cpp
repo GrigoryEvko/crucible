@@ -1,11 +1,11 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
-// read, write, openat, close, close_range, execve, getrlimit, setrlimit and
-// prctl go
-// through the raw primitive of foundation/os/Syscall.h, and fork, waitpid and
-// _exit go through the floor of src/foundation/os/Intercepted.cpp.  So this
-// file includes no system header.  The start of a program issues each of its
-// calls with a key of its caller, and each other step with a key of
-// ChildProcessKey.
+// read, write, close, close_range, execve, getrlimit, setrlimit and prctl go
+// through the raw primitive of foundation/os/Syscall.h, the open of /dev/null
+// goes through the door of the paths of the process
+// (foundation/os/ProcessPath.h), and fork, waitpid and _exit go through the
+// floor of src/foundation/os/Intercepted.cpp.  So this file includes no
+// system header.  The start of a program issues each of its calls with a key
+// or a tag of its caller, and each other step with a key of ChildProcessKey.
 
 #include <foundation/os/ChildProcess.h>
 
@@ -24,6 +24,7 @@
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PrctlWords.h>
+#include <foundation/os/ProcessPath.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 
@@ -166,20 +167,14 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
 [[nodiscard]] core::Result<ProgramPipes, Errno> open_program_pipes(ProgramStartKeys const& keys) noexcept {
     using Opened = core::Result<ProgramPipes, Errno>;
     ProgramPipes pipes{};
-    core::Result<std::uint64_t, Errno> const opened =
+    core::Result<OpenNumber, Errno> const opened =
         result_of(raw_syscall(keys.pipe, static_cast<void const*>(&pipes.status), kOpenCloseOnExec))
             .and_then([&keys, &pipes](std::uint64_t) noexcept {
                 return result_of(raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec));
             })
-            .and_then([&keys](std::uint64_t) noexcept {
-                return result_of(
-                    raw_syscall(keys.open, kAtCurrentDirectory, "/dev/null", kOpenReadOnly | kOpenCloseOnExec));
-            });
-    opened.match(
-        [&pipes](std::uint64_t descriptor) noexcept {
-            pipes.null_input = core::wrapping_narrow<std::int32_t>(descriptor);
-        },
-        [](Errno) noexcept {});
+            .and_then(
+                [&keys](std::uint64_t) noexcept { return open_named(keys.io, keys.block, NamedFile::null_device); });
+    opened.match([&pipes](OpenNumber number) noexcept { pipes.null_input = number.raw(); }, [](Errno) noexcept {});
     bool const is_standard =
         opened.is_ok()
         && (pipes.status.read_end < kFirstOwnDescriptor || pipes.status.write_end < kFirstOwnDescriptor
@@ -188,7 +183,7 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
     if (opened.is_err() || is_standard) {
         close_program_pipes(keys, pipes);
         // An open that gave each descriptor refuses only a standard one.
-        return opened.match([](std::uint64_t) noexcept -> Opened { return core::err(Errno::ebadf); },
+        return opened.match([](OpenNumber) noexcept -> Opened { return core::err(Errno::ebadf); },
                             [](Errno error) noexcept -> Opened { return core::err(error); });
     }
     return pipes;

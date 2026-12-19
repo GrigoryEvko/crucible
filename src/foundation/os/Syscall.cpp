@@ -57,8 +57,10 @@
 namespace foundation::os {
 
 // The argument words of foundation/os/OpenFlags.h are the words of the kernel
-// header.
-static_assert(kAtCurrentDirectory == AT_FDCWD, "kAtCurrentDirectory is not AT_FDCWD of <linux/fcntl.h>");
+// header.  The word -100 of the current directory is a constant of
+// src/foundation/os/ProcessPath.cpp only, and its check is here, in the door
+// of <linux/fcntl.h>.
+static_assert(AT_FDCWD == -100, "AT_FDCWD of <linux/fcntl.h> is not the word of src/foundation/os/ProcessPath.cpp");
 static_assert(kAtSymlinkNoFollow == AT_SYMLINK_NOFOLLOW,
               "kAtSymlinkNoFollow is not AT_SYMLINK_NOFOLLOW of <linux/fcntl.h>");
 static_assert(kAtRemoveDirectory == AT_REMOVEDIR, "kAtRemoveDirectory is not AT_REMOVEDIR of <linux/fcntl.h>");

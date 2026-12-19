@@ -1,7 +1,8 @@
 // The file door of the base (foundation/os/File.h) and its scoped read
-// (foundation/os/FileReads.h).  It issues the raw primitive, and
-// foundation/os/OpenFlags.h gives the words of the open.  The two doors share
-// one open, one read and one close.
+// (foundation/os/FileReads.h).  The open goes through the door of the paths
+// of the process (foundation/os/ProcessPath.h), the read and the close issue
+// the raw primitive, and foundation/os/OpenFlags.h gives the words of the
+// open.  The two doors share one open, one read and one close.
 
 #include <foundation/os/File.h>
 
@@ -9,6 +10,7 @@
 #include <foundation/os/FileReads.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
+#include <foundation/os/ProcessPath.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -28,6 +30,10 @@ public:
     [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
         return SyscallKey<Call>{};
     }
+
+    // The key of the open of a caller path (foundation/os/ProcessPath.h): the
+    // file reads are one of its reviewed doors.
+    [[nodiscard]] static constexpr ProcessPathKey path_key_() noexcept { return ProcessPathKey{}; }
 };
 
 }  // namespace detail
@@ -38,27 +44,18 @@ namespace {
 // program that a thread of the process starts before the close.
 constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
 
-// The open of path for a read.  The path is absolute, so the open takes no
-// resolve flag.  A kernel with OPENAT2_REGULAR opens a regular file only, and
-// each other kernel opens the path with openat.  An open that a signal
-// interrupts is issued again.
+// The open of path for a read, through the door of the paths of the process.
+// A kernel with OPENAT2_REGULAR opens a regular file only, and each other
+// kernel opens the path with openat.
 [[nodiscard]] core::Result<OpenNumber, Errno> open_read_only(AbsoluteCText path) noexcept {
-    char const* const first = core::detail::c_text_first_(path.c_text());
     core::Option<FlagAdmitted<KernelFlag::open_regular_only>> const regular =
         mint_flag_admitted<KernelFlag::open_regular_only>(running_kernel());
-    return result_of_restarted([first, &regular] {
-               return regular.match(
-                   [first](FlagAdmitted<KernelFlag::open_regular_only> const& proof) noexcept {
-                       OpenHow const how{.flags = regular_only_word(OpenHowFlags{kReadOnly}, proof).raw()};
-                       return raw_syscall(detail::FileDoorKey::make_<Syscall::openat2>(), kAtCurrentDirectory, first,
-                                          static_cast<void const*>(&how), sizeof how);
-                   },
-                   [first]() noexcept {
-                       return raw_syscall(detail::FileDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory, first,
-                                          kReadOnly);
-                   });
-           })
-        .and_then([](std::uint64_t descriptor) noexcept { return OpenNumber::admit(static_cast<int>(descriptor)); });
+    return regular.match(
+        [path](FlagAdmitted<KernelFlag::open_regular_only> const& proof) noexcept {
+            OpenHow const how{.flags = regular_only_word(OpenHowFlags{kReadOnly}, proof).raw()};
+            return detail::open_absolute_how_(detail::FileDoorKey::path_key_(), path, how);
+        },
+        [path]() noexcept { return detail::open_absolute_(detail::FileDoorKey::path_key_(), path, kReadOnly); });
 }
 
 // One read of file into room: the count of the bytes, zero at the end of the

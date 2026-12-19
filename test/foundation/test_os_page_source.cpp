@@ -796,8 +796,8 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     static_cast<void>(reservation.advise_no_huge(reservation.whole()));
     os::CommittedRange const committed = commit_whole(reservation);
     CRUCIBLE_TEST_ASSERT(test, reservation.populate(committed).is_ok());
-    os::SpanCensus const census =
-        reservation.census(test.cap().io, committed, scan).expect("the census reads a span of four units");
+    os::SpanCensus const census = reservation.census(test.cap().io, test.cap().block, committed, scan)
+                                      .expect("the census reads a span of four units");
     CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && census.huge_units() == 0);
     CRUCIBLE_TEST_ASSERT(test, census.kind_of(::fixy::index<3>()).is_some_and([](os::PageKind kind) noexcept {
         return kind == os::PageKind::base;
@@ -812,7 +812,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
             .expect("the last unit of the span");
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(first_unit) && !census.is_census_of(last_unit));
     os::SpanCensus const last_census =
-        reservation.census(test.cap().io, last_unit, scan).expect("the census reads one unit");
+        reservation.census(test.cap().io, test.cap().block, last_unit, scan).expect("the census reads one unit");
     CRUCIBLE_TEST_ASSERT(test, last_census.is_census_of(last_unit) && !last_census.is_census_of(first_unit));
     os::Reservation other = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(commit_whole(other)));
@@ -821,9 +821,10 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
                          os::SpanUnits::check(0).is_none() && os::SpanUnits::check(os::kMaxSpanUnits + 1).is_none());
     os::Reservation small = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
     os::CommittedRange const part = commit_whole(small);
-    CRUCIBLE_TEST_ASSERT(test, small.census(test.cap().io, part, scan).is_err_and([](os::Errno error) noexcept {
-        return error == os::Errno::einval;
-    }));
+    CRUCIBLE_TEST_ASSERT(
+        test, small.census(test.cap().io, test.cap().block, part, scan).is_err_and([](os::Errno error) noexcept {
+            return error == os::Errno::einval;
+        }));
     ::fixy::check::pass(test,
                         "a census reads the units of a span, names its range, and refuses a range of no whole units\n");
 }

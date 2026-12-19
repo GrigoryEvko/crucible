@@ -1354,7 +1354,8 @@ start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& a
     namespace sc = ::fixy::atom::syscall;
     ::foundation::os::ProgramStartKeys const keys{
         .pipe = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::pipe2>(ctx)),
-        .open = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::openat>(ctx)),
+        .io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+        .block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
         .duplicate = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::dup3>(ctx)),
         .close_range = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::close_range>(ctx)),
         .close = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::close>(ctx)),

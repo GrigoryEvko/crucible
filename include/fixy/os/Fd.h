@@ -56,10 +56,9 @@ enum class FileMode : std::uint32_t {
 //   Each door of a file call takes the key of each system call that it
 //   issues (fixy/os/GrantKey.h).  A public door makes the keys from its
 //   context, and its gate CtxFitsFileCall names the calls.  The names below
-//   are the keys of the doors of this header and of fixy/os/Fs.h.
-
-// The key of the open of a path relative to the current directory (openat).
-using PathOpenKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::openat>;
+//   are the keys of the doors of this header and of fixy/os/Fs.h.  An open of
+//   an absolute path goes through foundation/os/ProcessPath.h, which takes no
+//   key of a context.
 
 // The key of the read of the type of an opened file (statx).
 using TypeReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::statx>;
@@ -85,14 +84,6 @@ template <typename Ctx, ::fixy::atom::syscall::SyscallId... Calls>
 concept CtxFitsFileCall = eff::IsCtx<Ctx> && ::fixy::ContextAdmitsCallSet<Ctx, Calls...>;
 
 namespace detail {
-
-// Opens path, which a zero ends, relative to the current directory with the
-// open flags of foundation/os/OpenFlags.h.  The kernel reads mode, the
-// permission bits of a file that the open makes, only when flags holds
-// kOpenCreate.  The result is the descriptor, or the error of the kernel.  A
-// door class of a Handle is the one caller that keeps the descriptor.
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-open_descriptor_(PathOpenKey key, char const* path, int flags, std::uint32_t mode) noexcept;
 
 // Closes descriptor.  The kernel releases the descriptor also when the close
 // reports an error, so the caller has no error that it can act on, and the

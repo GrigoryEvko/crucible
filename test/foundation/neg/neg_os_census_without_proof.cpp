@@ -13,9 +13,9 @@
 
 namespace {
 
-[[maybe_unused]] bool attempt(foundation::core::IO io, foundation::os::Reservation& reservation,
-                              foundation::os::CommittedRange const& range) {
-    return reservation.census(io, range).is_ok();
+[[maybe_unused]] bool attempt(foundation::core::IO io, foundation::core::Block block,
+                              foundation::os::Reservation& reservation, foundation::os::CommittedRange const& range) {
+    return reservation.census(io, block, range).is_ok();
 }
 
 }  // namespace

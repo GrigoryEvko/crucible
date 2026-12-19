@@ -6,11 +6,11 @@
 // limit the address space of a child.
 //
 // The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read,
-// write, openat, close, close_range, execve, getrlimit, setrlimit and prctl
-// through the raw primitive of foundation/os/Syscall.h, and it reads
-// /proc/self/status through the file
-// door of foundation/os/File.h.  It calls
-// fork, waitpid and _exit of the C library through the floor of
+// write, close, close_range, execve, getrlimit, setrlimit and prctl through
+// the raw primitive of foundation/os/Syscall.h.  It opens /dev/null through
+// the door of the paths of the process (foundation/os/ProcessPath.h), and it
+// reads /proc/self/status through the file door of foundation/os/File.h.  It
+// calls fork, waitpid and _exit of the C library through the floor of
 // src/foundation/os/Intercepted.cpp (decision D12 of
 // misc/01_10_2026_quarantine.md).  So this header includes no system header.
 //
@@ -22,6 +22,7 @@
 
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
@@ -219,11 +220,14 @@ struct ProgramStartError {
     Errno error = Errno::eio;
 };
 
-// The keys of the calls of the start of a program.  The door of
-// fixy/os/Process.h makes each key from the context of its caller.
+// The keys of the calls of the start of a program, and the tags of the open
+// of the named file null_device of foundation/os/ProcessPath.h.  The door of
+// fixy/os/Process.h makes each key and each tag from the context of its
+// caller.
 struct ProgramStartKeys {
     SyscallKey<Syscall::pipe2> pipe;
-    SyscallKey<Syscall::openat> open;
+    core::IO io;
+    core::Block block;
     SyscallKey<Syscall::dup3> duplicate;
     SyscallKey<Syscall::close_range> close_range;
     SyscallKey<Syscall::close> close;

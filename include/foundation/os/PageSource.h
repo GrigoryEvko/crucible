@@ -641,10 +641,10 @@ public:
     // foundation/os/KernelFloor.h), so a call on an older kernel does not
     // compile.  The census reads no smaps there: the smaps file holds a
     // record of each mapping of the process, so its size has no bound, and a
-    // read of one record would take a buffer of no bound.  The census reads a
-    // file of /proc, so it takes the tag IO.  Complexity: one open, one ioctl
-    // and one close.
-    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO, CommittedRange const& range,
+    // read of one record would take a buffer of no bound.  The census opens
+    // the named file own_pagemap of foundation/os/ProcessPath.h, so it takes
+    // the tags IO and Block.  Complexity: one open, one ioctl and one close.
+    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO io, core::Block block, CommittedRange const& range,
                                                          FlagAdmitted<KernelFlag::pagemap_scan> const& scan) noexcept;
 
     // Makes huge pages of each whole huge page of the range before the call

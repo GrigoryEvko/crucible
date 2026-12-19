@@ -26,6 +26,7 @@
 #include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
+#include <foundation/os/ProcessPath.h>
 #include <foundation/os/Syscall.h>
 
 #include <asm/stat.h>
@@ -211,30 +212,19 @@ UnitResult rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, c
                           });
 }
 
-UnitResult link_beneath_(LinkKey key, os::OpenNumber number, int directory, os::EntryName name) noexcept {
+UnitResult link_beneath_(LinkKeys keys, os::OpenNumber number, int directory, os::EntryName name) noexcept {
     int const descriptor = number.raw();
     char const* const entry = core::detail::c_text_first_(name.c_text());
-    auto const call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(keys.key);
     UnitResult const linked = os::unit_of(os::result_of_restarted([call, descriptor, directory, entry] {
         return os::raw_syscall(call, descriptor, "", directory, entry, os::kAtEmptyPath);
     }));
     if (!linked.is_err_and([](os::Errno const& error) noexcept { return error == os::Errno::enoent; })) {
         return linked;
     }
-    // The magic link of the descriptor names its file with no name.  The path
-    // is absolute, so the call reads no current directory.
-    os::AbsolutePathText<32> source{"/proc/self/fd/"};
-    bool const is_named =
-        core::narrow<std::uint64_t>(descriptor).is_some_and([&source](std::uint64_t const& open_number) noexcept {
-            return source.append_decimal(open_number).is_ok();
-        });
-    if (!is_named) {
-        return core::err(os::Errno::enametoolong);
-    }
-    char const* const path = core::detail::c_text_first_(source.c_text().c_text());
-    return os::unit_of(os::result_of_restarted([call, path, directory, entry] {
-        return os::raw_syscall(call, os::kAtCurrentDirectory, path, directory, entry, os::kAtSymlinkFollow);
-    }));
+    return os::OpenNumber::admit(directory).and_then([&keys, number, name](os::OpenNumber at) noexcept {
+        return os::link_through_proc(keys.io, keys.block, number, at, name);
+    });
 }
 
 core::Result<int, os::Errno> open_beneath_(BeneathOpenKey key, int directory, char const* path, os::OpenHowFlags flags,
@@ -506,16 +496,21 @@ core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(OwnerR
         });
 }
 
-// The flags word zero follows the link of the namespace file, so the status is
-// the status of the namespace, and its inode number is the id of the namespace.
-core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_(PidNamespaceKey key) noexcept {
-    ::stat status{};
-    auto const call = ::fixy::granted_call(key);
-    return os::result_of_restarted([call, &status] {
-               return os::raw_syscall(call, os::kAtCurrentDirectory, "/proc/self/ns/pid",
-                                      static_cast<void const*>(&status), 0);
-           })
-        .map([&status](std::uint64_t) noexcept { return static_cast<::fixy::process::PidNamespaceId>(status.st_ino); });
+// The open of the named file follows the link of the namespace file, so
+// fstat reads the status of the namespace, and its inode number is the id of
+// the namespace.
+core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_(StatusReadKey key, core::IO io,
+                                                                             core::Block block) noexcept {
+    auto const status_call = ::fixy::granted_call(key);
+    return os::open_named(io, block, os::NamedFile::own_pid_namespace)
+        .and_then(
+            [status_call](os::OpenNumber opened) noexcept -> core::Result<::fixy::process::PidNamespaceId, os::Errno> {
+                ScopedNumber const held{CloseNumber{}, opened.raw()};
+                ::stat status{};
+                long const word = os::raw_syscall(status_call, opened.raw(), static_cast<void const*>(&status));
+                return os::result_of(word).map(
+                    [&status](std::uint64_t) noexcept { return ::fixy::process::PidNamespaceId{status.st_ino}; });
+            });
 }
 
 // Complexity: one read for each chunk of the file, and one more read at its

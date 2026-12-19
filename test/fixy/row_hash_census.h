@@ -2436,6 +2436,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::FramedLog, kDescriptor},
     {^^::fixy::fs::FileIdentity, kPayload},
     {^^::fixy::fs::CheckedRegularOpen, kDescriptor},
+    {^^::fixy::fs::LinkKeys,
+     "the key of the link of a file with no name and the tags of its fallback, each one from a context: it holds no "
+     "value, and it is never a template argument of a kernel signature"},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},
     {^^::fixy::numa::NumaQueryError, kPayload},

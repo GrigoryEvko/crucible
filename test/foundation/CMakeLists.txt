@@ -2911,7 +2911,7 @@ foundation_neg_compile_test(neg_os_flag_admitted_mint_of_a_number
   "neg_os_flag_admitted_mint_of_a_number\\.cpp:11:"
   "KernelVersion")
 foundation_neg_compile_test(neg_os_census_without_proof
-  "no matching function for call to .foundation::os::Reservation::census\\(foundation::core::IO&, const foundation::os::CommittedRange&\\)."
+  "no matching function for call to .foundation::os::Reservation::census\\(foundation::core::IO&, foundation::core::Block&, const foundation::os::CommittedRange&\\)."
   "neg_os_census_without_proof\\.cpp:18:")
 foundation_neg_compile_test(neg_os_booking_arm_of_a_release
   "invalid initialization of reference of type .const foundation::os::FlagAdmitted<foundation::os::KernelFlag::per_vma_anonymous_fault>&. from expression of type .foundation::os::KernelVersion."
@@ -7846,6 +7846,11 @@ foundation_neg_compile_test(neg_os_entry_name_join_too_small
 foundation_neg_compile_test(neg_os_entry_name_try_without_match
   "conversion from .foundation::core::Option<foundation::os::EntryName>. to non-scalar type .const foundation::os::EntryName. requested"
   "neg_os_entry_name_try_without_match\\.cpp:10:")
+# The current directory has no name in a header, so no door reads a relative
+# path from it.
+foundation_neg_compile_test(neg_os_current_directory_has_no_name
+  ".kAtCurrentDirectory. is not a member of .foundation::os."
+  "neg_os_current_directory_has_no_name\\.cpp:13:")
 foundation_neg_compile_test(neg_os_entry_list_of_a_temporary
   "use of deleted function .void foundation::os::EntryList::for_each\\(Visitor&&\\) const &&"
   "the entries borrow the list, and the full expression ends a temporary list")
@@ -8863,6 +8868,10 @@ foundation_test(test_os_floor)
 # descriptor, the sorted listing with its order, its bound and its errors,
 # and the join of the name of an entry into a path.
 foundation_test(test_os_directory)
+
+# The door of the paths of the process: the open of each named file, the
+# root of each named file, and the enoent of a PTP number with no node.
+foundation_test(test_os_process_path)
 
 # The scoped read of a file: the reads in small rooms give the bytes of
 # read_file, the value of a body and the unit, the error of the open with no

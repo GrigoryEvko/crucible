@@ -35,10 +35,9 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
-#include <foundation/os/OpenFlags.h>
+#include <foundation/os/ProcessPath.h>
 #include <foundation/reflect/Instance.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -626,9 +625,9 @@ private:
 // members are private, and its friends are mint_ptp_clock_reader and
 // mint_empty_ptp_clock_reader.  A Handle and PtpClockReader befriend this
 // class, so a descriptor of a PTP device and its reader come only from
-// that mint, after its gate.  The door builds the device path from the index
-// itself, so a caller cannot point it at a file that is not a PTP device
-// node.
+// that mint, after its gate.  The base door open_ptp_device builds the device
+// path from the index, so a caller cannot point it at a file that is not a
+// PTP device node.
 class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
     template <eff::IsCtx Ctx>
         requires CtxFitsPtpClockReaderMint<Ctx>
@@ -646,37 +645,19 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
 
     // Opens /dev/ptpN read-only and gives the reader that owns its
     // descriptor, or the error of a failed open.  A node that is no character
-    // device gives eftype.
-    [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-    open_(PtpDeviceIndex index, ClockReadKey key,
-          ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx,
-                              ::fixy::atom::syscall::SyscallId::ioctl> open_keys) noexcept {
-        // "/dev/ptp", a maximum of three digits for an index of 255 or
-        // less, and the null at the end: 12 bytes, in a buffer of 16.
-        std::array<char, 16> path{'/', 'd', 'e', 'v', '/', 'p', 't', 'p'};
-        std::size_t length = 8;
-        constexpr std::size_t kIndexDigits = 3;
-        std::array<char, kIndexDigits> digits{};
-        std::size_t digit_count = 0;
-        std::uint16_t remaining = index.value();
-        // The cap of the index gives at most three digits, so the second
-        // test never stops the loop early.  It states the bound of the count
-        // to the compiler, which the trap checks of a Release build otherwise
-        // hide from the copy below.
-        do {
-            digits[digit_count++] = static_cast<char>('0' + remaining % 10u);
-            remaining = static_cast<std::uint16_t>(remaining / 10u);
-        } while (remaining != 0 && digit_count < kIndexDigits);
-        while (digit_count > 0) {
-            path[length++] = digits[--digit_count];
-        }
-        path[length] = '\0';
-
+    // device gives eftype.  The open of the base door open_ptp_device of
+    // foundation/os/ProcessPath.h builds the path from the number.
+    [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno> open_(
+        PtpDeviceIndex index, ClockReadKey key,
+        ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::statx, ::fixy::atom::syscall::SyscallId::ioctl> open_keys,
+        ::foundation::core::IO io, ::foundation::core::Block block) noexcept {
+        ::foundation::os::PtpDeviceNumber const number =
+            ::foundation::os::PtpDeviceNumber::check(index.value()).expect("the cap of a PTP device index is 255");
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::character_device>(
             open_keys.key<::fixy::atom::syscall::SyscallId::statx>(),
-            ::fixy::fs::detail::open_descriptor_(open_keys.key<::fixy::atom::syscall::SyscallId::openat>(), path.data(),
-                                                 ::foundation::os::kOpenReadOnly | ::foundation::os::kOpenCloseOnExec,
-                                                 0),
+            ::foundation::os::open_ptp_device(io, block, number).map([](::foundation::os::OpenNumber opened) noexcept {
+                return opened.raw();
+            }),
             [key, caps_key = open_keys.key<::fixy::atom::syscall::SyscallId::ioctl>()](
                 ::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
                 return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key,
@@ -784,8 +765,8 @@ template <eff::IsCtx Ctx>
 mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
     return PtpDeviceDoor::open_(
         index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
-        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx,
-                                ::fixy::atom::syscall::SyscallId::ioctl>(ctx));
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::statx, ::fixy::atom::syscall::SyscallId::ioctl>(ctx),
+        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
 }
 
 // The reader of no device.  It is the state of a reader that a move emptied:

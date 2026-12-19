@@ -8761,7 +8761,11 @@ fixy_neg_compile_test(neg_owned_mmap_foreign_prot_row
 # whose members are private, and only the gated mints are friends.
 fixy_neg_compile_test(neg_os_fs_file_door_is_private
   "is private within this context"
-  "fixy::fs::FileDoor::open_directory_\\(.*const char\\*\\)")
+  "fixy::fs::FileDoor::open_directory_\\(const .*AbsolutePath.*&\\)")
+
+fixy_neg_compile_test(neg_os_root_open_door_key_is_private
+  "static constexpr foundation::os::ProcessPathKey foundation::os::RootOpenDoor::key_\\(\\). is private within this context"
+  "neg_os_root_open_door_key_is_private\\.cpp:9:")
 
 fixy_neg_compile_test(neg_os_socket_door_is_private
   "is private within this context"
@@ -9476,7 +9480,7 @@ fixy_neg_compile_test(neg_os_fs_list_keeps_a_name
 # "/" or a ".." names no entry of the link.
 fixy_neg_compile_test(neg_os_fs_link_takes_no_text
   "could not convert .foundation::core::CText\\(\"\\.\\./escape\"\\). from .foundation::core::CText. to .foundation::os::EntryName."
-  "neg_os_fs_link_takes_no_text\\.cpp:23:")
+  "neg_os_fs_link_takes_no_text\\.cpp:27:")
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_file_fsync
   "no matching function for call to .sync<fixy::fs::sync_op::Fsync>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir> \\[with SyncOp = fixy::fs::sync_op::Fsync\\]. evaluated to .false.")

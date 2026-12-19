@@ -30,7 +30,7 @@
 #include <fixy/os/Path.h>
 #include <fixy/os/Socket.h>
 #include <foundation/Quarantine.h>
-#include <foundation/os/OpenFlags.h>
+#include <foundation/os/ProcessPath.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -205,21 +205,26 @@ template <typename T>
 // the close.  An error of the open passes through the door.
 [[nodiscard]] int number_past_the_slots_refuses(IoBlockCtx const& ctx) {
     namespace detail = fixy::fs::detail;
+    namespace os = foundation::os;
     namespace sc = fixy::atom::syscall;
-    constexpr int flags = foundation::os::kOpenReadOnly | foundation::os::kOpenCloseOnExec;
-    auto const keys = fixy::mint_grant_keys<sc::SyscallId::openat, sc::SyscallId::statx>(ctx);
-    int const number =
-        detail::open_descriptor_(keys.key<sc::SyscallId::openat>(), "/proc/self/status", flags, 0).value_or(-1);
+    auto const keys = fixy::mint_grant_keys<sc::SyscallId::statx>(ctx);
+    eff::IO const io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx);
+    eff::Block const block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx);
+    auto const open_null = [io, block] {
+        return os::open_named(io, block, os::NamedFile::null_device)
+            .map([](os::OpenNumber opened) noexcept { return opened.raw(); })
+            .value_or(-1);
+    };
+    int const number = open_null();
     if (number < 3) {
-        fixy::report(fixy::Sink::Err, "the open of /proc/self/status gave no number at or past 3\n");
+        fixy::report(fixy::Sink::Err, "the open of /dev/null gave no number at or past 3\n");
         return 1;
     }
     if (!refuses_with(detail::OpenedDescriptorDoor::admit_below<3>(number), Errno::emfile)) {
         fixy::report(fixy::Sink::Err, "the door of an open admitted a number past its limit\n");
         return 1;
     }
-    int const again =
-        detail::open_descriptor_(keys.key<sc::SyscallId::openat>(), "/proc/self/status", flags, 0).value_or(-1);
+    int const again = open_null();
     if (again >= 0) detail::close_descriptor_(again);
     if (again != number) {
         fixy::report(fixy::Sink::Err, "the door of an open kept a number past its limit open\n");

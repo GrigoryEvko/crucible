@@ -1,7 +1,7 @@
 #pragma once
 
-// The argument words of an open of the doors: the directory of a relative
-// path, the access mode and the flags of an open, the flags of a status read
+// The argument words of an open of the doors: the flags of a call of the *at
+// family, the access mode and the flags of an open, the flags of a status read
 // through a descriptor, the type bits of a status, the argument and the
 // resolve flags of openat2, and the flags and the seals of a memory file.
 //
@@ -24,9 +24,9 @@
 
 namespace foundation::os {
 
-// The directory of a relative path of a call of the *at family: the current
-// directory of the process (AT_FDCWD).
-inline constexpr int kAtCurrentDirectory = -100;
+// The current directory of the process (AT_FDCWD) has no constant here.  Only
+// src/foundation/os/ProcessPath.cpp names it, and each of its calls gives an
+// absolute path (foundation/os/ProcessPath.h).
 
 // A status read of the *at family reads a symbolic link itself, and does not
 // follow it (AT_SYMLINK_NOFOLLOW).
