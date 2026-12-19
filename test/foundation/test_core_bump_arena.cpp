@@ -40,6 +40,7 @@ using ::foundation::core::ArenaWriteLease;
 using ::foundation::alloc::Epoch;
 using ::foundation::alloc::EpochArena;
 using ::foundation::alloc::EpochOf;
+using ::foundation::alloc::EpochSlot;
 using ::foundation::core::BumpArena;
 using ::foundation::core::ElementCount;
 using ::foundation::core::Ref;
@@ -558,6 +559,57 @@ void test_block_size_stays_above_zero() {
     });
 }
 
+// The slots of a plan take the first bytes of each epoch: the first slot
+// stands at the first byte that an epoch with no plan gives.  Each epoch gives
+// each slot the same address, a slot stands at the alignment of its type, a
+// type that stands two times in a plan gives two objects, and a run of the
+// body comes after the slots.
+void test_plan_takes_the_first_bytes_of_each_epoch() {
+    using Brand = EpochOf<Scratch::Arena>;
+    using Plan = ::foundation::alloc::EpochPlan<std::uint8_t, std::uint64_t, std::uint64_t>;
+    struct Places {
+        Address byte;
+        Address first;
+        Address second;
+        Address run;
+        std::uint64_t sum = 0;
+    };
+    Scratch scratch{Bytes{4096}};
+    Address const base = scratch.arena.with_epoch([](ScratchEpoch& epoch) noexcept { return take(epoch, 1); });
+    auto const fill = [](ScratchEpoch& epoch, EpochSlot<std::uint8_t, Brand> byte_slot,
+                         EpochSlot<std::uint64_t, Brand> first_slot,
+                         EpochSlot<std::uint64_t, Brand> second_slot) noexcept {
+        ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+        Ref<std::uint8_t, Brand> const byte = std::move(byte_slot).make(alloc, std::uint8_t{3});
+        Ref<std::uint64_t, Brand> const first = std::move(first_slot).make(alloc, std::uint64_t{5});
+        Ref<std::uint64_t, Brand> const second = std::move(second_slot).make(alloc, std::uint64_t{7});
+        *first += 10;
+        return Places{.byte = address_of(byte),
+                      .first = address_of(first),
+                      .second = address_of(second),
+                      .run = take(epoch, 8),
+                      .sum = *byte + *first + *second};
+    };
+    Places const one = scratch.arena.with_epoch<Plan>(fill);
+    Places const two = scratch.arena.with_epoch<Plan>(fill);
+    CRUCIBLE_FATAL_INVARIANT(one.byte == base && one.sum == 25 && two.sum == 25);
+    CRUCIBLE_FATAL_INVARIANT(one.byte == two.byte && one.first == two.first && one.second == two.second);
+    CRUCIBLE_FATAL_INVARIANT(one.run == two.run);
+    CRUCIBLE_FATAL_INVARIANT(one.first.is_aligned<alignof(std::uint64_t)>()
+                             && one.second.is_aligned<alignof(std::uint64_t)>());
+    CRUCIBLE_FATAL_INVARIANT(!(one.first == one.second) && !(one.byte == one.first));
+    CRUCIBLE_FATAL_INVARIANT(!(one.run == one.byte) && !(one.run == one.first) && !(one.run == one.second));
+}
+
+// Builds the objects of two names of one slot, the second after the first
+// took the slot.  The two names are two parameters, so no rule sees one name.
+template <class Slot>
+void make_twice(Slot& first, Slot& second) noexcept {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    static_cast<void>(std::move(first).make(alloc, std::uint64_t{1}));
+    static_cast<void>(std::move(second).make(alloc, std::uint64_t{2}));
+}
+
 // The owner of an epoch arena of a budget of one page of 4 KiB.  The
 // reservation rounds it up to a whole page of the host.
 struct PageScratch {
@@ -570,9 +622,10 @@ struct PageScratch {
 };
 
 // Each wrong use that a type cannot refuse ends the process: an array past
-// the largest View, and a spend of an epoch past the budget of its tag.  The
-// spend of 1 MiB passes each page size of the host.  Each wrong use runs in
-// a child through expect_dies of the Check family.
+// the largest View, a spend of an epoch past the budget of its tag, and a
+// make of a slot that a make took.  The spend of 1 MiB passes each page size
+// of the host.  Each wrong use runs in a child through expect_dies of the
+// Check family.
 void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
@@ -595,6 +648,15 @@ void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
         },
         ::foundation::core::TextView{"foundation: fatal: a spend of 1048576 bytes of an epoch passes the budget of the "
                                      "tag of its arena: the epoch gave out 0 of its "});
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            using Brand = EpochOf<PageScratch::Arena>;
+            PageScratch scratch{};
+            scratch.arena.with_epoch<::foundation::alloc::EpochPlan<std::uint64_t>>(
+                [](Epoch<Brand>& /*epoch*/, EpochSlot<std::uint64_t, Brand> slot) noexcept { make_twice(slot, slot); });
+        },
+        ::foundation::core::TextView{"foundation: fatal: a make of an empty slot of an epoch"});
 }
 
 // The property: arrays of random counts and alignments in random epochs sit
@@ -663,6 +725,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_commits_double_from_the_first_step();
     test_set_limit_gives_back_the_pages_above_it();
     test_long_run_keeps_its_steps();
+    test_plan_takes_the_first_bytes_of_each_epoch();
     test_block_size_stays_above_zero();
     test_wrong_uses_end_the_process(test);
     test_agrees_with_plain_model(test, plan);

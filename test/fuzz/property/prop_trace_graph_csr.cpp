@@ -209,10 +209,10 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             ::fixy::FixedArray<Edge, kMaxEdges> fwd_edges_copy{};
             ::fixy::FixedArray<Edge, kMaxEdges> rev_edges_copy{};
             TraceScratch scratch{Bytes{size_t{1} << 16}};
-            const bool is_first_build_correct =
-                scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept -> bool {
-                    TraceGraph const& graph =
-                        *build_trace_graph(builder.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run);
+            const bool is_first_build_correct = scratch.arena.with_epoch<TraceGraphPlan>(
+                [&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept -> bool {
+                    TraceGraph const& graph = *build_trace_graph(builder.alloc, epoch, std::move(slot),
+                                                                 TraceGraphShape{.num_ops = num_ops}, in_run);
 
                     // (A) Offset shape — forward and reverse.
                     const ::fixy::View<const uint32_t> fwd = graph.fwd_offsets.view();
@@ -275,19 +275,20 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             const ::fixy::FixedArray<uint32_t, kMaxOps + 1>& rev = rev_copy;
             const ::fixy::FixedArray<Edge, kMaxEdges>& fwd_edges = fwd_edges_copy;
             const ::fixy::FixedArray<Edge, kMaxEdges>& rev_edges = rev_edges_copy;
-            return scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept -> bool {
-                TraceGraph const& graph2 =
-                    *build_trace_graph(builder.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run2);
-                for (uint32_t v = 0; v <= num_ops; ++v) {
-                    if (offset_at(graph2.fwd_offsets.view(), v) != offset_at(fwd.view(), v)) return false;
-                    if (offset_at(graph2.rev_offsets.view(), v) != offset_at(rev.view(), v)) return false;
-                }
-                for (uint32_t k = 0; k < num_edges; ++k) {
-                    if (!edge_eq(edge_at(graph2.fwd_edges.view(), k), edge_at(fwd_edges.view(), k))) return false;
-                    if (!edge_eq(edge_at(graph2.rev_edges.view(), k), edge_at(rev_edges.view(), k))) return false;
-                }
-                return true;
-            });
+            return scratch.arena.with_epoch<TraceGraphPlan>(
+                [&](TraceScratch::Epoch& epoch, TraceGraphSlot slot) noexcept -> bool {
+                    TraceGraph const& graph2 = *build_trace_graph(builder.alloc, epoch, std::move(slot),
+                                                                  TraceGraphShape{.num_ops = num_ops}, in_run2);
+                    for (uint32_t v = 0; v <= num_ops; ++v) {
+                        if (offset_at(graph2.fwd_offsets.view(), v) != offset_at(fwd.view(), v)) return false;
+                        if (offset_at(graph2.rev_offsets.view(), v) != offset_at(rev.view(), v)) return false;
+                    }
+                    for (uint32_t k = 0; k < num_edges; ++k) {
+                        if (!edge_eq(edge_at(graph2.fwd_edges.view(), k), edge_at(fwd_edges.view(), k))) return false;
+                        if (!edge_eq(edge_at(graph2.rev_edges.view(), k), edge_at(rev_edges.view(), k))) return false;
+                    }
+                    return true;
+                });
         });
     return 0;
 }

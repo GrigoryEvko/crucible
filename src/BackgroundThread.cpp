@@ -1256,7 +1256,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // of its own.
         if (work.reset_point != owner.requested_reset()) return StageStep::Next;
 
-        // One epoch of the build scratch covers this work item.  The graph
+        // One epoch of the build scratch covers this work item, with the slot
+        // of the graph as its plan (TraceGraphPlan).  The graph
         // and its CSR arrays die at its end, so only the region leaves the
         // epoch, in the publish message.  The region owns its buffers and
         // does not point into the scratch.  A work that the build refuses
@@ -1279,21 +1280,22 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch([&build_state, meta_log, alloc, &work, &publish, &is_refused,
-                                        &refused](TraceScratch::Epoch& epoch) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.tails.view(),
-                                           work.numerics)
-                .match(
-                    [&](BuiltTrace trace) noexcept {
-                        publish = ::fixy::some(
-                            ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = std::move(trace.region),
-                                                                                   .reset_point = work.reset_point}));
-                    },
-                    [&is_refused, &refused](BuildRefusal refusal) noexcept {
-                        is_refused = true;
-                        refused = refusal;
-                    });
-        });
+        build.scratch.arena.with_epoch<TraceGraphPlan>(
+            [&build_state, meta_log, alloc, &work, &publish, &is_refused,
+             &refused](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
+                                               work.ops.view(), work.tails.view(), work.numerics)
+                    .match(
+                        [&](BuiltTrace trace) noexcept {
+                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
+                                alloc,
+                                BgGraphPublish{.payload = std::move(trace.region), .reset_point = work.reset_point}));
+                        },
+                        [&is_refused, &refused](BuildRefusal refusal) noexcept {
+                            is_refused = true;
+                            refused = refusal;
+                        });
+            });
 
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work

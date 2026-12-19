@@ -324,11 +324,12 @@ int run_bench(::fixy::os::Args const& arguments) {
             }
             report = ::fixy::Option<bench::Report>::some(bench::run("build_csr (481 ops, 900 edges)", [&] {
                 TraceScratch csr_scratch{Bytes{size_t{1} << 16}};
-                csr_scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept {
-                    const TraceGraphRef graph =
-                        build_trace_graph(test.alloc, epoch, TraceGraphShape{.num_ops = NUM_OPS}, edges);
-                    bench::do_not_optimize(graph);
-                });
+                csr_scratch.arena.with_epoch<TraceGraphPlan>(
+                    [&](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                        const TraceGraphRef graph = build_trace_graph(test.alloc, epoch, std::move(graph_slot),
+                                                                      TraceGraphShape{.num_ops = NUM_OPS}, edges);
+                        bench::do_not_optimize(graph);
+                    });
             }));
         });
         return std::move(report).expect("the scope of the edges ran the bench");
@@ -501,9 +502,10 @@ int run_bench(::fixy::os::Args const& arguments) {
             },
             [](std::size_t /*position*/) noexcept { return OpTail{}; });
         const auto build_drained = [&drained, &log](BackgroundThread::TraceBuildState& state, auto alloc,
-                                                    TraceScratch::Epoch& epoch,
+                                                    TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot,
                                                     FoldableNumericsHash numerics) noexcept {
-            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, drained.view(), {}, numerics);
+            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot),
+                                                            drained.view(), {}, numerics);
             bench::do_not_optimize(built);
         };
 
@@ -516,10 +518,11 @@ int run_bench(::fixy::os::Args const& arguments) {
                                       numerics](BackgroundThread::TraceBuildState& state) noexcept {
                     return bench::run("build_trace (481 ops, full pipeline)", [&] {
                         repopulate_meta_log();
-                        scratch.arena.with_epoch([&state, &build_drained, alloc = test.alloc,
-                                                  numerics](TraceScratch::Epoch& epoch) noexcept {
-                            build_drained(state, alloc, epoch, numerics);
-                        });
+                        scratch.arena.with_epoch<TraceGraphPlan>(
+                            [&state, &build_drained, alloc = test.alloc, numerics](TraceScratch::Epoch& epoch,
+                                                                                   TraceGraphSlot graph_slot) noexcept {
+                                build_drained(state, alloc, epoch, std::move(graph_slot), numerics);
+                            });
                     });
                 };
                 report = stopped.with_trace_build_state(measure);
@@ -581,12 +584,14 @@ int run_bench(::fixy::os::Args const& arguments) {
                         return bench::run(name, [&] {
                             const LoadedTrace& loaded = trace;
                             bench::refill_meta_log(meta_log, loaded);
-                            scratch.arena.with_epoch([&state, &log, alloc = test.alloc, &loaded,
-                                                      numerics](TraceScratch::Epoch& epoch) noexcept {
-                                auto built = BackgroundThread::build_trace_from(
-                                    state, log, alloc, epoch, loaded.ops.view(), loaded.tails.view(), numerics);
-                                bench::do_not_optimize(built);
-                            });
+                            scratch.arena.with_epoch<TraceGraphPlan>(
+                                [&state, &log, alloc = test.alloc, &loaded,
+                                 numerics](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                                    auto built = BackgroundThread::build_trace_from(
+                                        state, log, alloc, epoch, std::move(graph_slot), loaded.ops.view(),
+                                        loaded.tails.view(), numerics);
+                                    bench::do_not_optimize(built);
+                                });
                         });
                     };
                     report = stopped.with_trace_build_state(measure);

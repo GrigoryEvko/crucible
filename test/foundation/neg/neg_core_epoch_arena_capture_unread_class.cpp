@@ -31,8 +31,8 @@ int main() {
     Owner owner{};
     unshown_capture::Unshown unshown{};
     return owner.scratch.with_epoch(
-        [&unshown](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [&unshown](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& /*epoch*/) noexcept {
             static_cast<void>(unshown);
-            return *epoch.make<int>(::foundation::effects::testing::test().alloc, 5);
+            return 5;
         });
 }

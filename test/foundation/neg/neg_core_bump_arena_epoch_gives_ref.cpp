@@ -5,6 +5,7 @@
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
+#include <utility>
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
@@ -18,9 +19,10 @@ struct Owner {
 
 int main() {
     Owner owner{};
-    static_cast<void>(owner.scratch.with_epoch(
-        [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
-            return epoch.make<int>(::foundation::effects::testing::test().alloc, 5);
+    static_cast<void>(owner.scratch.with_epoch<::foundation::alloc::EpochPlan<int>>(
+        [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& /*epoch*/,
+           ::foundation::alloc::EpochSlot<int, ::foundation::alloc::EpochOf<Owner::Scratch>> slot) noexcept {
+            return std::move(slot).make(::foundation::effects::testing::test().alloc, 5);
         }));
     return 0;
 }

@@ -63,6 +63,15 @@ public:
         // the types that it sums.  Only the constructor of TraceScratch, in
         // the same file, reads it.
         [[nodiscard]] static consteval ::fixy::ByteCount epoch_budget() noexcept;
+
+        // The bytes of the plans of one build epoch (EpochPlan of
+        // foundation/alloc/EpochArena.h): one page.  The plan of a build
+        // takes one graph (TraceGraphPlan below), and a test takes at most a
+        // few.  The budget holds these bytes, and each unit that opens an
+        // epoch of a plan reads this body.
+        [[nodiscard]] static consteval ::fixy::ByteCount epoch_plan_budget() noexcept {
+            return ::fixy::ByteCount{4096};
+        }
     };
     using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
 
@@ -84,9 +93,10 @@ public:
 // epoch does.  The region holds its ops and its slots (BuiltRegion of
 // crucible/BackgroundThread.h), and op() takes the ops from its caller.
 //
-// The four counts are const.  build_trace_graph makes the graph when the build
-// knows each count, so no count changes after the build, and an assignment
-// of a graph does not compile.
+// The four counts are const.  build_trace_graph makes the graph in the slot of
+// the plan of the epoch (TraceGraphPlan below) when the build knows each
+// count, so no count changes after the build, and an assignment of a graph
+// does not compile.
 struct TraceGraph {
     using brand_type = ::fixy::EpochOf<TraceScratch::Arena>;
 
@@ -163,6 +173,13 @@ private:
 // A Ref of a graph, with the brand of the epoch that holds it.
 using TraceGraphRef = ::fixy::Ref<TraceGraph, TraceGraph::brand_type>;
 
+// The plan of an epoch that builds one graph, and the slot of the graph that
+// the body of the epoch takes (EpochPlan of foundation/alloc/EpochArena.h).
+// The slot takes the first bytes of the epoch, so the graph never meets the
+// end of the budget of the scratch.
+using TraceGraphPlan = ::fixy::EpochPlan<TraceGraph>;
+using TraceGraphSlot = ::fixy::EpochSlot<TraceGraph, TraceGraph::brand_type>;
+
 // The counts of a trace graph that its build knows before the graph exists.
 // build_trace_graph counts the edges itself.
 struct TraceGraphShape {
@@ -182,19 +199,20 @@ template <class T>
 
 }  // namespace detail
 
-// Makes the graph in the epoch with the counts of the shape and the count of
-// the edges, and builds both adjacency arrays with a counting sort, linear in
-// ops plus edges.  The source and the destination of each edge are below
-// num_ops.  The build stage keeps the Ref of the graph for the length of the
-// epoch.  The body is in src/TraceGraph.cpp, so a unit that includes this
-// header compiles no part of the build.
+// Makes the graph in its slot with the counts of the shape and the count of
+// the edges, and builds both adjacency arrays in the epoch with a counting
+// sort, linear in ops plus edges.  The source and the destination of each edge
+// are below num_ops.  The build stage keeps the Ref of the graph for the
+// length of the epoch.  The body is in src/TraceGraph.cpp, so a unit that
+// includes this header compiles no part of the build.
 [[nodiscard]] TraceGraphRef build_trace_graph(::foundation::effects::Alloc a,
-                                              TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND, TraceGraphShape shape,
-                                              ::fixy::View<const Edge> edges);
+                                              TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND, TraceGraphSlot slot,
+                                              TraceGraphShape shape, ::fixy::View<const Edge> edges);
 
 // The graph is in the epoch, and an epoch lives only in the frame of
 // with_epoch.  This twin refuses a temporary epoch.
-void build_trace_graph(::foundation::effects::Alloc, TraceScratch::Epoch&&, TraceGraphShape, ::fixy::View<const Edge>) =
+void build_trace_graph(::foundation::effects::Alloc, TraceScratch::Epoch&&, TraceGraphSlot, TraceGraphShape,
+                       ::fixy::View<const Edge>) =
     delete("a temporary epoch releases the graph at the end of the statement. Use the epoch that with_epoch gives");
 
 }  // namespace crucible

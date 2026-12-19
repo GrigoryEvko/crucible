@@ -150,19 +150,21 @@ struct Work {
     template <class Stopped>
     [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
-        return stopped.with_trace_build_state(
-            [this, meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
-                crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-                ::fixy::Option<BuiltRegion> region{};
-                scratch.arena.with_epoch([this, &state, meta_log, numerics,
-                                          &region](crucible::TraceScratch::Epoch& epoch) noexcept {
-                    auto built = BackgroundThread::build_trace_from(
-                        state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), {}, numerics);
-                    region = ::fixy::Option<BuiltRegion>::some(
-                        BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
-                });
-                return std::move(region).expect("the epoch built the region");
+        return stopped.with_trace_build_state([this, meta_log,
+                                               numerics](BackgroundThread::TraceBuildState& state) noexcept {
+            crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+            ::fixy::Option<BuiltRegion> region{};
+            scratch.arena.with_epoch<crucible::TraceGraphPlan>([this, &state, meta_log, numerics,
+                                                                &region](crucible::TraceScratch::Epoch& epoch,
+                                                                         crucible::TraceGraphSlot graph_slot) noexcept {
+                auto built =
+                    BackgroundThread::build_trace_from(state, meta_log, ::foundation::effects::testing::test().alloc,
+                                                       epoch, std::move(graph_slot), ops.view(), {}, numerics);
+                region = ::fixy::Option<BuiltRegion>::some(
+                    BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
             });
+            return std::move(region).expect("the epoch built the region");
+        });
     }
 };
 

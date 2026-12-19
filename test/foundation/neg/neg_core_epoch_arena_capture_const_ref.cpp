@@ -22,8 +22,8 @@ int main() {
     Owner owner{};
     auto const owner_ref = ::foundation::core::to(owner);
     return owner.scratch.with_epoch(
-        [owner_ref](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [owner_ref](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& /*epoch*/) noexcept {
             static_cast<void>(owner_ref);
-            return *epoch.make<int>(::foundation::effects::testing::test().alloc, 5);
+            return 5;
         });
 }

@@ -89,27 +89,38 @@ static_assert(!std::is_constructible_v<EpochArena<Member>, Bytes>);
 static_assert(!std::is_move_constructible_v<EpochArena<Member>>);
 static_assert(!std::is_move_constructible_v<MemberEpoch>);
 
-// The doors of an epoch give a Ref or a run of the epoch brand, and refuse a
-// temporary epoch.  An epoch arena has no door of its own: only its epoch
-// gives bytes.
+// The doors of an epoch give a run of the epoch brand, and refuse a temporary
+// epoch.  An epoch has no make: an object of an epoch comes from a slot of its
+// plan.  An epoch arena has no door of its own: only its epoch gives bytes.
 template <class Arena>
 concept MakesInt = requires { std::declval<Arena>().template make<int>(std::declval<core::Alloc>(), 5); };
 template <class Arena>
 concept FillsInts = requires { std::declval<Arena>().array(std::declval<core::Alloc>(), std::size_t{4}, 0); };
 static_assert(!MakesInt<EpochArena<Member>&> && !FillsInts<EpochArena<Member>&>);
-static_assert(MakesInt<MemberEpoch&> && !MakesInt<MemberEpoch&&>);
+static_assert(!MakesInt<MemberEpoch&> && !MakesInt<MemberEpoch&&>);
 static_assert(FillsInts<MemberEpoch&> && !FillsInts<MemberEpoch&&>);
-static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().make<int>(std::declval<core::Alloc>(), 5)),
-                             core::Ref<int, EpochOf<Member>>>);
 static_assert(
     std::is_same_v<decltype(std::declval<MemberEpoch&>().array(std::declval<core::Alloc>(), std::size_t{4}, 0)),
                    core::ArenaRun<int, EpochOf<Member>>>);
 
-// make takes no type that holds a linear value, and build_array takes no make
-// that holds one, because the arena ends no object.
-template <class Arena, class T>
-concept MakesHeld =
-    requires { std::declval<Arena>().template make<T>(std::declval<core::Alloc>(), std::declval<T>()); };
+// A slot of a plan builds its one object as a Ref of the epoch brand, from an
+// rvalue only.  It moves, it does not copy or assign, and it is one pointer.
+// Only with_epoch builds it.
+using IntSlot = EpochSlot<int, EpochOf<Member>>;
+template <class Slot>
+concept SlotMakesInt = requires { std::declval<Slot>().make(std::declval<core::Alloc>(), 5); };
+static_assert(SlotMakesInt<IntSlot&&> && !SlotMakesInt<IntSlot&> && !SlotMakesInt<IntSlot const&&>);
+static_assert(std::is_same_v<decltype(std::declval<IntSlot&&>().make(std::declval<core::Alloc>(), 5)),
+                             core::Ref<int, EpochOf<Member>>>);
+static_assert(!std::is_copy_constructible_v<IntSlot> && std::is_nothrow_move_constructible_v<IntSlot>);
+static_assert(!std::is_move_assignable_v<IntSlot> && !std::is_constructible_v<IntSlot, std::uint8_t*>);
+static_assert(sizeof(IntSlot) == sizeof(void*));
+
+// The make of a slot takes no type that holds a linear value, and build_array
+// takes no make that holds one, because the arena ends no object.
+template <class T>
+concept SlotMakesHeld =
+    requires { std::declval<EpochSlot<T, EpochOf<Member>>&&>().make(std::declval<core::Alloc>(), std::declval<T>()); };
 template <class Arena, class Make, class Count = core::ElementCount>
 concept BuildsPlains = requires {
     std::declval<Arena>().template build_array<Plain>(std::declval<core::Alloc>(), std::declval<Count>(),
@@ -119,8 +130,8 @@ using MakesPlain = decltype([](core::RunStart) noexcept { return Plain{}; });
 using HoldsEnd = decltype([held = LinearEnd{1}](core::RunStart) noexcept {
     return Plain{.key = held.handle, .count = 0, .flags = 0};
 });
-static_assert(MakesHeld<MemberEpoch&, Plain>);
-static_assert(!MakesHeld<MemberEpoch&, LinearEnd> && !MakesHeld<MemberEpoch&, HoldsLinearEnd>);
+static_assert(SlotMakesHeld<Plain>);
+static_assert(!SlotMakesHeld<LinearEnd> && !SlotMakesHeld<HoldsLinearEnd>);
 static_assert(BuildsPlains<MemberEpoch&, MakesPlain> && !BuildsPlains<MemberEpoch&&, MakesPlain>);
 static_assert(!BuildsPlains<MemberEpoch&, MakesPlain, std::size_t> && !BuildsPlains<MemberEpoch&, HoldsEnd>);
 static_assert(!BuildsPlains<EpochArena<Member>&, MakesPlain>);
@@ -182,8 +193,12 @@ using EpochRun = core::ArenaRun<int, EpochOf<Member>>;
 struct MakesEpochRun {
     [[nodiscard]] EpochRun operator()(core::RunStart) const noexcept { return {}; }
 };
-static_assert(MakesHeld<MemberEpoch&, EpochRef> && !MakesHeld<MemberEpoch&, core::Ref<int, Family>>);
-static_assert(!MakesHeld<MemberEpoch&, HoldsView> && !MakesHeld<core::BumpArena<Family>&, EpochRef>);
+template <class T>
+concept BumpMakesHeld = requires {
+    std::declval<core::BumpArena<Family>&>().template make<T>(std::declval<core::Alloc>(), std::declval<T>());
+};
+static_assert(SlotMakesHeld<EpochRef> && !SlotMakesHeld<core::Ref<int, Family>>);
+static_assert(!SlotMakesHeld<HoldsView> && !BumpMakesHeld<EpochRef>);
 static_assert(FillsHeld<MemberEpoch&, EpochRef> && !FillsHeld<MemberEpoch&, core::Ref<int, Family>>);
 static_assert(!FillsHeld<MemberEpoch&, HoldsView>);
 static_assert(BuildsHeld<MemberEpoch&, EpochRun, MakesEpochRun>);
@@ -209,7 +224,7 @@ using OwnerBody = decltype([](Owner& owner) noexcept {
 }(std::declval<Owner&>()));
 static_assert(!EpochCaptures<OwnerBody, Member>);
 using KeepingBody = decltype([](KeptRef& kept, core::Alloc alloc) noexcept {
-    return [&kept, alloc](MemberEpoch& epoch) noexcept { kept = core::some(epoch.make<int>(alloc, 1)); };
+    return [&kept, alloc](MemberEpoch&, IntSlot slot) noexcept { kept = core::some(std::move(slot).make(alloc, 1)); };
 }(std::declval<KeptRef&>(), std::declval<core::Alloc>()));
 static_assert(!EpochCaptures<KeepingBody, Member>);
 
@@ -229,7 +244,7 @@ using ConstRefOwnerBody = decltype([](core::Ref<Owner, Family> const owner) noex
 }(std::declval<core::Ref<Owner, Family>>()));
 static_assert(!EpochCaptures<ConstRefOwnerBody, Member>);
 using ConstRefKeepingBody = decltype([](core::Ref<KeptRef, Family> const& kept, core::Alloc alloc) noexcept {
-    return [&kept, alloc](MemberEpoch& epoch) noexcept { *kept = core::some(epoch.make<int>(alloc, 1)); };
+    return [&kept, alloc](MemberEpoch&, IntSlot slot) noexcept { *kept = core::some(std::move(slot).make(alloc, 1)); };
 }(std::declval<core::Ref<KeptRef, Family> const&>(), std::declval<core::Alloc>()));
 static_assert(!EpochCaptures<ConstRefKeepingBody, Member>);
 // A const reference to a place that can hold the epoch brand is no writer of
@@ -252,10 +267,69 @@ using ValueKeptBody = decltype([](KeptRef kept) noexcept {
 }(std::declval<KeptRef>()));
 static_assert(!EpochCaptures<ValueKeptBody, Member>);
 
-// The result of an epoch holds no borrow and names no epoch brand.
-using RefResult = decltype(std::declval<MemberEpoch&>().make<int>(std::declval<core::Alloc>(), 1));
+// The result of an epoch holds no borrow and names no epoch brand, so it is
+// no Ref, no run and no slot of the epoch.
+using RefResult = decltype(std::declval<IntSlot&&>().make(std::declval<core::Alloc>(), 1));
 static_assert(!EpochResult<RefResult, Member> && !EpochResult<core::ArenaRun<int, EpochOf<Member>>, Member>);
+static_assert(!EpochResult<IntSlot, Member>);
 static_assert(EpochResult<int, Member> && EpochResult<void, Member>);
+
+// A plan fixes the place of each slot at compile time: each slot at the
+// alignment of its type, after the slot before it, in the order of the plan.
+// The bytes of a plan for a budget are epoch_run_bytes of one element of each
+// type, which hold the block of the slots and the padding before its start.
+// The bytes of a plan are at most the budget of the tag, and a type can stand
+// in a plan more than one time.
+using ThreePlan = EpochPlan<std::uint8_t, std::uint64_t, std::uint32_t>;
+using ThreeLayout = detail::EpochPlanLayout<ThreePlan>;
+static_assert(ThreeLayout::offset_(0) == 0 && ThreeLayout::offset_(1) == 8 && ThreeLayout::offset_(2) == 16);
+static_assert(ThreeLayout::bytes == 20 && ThreeLayout::alignment == alignof(std::uint64_t));
+static_assert(epoch_plan_bytes<ThreePlan>() == (1 + 1) + (8 + 8) + (4 + 4));
+static_assert(detail::planned_bytes_of_<Member, ThreePlan>() == ThreeLayout::bytes);
+static_assert(epoch_plan_bytes<EpochPlan<>>() == 0 && detail::EpochPlanLayout<EpochPlan<>>::bytes == 0);
+static_assert(detail::EpochPlanLayout<EpochPlan<Plain, Plain>>::offset_(1) == sizeof(Plain));
+static_assert(EpochPlanList<ThreePlan> && EpochPlanList<EpochPlan<>> && !EpochPlanList<int>);
+
+// The plan budget of a tag is the epoch_plan_budget() that it states, or else
+// its budget.  A plan of a tag that states one reads no budget, and an empty
+// plan reads neither.
+struct PlanOwner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Tag final {
+        static consteval core::ByteCount epoch_budget() noexcept { return core::ByteCount{std::size_t{1} << 20}; }
+        static consteval core::ByteCount epoch_plan_budget() noexcept { return core::ByteCount{64}; }
+    };
+    EpochArena<Tag> arena = mint_epoch_arena<Tag>(Bytes{4096});
+};
+static_assert(StatesEpochPlanBudget<PlanOwner::Tag> && !StatesEpochPlanBudget<Member>);
+static_assert(detail::plan_budget_bytes_of_<PlanOwner::Tag>() == 64);
+static_assert(detail::plan_budget_bytes_of_<Member>() == Member::epoch_budget().raw());
+static_assert(detail::planned_bytes_of_<PlanOwner::Tag, ThreePlan>() == ThreeLayout::bytes);
+struct[[= ::foundation::brand::arena_member_brand{}]] LateBudget final {
+    // The body stands in no unit, as the body of a budget can stand in one
+    // source file only.
+    static consteval core::ByteCount epoch_budget() noexcept;
+};
+static_assert(detail::planned_bytes_of_<LateBudget, EpochPlan<>>() == 0);
+static_assert(!EpochPlanList<EpochOf<Member>> && !std::is_default_constructible_v<ThreePlan>);
+
+// A plan holds an object of an arena that is not const and whose end runs no
+// code.
+struct EndsWithCode {
+    int value = 0;
+    ~EndsWithCode() noexcept { value = 0; }
+};
+static_assert(EpochPlanned<Plain> && EpochPlanned<EpochRef>);
+static_assert(!EpochPlanned<Plain const> && !EpochPlanned<int&> && !EpochPlanned<EndsWithCode>);
+
+// The body of an epoch of a plan takes the epoch and one slot of each type of
+// the plan as an rvalue, and a body of a different plan is no body of it.
+inline constexpr auto planned_body = [](MemberEpoch&, IntSlot, EpochSlot<Plain, EpochOf<Member>>) noexcept {
+    return 3;
+};
+static_assert(EpochBody<decltype(planned_body) const&, Member, EpochPlan<int, Plain>>);
+static_assert(!EpochCall<decltype(planned_body) const&, Member>);
+static_assert(!EpochCall<decltype(silent_body) const&, Member, EpochPlan<int>>);
+static_assert(std::is_same_v<EpochBodyResult<decltype(planned_body) const&, Member, EpochPlan<int, Plain>>, int>);
 
 // The store gate of an epoch: a capture by a reference that is not const of a
 // View can keep a View of a run of the epoch, so the gate refuses it, and the
@@ -306,15 +380,17 @@ CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
 
 // The doors of an epoch.  An epoch states keeps_own_borrows{}, so the store
 // check of a frame body reads no member of it.  That holds because each door
-// that stores an object, make, array, build_array and write_array, runs
-// ArenaKeeps (the pins MakesHeld, FillsHeld and BuildsHeld above, and the
-// requires clause of write_array) and no door writes a member of the
-// epoch.  The closed surface pins that list of doors.  The control: a class
-// with the same doors is a closed surface of its list, and with one more door
-// it is not.  The epoch takes no door of ArenaBuilds, which only a BumpArena
-// takes.
-inline constexpr core::TextView epoch_names{"Epoch make array build_array write_array brand_type"};
+// that stores an object, array, build_array and write_array, runs ArenaKeeps
+// (the pins FillsHeld and BuildsHeld above, and the requires clause of
+// write_array) and no door writes a member of the epoch.  The closed surface
+// pins that list of doors.  The control: a class with the same doors is a
+// closed surface of its list, and with one more door it is not.  The epoch
+// takes no door of ArenaBuilds, which only a BumpArena takes.  The one door
+// of a slot is its make, which runs ArenaKeeps (the pin SlotMakesHeld above).
+inline constexpr core::TextView epoch_names{"Epoch array build_array write_array brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_names, MemberEpoch);
+inline constexpr core::TextView epoch_slot_names{"EpochSlot make brand_type"};
+CRUCIBLE_CLOSED_SURFACE(epoch_slot_names, IntSlot);
 static_assert(core::detail::type_parts_v<MemberEpoch>.keeps_own_borrows);
 template <class Arena, class Brand>
 concept TakesArenaBuilds = requires { typename core::ArenaBuilds<Arena, Brand>; };
@@ -323,21 +399,21 @@ template <class Brand, bool HasStore>
 struct EpochShape {
     using brand_type = Brand;
     template <class T>
-    void make(T const& /*value*/) noexcept {}
-    template <class T>
     void array(T const& /*value*/) noexcept {}
     template <class T>
     void build_array(T const& /*value*/) noexcept {}
+    template <class T>
+    void write_array(T const& /*value*/) noexcept {}
     void keep(core::Ref<int, Brand> /*borrow*/) noexcept
         requires HasStore
     {}
 };
-inline constexpr core::TextView epoch_shape_names{"EpochShape make array build_array brand_type"};
+inline constexpr core::TextView epoch_shape_names{"EpochShape array build_array write_array brand_type"};
 static_assert(core::closed_surface<EpochShape<EpochOf<Member>, false>>(epoch_shape_names).is_closed());
 static_assert(!core::closed_surface<EpochShape<EpochOf<Member>, true>>(epoch_shape_names).is_closed());
 
 // The door of the epochs to the core of an arena has no object, so only its
-// two friends reach the core through it.
+// friends reach the core through it.
 static_assert(!std::is_default_constructible_v<EpochCoreDoor>);
 
 }  // namespace foundation::alloc::epoch_arena_checks

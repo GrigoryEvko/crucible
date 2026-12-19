@@ -72,9 +72,11 @@ consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
     // fill_region_runs_: the slots and the nest marks.
     std::size_t const slots = ::fixy::epoch_run_bytes<BackgroundThread::SlotInfo>(tensors);
     std::size_t const nest = ::fixy::epoch_run_bytes<NestMark>(ops);
-    // build_trace_graph of src/TraceGraph.cpp: the graph, and for each of the
-    // two directions its edges, its offsets and its cursors.
-    std::size_t const graph = ::fixy::epoch_run_bytes<TraceGraph>(1);
+    // The plans of the epoch, which hold the slot of the graph
+    // (TraceGraphPlan), and for each of the two directions of
+    // build_trace_graph of src/TraceGraph.cpp its edges, its offsets and its
+    // cursors.
+    std::size_t const graph = Arena::epoch_plan_budget().raw();
     std::size_t const direction = ::fixy::strict_add(
         ::fixy::strict_add(::fixy::epoch_run_bytes<Edge>(tensors),
                            ::fixy::epoch_run_bytes<uint32_t>(::fixy::strict_add(ops, std::size_t{1}))),
@@ -110,28 +112,31 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                             ::foundation::effects::Alloc a,
-                                                            TraceScratch::Epoch& scratch, TraceOpView ops,
-                                                            ::fixy::View<const ScalarTail> tails,
+                                                            TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot,
+                                                            TraceOpView ops, ::fixy::View<const ScalarTail> tails,
                                                             FoldableNumericsHash numerics) noexcept {
     // The six columns take the brand of one scope over the rows of the ops.
     // The owner of the view gave each column the count of the ops, so a row
-    // of the scope reads each column with no check.
-    return ::fixy::with_rows(ops, [&state, meta_log, a, &scratch, tails, numerics](auto rows) noexcept -> TraceBuild {
-        return build_trace_columns_(state, meta_log, a, scratch, rows.column(::fixy::index<0>()),
-                                    rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
-                                    rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()),
-                                    rows.column(::fixy::index<5>()), tails, numerics);
-    });
+    // of the scope reads each column with no check.  The slot of the graph
+    // goes to the body as an argument, so the body captures no writer of it.
+    return ::fixy::with_rows(
+        ops,
+        [&state, meta_log, a, &scratch, tails, numerics](auto rows, TraceGraphSlot slot) noexcept -> TraceBuild {
+            return build_trace_columns_(state, meta_log, a, scratch, std::move(slot), rows.column(::fixy::index<0>()),
+                                        rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
+                                        rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()),
+                                        rows.column(::fixy::index<5>()), tails, numerics);
+        },
+        std::move(graph_slot));
 }
 
 template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
           class TailColumn>
-BackgroundThread::TraceBuild
-BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log,
-                                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                       TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
-                                       CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data,
-                                       ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics) noexcept {
+BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
+    TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+    TraceGraphSlot graph_slot, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
+    CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
+    FoldableNumericsHash numerics) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -309,9 +314,9 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerVi
     // of the build.
     return fill.refusal.match(
         [](BuildRefusal refused) noexcept { return TraceBuild{::fixy::err(refused)}; },
-        [&a, &scratch, count, max_meta_end, numerics, &fill, local_edges, &parcel] noexcept {
+        [&a, &scratch, &graph_slot, count, max_meta_end, numerics, &fill, local_edges, &parcel] noexcept {
             const TraceGraphRef graph = build_trace_graph(
-                a, scratch,
+                a, scratch, std::move(graph_slot),
                 TraceGraphShape{.num_ops = count, .num_slots = fill.num_slots, .max_meta_end = max_meta_end},
                 local_edges.prefix_up_to(fill.num_edges));
             graph->content_hash = fill.content_hash;

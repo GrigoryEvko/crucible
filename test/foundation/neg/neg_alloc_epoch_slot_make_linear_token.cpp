@@ -1,12 +1,13 @@
-// make of an epoch builds a linear end in the epoch.  The epoch ends no
-// object, so the end would end with the epoch, with no consume.  make
-// refuses a type that holds a linear value (CanMakeInArena).
+// The slot of an epoch builds a linear end in the epoch.  The epoch ends no
+// object, so the end would end with the epoch, with no consume.  make of a
+// slot refuses a type that holds a linear value (CanMakeInArena).
 
 #include <foundation/Linear.h>
 #include <foundation/alloc/EpochArena.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
+#include <utility>
 
 namespace {
 struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] End {
@@ -35,8 +36,10 @@ struct Owner {
 int main() {
     Owner owner{};
     using ScratchEpoch = ::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>;
-    return owner.scratch.with_epoch([](ScratchEpoch& epoch) noexcept -> int {
-        auto const end = epoch.make<End>(::foundation::effects::testing::test().alloc, End{7});
-        return end->handle;
-    });
+    using EndSlot = ::foundation::alloc::EpochSlot<End, ::foundation::alloc::EpochOf<Owner::Scratch>>;
+    return owner.scratch.with_epoch<::foundation::alloc::EpochPlan<End>>(
+        [](ScratchEpoch& /*epoch*/, EndSlot slot) noexcept -> int {
+            auto const end = std::move(slot).make(::foundation::effects::testing::test().alloc, End{7});
+            return end->handle;
+        });
 }

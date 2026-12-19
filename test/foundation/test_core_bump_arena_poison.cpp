@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -43,10 +44,11 @@ int main() {
     Scratch scratch{};
 
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[address-value-epoch]: the address of a value of an epoch leaves the epoch as a number")
-    std::uintptr_t const address = scratch.arena.with_epoch(
-        [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Scratch::Arena>>& epoch) noexcept {
+    std::uintptr_t const address = scratch.arena.with_epoch<::foundation::alloc::EpochPlan<std::uint64_t>>(
+        [](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Scratch::Arena>>& /*epoch*/,
+           ::foundation::alloc::EpochSlot<std::uint64_t, ::foundation::alloc::EpochOf<Scratch::Arena>> slot) noexcept {
             auto const value =
-                epoch.make<std::uint64_t>(::foundation::effects::testing::test().alloc, std::uint64_t{0x5EED});
+                std::move(slot).make(::foundation::effects::testing::test().alloc, std::uint64_t{0x5EED});
             return __builtin_bit_cast(std::uintptr_t, __builtin_addressof(*value));
         });
     std::uint64_t const volatile* const ended = __builtin_bit_cast(std::uint64_t const volatile*, address);

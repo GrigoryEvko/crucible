@@ -21,8 +21,8 @@ struct Owner {
 int main() {
     Owner owner{};
     return owner.scratch.with_epoch(
-        [&owner](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
+        [&owner](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& /*epoch*/) noexcept {
             static_cast<void>(owner);
-            return *epoch.make<int>(::foundation::effects::testing::test().alloc, 5);
+            return 5;
         });
 }

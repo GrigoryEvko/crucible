@@ -102,6 +102,11 @@
       "constructor": "(?<!~)\\bEpochCoreDoor\\("
     },
     {
+      "name": "neg_witness_alloc_epochslot_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEpochSlot\\("
+    },
+    {
       "name": "neg_witness_alloc_heapinboxconsumer_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bHeapInboxConsumer\\("
@@ -3055,6 +3060,10 @@
     },
     {
       "type": "foundation::alloc::detail::EpochCore",
+      "header": "foundation/alloc/EpochArena.h"
+    },
+    {
+      "type": "foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>>",
       "header": "foundation/alloc/EpochArena.h"
     },
     {

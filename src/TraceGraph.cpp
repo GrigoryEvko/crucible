@@ -36,14 +36,14 @@ uint32_t TraceGraph::offset_(::fixy::View<const uint32_t> offsets, uint32_t inde
 }
 
 TraceGraphRef build_trace_graph(::foundation::effects::Alloc a, TraceScratch::Epoch& epoch CRUCIBLE_LIFETIMEBOUND,
-                                TraceGraphShape shape, ::fixy::View<const Edge> edges) {
+                                TraceGraphSlot slot, TraceGraphShape shape, ::fixy::View<const Edge> edges) {
     const uint32_t num_edges =
         ::fixy::narrow<uint32_t>(edges.size()).expect("the build of a trace gives at most 2^32 - 1 edges");
     const uint32_t num_ops = shape.num_ops;
-    const TraceGraphRef made = epoch.make<TraceGraph>(a, TraceGraph{.num_ops = num_ops,
-                                                                    .num_edges = num_edges,
-                                                                    .num_slots = shape.num_slots,
-                                                                    .max_meta_end = shape.max_meta_end});
+    const TraceGraphRef made = std::move(slot).make(a, TraceGraph{.num_ops = num_ops,
+                                                                  .num_edges = num_edges,
+                                                                  .num_slots = shape.num_slots,
+                                                                  .max_meta_end = shape.max_meta_end});
     TraceGraph& graph = *made;
 
     // A graph with no ops has no offset arrays.

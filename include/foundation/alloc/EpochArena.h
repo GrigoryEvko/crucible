@@ -7,19 +7,32 @@
 //                                      consteval function with no throw that
 //                                      gives a ByteCount above zero and at
 //                                      most kMaxEpochBudgetBytes
+//   Tag::epoch_plan_budget()           the most bytes of the plans of the
+//                                      epochs of a tag that states it (Plans
+//                                      below)
 //   epoch_run_bytes<T>(count)          the most bytes that an array of count
 //                                      elements of T takes of an epoch, for
 //                                      the sum of a budget
+//   EpochPlan<T...>                    the constant spends of an epoch: one
+//                                      slot of each listed type
+//   epoch_plan_bytes<Plan>()           the most bytes that the slots of a plan
+//                                      take of an epoch, for the sum of a
+//                                      budget
 //   mint_epoch_arena<Tag>(first_step)  an EpochArena<Tag> of a member tag with
 //                                      a budget.  It reserves the budget and
 //                                      commits the first step
 //   arena.with_epoch(body)             calls body with the Epoch of a new
 //                                      epoch, and then ends each byte that the
 //                                      epoch gave out
-//   epoch.make<T>(alloc, args...), epoch.array(alloc, count, fill),
-//   epoch.build_array<T>(alloc, count, make),
+//   arena.with_epoch<Plan>(body)       the same, and body takes one EpochSlot
+//                                      of each type of the plan after the
+//                                      Epoch
+//   std::move(slot).make(alloc, args...)
+//                                      the one object of a slot, as a Ref of
+//                                      the brand EpochOf<Tag>
+//   epoch.array(alloc, count, fill), epoch.build_array<T>(alloc, count, make),
 //   epoch.write_array<T>(alloc, count, writer)
-//                                      the doors of a BumpArena of
+//                                      the run doors of a BumpArena of
 //                                      foundation/core/BumpArena.h, with the
 //                                      brand EpochOf<Tag>
 //   retained_bytes()                   the bytes that can hold a frame after
@@ -52,13 +65,35 @@
 //   budget of a tag bounds each epoch of its arenas, so an owner states the
 //   bound of its work in the type of its tag.
 //
-// An EpochArena<Tag> has no make, no array and no build_array.  It gives them
-// only in with_epoch(body), through the Epoch<EpochOf<Tag>> that the body
-// takes by reference.  So the arena holds no byte when an epoch opens, and
-// the epoch covers each byte that the arena gives out during the body.  After
-// the body, each of those bytes dies.  The brand EpochOf<Tag> is the same for
-// each epoch of the tag, so a callee in a source file takes
-// Epoch<EpochOf<Tag>>& with a concrete type.
+// Plans
+//   An epoch gives an object only through a slot of its plan.  with_epoch of
+//   a plan bumps the bytes of each slot of the plan before the body runs, so
+//   the slots take the first bytes of the epoch, in the order of the plan, at
+//   offsets that the plan fixes at compile time.  The slots of a plan take at
+//   most epoch_plan_bytes of the plan, and a plan whose bytes pass the plan
+//   budget of the tag does not compile.  The plan budget is
+//   epoch_plan_budget() of the tag, or the budget of the tag when the tag
+//   states none.  A tag whose budget has its body in one source file states a
+//   plan budget with a body in the class, so each unit that opens an epoch of
+//   a plan can read it.  The two budgets are constants, and the mint compares
+//   them at compile time, in the unit of the mint, which reads the body of the
+//   budget: a plan budget past the budget does not compile.  No check of a
+//   budget runs at run time.  So no spend of the body takes the bytes of a
+//   slot, and a constant spend never meets the end of the budget.  A slot
+//   builds one object: make takes the slot as an rvalue and leaves it empty.
+//   A second make of one name is then a use after a move, which the rule
+//   use-after-move refuses, and a make of an empty slot ends the process.
+//   The bytes of a slot that the body does not build stay unused until the
+//   epoch ends.
+//
+// An EpochArena<Tag> has no make, no array and no build_array.  It gives
+// bytes only in with_epoch(body), through the Epoch<EpochOf<Tag>> that the
+// body takes by reference and the slots of the plan.  So the arena holds no
+// byte when an epoch opens, and the epoch covers each byte that the arena
+// gives out during the body.  After the body, each of those bytes dies.  The
+// brand EpochOf<Tag> is the same for each epoch of the tag, so a callee in a
+// source file takes Epoch<EpochOf<Tag>>& and EpochSlot<T, EpochOf<Tag>> with
+// concrete types.
 //
 // The door refuses at compile time:
 //   - a result of the body that holds a borrow or names the epoch brand
@@ -135,6 +170,15 @@ concept EpochBudgetTag = core::ArenaMemberTag<Tag> && requires {
     { Tag::epoch_budget() } noexcept -> std::same_as<core::ByteCount>;
 };
 
+// A budget tag that states the plan budget of its epochs: epoch_plan_budget(),
+// a static consteval function with no throw that gives a ByteCount, with a
+// body in the class (Plans below).  The budget of the tag holds it, or the
+// mint does not compile.
+template <class Tag>
+concept StatesEpochPlanBudget = EpochBudgetTag<Tag> && requires {
+    { Tag::epoch_plan_budget() } noexcept -> std::same_as<core::ByteCount>;
+};
+
 // The most bytes that an array of count elements of T takes of an epoch: the
 // bytes of the elements and, for the bump of its first element, the alignment
 // of T.  A sum of such runs gives the budget of a tag (epoch_budget).  A
@@ -144,6 +188,104 @@ template <class T>
     return core::checked_add(core::checked_mul(count, sizeof(T)).expect("the bytes of a run of a budget fit 64 bits"),
                              alignof(T))
         .expect("the bytes of a run of a budget fit 64 bits");
+}
+
+// A type that a plan of an epoch can hold: an object of an arena (RefTarget)
+// that is not const and whose end runs no code, because the end of an epoch
+// ends no object.
+template <class T>
+concept EpochPlanned = core::RefTarget<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>;
+
+// The constant spends of an epoch: one slot of each listed type, in the order
+// of the list (Plans above).  A type can stand in the list more than one time,
+// for more than one object of it.  A plan is a type only, and no code builds
+// one.
+template <EpochPlanned... Planned>
+class EpochPlan final : ::foundation::NoObject<EpochPlan<Planned...>> {};
+
+namespace detail {
+
+template <class Plan>
+inline constexpr bool is_epoch_plan_ = false;
+
+template <class... Planned>
+inline constexpr bool is_epoch_plan_<EpochPlan<Planned...>> = true;
+
+template <std::size_t... Index>
+struct EpochPlanIndices final {};
+
+// The layout of the slots of a plan: one block, at the largest alignment of
+// its types, with each slot at the alignment of its type after the slot
+// before it.  The layout is a constant, so the place of each slot is a
+// constant offset from the start of the block.
+template <class Plan>
+struct EpochPlanLayout;
+
+template <class... Planned>
+struct EpochPlanLayout<EpochPlan<Planned...>> final : ::foundation::NoObject<EpochPlanLayout<EpochPlan<Planned...>>> {
+    // The offset of the slot at index, or the bytes of the block for the index
+    // of the count of the plan.  Complexity: O(count of the plan), at compile
+    // time.
+    [[nodiscard]] static consteval std::size_t offset_(std::size_t index) noexcept {
+        std::size_t offset = 0;
+        std::size_t position = 0;
+        std::size_t at_index = 0;
+        [[maybe_unused]] auto const place = [&offset, &position, &at_index, index](std::size_t size,
+                                                                                   std::size_t alignment) noexcept {
+            offset = (offset + alignment - 1) & ~(alignment - 1);
+            if (position == index) at_index = offset;
+            offset += size;
+            ++position;
+        };
+        (place(sizeof(Planned), alignof(Planned)), ...);
+        return index == position ? offset : at_index;
+    }
+
+    // The largest alignment of a type of the plan, and one for an empty plan.
+    [[nodiscard]] static consteval std::size_t alignment_() noexcept {
+        std::size_t largest = 1;
+        ((largest = alignof(Planned) > largest ? alignof(Planned) : largest), ...);
+        return largest;
+    }
+
+    // The most bytes that the slots take of an epoch: epoch_run_bytes of one
+    // element of each type.  The sum holds the bytes of the block and the
+    // padding before its start.
+    [[nodiscard]] static consteval std::size_t bound_() noexcept {
+        std::size_t total = 0;
+        ((total = core::checked_add(total, epoch_run_bytes<Planned>(1))
+                      .expect("the bytes of the slots of a plan fit 64 bits")),
+         ...);
+        return total;
+    }
+
+    static constexpr std::size_t bytes = offset_(sizeof...(Planned));
+    static constexpr std::size_t alignment = alignment_();
+    using indices = EpochPlanIndices<__integer_pack(sizeof...(Planned))...>;
+};
+
+// The type of the slot at index of a plan.
+template <class Plan, std::size_t Index>
+struct EpochPlanned_;
+
+template <class... Planned, std::size_t Index>
+struct EpochPlanned_<EpochPlan<Planned...>, Index> final
+    : ::foundation::NoObject<EpochPlanned_<EpochPlan<Planned...>, Index>> {
+    using type = Planned...[Index];
+};
+
+}  // namespace detail
+
+// A plan of an epoch: an EpochPlan of the types of its slots.
+template <class Plan>
+concept EpochPlanList = detail::is_epoch_plan_<Plan>;
+
+// The most bytes that the slots of a plan take of an epoch, for the sum of a
+// budget (epoch_budget): epoch_run_bytes of one element of each type of the
+// plan.
+template <EpochPlanList Plan>
+[[nodiscard]] consteval std::size_t epoch_plan_bytes() noexcept {
+    return detail::EpochPlanLayout<Plan>::bound_();
 }
 
 template <EpochBudgetTag Tag>
@@ -173,6 +315,9 @@ concept EpochBrand = requires { typename detail::epoch_tag_of<Brand>::type; };
 template <EpochBrand Brand>
 class Epoch;
 
+template <EpochPlanned T, EpochBrand Brand>
+class EpochSlot;
+
 namespace detail {
 
 class EpochCore;
@@ -182,13 +327,15 @@ class EpochCore;
 // The door of the epoch arenas to the private doors of
 // foundation/core/BumpArena.h: the lend of a Ref, the build key of an object,
 // the run of an arena and the lease of write_array.  The invariant: only the
-// core of an epoch arena calls it, for bytes that its bump gave in an open
-// epoch, with the epoch brand.  Epoch, EpochArena and the core are its
-// friends, and a home owner row of utils/rule-table.txt keeps this definition
-// in this header.
+// core of an epoch arena and a slot of its plan call it, for bytes that its
+// bump gave in an open epoch, with the epoch brand.  Epoch, EpochSlot,
+// EpochArena and the core are its friends, and a home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class EpochCoreDoor final : ::foundation::NoObject<EpochCoreDoor> {
     template <EpochBrand Brand>
     friend class Epoch;
+    template <EpochPlanned T, EpochBrand Brand>
+    friend class EpochSlot;
     template <EpochBudgetTag Tag>
     friend class EpochArena;
     friend class detail::EpochCore;
@@ -235,13 +382,57 @@ namespace detail {
 // expression, and the error of the compiler names the rule.
 void epoch_budget_must_be_above_zero_and_at_most_one_tebibyte() noexcept;
 
-// The bytes of the budget of the tag, checked at compile time.
+// The mint calls this function for a plan budget of more bytes than the
+// budget of the tag.  It has no definition, so the call is no constant
+// expression, and the error of the compiler names the rule.
+void epoch_plan_budget_must_fit_the_budget_of_the_tag() noexcept;
+
+// The bytes of the budget of the tag, checked at compile time: above zero, at
+// most kMaxEpochBudgetBytes, and at least the plan budget that the tag
+// states.
 template <EpochBudgetTag Tag>
 [[nodiscard]] consteval std::size_t budget_bytes_of_() noexcept {
     std::size_t const bytes = Tag::epoch_budget().raw();
     if (bytes == 0 || bytes > kMaxEpochBudgetBytes) epoch_budget_must_be_above_zero_and_at_most_one_tebibyte();
+    if constexpr (StatesEpochPlanBudget<Tag>) {
+        if (Tag::epoch_plan_budget().raw() > bytes) epoch_plan_budget_must_fit_the_budget_of_the_tag();
+    }
     return bytes;
 }
+
+// The most bytes of the plans of the epochs of the tag: the plan budget that
+// the tag states, or else its budget.
+template <EpochBudgetTag Tag>
+[[nodiscard]] consteval std::size_t plan_budget_bytes_of_() noexcept {
+    if constexpr (StatesEpochPlanBudget<Tag>) {
+        return Tag::epoch_plan_budget().raw();
+    } else {
+        return budget_bytes_of_<Tag>();
+    }
+}
+
+// with_epoch calls this function for a plan whose bytes pass the plan budget
+// of the tag.  It has no definition, so the call is no constant expression,
+// and the error of the compiler names the rule.
+void epoch_plan_must_fit_the_plan_budget_of_the_tag() noexcept;
+
+// The bytes of the block of the slots of the plan, checked at compile time:
+// epoch_plan_bytes of the plan is at most the plan budget of the tag.  An
+// empty plan reads no budget, so an epoch with no plan opens in a unit that
+// cannot read the budget of its tag.
+template <EpochBudgetTag Tag, EpochPlanList Plan>
+[[nodiscard]] consteval std::size_t planned_bytes_of_() noexcept {
+    if constexpr (epoch_plan_bytes<Plan>() == 0) {
+        return 0;
+    } else {
+        if (epoch_plan_bytes<Plan>() > plan_budget_bytes_of_<Tag>()) epoch_plan_must_fit_the_plan_budget_of_the_tag();
+        return EpochPlanLayout<Plan>::bytes;
+    }
+}
+
+// The end of the process for a make of an empty slot: a slot that a make or a
+// move left empty.
+[[noreturn, gnu::cold]] void refuse_empty_epoch_slot_() noexcept;
 
 // The state of an epoch arena and its cold bodies (memory above): the
 // reservation, its committed prefix, and the bump of the open epoch.  Only
@@ -278,19 +469,6 @@ private:
     // process, as an allocation that the host refuses does.  Complexity: two
     // calls of the kernel.
     [[nodiscard]] static EpochCore open_(std::size_t budget, std::size_t first_step) noexcept;
-
-    // One T that the arguments build in new bytes, at the alignment of T, as a
-    // Ref of the brand.  A T that takes the build key of the tag gets it before
-    // the arguments (ArenaMakes of foundation/core/BumpArena.h).
-    template <class Brand, class T, class... Args>
-    [[nodiscard, gnu::always_inline]] core::Ref<T, Brand> make_(Args&&... args) noexcept {
-        if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
-            return EpochCoreDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...));
-        } else {
-            return EpochCoreDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(
-                EpochCoreDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
-        }
-    }
 
     // count copies of fill in new bytes, at the alignment of T, as a run of
     // the brand.  A count of zero gives the empty run and takes no bytes.
@@ -399,15 +577,94 @@ private:
 
 }  // namespace detail
 
-// The epoch of an EpochArena: the one door of make, array, build_array and
-// write_array of the arena while the body of with_epoch runs.  It cannot copy
+// The slot of one object of a plan in an epoch (Plans above): the bytes of a
+// T that with_epoch took before the body ran.  It moves and does not copy,
+// and a move leaves the source empty.  make builds the one object of the
+// slot: it takes the slot as an rvalue and leaves it empty, and a make of an
+// empty slot ends the process.  The slot names the epoch brand, so the gates
+// of the body refuse it in a result and in a capture that can keep it, as
+// they refuse a Ref of the epoch.  Only with_epoch builds a slot.
+template <EpochPlanned T, EpochBrand Brand>
+class [[nodiscard]] EpochSlot final {
+public:
+    using brand_type = Brand;
+
+    EpochSlot(EpochSlot const&) = delete("a slot builds one object: a copy would build a second object in its bytes");
+    EpochSlot& operator=(EpochSlot const&) = delete("a slot builds one object: a copy would build a second object in "
+                                                    "its bytes");
+    [[nodiscard]] EpochSlot(EpochSlot&& other) noexcept : place_{other.place_} { other.place_ = nullptr; }
+    EpochSlot& operator=(EpochSlot&&) = delete("a slot names the bytes of one object of its epoch: build the object "
+                                               "of each slot, and let the slot end");
+    ~EpochSlot() = default;
+
+    // The one object of the slot, that the arguments build in the bytes of
+    // the slot, as a Ref of the epoch brand.  A T that takes the build key of
+    // the tag gets it before the arguments (ArenaMakes of
+    // foundation/core/BumpArena.h).  The slot is empty after the make.
+    template <class Marker, class... Args>
+        requires core::ArenaMakes<T, Brand, Marker, Args...> && core::ArenaKeeps<T, Brand>
+    [[nodiscard]] core::Ref<T, Brand> make(this EpochSlot&& self, Marker /*allocation*/, Args&&... args) noexcept {
+        void* const place = self.take_();
+        if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
+            return EpochCoreDoor::lend_<Brand>(*::new(place) T(static_cast<Args&&>(args)...));
+        } else {
+            return EpochCoreDoor::lend_<Brand>(
+                *::new(place) T(EpochCoreDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
+        }
+    }
+
+    // A T that holds a borrow of a different owner binds to this overload, so
+    // the refusal gives its reason (objects of an arena).
+    template <class Marker, class... Args>
+        requires core::ArenaMakes<T, Brand, Marker, Args...> && (!core::ArenaKeeps<T, Brand>)
+    void make(this EpochSlot&& self, Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
+    // A T that holds a linear value binds to this overload, so the refusal
+    // gives its reason (CanMakeInArena).
+    template <class Marker, class... Args>
+        requires core::MakesLinearInArena<T, Marker, Args...>
+    void make(this EpochSlot&& self, Marker, Args&&...) = delete(
+        "an arena ends no object, so a linear value that make builds in it ends with no consume: keep the linear "
+        "value with its consumer, or in an owner whose end consumes it");
+
+    template <class Marker, class... Args>
+    void make(this EpochSlot& self, Marker, Args&&...) = delete(
+        "a slot builds one object: give the slot to make as an rvalue, through std::move, so that its name is spent");
+
+private:
+    template <EpochBudgetTag Tag>
+    friend class EpochArena;
+
+    explicit EpochSlot(std::uint8_t* place) noexcept : place_{place} {}
+
+    // The bytes of the slot, which leaves the slot empty.  An empty slot ends
+    // the process.
+    [[nodiscard]] void* take_() noexcept {
+        if (place_ == nullptr) [[unlikely]] {
+            detail::refuse_empty_epoch_slot_();
+        }
+        std::uint8_t* const place = place_;
+        place_ = nullptr;
+        return place;
+    }
+
+    // The first byte of the slot, at the alignment of T, with no object of T
+    // in it until the make.  The field points to bytes, so it names no type
+    // of the plan, holds no brand that its T states, and erases no object for
+    // the gates of foundation/core/TypeParts.h.
+    std::uint8_t* place_ = nullptr;
+};
+
+// The epoch of an EpochArena: the one door of array, build_array and
+// write_array of the arena while the body of with_epoch runs.  An object of
+// the epoch comes from a slot of its plan (EpochSlot).  The epoch cannot copy
 // or move, and only with_epoch builds it, in its own frame.  Each door runs
 // ArenaKeeps, and no door writes a member of the epoch, so the epoch states
 // keeps_own_borrows{} (foundation/core/TypeParts.h).  Each door takes the
 // epoch by a parameter that CRUCIBLE_LIFETIMEBOUND marks, so the rule
-// view-escape refuses a return of a Ref or a run of the epoch, and a
-// temporary epoch binds to the deleted twin of the door.  The check file pins
-// the list of its doors.
+// view-escape refuses a return of a run of the epoch, and a temporary epoch
+// binds to the deleted twin of the door.  The check file pins the list of
+// its doors.
 template <EpochBrand Brand>
 class[[= ::foundation::brand::branded_arena{}]][[= core::keeps_own_borrows{}]] Epoch final {
 public:
@@ -418,32 +675,6 @@ public:
     Epoch(Epoch&&) = delete("an epoch lives in the frame of with_epoch, and the body takes it by reference");
     Epoch& operator=(Epoch&&) = delete("an epoch names one epoch of one arena");
     ~Epoch() = default;
-
-    // One T that the arguments build in new bytes of the epoch, at the
-    // alignment of T, as a Ref of the epoch brand.
-    template <class T, class Marker, class... Args>
-        requires core::ArenaMakes<T, Brand, Marker, Args...> && core::ArenaKeeps<T, Brand>
-    [[nodiscard]] core::Ref<T, Brand> make(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
-                                           Args&&... args) noexcept {
-        return self.core_->template make_<Brand, T>(static_cast<Args&&>(args)...);
-    }
-
-    // A T that holds a borrow of a different owner binds to this overload, so
-    // the refusal gives its reason (objects of an arena).
-    template <class T, class Marker, class... Args>
-        requires core::ArenaMakes<T, Brand, Marker, Args...> && (!core::ArenaKeeps<T, Brand>)
-    void make(this Epoch& self, Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
-
-    // A T that holds a linear value binds to this overload, so the refusal
-    // gives its reason (CanMakeInArena).
-    template <class T, class Marker, class... Args>
-        requires core::MakesLinearInArena<T, Marker, Args...>
-    void make(this Epoch& self, Marker, Args&&...) = delete(
-        "an arena ends no object, so a linear value that make builds in it ends with no consume: keep the linear "
-        "value with its consumer, or in an owner whose end consumes it");
-
-    template <class T, class... Rest>
-    void make(this Epoch&& self, Rest&&...) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
 
     // count copies of fill in new bytes of the epoch, at the alignment of T,
     // as a run of the epoch brand.  A count of zero gives the empty run and
@@ -555,20 +786,52 @@ concept EpochResult =
 template <class Body, class Tag>
 concept EpochCaptures = core::HoldsNoWriterOf<std::remove_cvref_t<Body>, EpochArena<Tag>, EpochOf<Tag>>;
 
-// The call of the body of an epoch of the tag: a call with the Epoch by
-// reference and no throw, of a callable that holds no linear value by value.
-template <class Body, class Tag>
-concept EpochCall =
-    std::is_nothrow_invocable_v<Body&&, Epoch<EpochOf<Tag>>&> && ::foundation::linear::HoldsNoLinearValue<Body>;
+namespace detail {
 
-// The body of an epoch of the tag.  It stores no borrow of the bytes of the
-// epoch outside the epoch (StoresNoEpochBorrowOutside of
+// The arguments of the body of an epoch of a plan: the Epoch by reference,
+// then one EpochSlot of each type of the plan as an rvalue.
+template <class Plan, class Brand>
+struct EpochBodyCall;
+
+template <class... Planned, class Brand>
+struct EpochBodyCall<EpochPlan<Planned...>, Brand> final
+    : ::foundation::NoObject<EpochBodyCall<EpochPlan<Planned...>, Brand>> {
+    template <class Body>
+    static constexpr bool is_invocable = std::is_invocable_v<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+
+    template <class Body>
+    static constexpr bool is_nothrow_invocable =
+        std::is_nothrow_invocable_v<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+
+    template <class Body>
+    using result = std::invoke_result_t<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+};
+
+}  // namespace detail
+
+// The result of the body of an epoch of the tag and the plan.
+template <class Body, class Tag, class Plan = EpochPlan<>>
+using EpochBodyResult = typename detail::EpochBodyCall<Plan, EpochOf<Tag>>::template result<Body&&>;
+
+// A body that the epoch of the tag and the plan can call, with no test of a
+// throw or of a linear value.
+template <class Body, class Tag, class Plan = EpochPlan<>>
+concept EpochInvocable = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_invocable<Body&&>;
+
+// The call of the body of an epoch of the tag and the plan: a call with the
+// Epoch by reference and a slot of each type of the plan, with no throw, of
+// a callable that holds no linear value by value.
+template <class Body, class Tag, class Plan = EpochPlan<>>
+concept EpochCall = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_nothrow_invocable<Body&&>
+                 && ::foundation::linear::HoldsNoLinearValue<Body>;
+
+// The body of an epoch of the tag and the plan.  It stores no borrow of the
+// bytes of the epoch outside the epoch (StoresNoEpochBorrowOutside of
 // foundation/core/CaptureStore.h), so a View of a run of the epoch that a
 // captured place keeps is a refusal.
-template <class Body, class Tag>
-concept EpochBody =
-    EpochCall<Body, Tag> && EpochCaptures<Body, Tag>
-    && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag> && core::StoresNoEpochBorrowOutside<Body>;
+template <class Body, class Tag, class Plan = EpochPlan<>>
+concept EpochBody = EpochCall<Body, Tag, Plan> && EpochCaptures<Body, Tag>
+                 && EpochResult<EpochBodyResult<Body, Tag, Plan>, Tag> && core::StoresNoEpochBorrowOutside<Body>;
 
 namespace detail {
 
@@ -602,22 +865,30 @@ public:
     EpochArena& operator=(EpochArena&&) = delete("an epoch names its arena: build a new arena instead");
     ~EpochArena() = default;
 
-    // Calls body with the Epoch of a new epoch, and gives its result.  After
-    // the body, each byte that the epoch gave out dies.  The arena holds no
-    // byte here, because only an epoch gives bytes and each epoch ends them.
-    // No second epoch of the arena is open, because the gate refuses a body
-    // that reaches the arena and the rule brand-escape refuses a static that
-    // reaches it.  So the door checks neither at run time.
-    template <class Body>
-        requires EpochBody<Body, Tag>
-    std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> with_epoch(Body&& body) & noexcept {
+    // Calls body with the Epoch of a new epoch and one slot of each type of the
+    // plan, and gives its result.  The slots take the first bytes of the epoch
+    // (Plans above), and a plan whose bytes pass the budget of the tag does
+    // not compile.  After the body, each byte that the epoch gave out dies.
+    // The arena holds no byte here, because only an epoch gives bytes and each
+    // epoch ends them.  No second epoch of the arena is open, because the gate
+    // refuses a body that reaches the arena and the rule brand-escape refuses
+    // a static that reaches it.  So the door checks neither at run time.
+    template <class Plan = EpochPlan<>, class Body>
+        requires EpochPlanList<Plan> && EpochBody<Body, Tag, Plan>
+    EpochBodyResult<Body, Tag, Plan> with_epoch(Body&& body) & noexcept {
+        using PlanLayout = detail::EpochPlanLayout<Plan>;
+        constexpr std::size_t planned = detail::planned_bytes_of_<Tag, Plan>();
         Epoch<EpochOf<Tag>> epoch{core_};
-        if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
+        std::uint8_t* block = nullptr;
+        if constexpr (planned != 0) {
+            block = core_.bump_(planned, PlanLayout::alignment);
+        }
+        if constexpr (std::is_void_v<EpochBodyResult<Body, Tag, Plan>>) {
+            call_planned_<Plan>(epoch, block, static_cast<Body&&>(body), typename PlanLayout::indices{});
             core_.end_epoch_();
         } else {
-            std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> result =
-                ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
+            EpochBodyResult<Body, Tag, Plan> result =
+                call_planned_<Plan>(epoch, block, static_cast<Body&&>(body), typename PlanLayout::indices{});
             core_.end_epoch_();
             return result;
         }
@@ -625,8 +896,9 @@ public:
 
     // A body whose result holds a borrow or names the epoch brand binds to
     // this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && (!EpochResult<std::invoke_result_t<Body &&, Epoch<EpochOf<Tag>>&>, Tag>)
+    template <class Plan = EpochPlan<>, class Body>
+        requires EpochPlanList<Plan> && EpochCall<Body, Tag, Plan>
+                  && (!EpochResult<EpochBodyResult<Body, Tag, Plan>, Tag>)
     void with_epoch(Body&&) & = delete(
         "the result of an epoch holds no borrow and names no epoch brand, because the end of the epoch ends each "
         "byte that the epoch gave out: give a value with no reference and no address, or write a value that owns "
@@ -634,8 +906,8 @@ public:
 
     // A body whose captures can keep a value of the epoch or reach the arena
     // binds to this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag>
+    template <class Plan = EpochPlan<>, class Body>
+        requires EpochPlanList<Plan> && EpochCall<Body, Tag, Plan> && EpochResult<EpochBodyResult<Body, Tag, Plan>, Tag>
                   && (!EpochCaptures<Body, Tag>)
     void with_epoch(Body&&) & =
         delete("the body of an epoch captures a writer of a type that can hold the epoch brand, or reaches the arena "
@@ -644,8 +916,8 @@ public:
 
     // A body that can store a borrow of the bytes of the epoch in a place that
     // it captures binds to this overload, so the refusal gives its reason.
-    template <class Body>
-        requires EpochCall<Body, Tag> && EpochResult<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>, Tag>
+    template <class Plan = EpochPlan<>, class Body>
+        requires EpochPlanList<Plan> && EpochCall<Body, Tag, Plan> && EpochResult<EpochBodyResult<Body, Tag, Plan>, Tag>
                   && EpochCaptures<Body, Tag> && (!core::StoresNoEpochBorrowOutside<Body>)
     void with_epoch(Body&&) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -653,11 +925,11 @@ public:
     // the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
     // The test of the linear value comes before the call, so the twin reads
     // no call of a body that holds none.
-    template <class Body>
-        requires core::LinearBody<Body> && std::is_invocable_v<Body&&, Epoch<EpochOf<Tag>>&>
+    template <class Plan = EpochPlan<>, class Body>
+        requires EpochPlanList<Plan> && core::LinearBody<Body> && EpochInvocable<Body, Tag, Plan>
     void with_epoch(Body&&) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    template <class Body>
+    template <class Plan = EpochPlan<>, class Body>
     void with_epoch(Body&&) && = delete("a temporary arena unmaps its reservation at the end of the statement");
 
     // The bytes that can hold a frame: each page that an epoch touched, up to
@@ -694,6 +966,20 @@ private:
     // The budget is a constant, so a budget out of range does not compile.
     explicit EpochArena(core::ArenaBlockSize first_step) noexcept
         : core_{detail::EpochCore::open_(detail::budget_bytes_of_<Tag>(), first_step.bytes().raw())} {}
+
+    // Calls body with the epoch and the slot of each type of the plan, at its
+    // constant offset in block.  Each slot is a constant place, so the order
+    // of the builds of the slots changes no byte.
+    template <class Plan, class Body, std::size_t... Index>
+    [[gnu::always_inline]] static decltype(auto) call_planned_(Epoch<EpochOf<Tag>>& epoch,
+                                                               [[maybe_unused]] std::uint8_t* block, Body&& body,
+                                                               detail::EpochPlanIndices<Index...> /*slots*/) noexcept {
+        using PlanLayout = detail::EpochPlanLayout<Plan>;
+        return ::foundation::linear::call_lent(
+            static_cast<Body&&>(body), epoch,
+            EpochSlot<typename detail::EpochPlanned_<Plan, Index>::type, EpochOf<Tag>>{
+                block + PlanLayout::offset_(Index)}...);
+    }
 
     detail::EpochCore core_;
 };

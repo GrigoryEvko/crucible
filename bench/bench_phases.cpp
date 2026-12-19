@@ -283,21 +283,22 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
     }
 }
 
-// Builds the trace graph of the recorded trace into the epoch, with the state
-// of the trace build of a BackgroundThread that runs no pipeline
-// (with_trace_build_state).  The build reads the arrays of the trace and does
-// not write them.  Each body of an epoch captures the state, the view of the
-// metadata log and the trace by a const reference, and not the
-// BackgroundThread, so it reaches no arena of the BackgroundThread.
+// Builds the trace graph of the recorded trace into the slot of the graph of
+// the epoch, with the state of the trace build of a BackgroundThread that runs
+// no pipeline (with_trace_build_state).  The build reads the arrays of the
+// trace and does not write them.  Each body of an epoch captures the state,
+// the view of the metadata log and the trace by a const reference, and not
+// the BackgroundThread, so it reaches no arena of the BackgroundThread.
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state, MetaLogConsumerView meta_log,
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
-                                            FoldableNumericsHash numerics, TraceScratch::Epoch& scratch) {
-    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.ops.view(), trace.tails.view(),
-                                              numerics);
+                                            FoldableNumericsHash numerics, TraceScratch::Epoch& scratch,
+                                            TraceGraphSlot graph_slot) {
+    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, std::move(graph_slot), trace.ops.view(),
+                                              trace.tails.view(), numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLogConsumerView, LoadedTrace&&,
-                                            FoldableNumericsHash,
-                                            TraceScratch::Epoch&) = delete("a temporary trace ends first");
+                                            FoldableNumericsHash, TraceScratch::Epoch&,
+                                            TraceGraphSlot) = delete("a temporary trace ends first");
 
 // ── Top-level Report via bench::run ──────────────────────────────────
 //
@@ -315,10 +316,11 @@ bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucibl
         (void)r.core(core);
     return r.samples(500).warmup(10).batch(1).measure([&] {
         bench::refill_meta_log(meta_log, trace);
-        scratch.arena.with_epoch([&state, &log, &trace, numerics](TraceScratch::Epoch& epoch) noexcept {
-            auto built = build_recorded(state, log, trace, numerics, epoch);
-            bench::do_not_optimize(built);
-        });
+        scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                auto built = build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot));
+                bench::do_not_optimize(built);
+            });
     });
 }
 
@@ -344,10 +346,11 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     // Warmup: 5 full pipeline runs to hit the cache.
     for (uint32_t w = 0; w < 5; w++) {
         bench::refill_meta_log(meta_log, trace);
-        scratch.arena.with_epoch([&state, &log, &trace, numerics](TraceScratch::Epoch& epoch) noexcept {
-            auto built = build_recorded(state, log, trace, numerics, epoch);
-            bench::do_not_optimize(built);
-        });
+        scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                auto built = build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot));
+                bench::do_not_optimize(built);
+            });
     }
 
     // Measurement: run build_trace N times, accumulate.
@@ -358,10 +361,10 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
         A, ::fixy::ElementCount{iters},
         [&scratch, &meta_log, &trace, &state, &log, &total_ns, numerics, nspc](std::size_t) noexcept {
             bench::refill_meta_log(meta_log, trace);
-            const double ns =
-                scratch.arena.with_epoch([&state, &log, &trace, numerics, nspc](TraceScratch::Epoch& epoch) noexcept {
+            const double ns = scratch.arena.with_epoch<TraceGraphPlan>(
+                [&state, &log, &trace, numerics, nspc](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                     const uint64_t t0 = bench::rdtsc_start();
-                    auto built = build_recorded(state, log, trace, numerics, epoch);
+                    auto built = build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot));
                     const uint64_t t1 = bench::rdtsc_end();
 
                     bench::do_not_optimize(built);
@@ -391,15 +394,17 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
         uint32_t num_slots = 0;
         ::fixy::HeapArray<Edge> saved_edges{};
         BuiltRegion ref_region{};
-        ref_scratch.arena.with_epoch([&state, &log, &trace, numerics, &num_ops, &num_slots, &saved_edges,
-                                      &ref_region](TraceScratch::Epoch& epoch) noexcept {
-            auto [ref, region] = build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds");
-            num_ops = ref->num_ops;
-            num_slots = ref->num_slots;
-            // The forward edges are in the order of their sources.
-            saved_edges = ::fixy::mint_heap_array_copy<Edge>(A, ref->fwd_edges.view());
-            ref_region = BuiltRegion{std::move(region)};
-        });
+        ref_scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics, &num_ops, &num_slots, &saved_edges,
+             &ref_region](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                auto [ref, region] = build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot))
+                                         .expect("the recorded trace builds");
+                num_ops = ref->num_ops;
+                num_slots = ref->num_slots;
+                // The forward edges are in the order of their sources.
+                saved_edges = ::fixy::mint_heap_array_copy<Edge>(A, ref->fwd_edges.view());
+                ref_region = BuiltRegion{std::move(region)};
+            });
 
         const ::fixy::View<const TensorSlot> saved_slots = ref_region.slots();
 
@@ -407,10 +412,11 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
         // holds the bump of the graph in the epoch and the counting sort.
         for (uint32_t iter = 0; iter < iters; iter++) {
             TraceScratch csr_scratch{Bytes{size_t{1} << 18}};
-            ns_csr += csr_scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept {
+            ns_csr += csr_scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch,
+                                                                       TraceGraphSlot graph_slot) noexcept {
                 const uint64_t t0 = bench::rdtsc_start();
-                const TraceGraphRef graph2 =
-                    build_trace_graph(A, epoch, TraceGraphShape{.num_ops = num_ops}, saved_edges.view());
+                const TraceGraphRef graph2 = build_trace_graph(A, epoch, std::move(graph_slot),
+                                                               TraceGraphShape{.num_ops = num_ops}, saved_edges.view());
                 const uint64_t t1 = bench::rdtsc_end();
 
                 bench::do_not_optimize(graph2);
@@ -475,10 +481,11 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
 
     // One build to prime scratch buffers and reference ops.
     bench::refill_meta_log(meta_log, trace);
-    build_scratch.arena.with_epoch([&state, &log, &trace, numerics](TraceScratch::Epoch& epoch) noexcept {
-        auto ref = build_recorded(state, log, trace, numerics, epoch);
-        bench::do_not_optimize(ref);
-    });
+    build_scratch.arena.with_epoch<TraceGraphPlan>(
+        [&state, &log, &trace, numerics](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+            auto ref = build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot));
+            bench::do_not_optimize(ref);
+        });
 
     // ── P0: Pre-scan ──────────────────────────────────────────────
     double ns_p0 = 0;
@@ -706,10 +713,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // The graph dies at the end of the epoch, so only the region leaves it.
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
-        build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = BuiltRegion{
-                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
-        });
+        build_scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                ref = BuiltRegion{build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot))
+                                      .expect("the recorded trace builds")
+                                      .region};
+            });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
         for (uint32_t iter = 0; iter < iters; iter++) {
@@ -748,10 +757,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // The graph dies at the end of the epoch, so only the region leaves it.
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
-        build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = BuiltRegion{
-                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
-        });
+        build_scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                ref = BuiltRegion{build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot))
+                                      .expect("the recorded trace builds")
+                                      .region};
+            });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
         for (uint32_t iter = 0; iter < iters; iter++) {
@@ -798,10 +809,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // The graph dies at the end of the epoch, so only the region leaves it.
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
-        build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = BuiltRegion{
-                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
-        });
+        build_scratch.arena.with_epoch<TraceGraphPlan>(
+            [&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                ref = BuiltRegion{build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot))
+                                      .expect("the recorded trace builds")
+                                      .region};
+            });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
         for (uint32_t iter = 0; iter < iters; iter++) {
@@ -842,10 +855,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // of the build arena ends the scratch slots of the build itself.
         ::fixy::HeapArray<BackgroundThread::SlotInfo> saved_slots{};
         bench::refill_meta_log(meta_log, trace);
-        build_scratch.arena.with_epoch([&state, &log, &trace, numerics,
-                                        &saved_slots](TraceScratch::Epoch& epoch) noexcept {
-            const BuiltRegion region{
-                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
+        build_scratch.arena.with_epoch<TraceGraphPlan>([&state, &log, &trace, numerics,
+                                                        &saved_slots](TraceScratch::Epoch& epoch,
+                                                                      TraceGraphSlot graph_slot) noexcept {
+            const BuiltRegion region{build_recorded(state, log, trace, numerics, epoch, std::move(graph_slot))
+                                         .expect("the recorded trace builds")
+                                         .region};
             const ::fixy::View<TensorSlot const> region_slots = region.slots();
             saved_slots = ::fixy::mint_heap_array_with<BackgroundThread::SlotInfo>(
                 A, ::fixy::ElementCount{region_slots.size()}, [region_slots](size_t position) noexcept {

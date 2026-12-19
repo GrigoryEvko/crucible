@@ -4605,8 +4605,8 @@ foundation_neg_compile_test(neg_core_bump_arena_make_linear_token
 foundation_neg_compile_test(neg_core_bump_arena_make_linear_holder
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::Holder\\}; Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
-foundation_neg_compile_test(neg_core_epoch_make_linear_token
-  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::End; Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
+foundation_neg_compile_test(neg_alloc_epoch_slot_make_linear_token
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with Marker = foundation::core::Alloc; Args = \\{\\{anonymous\\}::End\\}; T = \\{anonymous\\}::End; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an arena ends no object, so a linear value that make builds in it ends with no consume")
 # An object of an arena lives until the arena or the epoch ends, so it holds no
 # borrow of a different owner: a View, a reference to a scalar, an erased Ref, a
@@ -4634,11 +4634,11 @@ foundation_neg_compile_test(neg_core_bump_arena_make_unread_class
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<First>; Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
-foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_family
-  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
+foundation_neg_compile_test(neg_alloc_epoch_slot_make_ref_of_a_family
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = \\{anonymous\\}::Holder; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
-foundation_neg_compile_test(neg_core_epoch_make_run_of_a_member_tag
-  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
+foundation_neg_compile_test(neg_alloc_epoch_slot_make_run_of_a_member_tag
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = \\{anonymous\\}::Holder; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_make_marked_borrow
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::OwnRef<int, Family>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
@@ -4649,9 +4649,24 @@ foundation_neg_compile_test(neg_core_bump_arena_array_of_views
 foundation_neg_compile_test(neg_core_bump_arena_build_array_of_erased_refs
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
-foundation_neg_compile_test(neg_core_epoch_make_ref_of_a_scope
-  "use of deleted function .void foundation::alloc::Epoch<Brand>::make\\(this foundation::alloc::Epoch<Brand>&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
+foundation_neg_compile_test(neg_alloc_epoch_slot_make_ref_of_a_scope
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# A slot builds one object: its make takes the slot as an rvalue, and a plan
+# takes at most the budget of the tag.
+foundation_neg_compile_test(neg_alloc_epoch_slot_make_of_a_named_slot
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&, Marker, Args&& ...\\)"
+  "a slot builds one object: give the slot to make as an rvalue, through std::move")
+foundation_neg_compile_test(neg_alloc_epoch_plan_past_the_budget
+  "call to non-.constexpr. function .void foundation::alloc::detail::epoch_plan_must_fit_the_plan_budget_of_the_tag\\(\\)."
+  "planned_bytes_of_\\(\\) \\[with Tag = Owner::Scratch; Plan = foundation::alloc::EpochPlan<long unsigned int>; std::size_t = long unsigned int\\]. called in a constant expression")
+foundation_neg_compile_test(neg_alloc_epoch_plan_past_the_plan_budget
+  "call to non-.constexpr. function .void foundation::alloc::detail::epoch_plan_must_fit_the_plan_budget_of_the_tag\\(\\)."
+  "planned_bytes_of_\\(\\) \\[with Tag = Owner::Scratch; Plan = foundation::alloc::EpochPlan<long unsigned int>; std::size_t = long unsigned int\\]. called in a constant expression")
+foundation_neg_compile_test(neg_alloc_epoch_arena_mint_plan_budget_past_the_budget
+  "call to non-.constexpr. function .void foundation::alloc::detail::epoch_plan_budget_must_fit_the_budget_of_the_tag\\(\\)."
+  "call to consteval function .foundation::alloc::detail::budget_bytes_of_<Owner::Scratch>\\(\\). is not a constant expression"
+  "budget_bytes_of_\\(\\) \\[with Tag = Owner::Scratch; std::size_t = long unsigned int\\]. called in a constant expression")
 foundation_neg_compile_test(neg_core_epoch_array_of_views
   "use of deleted function .void foundation::alloc::Epoch<Brand>::array\\(this foundation::alloc::Epoch<Brand>&, Marker, std::size_t, const T&\\) \\[with T = foundation::core::View<const int>. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")

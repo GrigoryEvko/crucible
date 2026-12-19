@@ -260,11 +260,12 @@ template <class Stopped>
             [](std::size_t /*position*/) noexcept { return crucible::OpTail{}; });
         crucible::TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16}};
         ::fixy::Option<BuiltRegion::Parts> built{};
-        scratch.arena.with_epoch(
-            [&state, log, &built, &ops, numerics,
-             alloc = ::foundation::effects::testing::test().alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&state, log, &built, &ops, numerics, alloc = ::foundation::effects::testing::test().alloc](
+                crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
                 built = ::fixy::Option<BuiltRegion::Parts>::some(
-                    BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), {}, numerics)
+                    BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot), ops.view(), {},
+                                                       numerics)
                         .expect("the work builds a graph")
                         .region);
             });

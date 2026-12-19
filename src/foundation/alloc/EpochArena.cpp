@@ -1,7 +1,7 @@
 // The cold bodies of the core of the epoch arenas
 // (foundation/alloc/EpochArena.h): the reservation and the first commit of a
-// mint, the commit of the next step, the end of an epoch and the report of a
-// spend past the budget.
+// mint, the commit of the next step, the end of an epoch, and the reports of a
+// spend past the budget and of a make of an empty slot.
 //
 // The file is in the door layer F0_doors of utils/rule-table.txt.  Each call
 // of the kernel goes through a door of foundation/os/PageSource.h, so the
@@ -59,6 +59,11 @@ namespace {
 }
 
 }  // namespace
+
+void refuse_empty_epoch_slot_() noexcept {
+    core::fatal("a make of an empty slot of an epoch: a make or a move took the slot before.  Give each slot of a "
+                "plan to one make, through std::move, and build no slot after a move of it.");
+}
 
 EpochCore::EpochCore(os::Reservation&& reservation, os::CommittedRange committed) noexcept
     : reservation_{std::move(reservation)}, committed_range_{committed} {

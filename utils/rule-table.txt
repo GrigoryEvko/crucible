@@ -925,11 +925,14 @@ witness <foundation/core/IoTag.h> private | foundation::core::Nondet | foundatio
 # in the frame of with_epoch, which builds it from the core of the arena, so
 # a forger with no core gets no epoch.  The core of an epoch arena takes its
 # reservation only from open_, so a forger with a reservation gets no core.
+# A slot of a plan takes its place only from with_epoch, so a forger with a
+# pointer gets no slot.
 witness <foundation/core/BumpArena.h> private | foundation::core::BumpArena<forge::arena> | foundation::core::BumpArena<forge::arena>{forge::rvalue<foundation::core::ArenaBlockSize>()}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochArena<forge::owner::arena> | sizeof(foundation::alloc::EpochArena<forge::owner::arena>{forge::rvalue<foundation::core::ArenaBlockSize>()})
 witness <foundation/alloc/EpochArena.h> no-match | foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>> | foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>>{}
 witness <foundation/alloc/EpochArena.h> deleted | foundation::alloc::EpochCoreDoor | foundation::alloc::EpochCoreDoor{}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::detail::EpochCore | foundation::alloc::detail::EpochCore{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::CommittedRange>()}
+witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>> | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>>{nullptr}
 # A Layout keeps its constructor from its two words private.  Its one
 # friend is mint_layout, and its static members of and of_array check the
 # facts of a layout, so no request that the allocation door refuses has a

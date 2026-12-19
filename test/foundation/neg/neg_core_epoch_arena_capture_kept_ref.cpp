@@ -8,6 +8,7 @@
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
+#include <utility>
 
 struct Owner {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {
@@ -22,9 +23,10 @@ struct Owner {
 int main() {
     Owner owner{};
     ::foundation::core::Option<::foundation::core::Ref<int, ::foundation::alloc::EpochOf<Owner::Scratch>>> kept{};
-    owner.scratch.with_epoch(
-        [&kept](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& epoch) noexcept {
-            kept = ::foundation::core::some(epoch.make<int>(::foundation::effects::testing::test().alloc, 5));
+    owner.scratch.with_epoch<::foundation::alloc::EpochPlan<int>>(
+        [&kept](::foundation::alloc::Epoch<::foundation::alloc::EpochOf<Owner::Scratch>>& /*epoch*/,
+                ::foundation::alloc::EpochSlot<int, ::foundation::alloc::EpochOf<Owner::Scratch>> slot) noexcept {
+            kept = ::foundation::core::some(std::move(slot).make(::foundation::effects::testing::test().alloc, 5));
         });
     return kept.is_some() ? 1 : 0;
 }

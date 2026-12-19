@@ -2734,16 +2734,18 @@ public:
     // the log through the view of its consumer side, and never writes its
     // tail.  It mints the run of the records of the ops from that view
     // (mint_published_run), and refuses the work when the log does not hold
-    // that run.  The graph and its CSR arrays go
-    // into scratch.  The ops, their tensor metadata, their side arrays and
-    // their slots go into the parts of the region, which own their memory.
-    // The content hash of the region folds numerics, the numerics of the
-    // stream at the cut of the ops (BgBuildWork::numerics).
+    // that run.  The graph goes into its slot, the slot of the plan of the
+    // epoch of scratch (TraceGraphPlan of crucible/TraceGraph.h), and its CSR
+    // arrays go into scratch.  The ops, their tensor metadata, their side
+    // arrays and their slots go into the parts of the region, which own their
+    // memory.  The content hash of the region folds numerics, the numerics of
+    // the stream at the cut of the ops (BgBuildWork::numerics).
     [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                      ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                     TraceOpView ops, ::fixy::View<const ScalarTail> tails,
+                                                     TraceGraphSlot graph_slot, TraceOpView ops,
+                                                     ::fixy::View<const ScalarTail> tails,
                                                      FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        return build_trace_(state, meta_log, a, scratch, ops, tails, numerics);
+        return build_trace_(state, meta_log, a, scratch, std::move(graph_slot), ops, tails, numerics);
     }
 
 private:
@@ -2751,7 +2753,8 @@ private:
     // thread, in src/BackgroundThreadTraceBuild.cpp.
     [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                  ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                 TraceOpView ops, ::fixy::View<const ScalarTail> tails,
+                                                 TraceGraphSlot graph_slot, TraceOpView ops,
+                                                 ::fixy::View<const ScalarTail> tails,
                                                  FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
@@ -2765,9 +2768,9 @@ private:
               class TailColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
     build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
-                         TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
-                         ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
-                         TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
+                         TraceScratch::Epoch& scratch, TraceGraphSlot graph_slot, TraceColumn trace_data,
+                         MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
+                         DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
                          FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The totals of the scan of one build, which give the count of each run

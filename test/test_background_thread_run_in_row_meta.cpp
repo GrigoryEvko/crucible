@@ -36,6 +36,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 
+// The plans of an epoch that builds two and three graphs.
+using TwoGraphs = ::fixy::EpochPlan<crucible::TraceGraph, crucible::TraceGraph>;
+using ThreeGraphs = ::fixy::EpochPlan<crucible::TraceGraph, crucible::TraceGraph, crucible::TraceGraph>;
+
 }  // namespace
 
 using crucible::BackgroundThread;
@@ -70,15 +74,15 @@ struct Work {
                          crucible::OpDepth, crucible::OpTail>
         ops{};
 
-    // The graph of the ops of the work, in the epoch, with the state of the
-    // build of a thread that runs no pipeline (with_trace_build_state).  The
-    // build reads the filled rows.
-    [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state,
-                                                     crucible::MetaLogConsumerView log,
-                                                     crucible::FoldableNumericsHash numerics,
-                                                     ::foundation::effects::Alloc alloc,
-                                                     crucible::TraceScratch::Epoch& scratch) const {
-        return BackgroundThread::build_trace_from(state, log, alloc, scratch, ops.view(), {}, numerics);
+    // The graph of the ops of the work, in the slot of the graph of the epoch,
+    // with the state of the build of a thread that runs no pipeline
+    // (with_trace_build_state).  The build reads the filled rows.
+    [[nodiscard]] BackgroundThread::TraceBuild
+    build(BackgroundThread::TraceBuildState& state, crucible::MetaLogConsumerView log,
+          crucible::FoldableNumericsHash numerics, ::foundation::effects::Alloc alloc,
+          crucible::TraceScratch::Epoch& scratch, crucible::TraceGraphSlot graph_slot) const {
+        return BackgroundThread::build_trace_from(state, log, alloc, scratch, std::move(graph_slot), ops.view(), {},
+                                                  numerics);
     }
 
     // The region of the work, which the handle of a thread that runs no
@@ -90,11 +94,14 @@ struct Work {
             const auto test = ::foundation::effects::testing::test();
             crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
             ::fixy::Option<BuiltRegion::Parts> built{};
-            scratch.arena.with_epoch([this, &state, log, numerics, alloc = test.alloc,
-                                      &built](crucible::TraceScratch::Epoch& epoch) noexcept {
-                built = ::fixy::Option<BuiltRegion::Parts>::some(
-                    build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
-            });
+            scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+                [this, &state, log, numerics, alloc = test.alloc,
+                 &built](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
+                    built = ::fixy::Option<BuiltRegion::Parts>::some(
+                        build(state, log, numerics, alloc, epoch, std::move(graph_slot))
+                            .expect("the work builds a graph")
+                            .region);
+                });
             return std::move(built).expect("the epoch built the region");
         };
         return stopped.with_trace_build_state(build_in_frame);
@@ -233,9 +240,11 @@ static void check_overflow_build_leaves_tail(crucible::test::RigLog& metalog, St
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const auto expect_overflow = [log, numerics, &test, &scratch](BuildState& state, Work const& work) noexcept {
-        scratch.arena.with_epoch(
-            [&work, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-                const BackgroundThread::TraceBuild built = work.build(state, log, numerics, alloc, epoch);
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&work, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch,
+                                                               crucible::TraceGraphSlot graph_slot) noexcept {
+                const BackgroundThread::TraceBuild built =
+                    work.build(state, log, numerics, alloc, epoch, std::move(graph_slot));
                 CRUCIBLE_TEST_ASSERT(kTest, built.err().expect("the overflow refuses the build")
                                                 == BackgroundThread::BuildRefusal::MetaLogOverflow);
             });
@@ -292,22 +301,28 @@ static void check_opaque_op_builds(crucible::test::RigLog& metalog, Stopped& sto
     crucible::ContentHash recorded_hash{};
     const auto build = [&raised, &recorded, &raised_hash, &recorded_hash, log, numerics, &test,
                         &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&raised, &raised_hash, &state, log, numerics,
-                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-            const BuiltRegion region =
-                BuiltRegion{raised.build(state, log, numerics, alloc, epoch).expect("the opaque op builds").region};
-            CRUCIBLE_TEST_ASSERT(kTest, region.ops().size() == 3
-                                            && region.ops().get(1).expect("the region holds op 1")->schema_hash
-                                                   == crucible::kOpaqueOpSchema
-                                            && "the region holds the opaque op");
-            raised_hash = region.content_hash();
-        });
-        scratch.arena.with_epoch([&recorded, &recorded_hash, &state, log, numerics,
-                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-            const BuiltRegion region = BuiltRegion{
-                recorded.build(state, log, numerics, alloc, epoch).expect("the work with no opaque op builds").region};
-            recorded_hash = region.content_hash();
-        });
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&raised, &raised_hash, &state, log, numerics,
+             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
+                const BuiltRegion region =
+                    BuiltRegion{raised.build(state, log, numerics, alloc, epoch, std::move(graph_slot))
+                                    .expect("the opaque op builds")
+                                    .region};
+                CRUCIBLE_TEST_ASSERT(kTest, region.ops().size() == 3
+                                                && region.ops().get(1).expect("the region holds op 1")->schema_hash
+                                                       == crucible::kOpaqueOpSchema
+                                                && "the region holds the opaque op");
+                raised_hash = region.content_hash();
+            });
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&recorded, &recorded_hash, &state, log, numerics,
+             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
+                const BuiltRegion region =
+                    BuiltRegion{recorded.build(state, log, numerics, alloc, epoch, std::move(graph_slot))
+                                    .expect("the work with no opaque op builds")
+                                    .region};
+                recorded_hash = region.content_hash();
+            });
     };
     stopped.with_trace_build_state(build);
     CRUCIBLE_TEST_ASSERT(kTest, raised_hash != recorded_hash && "the opaque op moves the content hash");
@@ -357,14 +372,20 @@ static void check_meta_out_of_order_refuses_the_build(crucible::test::RigLog& me
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const auto build = [&in_order, &swapped, &with_gap, log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&in_order, &swapped, &with_gap, &state, log, numerics,
-                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, in_order.build(state, log, numerics, alloc, epoch).is_ok()
-                                            && "the ops in their order build");
-            const BackgroundThread::TraceBuild refused = swapped.build(state, log, numerics, alloc, epoch);
+        scratch.arena.with_epoch<ThreeGraphs>([&in_order, &swapped, &with_gap, &state, log, numerics,
+                                               alloc = test.alloc](crucible::TraceScratch::Epoch& epoch,
+                                                                   crucible::TraceGraphSlot in_order_slot,
+                                                                   crucible::TraceGraphSlot swapped_slot,
+                                                                   crucible::TraceGraphSlot gapped_slot) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 in_order.build(state, log, numerics, alloc, epoch, std::move(in_order_slot)).is_ok()
+                                     && "the ops in their order build");
+            const BackgroundThread::TraceBuild refused =
+                swapped.build(state, log, numerics, alloc, epoch, std::move(swapped_slot));
             CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("two ops whose metadata changed places refuse the build")
                                             == BackgroundThread::BuildRefusal::MetaOutOfOrder);
-            const BackgroundThread::TraceBuild gapped = with_gap.build(state, log, numerics, alloc, epoch);
+            const BackgroundThread::TraceBuild gapped =
+                with_gap.build(state, log, numerics, alloc, epoch, std::move(gapped_slot));
             CRUCIBLE_TEST_ASSERT(kTest, gapped.err().expect("a gap in the metadata refuses the build")
                                             == BackgroundThread::BuildRefusal::MetaOutOfOrder);
         });
@@ -399,9 +420,11 @@ static void check_unpublished_meta_refuses_the_build(crucible::test::RigLog& met
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const auto build = [&past_the_head, log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch(
-            [&past_the_head, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-                const BackgroundThread::TraceBuild refused = past_the_head.build(state, log, numerics, alloc, epoch);
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&past_the_head, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch,
+                                                                        crucible::TraceGraphSlot graph_slot) noexcept {
+                const BackgroundThread::TraceBuild refused =
+                    past_the_head.build(state, log, numerics, alloc, epoch, std::move(graph_slot));
                 CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("records past the head refuse the build")
                                                 == BackgroundThread::BuildRefusal::MetaRunNotPublished);
             });
@@ -445,13 +468,18 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
     ::fixy::Option<BuiltRegion> built{};
     const auto build = [&past_the_slots, &at_the_slots, log, numerics, &test, &scratch,
                         &built](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&past_the_slots, &at_the_slots, &state, log, numerics, alloc = test.alloc,
-                                  &built](crucible::TraceScratch::Epoch& epoch) noexcept {
-            const BackgroundThread::TraceBuild refused = past_the_slots.build(state, log, numerics, alloc, epoch);
+        scratch.arena.with_epoch<TwoGraphs>([&past_the_slots, &at_the_slots, &state, log, numerics, alloc = test.alloc,
+                                             &built](crucible::TraceScratch::Epoch& epoch,
+                                                     crucible::TraceGraphSlot refused_slot,
+                                                     crucible::TraceGraphSlot built_slot) noexcept {
+            const BackgroundThread::TraceBuild refused =
+                past_the_slots.build(state, log, numerics, alloc, epoch, std::move(refused_slot));
             CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("an entry with seven scalars refuses the build")
                                             == BackgroundThread::BuildRefusal::RunCountMismatch);
-            built = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
-                at_the_slots.build(state, log, numerics, alloc, epoch).expect("five scalars build").region});
+            built = ::fixy::Option<BuiltRegion>::some(
+                BuiltRegion{at_the_slots.build(state, log, numerics, alloc, epoch, std::move(built_slot))
+                                .expect("five scalars build")
+                                .region});
         });
     };
     stopped.with_trace_build_state(build);
@@ -507,10 +535,12 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
     crucible::TraceScratch scratch{Bytes{size_t{1} << 20}};
     ::fixy::Option<BuiltRegion> built{};
     const auto build = [&ops, log, numerics, &test, &scratch, &built](BuildState& state) noexcept {
-        scratch.arena.with_epoch(
-            [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch) noexcept {
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch,
+                                                                      crucible::TraceGraphSlot graph_slot) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
-                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), {}, numerics)
+                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, std::move(graph_slot),
+                                                                   ops.view(), {}, numerics)
                                     .expect("the trace of the storages builds")
                                     .region});
             });
@@ -554,12 +584,16 @@ static void check_raw_entries_past_the_ladder_refuse_the_build(crucible::test::R
     wide_work.push_row(wide, MetaIndex{0}, crucible::OpDepth{});
 
     const auto build = [&data_work, &wide_work, log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&data_work, &wide_work, &state, log, numerics,
-                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-            const BackgroundThread::TraceBuild data_refused = data_work.build(state, log, numerics, alloc, epoch);
+        scratch.arena.with_epoch<TwoGraphs>([&data_work, &wide_work, &state, log, numerics,
+                                             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch,
+                                                                 crucible::TraceGraphSlot data_slot,
+                                                                 crucible::TraceGraphSlot wide_slot) noexcept {
+            const BackgroundThread::TraceBuild data_refused =
+                data_work.build(state, log, numerics, alloc, epoch, std::move(data_slot));
             CRUCIBLE_TEST_ASSERT(kTest, data_refused.err().expect("a data slot past the slots refuses the build")
                                             == BackgroundThread::BuildRefusal::EntryPastTheLadder);
-            const BackgroundThread::TraceBuild wide_refused = wide_work.build(state, log, numerics, alloc, epoch);
+            const BackgroundThread::TraceBuild wide_refused =
+                wide_work.build(state, log, numerics, alloc, epoch, std::move(wide_slot));
             CRUCIBLE_TEST_ASSERT(kTest, wide_refused.err().expect("an op of 300 inputs refuses the build")
                                             == BackgroundThread::BuildRefusal::EntryPastTheLadder);
         });
@@ -607,18 +641,22 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     ::fixy::Option<BuiltRegion::Parts> first_built{};
     const auto build = [&first, &overflowing, read_log, numerics, &test, &scratch,
                         &first_built](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&first, &state, read_log, numerics, alloc = test.alloc,
-                                  &first_built](crucible::TraceScratch::Epoch& epoch) noexcept {
-            BackgroundThread::TraceBuild built = first.build(state, read_log, numerics, alloc, epoch);
-            CRUCIBLE_TEST_ASSERT(kTest, built.is_ok());
-            first_built =
-                ::fixy::Option<BuiltRegion::Parts>::some(std::move(built).expect("the first work builds").region);
-        });
-        scratch.arena.with_epoch([&overflowing, &state, read_log, numerics,
-                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-            const BackgroundThread::TraceBuild overflowed = overflowing.build(state, read_log, numerics, alloc, epoch);
-            CRUCIBLE_TEST_ASSERT(kTest, overflowed.is_err());
-        });
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&first, &state, read_log, numerics, alloc = test.alloc,
+             &first_built](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
+                BackgroundThread::TraceBuild built =
+                    first.build(state, read_log, numerics, alloc, epoch, std::move(graph_slot));
+                CRUCIBLE_TEST_ASSERT(kTest, built.is_ok());
+                first_built =
+                    ::fixy::Option<BuiltRegion::Parts>::some(std::move(built).expect("the first work builds").region);
+            });
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+            [&overflowing, &state, read_log, numerics,
+             alloc = test.alloc](crucible::TraceScratch::Epoch& epoch, crucible::TraceGraphSlot graph_slot) noexcept {
+                const BackgroundThread::TraceBuild overflowed =
+                    overflowing.build(state, read_log, numerics, alloc, epoch, std::move(graph_slot));
+                CRUCIBLE_TEST_ASSERT(kTest, overflowed.is_err());
+            });
     };
     stopped.with_trace_build_state(build);
     CRUCIBLE_TEST_ASSERT(kTest, log.total_released() == MetaIndex{0});
@@ -748,10 +786,12 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion::Parts> built_parts{};
     const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
-                                  &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>([&work, &state, log, numerics, alloc = test.alloc,
+                                                            &built_parts](
+                                                               crucible::TraceScratch::Epoch& epoch,
+                                                               crucible::TraceGraphSlot graph_slot) noexcept {
             auto [graph, region_parts] =
-                work.build(state, log, numerics, alloc, epoch).expect("the work builds a graph");
+                work.build(state, log, numerics, alloc, epoch, std::move(graph_slot)).expect("the work builds a graph");
 
             for (uint32_t op = 0; op < OPS; ++op) {
                 // The expect ends the process when the op holds no output metadata.
@@ -828,10 +868,12 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion::Parts> built_parts{};
     const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
-                                  &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
+        scratch.arena.with_epoch<crucible::TraceGraphPlan>([&work, &state, log, numerics, alloc = test.alloc,
+                                                            &built_parts](
+                                                               crucible::TraceScratch::Epoch& epoch,
+                                                               crucible::TraceGraphSlot graph_slot) noexcept {
             auto [graph, region_parts] =
-                work.build(state, log, numerics, alloc, epoch).expect("the work builds a graph");
+                work.build(state, log, numerics, alloc, epoch, std::move(graph_slot)).expect("the work builds a graph");
             for (uint32_t op = 0; op < OPS; ++op) {
                 const crucible::TensorMeta& first_meta =
                     *graph->op(region_parts.ops(), crucible::OpIndex{op})
@@ -888,12 +930,18 @@ static void check_scalars_of_an_op_with_no_tensors(crucible::test::RigLog& metal
     ::fixy::Option<BuiltRegion> built_b{};
     const auto build = [&five_six, &five_seven, log, numerics, &test, &scratch, &built_a,
                         &built_b](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&five_six, &five_seven, &state, log, numerics, alloc = test.alloc, &built_a,
-                                  &built_b](crucible::TraceScratch::Epoch& epoch) noexcept {
-            built_a = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
-                five_six.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region});
-            built_b = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
-                five_seven.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region});
+        scratch.arena.with_epoch<TwoGraphs>([&five_six, &five_seven, &state, log, numerics, alloc = test.alloc,
+                                             &built_a, &built_b](crucible::TraceScratch::Epoch& epoch,
+                                                                 crucible::TraceGraphSlot six_slot,
+                                                                 crucible::TraceGraphSlot seven_slot) noexcept {
+            built_a = ::fixy::Option<BuiltRegion>::some(
+                BuiltRegion{five_six.build(state, log, numerics, alloc, epoch, std::move(six_slot))
+                                .expect("the work builds a graph")
+                                .region});
+            built_b = ::fixy::Option<BuiltRegion>::some(
+                BuiltRegion{five_seven.build(state, log, numerics, alloc, epoch, std::move(seven_slot))
+                                .expect("the work builds a graph")
+                                .region});
         });
     };
     stopped.with_trace_build_state(build);
