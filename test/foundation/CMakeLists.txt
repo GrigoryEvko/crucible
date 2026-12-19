@@ -3915,6 +3915,13 @@ target_link_libraries(test_alloc_span_cache PRIVATE fixy)
 # and a take by the holder ends the process.
 foundation_test(test_locked)
 target_link_libraries(test_locked PRIVATE fixy)
+# The engine of a budgeted wait of foundation/os/WaitEngine.h, with a counter
+# of the test that fakes each gap, and the private read of its counter.
+foundation_test(test_os_wait_engine)
+target_link_libraries(test_os_wait_engine PRIVATE fixy)
+foundation_neg_compile_test(neg_os_wait_engine_counter_read_outside_the_engine
+  ".static uint64_t foundation::os::EngineCounter::read_\\(\\). is private within this context"
+  "neg_os_wait_engine_counter_read_outside_the_engine\\.cpp:[0-9]+:[0-9]+: error:")
 # The zero mint takes only an element whose T{} is zero bytes, and the box
 # mint only a build of its own type and an object with no destructor.
 foundation_neg_compile_test(neg_alloc_zero_page_array_of_a_nonzero_default
