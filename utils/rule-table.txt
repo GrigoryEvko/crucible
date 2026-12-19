@@ -851,6 +851,10 @@ witness <foundation/core/RandomStream.h> private | foundation::core::RandomStrea
 # the key and the take of a queue make one, so no caller names a node that a
 # queue can still hold.
 witness <foundation/alloc/Envelope.h> private | foundation::core::NodeLease<foundation::alloc::Envelope, &foundation::alloc::Envelope::link> | foundation::core::NodeLease<foundation::alloc::Envelope, &foundation::alloc::Envelope::link>{forge::lvalue<foundation::alloc::Envelope>()}
+# An envelope key names the owner and the class of an envelope.  Only
+# envelope_key_of builds one, so no word of a caller sets the kind bit or
+# names an owner that no post chose.
+witness <foundation/alloc/Envelope.h> private | foundation::alloc::EnvelopeKey | foundation::alloc::EnvelopeKey{forge::rvalue<foundation::alloc::EnvelopeKeyWord>()}
 # A proof over a small integer domain comes only from for_each_value and
 # for_each_pair, which walk each input, so no caller states that a property
 # holds.

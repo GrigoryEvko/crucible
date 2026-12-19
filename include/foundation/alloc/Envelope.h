@@ -11,7 +11,9 @@
 //   EnvelopeBuilt,     tokens: the Built of an envelope, a link to one, and
 //   EnvelopeLink,      the head of a spare list, a link with a tag
 //   SpareHead          (foundation/alloc/Records.h, the envelope table)
-//   EnvelopeKey        the owner heap and the class of an envelope, and none
+//   EnvelopeKey        the owner heap and the class of an envelope, and none,
+//                      over a PackedWord of four fields
+//   envelope_key_of    the key of (owner, class), the one door to a key
 //   OutboxSlot         an open envelope of the outbox of a freeing heap: the
 //                      cursor and the end of its words, its key and its link
 //   outbox_slot_of     the slot of (owner, class): (owner + class) & 63
@@ -60,11 +62,13 @@
 // This header is in the layer F0_primitives of utils/rule-table.txt, so
 // foundation/alloc/HeapState.h can hold the outbox and the inbox.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
+#include <foundation/core/PackedWord.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 
@@ -98,36 +102,79 @@ inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{61}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
 
-// The owner heap and the class of an envelope: the owner entry in the bits
-// 8 to 23 and the class in the bits 0 to 7.  The owner entry of a heap is not
-// zero, so no key of an envelope is none.
-enum class EnvelopeKey : std::uint32_t {
-    none = 0,
+// The fields of the word of a key: the class in the bits 0 to 7, the owner
+// entry in the bits 8 to 23, seven bits that no key sets, and the kind bit
+// 31, which a device envelope of 31 pairs of an address and a mark sets.
+struct EnvelopeClassField final {};
+struct EnvelopeOwnerField final {};
+struct EnvelopeUnusedField final {};
+struct EnvelopeKindField final {};
+using EnvelopeKeyWord =
+    core::PackedWord<std::uint32_t, core::BitField<EnvelopeClassField, 8>, core::BitField<EnvelopeOwnerField, 16>,
+                     core::BitField<EnvelopeUnusedField, 7>, core::BitField<EnvelopeKindField, 1>>;
+
+// The owner heap and the class of an envelope, or none: the word of zero
+// bits, the key of a value-initialized envelope or slot.  Only
+// envelope_key_of builds a key that is not none, and no door builds a key
+// from a number, so no code forges the key of another owner or class.  The
+// owner entry of a heap is not zero, so no key of a heap is none.  No host
+// post sets the kind bit.
+class EnvelopeKey final {
+public:
+    // The key none.
+    constexpr EnvelopeKey() noexcept = default;
+
+    // True when the key names no owner and no class.
+    [[nodiscard]] constexpr bool is_none() const noexcept { return word_.bits() == 0; }
+
+    [[nodiscard]] friend constexpr bool operator==(EnvelopeKey left, EnvelopeKey right) noexcept {
+        return left.word_ == right.word_;
+    }
+
+    // The owner entry of the key.
+    [[nodiscard]] constexpr ChunkOwner owner() const noexcept {
+        return ChunkOwner{word_.template get<EnvelopeOwnerField>()};
+    }
+
+    // The class of the key, any value of the 8 bits.
+    [[nodiscard]] constexpr SizeClass size_class() const noexcept {
+        return SizeClass{word_.template get<EnvelopeClassField>()};
+    }
+
+    // True when the kind bit of a device envelope is set.
+    [[nodiscard]] constexpr bool is_device_kind() const noexcept {
+        return word_.template get<EnvelopeKindField>() != 0;
+    }
+
+private:
+    friend constexpr EnvelopeKey envelope_key_of(ChunkOwner owner, SizeClass size_class) noexcept;
+
+    constexpr explicit EnvelopeKey(EnvelopeKeyWord word) noexcept : word_{word} {}
+
+    EnvelopeKeyWord word_{};
+    // The seal refuses std::bit_cast and a lifetime start over bytes, so no
+    // byte route builds a key that envelope_key_of did not make.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// The key of (owner, class).  Each field takes its value whole: the owner
+// entry is 16 bits and the class 8 bits, so the type proves the fit.
 [[nodiscard]] constexpr EnvelopeKey envelope_key_of(ChunkOwner owner, SizeClass size_class) noexcept {
-    return EnvelopeKey{(std::uint32_t{static_cast<std::uint16_t>(owner)} << 8)
-                       | std::uint32_t{static_cast<std::uint8_t>(size_class)}};
+    return EnvelopeKey{EnvelopeKeyWord{}
+                           .with_fitting<EnvelopeClassField>(static_cast<std::uint8_t>(size_class))
+                           .with_fitting<EnvelopeOwnerField>(static_cast<std::uint16_t>(owner))};
 }
 
-[[nodiscard]] constexpr ChunkOwner owner_of_key(EnvelopeKey key) noexcept {
-    return ChunkOwner{static_cast<std::uint16_t>((static_cast<std::uint32_t>(key) >> 8) & 0xFFFFU)};
-}
+[[nodiscard]] constexpr ChunkOwner owner_of_key(EnvelopeKey key) noexcept { return key.owner(); }
 
-[[nodiscard]] constexpr SizeClass class_of_key(EnvelopeKey key) noexcept {
-    return SizeClass{static_cast<std::uint8_t>(static_cast<std::uint32_t>(key) & 0xFFU)};
-}
-
-// The kind bit of a key: bit 31, which a device envelope of 31 pairs of an
-// address and a mark sets.  No host post sets it.
-inline constexpr std::uint32_t kEnvelopeKindBit = std::uint32_t{1} << 31;
+[[nodiscard]] constexpr SizeClass class_of_key(EnvelopeKey key) noexcept { return key.size_class(); }
 
 // True when the key is a key of a host envelope with words: the kind bit is
 // clear, and the class is a class of the heap.  A drain reads the words of
 // an envelope only under this test, so a key with another class or kind
 // never indexes a table of the classes.
 [[nodiscard]] constexpr bool is_host_key(EnvelopeKey key) noexcept {
-    return (static_cast<std::uint32_t>(key) & kEnvelopeKindBit) == 0 && is_size_class(class_of_key(key));
+    return !key.is_device_kind() && is_size_class(class_of_key(key));
 }
 
 // The slot of the outbox of (owner, class) (the outbox slot).
@@ -157,7 +204,7 @@ struct alignas(64) Envelope final {
     ::foundation::core::MpscLink<Envelope> link{};
     // The owner and the class of the words, or none for an empty envelope on
     // its way back to its origin.
-    EnvelopeKey key{EnvelopeKey::none};
+    EnvelopeKey key{};
     // The words that the freeing heap wrote, from the first: at most
     // kEnvelopeBlocks.
     EnvelopeWords count{std::uint16_t{0}};
@@ -187,7 +234,7 @@ using EnvelopeLease = ::foundation::core::NodeLease<Envelope, &Envelope::link>;
 struct OutboxSlot final {
     std::uint64_t cursor = 0;
     std::uint64_t end = 0;
-    EnvelopeKey key{EnvelopeKey::none};
+    EnvelopeKey key{};
     std::uint32_t padding = 0;
     EnvelopeLink envelope{};
     std::uint32_t link_padding = 0;

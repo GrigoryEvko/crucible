@@ -4006,6 +4006,18 @@ foundation_neg_compile_test(neg_alloc_record_lease_mint_past_the_start_edges
 foundation_neg_compile_test(neg_alloc_record_lease_mint_of_a_record_with_no_cell
   "no matching function for call to .mint_record_lease<.*Held>"
   "neg_alloc_record_lease_mint_of_a_record_with_no_cell\\.cpp:[0-9]+:[0-9]+: error:")
+# Only envelope_key_of builds an envelope key, and an envelope is in one
+# queue or one outbox at a time.
+foundation_neg_compile_test(neg_alloc_envelope_key_from_a_number
+  "no matching function for call to .foundation::alloc::EnvelopeKey::EnvelopeKey\\(<brace-enclosed initializer list>\\)."
+  "neg_alloc_envelope_key_from_a_number\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_envelope_key_from_its_word
+  ".constexpr foundation::alloc::EnvelopeKey::EnvelopeKey\\(foundation::alloc::EnvelopeKeyWord\\). is private within this context"
+  "neg_alloc_envelope_key_from_its_word\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_envelope_copied
+  "use of deleted function .foundation::alloc::Envelope::Envelope\\(const foundation::alloc::Envelope&\\)."
+  "use of deleted function .foundation::core::MpscLink<Node>::MpscLink\\(const foundation::core::MpscLink<Node>&\\)"
+  "neg_alloc_envelope_copied\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_record_table_built_from_number
   "is private within this context"
   "neg_record_table_built_from_number\\.cpp:[0-9]+:[0-9]+: error:")

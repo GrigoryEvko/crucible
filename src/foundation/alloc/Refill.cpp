@@ -412,7 +412,7 @@ HeapCensus HeapState::census() const noexcept {
     counts.ticks_ = ticks_;
     std::size_t keyed = 0;
     for (OutboxSlot const& slot : outbox_) {
-        if (slot.key != EnvelopeKey::none) ++keyed;
+        if (!slot.key.is_none()) ++keyed;
     }
     counts.keyed_slots_ = core::ElementCount{keyed};
     counts.empty_slabs_ = core::ElementCount{empty};

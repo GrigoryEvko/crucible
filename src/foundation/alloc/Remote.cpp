@@ -138,7 +138,7 @@ struct RemoteDoor {
     // Keeps the empty envelope as a spare of the heap.  The list of the spares
     // names the envelope by its link from then on, so the lease ends.
     static void keep_spare(HeapState& heap, EnvelopeLease envelope) noexcept {
-        envelope->key = EnvelopeKey::none;
+        envelope->key = EnvelopeKey{};
         envelope->count = EnvelopeWords{std::uint16_t{0}};
         EnvelopeBuilt const built = envelope->self.built().expect("the table links each envelope to itself");
         envelope->next_spare = heap.spare_head_.link();
@@ -157,7 +157,7 @@ struct RemoteDoor {
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
-        envelope->key = EnvelopeKey::none;
+        envelope->key = EnvelopeKey{};
         envelope->count = EnvelopeWords{std::uint16_t{0}};
         ChunkOwner const origin = envelope->origin;
         push_to(origin, static_cast<EnvelopeLease&&>(envelope));
@@ -181,7 +181,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     ChunkOwner const owner = chunk_map_.owner_of(block);
     if (heap_of(owner).is_none()) die_no_owner(block, owner);
     OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
-    if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
+    if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
     EnvelopeBuilt const fresh = detail::RemoteDoor::take_spare(*this);
     Envelope& opened = *detail::envelope_view_().at(fresh);
     opened.blocks.set(core::index<0>(), block);
@@ -197,7 +197,7 @@ void HeapState::flush_outbox() noexcept {
     if (is_sentinel(*this)) return;
     detail::repair_after_fork_();
     for (OutboxSlot& slot : outbox_) {
-        if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
+        if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
     }
     CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
 }
@@ -222,7 +222,7 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
 
 void HeapState::give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::size_t& filled) noexcept {
     // An envelope that came back from the owner of its words holds none.
-    if (lease->key == EnvelopeKey::none) {
+    if (lease->key.is_none()) {
         detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
         return;
     }
