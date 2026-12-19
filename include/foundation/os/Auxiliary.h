@@ -34,6 +34,9 @@ enum class AuxiliaryEntry : std::uint8_t {
     // are different for each architecture.  The spin-hint door reads the bit
     // of FEAT_WFxT of aarch64 in it.
     hardware_caps2,
+    // The ticks in one second of the clock that procfs counts in, such as
+    // the columns of /proc/stat and the times of times(2) (AT_CLKTCK).
+    clock_ticks_per_second,
 };
 
 // The value of ENTRY that the start-up hook kept.  The Option is empty when

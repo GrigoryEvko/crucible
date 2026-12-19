@@ -28,6 +28,7 @@ struct AuxiliaryRecord {
     std::uint64_t page_size = 0;
     std::uint64_t minimum_signal_stack = 0;
     std::uint64_t hardware_caps2 = 0;
+    std::uint64_t clock_ticks_per_second = 0;
 };
 
 // The record of the start-up hook.  One copy in each library is correct: the
@@ -56,6 +57,7 @@ constinit AuxiliaryRecord auxiliary_at_load{};
         if (type == AT_PAGESZ) record.page_size = value;
         if (type == AT_MINSIGSTKSZ) record.minimum_signal_stack = value;
         if (type == AT_HWCAP2) record.hardware_caps2 = value;
+        if (type == AT_CLKTCK) record.clock_ticks_per_second = value;
     }
     return record;
 }
@@ -79,6 +81,9 @@ core::Option<std::uint64_t> read_auxiliary(AuxiliaryEntry entry) noexcept {
             break;
         case AuxiliaryEntry::hardware_caps2:
             value = auxiliary_at_load.hardware_caps2;
+            break;
+        case AuxiliaryEntry::clock_ticks_per_second:
+            value = auxiliary_at_load.clock_ticks_per_second;
             break;
         default:
             break;
