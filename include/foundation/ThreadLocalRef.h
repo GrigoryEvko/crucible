@@ -18,7 +18,12 @@
 // cells of thread_local_cell_bytes bytes.  The table is an inline thread_local
 // variable with CRUCIBLE_PROCESS_WIDE, which the dynamic linker makes one
 // object for the process.  A process-wide registry gives each (Tag, T) one
-// index of the table at its first use, the same index in each library.
+// index of the table at its first use, the same index in each library.  The
+// registry is the claim registry of foundation/os/ClaimRegistry.h: a first
+// use that meets the claim of another thread waits for its publish with a
+// bounded spin and a futex wait, and a fork in the middle of a claim leaves
+// no child that waits for ever.  This header is in the layer F0_doors of
+// utils/rule-table.txt, because the wait is a door of that layer.
 //
 // Key.  The key of the registry has 128 bits, two independent words of
 // the stable name of the handle type: its stable type id (FNV-1a and fmix64,
@@ -54,10 +59,14 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/SipHash.h>
 #include <foundation/core/StableIdentity.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/os/ClaimRegistry.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -115,32 +124,16 @@ struct ThreadLocalTable {
     alignas(thread_local_cell_bytes) unsigned char cells[thread_local_cell_count][thread_local_cell_bytes]{};
 };
 
-// The state of a slot of the registry.
-inline constexpr std::uint32_t thread_local_slot_free = 0;
-inline constexpr std::uint32_t thread_local_slot_claiming = 1;
-inline constexpr std::uint32_t thread_local_slot_published = 2;
-
-// Slot I holds the key of cell I.  A thread that claims a free slot writes
-// the key and then publishes the slot with release, so a reader that sees
-// the slot published with acquire sees the key.
-struct ThreadLocalRegistry {
-    ::foundation::core::Atomic<std::uint32_t> states[thread_local_cell_count]{};
-    ::foundation::core::Atomic<std::uint64_t> type_ids[thread_local_cell_count]{};
-    ::foundation::core::Atomic<std::uint64_t> name_hashes[thread_local_cell_count]{};
-};
-
-CRUCIBLE_PROCESS_WIDE inline constinit ThreadLocalRegistry thread_local_registry_{};
+// Slot I of the registry holds the key of cell I.  A reader that finds a
+// published slot with acquire sees its key (the claim of
+// foundation/os/ClaimRegistry.h).
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::os::ClaimRegistry<thread_local_cell_count>
+    thread_local_registry_{};
 // The initial-exec model makes the address of the table one load relative
 // to the thread pointer, with no call.  The table then takes static TLS in
 // each library that holds it, which the rule static-tls bounds.
 CRUCIBLE_PROCESS_WIDE
 [[gnu::tls_model("initial-exec")]] inline constinit thread_local ThreadLocalTable thread_local_table_{};
-
-// The key of one handle type.
-struct ThreadLocalTypeIds {
-    std::uint64_t type_id = 0;
-    std::uint64_t name_hash = 0;
-};
 
 // The fixed public key of the second key: the 16 characters of the text
 // "ThreadLocalRef 2", one byte each.
@@ -180,46 +173,32 @@ template <typename Handle>
 template <typename Handle>
 constinit inline ::foundation::core::Atomic<std::uint32_t> thread_local_index_cache_{thread_local_cell_count};
 
-// The index of the key in the registry.  The first use of a key claims the
-// first free slot.  A thread that finds a slot in the middle of its claim
-// waits for its publication, which is a few stores away.  Complexity: linear
-// in thread_local_cell_count, once for each key in each library.
+// The index of the key in the registry: the first use of a key claims the
+// first free slot, and a thread that meets the claim of another thread waits
+// for its publish (the claim and the wait of foundation/os/ClaimRegistry.h).
+// Complexity: linear in thread_local_cell_count, once for each key in each
+// library.
 [[nodiscard, gnu::cold, gnu::noinline]] inline std::uint32_t
-claim_thread_local_index_(ThreadLocalTypeIds key) noexcept {
-    ThreadLocalRegistry& registry = thread_local_registry_;
-    for (std::uint32_t index = 0; index < thread_local_cell_count; ++index) {
-        ::foundation::core::Atomic<std::uint32_t>& state = registry.states[index];
-        if (state.load_acquire() == thread_local_slot_free
-            && state.cas_acq_rel(thread_local_slot_free, thread_local_slot_claiming).is_ok()) {
-            registry.type_ids[index].store_release(key.type_id);
-            registry.name_hashes[index].store_release(key.name_hash);
-            state.store_release(thread_local_slot_published);
-            return index;
-        }
-        while (state.load_acquire() != thread_local_slot_published) {
-            CRUCIBLE_SPIN_PAUSE;
-        }
-        if (registry.type_ids[index].load_acquire() != key.type_id) continue;
-        if (registry.name_hashes[index].load_acquire() != key.name_hash) {
+claim_thread_local_index_(::foundation::os::RegistryIds key) noexcept {
+    using Slot = ::foundation::core::Index<thread_local_cell_count>;
+    return thread_local_registry_.index_of(key).match(
+        [](Slot slot) noexcept { return ::foundation::core::saturating_narrow<std::uint32_t>(slot.raw()); },
+        [key](::foundation::os::RegistryRefusal refusal) noexcept -> std::uint32_t {
+            if (refusal == ::foundation::os::RegistryRefusal::key_collision) {
+                ::foundation::core::fatal(
+                    "two ThreadLocalRef types have the stable type id {} and two names, so they cannot "
+                    "share a cell.  Rename one tag.",
+                    key.type_id);
+            }
             ::foundation::core::fatal(
-                "two ThreadLocalRef types have the stable type id {} and two names, so they cannot "
-                "share a cell.  Rename one tag.",
+                "the ThreadLocalRef of the stable type id {} finds no free cell: the process already has "
+                "thread_local_cell_count cells.  Raise thread_local_cell_count of foundation/ThreadLocalRef.h, and "
+                "add a row of the rule static-tls for the bytes of the larger table.",
                 key.type_id);
-        }
-        return index;
-    }
-    ::foundation::core::fatal(
-        "the ThreadLocalRef of the stable type id {} finds no free cell: the process already has "
-        "thread_local_cell_count cells.  Raise thread_local_cell_count of foundation/ThreadLocalRef.h, and add a "
-        "row of the rule static-tls for the bytes of the larger table.",
-        key.type_id);
+        });
 }
 
 }  // namespace detail
-
-// The public name of the two words of a key, which cell_ids() of a handle
-// type gives.
-using ThreadLocalTypeIds = detail::ThreadLocalTypeIds;
 
 template <typename Tag, typename T>
     requires ThreadLocalValue<T> && ::foundation::reflect::HasStableIdentity<Tag>
@@ -229,7 +208,7 @@ public:
     using value_type = T;
 
 private:
-    static constexpr detail::ThreadLocalTypeIds key_{
+    static constexpr ::foundation::os::RegistryIds key_{
         .type_id = ::foundation::reflect::stable_type_id(^^ThreadLocalRef<Tag, T>),
         .name_hash = detail::thread_local_second_id_<ThreadLocalRef<Tag, T>>(),
     };
@@ -254,7 +233,7 @@ public:
     constexpr ThreadLocalRef() noexcept = default;
 
     // The two words of the key of the cell of this handle type (the key).
-    [[nodiscard]] static consteval ThreadLocalTypeIds cell_ids() noexcept { return key_; }
+    [[nodiscard]] static consteval ::foundation::os::RegistryIds cell_ids() noexcept { return key_; }
 
     constexpr ThreadLocalRef(ThreadLocalRef const&) noexcept = default;
     constexpr ThreadLocalRef(ThreadLocalRef&&) noexcept = default;
