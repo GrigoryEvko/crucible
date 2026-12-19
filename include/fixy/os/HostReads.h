@@ -22,7 +22,10 @@
 //   read_local_timer_counts(alloc, io, block, nondet)
 //                  the count of the local timer of each CPU from
 //                  /proc/interrupts: the line LOC on x86_64 and the line
-//                  arch_timer on aarch64.  The result names the line
+//                  arch_timer on aarch64.  The result names the line.  The
+//                  kernel makes the file at the read, which takes about
+//                  1.8 ms on a guest of 240 CPUs, so a caller reads it at
+//                  start or at a cold point only
 //   read_thread_schedstat(io, block, nondet)
 //   read_task_schedstat(io, block, nondet, thread)
 //                  the run time, the run delay and the timeslices of the
@@ -54,7 +57,6 @@
 // foundation/os/Directory.h, so they issue no call of the kernel of their
 // own.  The bodies are in src/fixy/os/HostReads.cpp.
 
-#include <fixy/os/Process.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
@@ -69,6 +71,14 @@
 
 #include <cstddef>
 #include <cstdint>
+
+namespace fixy::process {
+
+// The id of a thread (fixy/os/Process.h).  The opaque declaration names its
+// base type, so this header reads no other part of the process door.
+enum class ThreadId : std::uint32_t;
+
+}  // namespace fixy::process
 
 namespace fixy::os {
 
