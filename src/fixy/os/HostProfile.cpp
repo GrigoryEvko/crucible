@@ -125,31 +125,19 @@ struct ProfileWriter {
         add(digits.view());
     }
 
-    // Appends the CPUs of a mask as a list of sysfs, such as "0-7,16".
+    // Appends the CPUs of a mask as a list of sysfs, such as "0-7,16", one
+    // entry for each run of the mask (walk_cpu_runs of fixy/os/CpuList.h).
     void add_cpus(AffinityMask const& mask) noexcept {
         bool is_first = true;
-        Option<std::uint32_t> run_first{};
-        std::uint32_t previous = 0;
-        auto const close_run = [this, &is_first, &run_first, &previous]() noexcept {
-            for (std::uint32_t const first : run_first) {
-                if (!is_first) add(TextView{","});
-                is_first = false;
-                add_number(first);
-                if (previous != first) {
-                    add(TextView{"-"});
-                    add_number(previous);
-                }
+        walk_cpu_runs(mask, [this, &is_first](std::uint32_t first, std::uint32_t last) noexcept {
+            if (!is_first) add(TextView{","});
+            is_first = false;
+            add_number(first);
+            if (last != first) {
+                add(TextView{"-"});
+                add_number(last);
             }
-        };
-        for (CpuIndex const cpu : mask) {
-            bool const is_next = run_first.is_some() && cpu.raw() == previous + 1;
-            if (!is_next) {
-                close_run();
-                run_first = Option<std::uint32_t>::some(cpu.raw());
-            }
-            previous = cpu.raw();
-        }
-        close_run();
+        });
     }
 };
 

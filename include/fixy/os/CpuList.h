@@ -122,6 +122,62 @@ template <class OnRange>
     return named;
 }
 
+// Calls on_run(first, last) for each run of consecutive CPUs of the mask, in
+// the order of the CPUs, with first at most last.  The runs are the entries of
+// the CPU list of the mask, so parse_cpu_list reads them back as the mask.
+// Complexity: linear in the CPUs of the mask.
+template <class OnRun>
+constexpr void walk_cpu_runs(::foundation::algebra::lattices::AffinityMask const& mask, OnRun&& on_run) noexcept {
+    Option<std::uint32_t> first{};
+    std::uint32_t last = 0;
+    for (::foundation::algebra::lattices::CpuIndex const cpu : mask) {
+        bool const is_next = first.is_some() && cpu.raw() == last + 1;
+        if (!is_next) {
+            for (std::uint32_t const start : first) {
+                ::foundation::linear::call_lent(on_run, start, last);
+            }
+            first = Option<std::uint32_t>::some(cpu.raw());
+        }
+        last = cpu.raw();
+    }
+    for (std::uint32_t const start : first) {
+        ::foundation::linear::call_lent(on_run, start, last);
+    }
+}
+
+// Appends the CPU list of the mask to text, such as "0-7,16", in the form that
+// parse_cpu_list reads back as the mask.  The empty mask appends nothing.
+// Full when the text has no room, and the text then holds the entries that
+// fit.  Complexity: linear in the CPUs of the mask.
+template <std::size_t Capacity>
+[[nodiscard]] constexpr Result<Unit, Full<char>>
+append_cpu_list(FixedText<Capacity>& text, ::foundation::algebra::lattices::AffinityMask const& mask) noexcept {
+    // The decimal digits of an id, from the highest one down.
+    auto const add_id = [](FixedText<24>& entry, std::uint32_t id) noexcept {
+        std::uint32_t power = 1;
+        while (id / power >= 10) {
+            power *= 10;
+        }
+        bool is_cut = false;
+        for (; power != 0; power /= 10) {
+            is_cut =
+                is_cut || entry.append(TextView{"0123456789"}.suffix_after(id / power % 10).prefix_up_to(1)).is_err();
+        }
+        return !is_cut;
+    };
+    bool is_full = false;
+    bool is_first = true;
+    walk_cpu_runs(mask, [&text, &is_full, &is_first, &add_id](std::uint32_t first, std::uint32_t last) noexcept {
+        FixedText<24> entry{};
+        bool const is_whole = (is_first || entry.append(TextView{","}).is_ok()) && add_id(entry, first)
+                           && (last == first || (entry.append(TextView{"-"}).is_ok() && add_id(entry, last)));
+        is_first = false;
+        is_full = is_full || !is_whole || text.append(entry.view()).is_err();
+    });
+    if (is_full) return err(Full<char>{});
+    return Unit{};
+}
+
 // The CPUs of the line "Cpus_allowed_list:" of the status text of a thread,
 // /proc/thread-self/status.  Status text with no such line gives the empty
 // set.

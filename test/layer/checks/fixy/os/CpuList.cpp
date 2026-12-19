@@ -42,4 +42,39 @@ static_assert(reads_as(" \t0-1 , 3\t",
                                                                               AffinityMask::single(3))));
 static_assert(reads_as("  \t ", AffinityMask{}));
 
+namespace {
+
+// The list that the writer gives for a mask, and that the parse reads back
+// as the mask, for a check of its value.
+[[nodiscard]] consteval bool writes_as(AffinityMask const& mask, TextView want) {
+    FixedText<64> text{};
+    return append_cpu_list(text, mask).is_ok() && text.view() == want && reads_as(want, mask);
+}
+
+// The entries that a text of the capacity keeps of a list that does not fit.
+[[nodiscard]] consteval bool cuts_as(AffinityMask const& mask, TextView want) {
+    FixedText<6> text{};
+    return append_cpu_list(text, mask).is_err() && text.view() == want;
+}
+
+}  // namespace
+
+// The writer gives each run of the mask as one entry, and the empty mask as
+// no entry.
+static_assert(writes_as(AffinityMask{}, ""));
+static_assert(writes_as(AffinityMask::single(0), "0"));
+static_assert(writes_as(AffinityMask::single(1023), "1023"));
+static_assert(writes_as(AffinityMask::range(0, 1023), "0-1023"));
+static_assert(writes_as(::foundation::algebra::lattices::AffinityLattice::join(AffinityMask::range(0, 7),
+                                                                               AffinityMask::single(16)),
+                        "0-7,16"));
+static_assert(writes_as(::foundation::algebra::lattices::AffinityLattice::join(AffinityMask::range(10, 19),
+                                                                               AffinityMask::range(100, 101)),
+                        "10-19,100-101"));
+
+// A text with no room for an entry keeps the entries before it.
+static_assert(cuts_as(::foundation::algebra::lattices::AffinityLattice::join(AffinityMask::range(0, 3),
+                                                                             AffinityMask::range(100, 120)),
+                      "0-3"));
+
 }  // namespace fixy::topology
