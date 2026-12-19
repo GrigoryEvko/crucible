@@ -106,6 +106,7 @@ fixy/collision/Report.cpp | 3.9 | ::fixy::atom::detail, ::fixy::atom::dispatch, 
 fixy/concurrent/AtomicSnapshot.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/HugePageBroker.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/LaneRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/MergeRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/PayloadRow.cpp | unmeasured | ::foundation::effects::cap
 fixy/concurrent/PermissionedChannel.cpp | 0.8 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Pipeline.cpp | 1.2 | ::foundation::transfer::door_probe_contexts, unknown

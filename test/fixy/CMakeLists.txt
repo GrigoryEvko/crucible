@@ -2616,7 +2616,7 @@ fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
 # gives the key of the frame doors only to the owners of that header, so a unit
 # that is no owner builds no ViewMut of a brand that it names.
 foreach(_frame_key_door owned_region:OwnedRegion cyclic_buffer:CyclicBuffer thread_tasks:ThreadTasks
-        parallel_for:ParallelFor lane_ring:LaneRing)
+        parallel_for:ParallelFor lane_ring:LaneRing merge_ring:MergeRing)
   string(REPLACE ":" ";" _frame_key_parts "${_frame_key_door}")
   list(GET _frame_key_parts 0 _frame_key_file)
   list(GET _frame_key_parts 1 _frame_key_class)
@@ -5629,6 +5629,11 @@ set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 fixy_test(test_concurrent_mpmc_ring)
 set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)
 
+# The merge ring runs up to 64 producers and the consumer, each on a spin of
+# its own.
+fixy_test(test_merge_ring)
+set_tests_properties(test_merge_ring PROPERTIES PROCESSORS 64)
+
 # A pop of the MPMC ring is a merge, so it takes the tag of Nondet.  The ring
 # takes a power of two of at most 2^32 cells.
 fixy_neg_compile_test(neg_mpmc_ring_pop_without_nondet_tag
@@ -7706,6 +7711,19 @@ fixy_neg_compile_test(neg_lane_ring_forged_lane_proof
 fixy_neg_compile_test(neg_lane_ring_push_without_proof
   "cannot convert .fixy::concurrent::LaneRing<int, 8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::lane_index."
   "LaneProof&")
+# A push into a merge ring is a member of the lease of a lane, and the lease
+# names its ring, so the ring has no push door.  A lease does not copy.
+fixy_neg_compile_test(neg_merge_ring_push_on_the_ring
+  "class fixy::concurrent::MergeRing<int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner"
+  "has no member named .try_push.")
+fixy_neg_compile_test(neg_merge_ring_lease_copied
+  "use of deleted function .fixy::concurrent::MergeRing<T, Cells, Lanes, Owner, Quota>::LaneLease::LaneLease\\(const fixy::concurrent::MergeRing<T, Cells, Lanes, Owner, Quota>::LaneLease&\\)"
+  "a lane has one producer, and a copy of its lease is a second")
+# A lease names its ring, so the rule view-escape refuses a use of a lease
+# after the end of its ring.
+fixy_neg_compile_test(neg_merge_ring_lease_outlives_ring
+  "neg_merge_ring_lease_outlives_ring\\.cpp:30:[0-9]+: error: this use reads a borrow of ring in lease"
+  "after the end of the scope of ended")
 # A pop of the raw MPSC ring is a merge, so it takes the tag of Nondet.  A
 # drain gives the items in the order of the merge, so its drop holds no state.
 fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag

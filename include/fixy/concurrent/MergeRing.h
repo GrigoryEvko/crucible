@@ -1,0 +1,511 @@
+#pragma once
+
+// A ring of many producers and one consumer: one SPSC lane for each live
+// producer, which a producer claims for its life, and a consumer that takes
+// the items of the lanes greedily, in a fixed rotation with a quota.
+//
+// Bound
+//   The ring holds Lanes lanes, so at most Lanes producers hold a lane at one
+//   time.  A claim past the bound gives no lease, and the caller sees the
+//   refusal.  The owner chose this bound for the merge form of a channel, for
+//   two reasons: no producer degrades in silence to a slower shared path, and
+//   the bound is in the type.  A set of producers with no bound takes the
+//   MPSC ring of fixy/concurrent/MpscRing.h, whose producers share one head.
+//
+// Memory
+//   The lanes hold Lanes x Cells items.  Each lane is one SPSC ring of
+//   fixy/concurrent/SpscRing.h: four lines of its indexes and the lines of
+//   its cells, which are its own, so no two lanes share a line.  The set of
+//   the claimed lanes takes a line, and the state of the consumer takes a
+//   line.
+//
+// Lanes
+//   claim_lane() takes the first free lane of the set of the claimed lanes
+//   with a read-modify-write of acquire and release order, and gives a
+//   LaneLease.  The lease names its ring and its lane, so it pushes only into
+//   that lane of that ring: the push doors are members of the lease, and the
+//   ring has no push door.  release() of the lease gives the lane back with
+//   a read-modify-write of the same order.  The next claim of the lane reads
+//   that write, so the next producer of the lane sees the copies of the
+//   producer side of its SPSC ring as the last producer left them (the own
+//   index and the caches of fixy/concurrent/SpscRing.h).  The items that the
+//   last producer left in the lane stay ahead of the items of the next one.
+//   A lease names its ring, so no lease outlives the ring: the rule
+//   view-escape refuses a use of a lease after the end of its ring, and the
+//   end of a ring with a claimed lane ends the process.
+//
+// Order of a receive
+//   The consumer pops the lane of its cursor until the lane is empty or until
+//   it took Quota items in one visit of the lane.  Then it publishes the tail
+//   of that lane and moves the cursor to the next lane in the order of the
+//   lane indexes, and from the last lane to the first.  A walk of each lane
+//   that finds no item gives no item.  So:
+//     - the items of one lane come in the order of their pushes, across the
+//       producers of the lane, and
+//     - each lane waits at most (Lanes - 1) x Quota items for its next visit.
+//   Which lane holds an item when the walk reaches it depends on the
+//   schedule, so the merged stream of two runs with the same inputs can
+//   differ.  So each pop takes the bare tag of Nondet, and in the net of a
+//   program the ring is a merge agent.  The multiset of the items does not
+//   depend on the schedule.
+//
+// Room
+//   A pop moves only the copy of the tail of its lane (the deferred tail of
+//   fixy/concurrent/SpscRing.h), and it publishes the tail at each
+//   tail_interval pops of the lane and when the cursor leaves the lane.  So
+//   only the lane of the cursor can hold deferred pops, and an answer with no
+//   item comes after the publish of each tail.  A door that parks producers
+//   takes try_pop_freeing, which calls its callable with the index of each
+//   lane after it published the tail of that lane.
+//
+// Writers
+//   Each part of the ring has its writer in a type, so two threads can write
+//   the ring at the same time, and the ring states synchronized{}
+//   (foundation/Transfer.h).  No door keeps a borrow that a caller gives it,
+//   so the ring states synchronized_by_proof{} too (foundation/core/
+//   TypeParts.h).  The holder of a lease writes the producer side of the SPSC
+//   ring of its lane, and the set holds the lane for that lease alone.  The
+//   consumer writes the consumer side of each SPSC ring and the state of the
+//   cursor, and each pop takes the ConsumerProof, which only Owner mints for
+//   its one consumer.
+//
+// End of a stream
+//   The ring tells no end of a stream: a lane serves many producers.  The
+//   owner tells the end, such as the roster of the producers of
+//   fixy/concurrent/ChannelEnd.h, and it walks the lanes one more time after
+//   it read the end.
+//
+// Costs
+//   A push is the push of one SPSC ring.  A pop is the deferred pop of one
+//   SPSC ring.  A change of lane publishes one tail.  A walk that finds no
+//   item reads the head of each lane, so it is linear in the lanes.  A claim
+//   and a release are one read-modify-write each on the line of the set.
+
+#include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/RingValue.h>
+#include <fixy/concurrent/SpscRing.h>
+
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/NoObject.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/AtomicBitSet.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Ref.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+// The claims the carriers in this header make that no lattice grades.
+// foundation/diag/RowHash.h folds each identity, so every carrier here
+// takes a cache slot of its own rather than the zero a bare payload has.
+namespace fixy::row_discipline {
+struct merge_ring;
+}  // namespace fixy::row_discipline
+
+namespace fixy::concurrent {
+
+// The count of the cells of one lane.  It is an enum, so a count of cells, a
+// count of lanes and a quota cannot swap in a list of template arguments.
+enum class LaneCells : std::size_t {
+};
+
+// The count of the items that the consumer takes from one lane in one visit
+// (the order of a receive).
+enum class LaneQuota : std::size_t {
+};
+
+namespace detail {
+
+// One lane of a merge ring: its SPSC ring.  The class is outside the ring, so
+// the array of the ring reads the default constructor of a complete class
+// (foundation/core/Array.h).
+template <RingValue T, std::size_t Capacity, class RingOwner>
+struct MergeLaneOf {
+    using ring_type = SpscRing<T, Capacity, RingOwner>;
+    ring_type ring{};
+};
+
+}  // namespace detail
+
+// The merge ring (the definition below).  MergeRingFrameKeyDoor and
+// MergeRingRefDoor name it as a friend, so this declaration stands before the
+// doors.
+template <RingValue T, LaneCells Cells, LaneCount Lanes, class Owner, LaneQuota Quota>
+class MergeRing;
+
+// The brand of the Ref of the ring that each lease of a ring of the type Ring
+// holds (the lanes).
+template <class Ring>
+struct LeaseBrand final {};
+
+}  // namespace fixy::concurrent
+
+namespace foundation::core {
+
+// The door of a merge ring to the door of a Ref (the lanes).  Its one member is
+// private, and MergeRing of fixy/concurrent/MergeRing.h is its one friend.  The
+// invariant: the ring lends itself only to the leases that its claims make,
+// and the end of the ring ends the process while a lease holds a lane, so no
+// Ref of the ring outlives it.  A home owner row of utils/rule-table.txt keeps
+// this definition in this header.
+class MergeRingRefDoor final : ::foundation::NoObject<MergeRingRefDoor> {
+    template <::fixy::concurrent::RingValue T, ::fixy::concurrent::LaneCells Cells, ::fixy::concurrent::LaneCount Lanes,
+              class Owner, ::fixy::concurrent::LaneQuota Quota>
+    friend class ::fixy::concurrent::MergeRing;
+
+    // The ring, as a Ref of the brand of its leases.
+    template <::foundation::brand::IsBrand Brand, RefTarget T>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
+        return detail::RefDoor::lend<Brand>(object);
+    }
+};
+
+// The door of a merge ring to the key of the frame doors (the doors of the
+// owners above foundation/core/Frame.h).  Its one member is private, and
+// MergeRing of fixy/concurrent/MergeRing.h is its one friend.  The invariant:
+// the one consumer of the ring reaches each lane of the run of the FixedArray
+// of its lanes, and the holder of a lease reaches only the lane of its lease.
+// A producer writes only the producer side of the SPSC ring of its lane.  A
+// home owner row of utils/rule-table.txt keeps this definition in this header.
+class MergeRingFrameKeyDoor final : ::foundation::NoObject<MergeRingFrameKeyDoor> {
+    template <::fixy::concurrent::RingValue T, ::fixy::concurrent::LaneCells Cells, ::fixy::concurrent::LaneCount Lanes,
+              class Owner, ::fixy::concurrent::LaneQuota Quota>
+    friend class ::fixy::concurrent::MergeRing;
+
+    // The key of the frame doors, for the run of the lanes of a ring.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
+};
+
+}  // namespace foundation::core
+
+namespace fixy::concurrent {
+
+// A drop of the drain of a merge ring: an empty class that takes each item
+// and does not throw.  The order of the drain reads the claims of the lanes,
+// so the drop holds no state.
+template <class Drop, class T>
+concept MergeDrainDrop = std::is_empty_v<std::remove_cvref_t<Drop>> && std::is_nothrow_invocable_v<Drop&, T>;
+
+// A callable that the consumer gives for the lanes whose tail it publishes
+// (the room): it takes the index of the lane and does not throw.
+template <class Freed, class Index>
+concept MergeFreedCall = std::is_nothrow_invocable_v<Freed&, Index>;
+
+template <RingValue T, LaneCells Cells, LaneCount Lanes, class Owner, LaneQuota Quota = LaneQuota{256}>
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] MergeRing
+    : public ::foundation::Pinned<MergeRing<T, Cells, Lanes, Owner, Quota>> {
+public:
+    static constexpr std::size_t lane_count = static_cast<std::size_t>(Lanes);
+    static constexpr std::size_t lane_capacity = static_cast<std::size_t>(Cells);
+    static constexpr std::size_t quota = static_cast<std::size_t>(Quota);
+
+    static_assert(lane_count > 0, "fixy::concurrent::MergeRing: a merge ring has at least one lane.");
+    static_assert(quota > 0, "fixy::concurrent::MergeRing: a visit of a lane takes at least one item.");
+    static_assert(lane_capacity <= ~std::size_t{0} / lane_count, "fixy::concurrent::MergeRing: the lanes hold more "
+                                                                 "items than a size_t counts.");
+
+private:
+    using lane_type = detail::MergeLaneOf<T, lane_capacity, MergeRing>;
+
+public:
+    using value_type = T;
+    using lane_index = LaneIndex<Lanes>;
+    using owner_type = Owner;
+    static constexpr std::size_t channel_capacity = lane_capacity * lane_count;
+    using row_discipline = ::fixy::row_discipline::merge_ring;
+    using row_payload = T;
+
+    // The deferred pops of a lane between two publishes of its tail (the
+    // room): a quarter of the lane, and at most 64 cells, as in a ring of
+    // lanes of fixy/concurrent/LaneRing.h.
+    static constexpr std::size_t tail_interval = lane_capacity / 4 == 0 ? 1
+                                               : lane_capacity / 4 > 64 ? 64
+                                                                        : lane_capacity / 4;
+
+    // The lease of one lane of one ring (the lanes).  It names the ring and
+    // the lane, so its pushes reach only that lane of that ring.  Only a claim
+    // of the ring makes one.  It moves with its holder and does not copy.  A
+    // move empties the source, and a push of an empty lease ends the process.
+    // release() gives the lane back, and the end of a lease that still holds
+    // its lane gives it back too, so no lane stays claimed with no lease.
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
+                       [[= ::foundation::transfer::not_shareable{}]] LaneLease final {
+        // The ring, with the brand of the leases of its type (LeaseBrand).
+        using ring_ref = ::foundation::core::Ref<MergeRing, LeaseBrand<MergeRing>>;
+
+        ring_ref ring_;
+        ::foundation::core::Option<lane_index> lane_{};
+
+        // The seal refuses each byte route, such as std::bit_cast, so no bytes
+        // become a lease.
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        LaneLease(ring_ref ring, lane_index lane) noexcept
+            : ring_{ring}, lane_{::foundation::core::Option<lane_index>::some(lane)} {}
+        friend class MergeRing;
+
+        // The lane of a lease that holds one.  A lease that a move emptied ends
+        // the process here.
+        [[nodiscard]] lane_index held_lane_() const noexcept {
+            return ::foundation::core::Option<lane_index>{lane_}.expect("a lease that a move emptied holds no lane");
+        }
+
+    public:
+        LaneLease(LaneLease const&) = delete("a lane has one producer, and a copy of its lease is a second");
+        LaneLease& operator=(LaneLease const&) = delete("a lane has one producer, and a copy of its lease is a second");
+        LaneLease(LaneLease&& other) noexcept : ring_{other.ring_}, lane_{other.lane_} {
+            other.lane_ = ::foundation::core::none;
+        }
+        LaneLease& operator=(LaneLease&&) = delete("a lease names one lane of one ring for its life");
+        ~LaneLease() {
+            for (lane_index const lane : lane_)
+                ring_->release_lane_(lane);
+        }
+
+        // The push of the holder of the lane.  It gives false when the lane is
+        // full.  The lease names the one producer of its lane, so the SPSC
+        // ring of the lane takes the proven push.
+        [[nodiscard, gnu::hot]] bool try_push(T const& item) noexcept {
+            return ring_->lane_of_(held_lane_()).ring.try_push_proven(prove_lane_producer_(), item);
+        }
+
+        // All or nothing: a batch that does not fit the room of the lane
+        // pushes no items.  Complexity: linear in the items.
+        [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const> items) noexcept {
+            return ring_->lane_of_(held_lane_()).ring.try_push_batch_proven(prove_lane_producer_(), items);
+        }
+
+        // The lane of the lease.
+        [[nodiscard]] lane_index lane() const noexcept { return held_lane_(); }
+
+        // Gives the lane back to the set of the ring, and ends the lease (the
+        // lanes).
+        void release() && noexcept {
+            for (lane_index const lane : lane_)
+                ring_->release_lane_(lane);
+            lane_ = ::foundation::core::none;
+        }
+    };
+
+    // The proof of the one consumer (the writers).  Only Owner mints one, for
+    // the call of its consumer, and it does not copy or move.
+    class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] ConsumerProof final {
+        // The seal refuses each byte route, such as std::bit_cast, so no bytes
+        // become a proof.
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        constexpr ConsumerProof() noexcept {}
+        friend Owner;
+
+    public:
+        ConsumerProof(ConsumerProof const&) = delete("a proof of the consumer lives for the call of its owner");
+        ConsumerProof(ConsumerProof&&) = delete("a proof of the consumer lives for the call of its owner");
+        ConsumerProof&
+        operator=(ConsumerProof const&) = delete("a proof of the consumer lives for the call of its owner");
+        ConsumerProof& operator=(ConsumerProof&&) = delete("a proof of the consumer lives for the call of its owner");
+        ~ConsumerProof() = default;
+    };
+    using consumer_proof = ConsumerProof;
+
+    // Each lane is free and empty, and the cursor is at lane 0.
+    MergeRing() noexcept = default;
+
+    // A lease names its ring, so no lease outlives the ring.  The end of a ring
+    // that holds a claimed lane ends the process in each build, because the
+    // lease of that lane would reach a ring that no longer exists.
+    ~MergeRing() { CRUCIBLE_FATAL_INVARIANT(claimed_.snapshot().is_empty()); }
+
+    // Claims the first free lane, and gives its lease, or no value when each
+    // lane is claimed (the bound).  A claim door (the doors of a synchronized
+    // class of foundation/Transfer.h): one compare-and-swap of the set makes
+    // the lease, and the claim writes nothing after it.  Which lane a claim
+    // takes depends on the schedule, so the door takes the tag of Nondet.
+    // Complexity: one read-modify-write of the set, and a scan of its words.
+    [[nodiscard]] ::foundation::core::Option<LaneLease> claim_lane(::foundation::effects::cap::Nondet) noexcept {
+        for (lane_index const lane : claimed_.claim_first_absent()) {
+            return ::foundation::core::Option<LaneLease>::some(
+                LaneLease{::foundation::core::MergeRingRefDoor::lend_<LeaseBrand<MergeRing>>(*this), lane});
+        }
+        return ::foundation::core::none;
+    }
+
+    // The next item of the merged stream (the order of a receive), or no value
+    // when a walk of each lane finds no item.  The proof names the one
+    // consumer.
+    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(ConsumerProof const& proof,
+                                                                  ::foundation::effects::cap::Nondet nondet) noexcept {
+        return try_pop_freeing(proof, nondet, NoFreedCall{});
+    }
+
+    // As try_pop, and it calls freed with the index of each lane after it
+    // published the tail of that lane (the room).  A door of a channel that
+    // parks its producers wakes the producer of the lane there.  The receive
+    // borrows the callable, so it holds no linear value.  The index of the
+    // lane is a local of the door, so a callable that takes it by reference
+    // stores no borrow outside the call (LentArmStoresNoBorrow of
+    // foundation/core/Choice.h).
+    template <class Freed>
+        requires MergeFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
+              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+    [[nodiscard, gnu::hot]] ::foundation::core::Option<T>
+    try_pop_freeing(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet, Freed&& freed) noexcept {
+        for (std::size_t visit = 0; visit < lane_count; ++visit) {
+            ::foundation::core::Option<T> item = pop_cursor_lane_();
+            if (item.is_some()) [[likely]] {
+                taken_ += 1;
+                call_if_published_(freed);
+                if (taken_ >= quota) leave_cursor_lane_(freed);
+                return item;
+            }
+            leave_cursor_lane_(freed);
+        }
+        return ::foundation::core::none;
+    }
+
+    // Gives each item that the lanes hold to drop, lane by lane in the order
+    // of the lane indexes, and the items of each lane in the order of their
+    // pushes.  The order reads the claims of the lanes, so the drop holds no
+    // state (MergeDrainDrop).  Each lane publishes its tail, so the drain ends
+    // with no deferred pop, and the cursor is at lane 0 again.  The proof names
+    // the one consumer, and the caller holds the ring alone: no push runs at
+    // the same time.  Complexity: linear in the items and in the lanes.
+    template <typename Drop>
+        requires MergeDrainDrop<Drop, T> && ::foundation::linear::HoldsNoLinearValue<Drop>
+              && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
+    void drain(ConsumerProof const& /*proof*/, Drop&& drop) noexcept {
+        for (lane_index const lane : ::foundation::core::IndexRange<lane_count>{}) {
+            lane_type& held = lane_of_(lane);
+            bool is_popped = true;
+            while (is_popped) {
+                is_popped = held.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_())
+                                .match(
+                                    [&drop](T item) noexcept {
+                                        ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
+                                        return true;
+                                    },
+                                    [] noexcept { return false; });
+            }
+            held.ring.publish_tail_proven(prove_lane_consumer_());
+        }
+        cursor_ = ::foundation::core::index<0>();
+        taken_ = 0;
+    }
+
+    // Snapshots.  Each one reads the indexes or the set that the producers
+    // write, and the schedule decides when the producers write them, so each
+    // one takes the bare tag of Nondet.  Each one counts the deferred pops of
+    // the lane of the cursor as items (the room).  Complexity: linear in the
+    // lanes.
+    [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
+        for (lane_type const& lane : lanes_) {
+            if (!lane.ring.empty_approx(nondet)) return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
+        std::size_t count = 0;
+        for (lane_type const& lane : lanes_) {
+            count += lane.ring.size_approx(nondet);
+        }
+        return count;
+    }
+
+    // The count of the claimed lanes.
+    [[nodiscard]] std::size_t claimed_lanes_approx(::foundation::effects::cap::Nondet) const noexcept {
+        return claimed_.snapshot().size();
+    }
+
+    [[nodiscard]] static constexpr std::size_t capacity() noexcept { return channel_capacity; }
+
+private:
+    // The callable of a receive that wakes no producer.
+    struct NoFreedCall final {
+        constexpr void operator()(lane_index /*lane*/) const noexcept {}
+    };
+
+    // A lane of the ring.  The one consumer calls it for each lane, and the
+    // holder of a lease for the lane of its lease.  The producers write only
+    // the producer side of the SPSC ring of their lanes.  The ring reaches its
+    // own lane through the keyed run of a frame, because a FixedArray gives no
+    // other reference that writes an element.  The read of the run writes no
+    // state of the array, so two threads can call it at the same time.
+    [[nodiscard, gnu::always_inline]] lane_type& lane_of_(lane_index lane) noexcept {
+        return frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_).at(lane);
+    }
+
+    // Gives the lane back to the set with a read-modify-write of acquire and
+    // release order (the lanes).  Only the end and the release of a lease call
+    // it.
+    void release_lane_(lane_index lane) noexcept { claimed_.reset(lane); }
+
+    // The proof of the one producer of the SPSC ring of a lane.  The ring
+    // names this ring as its owner, so only this ring makes it, and only a push
+    // of a lease calls it (the writers).
+    [[nodiscard, gnu::always_inline]] static constexpr typename lane_type::ring_type::producer_proof
+    prove_lane_producer_() noexcept {
+        return typename lane_type::ring_type::producer_proof{};
+    }
+
+    // The proof of the one consumer of the SPSC ring of each lane.  Only this
+    // ring makes it, and only a door that takes the proof of the consumer
+    // calls it (the writers).
+    [[nodiscard, gnu::always_inline]] static constexpr typename lane_type::ring_type::consumer_proof
+    prove_lane_consumer_() noexcept {
+        return typename lane_type::ring_type::consumer_proof{};
+    }
+
+    // The deferred pop of the lane of the cursor (the room).
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
+        return lane_of_(cursor_).ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_());
+    }
+
+    // Calls freed with the lane of the cursor when the deferred pop before the
+    // call published its tail (the room).
+    template <class Freed>
+    [[gnu::always_inline]] void call_if_published_(Freed& freed) noexcept {
+        if (!lane_of_(cursor_).ring.has_deferred_pops_proven(prove_lane_consumer_())) {
+            ::foundation::linear::call_lent(freed, cursor_);
+        }
+    }
+
+    // The cursor leaves its lane: the lane publishes its tail when it holds
+    // deferred pops, freed takes the lane, and the cursor moves to the next
+    // lane with no item of the visit taken (the order of a receive).
+    template <class Freed>
+    void leave_cursor_lane_(Freed& freed) noexcept {
+        lane_type& lane = lane_of_(cursor_);
+        if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_())) {
+            lane.ring.publish_tail_proven(prove_lane_consumer_());
+            ::foundation::linear::call_lent(freed, cursor_);
+        }
+        cursor_ = cursor_.next_cyclic();
+        taken_ = 0;
+    }
+
+    // The lanes.  Each one holds the lines of its SPSC ring, so no two lanes
+    // share a line.  A lease admits each write of the producer side of the
+    // SPSC ring of its lane, and the proof of the consumer admits each write
+    // of the consumer side (the writers).
+    ::foundation::core::FixedArray<lane_type, lane_count> lanes_{};
+
+    // The claimed lanes (the lanes), on a line of their own, which the claims
+    // and the releases write.
+    alignas(64)::foundation::core::AtomicBitSet<lane_count, lane_index> claimed_{};
+
+    // The consumer is the one reader and the one writer of the cursor and of
+    // the count of the items of the visit of the lane of the cursor.  The proof
+    // of the consumer admits each write of them.  They start on a line of
+    // their own, so a push or a claim never reads them.
+    alignas(64) lane_index cursor_{::foundation::core::index<0>()};
+    std::size_t taken_ = 0;
+};
+
+}  // namespace fixy::concurrent

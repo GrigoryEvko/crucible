@@ -40,6 +40,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/ParkedChannel.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
@@ -918,6 +919,8 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::MpmcRing, ^^::fixy::concurrent::MpmcRing<int, 8>},
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
+    {^^::fixy::concurrent::MergeRing,
+     ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
     {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},
     {^^::fixy::concurrent::ProducerHandle, ^^SpscProducerHandleWitness},
@@ -1098,6 +1101,8 @@ inline constexpr StatedZero kZeros[] = {
      "a door of ChaseLevDeque to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::WorkerPoolRefDoor,
      "a door of PoolHost to the door of a Ref: static members only, never a value"},
+    {^^::foundation::core::MergeRingRefDoor,
+     "a door of MergeRing to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::SpscSplitRefDoor,
      "a door of the mints of a split to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::SchedProofRefDoor,
@@ -1151,6 +1156,8 @@ inline constexpr StatedZero kZeros[] = {
      "value"},
     {^^::foundation::core::LaneRingFrameKeyDoor,
      "a door of LaneRing to the key of the frame doors: static members only, never a value"},
+    {^^::foundation::core::MergeRingFrameKeyDoor,
+     "a door of MergeRing to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::StaticStorageBrand,
      "the brand of a Ref of an object of static storage: it is empty, names no instance and is only a template "
      "argument"},
@@ -2641,6 +2648,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::VictimWorker, "a victim of a walk of a worker plan: a plain value that makes no claim"},
     {^^::fixy::concurrent::WorkerCountTag, "the tag of the count of the workers of a plan: it holds no value"},
     {^^::fixy::concurrent::SeatBrand, "the brand of the Ref of the pool that a seat holds: it holds no value"},
+    {^^::fixy::concurrent::LeaseBrand, "the brand of the Ref of the merge ring that a lease holds: it holds no value"},
     {^^::fixy::concurrent::SeatKey, "the key of the constructor of a seat, which only the host builds, never a value"},
     {^^::fixy::concurrent::HostKey, "the key of the constructor of a host, which only its mint builds, never a value"},
     {^^::fixy::concurrent::PoolKey,

@@ -629,6 +629,7 @@ class HeapScopeRefDoor;
 class ScopedViewRefDoor;
 class ChaseLevDequeRefDoor;
 class WorkerPoolRefDoor;
+class MergeRingRefDoor;
 class SpscSplitRefDoor;
 class SchedProofRefDoor;
 class LazyRefDoor;
@@ -690,6 +691,7 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
     friend class ::foundation::core::ScopedViewRefDoor;
     friend class ::foundation::core::ChaseLevDequeRefDoor;
     friend class ::foundation::core::WorkerPoolRefDoor;
+    friend class ::foundation::core::MergeRingRefDoor;
     friend class ::foundation::core::SpscSplitRefDoor;
     friend class ::foundation::core::SchedProofRefDoor;
     friend class ::foundation::core::LazyRefDoor;

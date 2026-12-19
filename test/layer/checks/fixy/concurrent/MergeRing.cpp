@@ -1,0 +1,53 @@
+// The compile-time checks of fixy/concurrent/MergeRing.h.
+
+#include <fixy/concurrent/MergeRing.h>
+
+#include <foundation/Transfer.h>
+
+#include <cstdint>
+#include <type_traits>
+
+namespace fixy::concurrent {
+
+namespace detail::merge_ring_checks {
+
+struct MergeOwner final {};
+using Ring = MergeRing<std::uint64_t, LaneCells{8}, LaneCount{4}, MergeOwner, LaneQuota{3}>;
+
+// The ring states synchronized_by_proof{}, and the check of the mark holds on
+// it: no door keeps a borrow that a caller gives it.
+static_assert(::foundation::core::detail::synchronized_by_proof_check_v<Ring>);
+
+// The memory of the ring: Lanes x Cells items, and the stated counts.
+static_assert(Ring::capacity() == 32 && Ring::lane_count == 4 && Ring::lane_capacity == 8 && Ring::quota == 3);
+static_assert(Ring::tail_interval == 2);
+static_assert(MergeRing<std::uint64_t, LaneCells{1024}, LaneCount{1}, MergeOwner>::tail_interval == 64);
+static_assert(MergeRing<std::uint64_t, LaneCells{2}, LaneCount{1}, MergeOwner>::tail_interval == 1);
+static_assert(MergeRing<std::uint64_t, LaneCells{2}, LaneCount{1}, MergeOwner>::quota == 256);
+
+// A lane holds no padding byte, so a ring of more lanes than padded_list_limit
+// compiles (foundation/core/Scalar.h): one line of the set of the claimed
+// lanes, one line of the cursor, and the lanes of five lines each.
+using WideRing = MergeRing<std::uint64_t, LaneCells{8}, LaneCount{256}, MergeOwner>;
+static_assert(sizeof(WideRing) == (256 * 5 + 1 + 1) * 64);
+
+// A lease moves with its holder, and it does not copy or take an assignment:
+// it names one lane of one ring for its life.  A lease and a proof do not
+// cross a thread through a shared reference.
+static_assert(std::is_nothrow_move_constructible_v<Ring::LaneLease>);
+static_assert(!std::is_copy_constructible_v<Ring::LaneLease> && !std::is_copy_assignable_v<Ring::LaneLease>);
+static_assert(!std::is_move_assignable_v<Ring::LaneLease>);
+static_assert(!std::is_default_constructible_v<Ring::LaneLease>);
+static_assert(!::foundation::transfer::Shareable<Ring::LaneLease>);
+static_assert(!std::is_default_constructible_v<Ring::ConsumerProof>
+              && !std::is_copy_constructible_v<Ring::ConsumerProof>);
+static_assert(!::foundation::transfer::Shareable<Ring::ConsumerProof>);
+
+// The ring is the one place of its lanes, and the counts of its type are enums,
+// so a count of cells, of lanes and a quota cannot swap.
+static_assert(!std::is_copy_constructible_v<Ring> && !std::is_move_constructible_v<Ring>);
+static_assert(!std::is_convertible_v<LaneCells, LaneQuota> && !std::is_convertible_v<LaneQuota, LaneCount>);
+
+}  // namespace detail::merge_ring_checks
+
+}  // namespace fixy::concurrent
