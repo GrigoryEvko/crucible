@@ -21,7 +21,8 @@
 //     step, and a second step of one process ends it.
 //   - Four threads send chunks through the stacks while a fifth purges.  Each
 //     take ends one life, so the generations of the chunks sum to the takes.
-//     The tsan preset runs it with no suppression.
+//     A thread that finds no chunk parks until the end of the purge that
+//     holds them.  The tsan preset runs it with no suppression.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
@@ -30,6 +31,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ChunkSourceTesting.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
@@ -334,24 +336,32 @@ void child_takes_the_place_of_a_stopped_purge(TestRunnerCtx const& test) {
 // The takes of the cyclers.
 constinit core::Atomic<std::uint32_t> shared_takes{0};
 
+// The end of each purge of the purger, which a cycler waits for.
+constinit ::fixy::concurrent::EventCount purge_ends{};
+
 // The work of one thread: start one chunk, then send a chunk through the
-// stacks of node 0 kCycles times, and release the last one.  The purger can
-// hold each chunk in a batch for a moment, so a take that finds none takes
-// again.
+// stacks of node 0 kCycles times, and release the last one.  A take after
+// the own release of the thread finds a chunk, unless the purger holds the
+// chunks in a batch.  So a take that finds none parks until the end of that
+// purge, and does not spin on the core of the purger.
 template <::foundation::brand::IsBrand Brand>
 struct Cycler {
     alloc::HeapId heap;
     core::Ref<alloc::ChunkSource, Brand> shared_source;
 
     void operator()() const noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
         alloc::ChunkSource& source = *shared_source;
         alloc::OwnedChunk mine = start_next_chunk(source, heap);
         for (std::uint32_t cycle = 0; cycle < kCycles; ++cycle) {
             source.release_chunk(mine, kNodeZero).expect("a chunk of the test holds no slab");
             core::Option<alloc::OwnedChunk> taken = source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(heap));
             while (taken.is_none()) {
-                CRUCIBLE_SPIN_PAUSE;
+                // The entry comes before the test, so the notify of a purge
+                // that ends after it wakes the wait (fixy/concurrent/EventCount.h).
+                ::fixy::concurrent::EventWait const entry = purge_ends.prepare_wait();
                 taken = source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(heap));
+                if (taken.is_none()) static_cast<void>(entry.commit_wait(bg, core::none));
             }
             mine = std::move(taken).expect("the loop above found a chunk");
         }
@@ -365,9 +375,11 @@ struct Purger {
     core::Ref<alloc::ChunkSource, Brand> shared_source;
 
     void operator()() const noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
         alloc::ChunkSource& source = *shared_source;
         for (std::uint32_t purge = 0; purge < kPurges; ++purge) {
             static_cast<void>(TestPurger::purge(source));
+            purge_ends.notify_all(bg);
         }
     }
 };
