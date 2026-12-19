@@ -207,7 +207,7 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
     filled->mapped_bytes_ = mapped_bytes;
     filled->huge_units_ = os::SpanUnitSet{};
     filled->reservation_.fill(std::move(reservation));
-    static_cast<void>(fresh_maps_.fetch_add_acq_rel(1U));
+    tallies_->fresh_maps.add(1U);
     return span_of_(record, request.bytes, SpanOrigin::fresh);
 }
 
@@ -216,7 +216,7 @@ os::SpanUnitSet SpanSource::huge_units_of_(SpanBuilt record) const noexcept {
 }
 
 void SpanSource::note_huge_miss_(NodeStacks& node, HugeSpanClass huge_class) noexcept {
-    static_cast<void>(huge_misses_.fetch_add_acq_rel(1U));
+    tallies_->huge_misses.add(1U);
     core::Atomic<std::uint32_t>& demand = node.huge_demand[huge_class.raw()];
     std::uint32_t const cap = huge_demand_cap(huge_class);
     std::uint32_t seen = demand.load_acquire();
@@ -266,7 +266,9 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
         if (lowered.is_ok()) break;
         seen = lowered.err().expect("a refused compare-and-swap holds the word that it read").observed;
     }
-    static_cast<void>(feeds_.fetch_add_acq_rel(1U));
+    // The count of feeds rises after the push, with release, so a waiter that
+    // reads the new count finds the span on its huge stack (SpanCounts).
+    static_cast<void>(tallies_->feeds.fetch_add_acq_rel(1U));
     return core::none;
 }
 
@@ -291,14 +293,14 @@ core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcep
         HugeSpanClass const huge = std::move(huge_class).expect("a huge class");
         core::Option<SpanBuilt> booked = pop_(nodes_[slot.raw()].huge_heads[huge.raw()]);
         if (booked.is_some()) {
-            static_cast<void>(huge_takes_.fetch_add_acq_rel(1U));
+            tallies_->huge_takes.add(1U);
             return span_of_(std::move(booked).expect("a popped record"), request.bytes, SpanOrigin::stack);
         }
         note_huge_miss_(nodes_[slot.raw()], huge);
     }
     core::Option<SpanBuilt> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);
     if (popped.is_some()) {
-        static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
+        tallies_->stack_takes.add(1U);
         return span_of_(std::move(popped).expect("a popped record"), request.bytes, SpanOrigin::stack);
     }
     return map_fresh_(placed, span_class_bytes(chosen), core::Option<SpanStack>::some(SpanStack{slot, chosen}));
@@ -326,7 +328,7 @@ void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
     NodeStacks& node = nodes_[stack.node.raw()];
     huge_class.match([this, record, &node](HugeSpanClass huge) noexcept { push_(node.huge_heads[huge.raw()], record); },
                      [this, record, &node, stack]() noexcept { push_(node.heads[stack.span_class.raw()], record); });
-    static_cast<void>(stack_gives_.fetch_add_acq_rel(1U));
+    tallies_->stack_gives.add(1U);
 }
 
 void SpanSource::unmap_span_(SpanBuilt record) noexcept {
@@ -342,13 +344,13 @@ void SpanSource::unmap_span_(SpanBuilt record) noexcept {
     given->mapped_bytes_ = core::ByteCount{std::size_t{0}};
     given->huge_units_ = os::SpanUnitSet{};
     push_(free_records_, record);
-    static_cast<void>(unmaps_.fetch_add_acq_rel(1U));
+    tallies_->unmaps.add(1U);
 }
 
 SpanCounts SpanSource::counts() const noexcept {
-    return SpanCounts{fresh_maps_.load_acquire(),  stack_takes_.load_acquire(), stack_gives_.load_acquire(),
-                      unmaps_.load_acquire(),      next_record_.load_acquire(), huge_takes_.load_acquire(),
-                      huge_misses_.load_acquire(), feeds_.load_acquire()};
+    return SpanCounts{tallies_->fresh_maps.read(),  tallies_->stack_takes.read(),  tallies_->stack_gives.read(),
+                      tallies_->unmaps.read(),      next_record_.load_acquire(),   tallies_->huge_takes.read(),
+                      tallies_->huge_misses.read(), tallies_->feeds.load_acquire()};
 }
 
 bool SpanSource::is_live(SpanChecked checked) const noexcept { return records_.view().check(checked).is_some(); }
@@ -383,7 +385,7 @@ core::Option<NodeSpan> SpanSource::try_take_from(NodeStackIndex node, SpanClass 
     CRUCIBLE_FATAL_INVARIANT(bytes.raw() != 0 && bytes.raw() <= span_class_bytes(span_class).raw());
     core::Option<SpanBuilt> popped = pop_from_(nodes_[node.raw()].heads[span_class.raw()], observed);
     if (popped.is_none()) return core::none;
-    static_cast<void>(stack_takes_.fetch_add_acq_rel(1U));
+    tallies_->stack_takes.add(1U);
     return core::Option<NodeSpan>::some(
         span_of_(std::move(popped).expect("a popped record"), bytes, SpanOrigin::stack));
 }

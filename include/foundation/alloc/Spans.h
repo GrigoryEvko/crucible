@@ -109,11 +109,11 @@
 //
 // Threads
 //   Each thread takes and gives spans of each source.  A stack and the free
-//   records are lock-free, and each count is an atomic word.  The fields of a
-//   record other than its link have one writer: the thread that popped the
-//   record, or the thread that took it fresh, until its push.  The push
-//   publishes them with release, and the pop that wins takes them with
-//   acquire.
+//   records are lock-free, and each count is a tally or an atomic word on
+//   the one line of the counts.  The fields of a record other than its link
+//   have one writer: the thread that popped the record, or the thread that
+//   took it fresh, until its push.  The push publishes them with release,
+//   and the pop that wins takes them with acquire.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Spans.cpp holds the bodies.
@@ -248,8 +248,10 @@ enum class SpanState : std::uint8_t {
     held = 2,
 };
 
-// The counts of one source.  Each count rises with release, and counts()
-// reads each one with acquire.
+// The counts of one source.  Each count of a take or a give is a tally
+// (foundation/core/Atomic.h), which orders no other data.  The count of
+// feeds rises with release, so a thread that reads a new feed with acquire
+// finds the fed span on its stack.  counts() reads each one with acquire.
 struct SpanCounts final {
     // Fresh mappings, takes from a stack, gives onto a stack, and unmaps.
     std::uint64_t fresh_maps = 0;
@@ -553,6 +555,20 @@ private:
     [[nodiscard]] ::foundation::core::Option<::foundation::os::BookedSpan>
     feed_(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept;
 
+    // The counts of a source (SpanCounts): a tally of each take and give, and
+    // the count of feeds, which rises with release.  A waiter on a feed reads
+    // that count as the sign that the fed span is on its stack, so the count
+    // orders the push before it.
+    struct SpanTallies final {
+        ::foundation::core::Tally fresh_maps{};
+        ::foundation::core::Tally stack_takes{};
+        ::foundation::core::Tally stack_gives{};
+        ::foundation::core::Tally unmaps{};
+        ::foundation::core::Tally huge_takes{};
+        ::foundation::core::Tally huge_misses{};
+        ::foundation::core::Atomic<std::uint64_t> feeds{0U};
+    };
+
     // The registry and its table, which do not move, and the stacks, the free
     // records and the counts, each one atomic.
     ::foundation::os::Reservation registry_;
@@ -560,13 +576,7 @@ private:
     NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
-    alignas(64)::foundation::core::Atomic<std::uint64_t> fresh_maps_{0U};
-    ::foundation::core::Atomic<std::uint64_t> stack_takes_{0U};
-    ::foundation::core::Atomic<std::uint64_t> stack_gives_{0U};
-    ::foundation::core::Atomic<std::uint64_t> unmaps_{0U};
-    ::foundation::core::Atomic<std::uint64_t> huge_takes_{0U};
-    ::foundation::core::Atomic<std::uint64_t> huge_misses_{0U};
-    ::foundation::core::Atomic<std::uint64_t> feeds_{0U};
+    ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
     // huge stack wakes it after it raised a demand word (the demand).  The
     // source lives in plain memory, so a child of fork() inherits its parked
