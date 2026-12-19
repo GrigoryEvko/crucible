@@ -8,9 +8,13 @@
 namespace foundation::core::detail::word_cursor_self_test {
 
 // A cursor is a borrow of a text of the size of a TextView, and a text
-// becomes a cursor only by its explicit constructor.
+// becomes a cursor only by its explicit constructor.  The seal of its
+// TextView makes the cursor not trivially copyable, so std::bit_cast builds
+// no cursor, as it builds no view.
 static_assert(sizeof(WordCursor) == sizeof(TextView));
-static_assert(std::is_trivially_copyable_v<WordCursor> && std::is_nothrow_default_constructible_v<WordCursor>);
+static_assert(!std::is_trivially_copyable_v<WordCursor>);
+static_assert(std::is_trivially_copy_constructible_v<WordCursor> && std::is_trivially_destructible_v<WordCursor>);
+static_assert(std::is_nothrow_default_constructible_v<WordCursor>);
 static_assert(std::is_nothrow_constructible_v<WordCursor, TextView> && !std::is_convertible_v<TextView, WordCursor>);
 
 // A blank is a space or a tab, and no other character.
