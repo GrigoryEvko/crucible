@@ -26,7 +26,7 @@ include/fixy/fp/ | float-to-integer | 3 | - | the wrappers convert between the s
 include/fixy/fp/ | sign-change | 12 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/os/ | sign-change | 9 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/os/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
+include/fixy/os/ | width-cut | 1 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | sign-change | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | width-cut | 10 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/foundation/algebra/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
@@ -49,14 +49,14 @@ src/cntp/ | sign-change | 1 | - | the sources give integers to system calls and 
 src/cntp/ | width-cut | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/fixy/check/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/fixy/os/ | sign-change | 14 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/fixy/os/ | width-cut | 13 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/fixy/os/ | width-cut | 12 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | sign-change | 6 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | width-cut | 5 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/core/ | sign-change | 23 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/core/ | width-cut | 29 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/os/ | sign-change | 34 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/foundation/os/ | width-cut | 14 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/foundation/os/ | width-cut | 12 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/perf/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/topology/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 test/ | float-to-integer | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
