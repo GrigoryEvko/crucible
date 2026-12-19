@@ -18,7 +18,8 @@
 // count of the path, and the character after the count is the zero.
 //
 // join_path<Capacity>(parts...) builds a path from parts of a bounded length
-// (foundation/core/TextJoin.h): literals, digits and other paths.  The
+// (foundation/core/TextJoin.h): literals, digits, other paths and the names
+// of the entries of a listing (foundation/os/EntryName.h).  The
 // constraint proves at compile time that the bounds of the parts fit
 // Capacity, and each part holds no zero, so the join has no check and no
 // Result.  A FixedText can hold a zero byte, so it is no part of a path.
@@ -28,6 +29,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/TextJoin.h>
+#include <foundation/os/EntryName.h>
 #include <foundation/os/Errno.h>
 
 #include <cstddef>
@@ -44,10 +46,11 @@ class PathText;
 template <class Part>
 concept IsPathText = requires { requires std::is_same_v<Part, PathText<Part::capacity>>; };
 
-// A part of join_path: a part of a join that holds no zero byte, or a path.
-// The capacity of each part bounds its characters.
+// A part of join_path: a part of a join that holds no zero byte, a path, or
+// the name of an entry of a listing (foundation/os/EntryName.h).  The
+// capacity of each part bounds its characters.
 template <class Part>
-concept PathPart = core::ZeroFreeTextPart<Part> || IsPathText<Part>;
+concept PathPart = core::ZeroFreeTextPart<Part> || IsPathText<Part> || std::is_same_v<Part, EntryName>;
 
 template <std::size_t Capacity, PathPart... Parts>
     requires((core::detail::TextBoundSum{} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(Capacity))
@@ -192,7 +195,7 @@ namespace detail {
 // proved the room.
 template <PathPart Part>
 constexpr std::size_t put_path_part_(char* out, Part const& part) noexcept {
-    if constexpr (IsPathText<Part>) {
+    if constexpr (IsPathText<Part> || std::is_same_v<Part, EntryName>) {
         core::TextView const text = part.c_text().view();
         char const* const first = core::detail::text_first_(text);
         std::size_t const count = text.size();
