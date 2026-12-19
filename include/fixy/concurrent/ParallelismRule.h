@@ -234,6 +234,13 @@ inline constexpr HostFacts kFallbackHostFacts{
 // that race give one probe: the second load waits for the end of the first.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::Topology> host_topology{};
 
+// The facts of the topology of the cell, which the load computes one time
+// after the topology, so a read of the facts is one load and a copy, with no
+// walk of the L3 groups.  The cell is one object for the process, as the cell
+// of the topology is.  A read between the two loads gives the fallback facts,
+// as a read before the load does.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<HostFacts> host_facts_cell{};
+
 // The facts of a topology.  Complexity: linear in the L3 groups.
 [[nodiscard]] inline HostFacts host_facts_of(::fixy::topology::Topology const& topo) noexcept {
     return HostFacts{
@@ -296,7 +303,8 @@ public:
     template <typename Ctx>
         requires CtxFitsHostFactsLoad<Ctx>
     [[gnu::cold]] static HostFacts load_host_facts(Ctx const& ctx) noexcept {
-        return parallelism_rule_detail::host_facts_of(*load_host_topology(ctx));
+        static_cast<void>(load_host_topology(ctx));
+        return read_host_facts_();
     }
 
     // Probes the topology of the host one time for the process, as
@@ -307,15 +315,18 @@ public:
     [[nodiscard, gnu::cold]] static auto load_host_topology(Ctx const& ctx) noexcept {
         static_cast<void>(parallelism_rule_detail::host_topology.get_or_init(
             ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); }));
-        return ::foundation::core::erase_brand(
+        auto topology = ::foundation::core::erase_brand(
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
+        static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
+            ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology); }));
+        return topology;
     }
 
     // True after the end of a load of the host facts.  A load on another
     // thread can end at each instruction, so the read takes the bare tag of
     // Nondet.  One acquire load.
     [[nodiscard]] static bool are_host_facts_loaded(::foundation::effects::cap::Nondet /*nondet*/) noexcept {
-        return parallelism_rule_detail::host_topology.initialized();
+        return parallelism_rule_detail::host_facts_cell.initialized();
     }
 
     // Gives the value of visit on the topology that a load keeps, or the value
@@ -468,8 +479,8 @@ private:
     // load: the one read of the cell, behind the tagged reads and the count
     // door.
     [[nodiscard]] static HostFacts read_host_facts_() noexcept {
-        return parallelism_rule_detail::host_topology.get().match(
-            [](auto topology) noexcept { return parallelism_rule_detail::host_facts_of(*topology); },
+        return parallelism_rule_detail::host_facts_cell.get().match(
+            [](auto facts) noexcept { return *facts; },
             []() noexcept { return parallelism_rule_detail::kFallbackHostFacts; });
     }
 };

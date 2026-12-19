@@ -64,6 +64,12 @@ void test_fallback_before_the_load() {
     HostFacts const again = ParallelismRule::host_facts(kFactsRead);
     CRUCIBLE_TEST_REQUIRE(again.process_cpus == loaded.process_cpus && again.l3_bytes == loaded.l3_bytes
                           && again.l2_bytes == loaded.l2_bytes && again.l1d_bytes == loaded.l1d_bytes);
+    // The kept facts are the facts of the kept topology, which the load
+    // computes one time.
+    Topology const& topology = loaded_topology();
+    CRUCIBLE_TEST_REQUIRE(
+        again.largest_l3_group_cpus == topology.largest_l3_group_cpus() && again.numa_nodes == topology.numa_nodes()
+        && again.process_cpus == topology.process_cpu_count() && again.l3_bytes == topology.l3_instance_bytes());
 }
 
 [[nodiscard]] constexpr bool on_factor_ladder_(std::size_t factor) noexcept {
