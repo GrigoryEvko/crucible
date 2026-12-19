@@ -47,6 +47,31 @@ def read_cases(expect: testing.Expect) -> None:
         and second.pause_ns == 0
         and not second.is_paused,
     )
+    stolen = json.dumps(
+        [
+            dict(
+                REPORT,
+                steal_ticks=2,
+                steal_cores=3,
+                stolen_cores=1,
+                spin_lost_ns=40_000,
+                spinning_threads=2,
+                parked_threads=1,
+            ),
+            REPORT,
+        ]
+    )
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{stolen}\n") or (None, None)
+    expect(
+        "a report with the fields of the steal gives them, and a report with none reads as no steal",
+        first is not None
+        and second is not None
+        and first.is_stolen
+        and (first.steal_cores, first.stolen_cores, first.spin_lost_ns) == (3, 1, 40_000)
+        and (first.spinning_threads, first.parked_threads) == (2, 1)
+        and not second.is_stolen
+        and second.steal_cores == 0,
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:

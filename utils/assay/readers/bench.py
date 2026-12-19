@@ -27,6 +27,16 @@ Report
     bench/bench_harness.h).  A report with no such field reads as a report
     with no spread.
 
+    The fields of the steal and of the other threads are optional for the same
+    reason (the pause check of bench/bench_harness.h).  steal_ticks is the sum
+    of the growth of the steal ticks of the cores of the claim over the
+    sampled loop, steal_cores the count of the cores with a reading at both
+    ends, and stolen_cores the count of them whose steal grew.  spin_lost_ns
+    is the longest time that a spinning thread did not run, and
+    spinning_threads and parked_threads count the other threads of each kind.
+    A report with no such field reads as a report with no steal and no other
+    thread.
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
@@ -39,7 +49,17 @@ MARKER = "=== json ==="
 # The fields of a report that the reader keeps, each a number (the report).
 NUMBERS = ("n", "p50", "p99", "max", "cv", "wall_ns", "drift_pct")
 # The optional fields of a report, each a number, and zero when the report does not give it (the report).
-OPTIONAL_NUMBERS = ("pause_ns", "paused", "window_spread")
+OPTIONAL_NUMBERS = (
+    "pause_ns",
+    "paused",
+    "window_spread",
+    "steal_ticks",
+    "steal_cores",
+    "stolen_cores",
+    "spin_lost_ns",
+    "spinning_threads",
+    "parked_threads",
+)
 
 
 class BenchError(ValueError):
@@ -49,7 +69,7 @@ class BenchError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
-    pause and the spread of its windows."""
+    pause, the spread of its windows, the steal of the cores of its claim and the kinds of its other threads."""
 
     name: str
     n: float
@@ -62,11 +82,22 @@ class Report:
     pause_ns: float = 0.0
     paused: float = 0.0
     window_spread: float = 0.0
+    steal_ticks: float = 0.0
+    steal_cores: float = 0.0
+    stolen_cores: float = 0.0
+    spin_lost_ns: float = 0.0
+    spinning_threads: float = 0.0
+    parked_threads: float = 0.0
 
     @property
     def is_paused(self) -> bool:
         """True when a thread of the run lost more time than the bound of the harness."""
         return self.paused > 0
+
+    @property
+    def is_stolen(self) -> bool:
+        """True when the steal of a core of the claim grew by a tick or more over the sampled loop."""
+        return self.steal_ticks > 0
 
 
 def number_of(value: dict[str, object], field: str) -> float:

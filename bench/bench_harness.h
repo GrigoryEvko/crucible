@@ -578,8 +578,8 @@ struct StartEnvironment {
 //
 // An affinity mask has no order, so loop bench also gives the cores in the
 // order of its claim, in the variable CRUCIBLE_BENCH_CORE_ORDER, as
-// "240,242,224".  A core with fewer lines in the record of the steal time
-// comes first in that order (the steal time of utils/assay/loop/bench.py).
+// "240,242,224".  A core with a lower recent share of steal comes first in
+// that order (the steal time of utils/assay/loop/bench.py).
 // The slots of a run take the cores of the run in that order, and then each
 // core that the variable does not name, in ascending order.  With no such
 // variable, as under ctest, the slots take the cores in ascending order.
@@ -1131,6 +1131,35 @@ template <class Fn>
 //
 // A Run whose pause is more than kPauseBoundNs is not valid: its row prints
 // the pause and not valid, and its JSON gives paused 1.
+//
+// The run delay of schedstat is a fact of the guest: the time that a thread
+// waited on a run queue of the guest.  When the hypervisor runs other work on
+// the host core of the vCPU of another thread, that thread waits on no queue
+// of the guest, so its run delay does not grow.  So the check judges the other
+// threads two more ways, at the two readings of each Run:
+//   - An other thread that was in the state R at the first reading, and made
+//     no voluntary switch in the loop, slept at no time in it: it spins.  Its
+//     lost time is the wall time of the loop minus the growth of its thread
+//     CPU clock, which leaves out stolen time.  A loss over kPauseBoundNs
+//     makes the Run paused.  A thread that parks lost the time of its sleeps
+//     too, so its loss tells nothing, and the JSON counts it apart.
+//   - The steal column of /proc/stat for each core of the claim, the cores of
+//     CRUCIBLE_BENCH_CORE_ORDER.  The JSON gives the sum of the ticks, and the
+//     cores with a reading and with steal.  loop bench drops a report with a
+//     tick.  A tick is 10 ms, so a shorter preemption of the core of a thread
+//     that parks stays as noise in the tail of the report.
+// The two reads stand at the start and at the end of the sampled loop, beside
+// the other reads of procfs of the check, and not at the ends of each window
+// (the windows).
+//
+// The run time of a thread is not the first number of its schedstat.  The
+// kernel moves that number only at a tick or at a switch.  A thread that
+// spins, read every 50 us for 100 ms, moved it in steps of about 1 ms, the
+// tick, and its thread CPU clock in steps of 51 us.  On a nohz_full core,
+// such as a core of the bench claim, the tick stops, so that number can be
+// late by up to 1 s.  The thread CPU clock adds the current slice of the
+// thread (task_sched_runtime of the kernel), so each reader of the run time
+// of a thread reads that clock (ClockReader::read_of of fixy/os/Time.h).
 
 // The bound of the pause check: a Run in which a thread lost more time than
 // this is not valid.  A clean isolated core of the bench VM loses less than
@@ -1147,12 +1176,32 @@ inline constexpr std::uint64_t kWaitBoundNs = 100000;
 // of a larger process are not read.
 inline constexpr std::size_t kPauseThreads = 64;
 
+// A count of the voluntary switches of a thread, as its status gives it in a
+// reading of the pause check.
+enum class VoluntarySwitches : std::uint64_t {
+};
+
+// The state of a thread at a reading, from the line State of its status: on a
+// CPU or ready for one, waiting, or not read.  Its four bytes fill the place
+// after the thread id of a ThreadDelay.
+enum class ThreadRunState : std::uint32_t {
+    Unread = 0,
+    Running = 1,
+    Waiting = 2,
+};
+
 // The run delay of one thread at one reading, in nanoseconds, and the count of
-// its arrivals on a CPU.
+// its arrivals on a CPU, from its schedstat.  cpu_ns is the time that the
+// thread ran, from its thread CPU clock (ClockReader::read_of of
+// fixy/os/Time.h), which leaves out stolen time.  state is its state and
+// switches the count of its voluntary switches, from its status.
 struct ThreadDelay {
     ::fixy::process::ThreadId tid{};
+    ThreadRunState state = ThreadRunState::Unread;
     std::uint64_t run_delay_ns = 0;
     std::uint64_t arrivals = 0;
+    std::uint64_t cpu_ns = 0;
+    VoluntarySwitches switches{};
 };
 
 // True when a run delay over a window is a pause: more than kPauseBoundNs in
@@ -1170,15 +1219,23 @@ enum class PauseBasis : std::uint8_t {
     RunDelay,
 };
 
-// A count of the voluntary switches of the measuring thread, as its status
-// gives it in a reading of the pause check.
-enum class VoluntarySwitches : std::uint64_t {
+// The cores of the claim whose steal one reading holds, at most.  The thread
+// of slot k of a run takes the core k of the claim, and the check reads at
+// most kPauseThreads threads, so the check reads the steal of as many cores.
+inline constexpr std::size_t kStealCores = kPauseThreads;
+
+// The steal ticks of one core of the claim at one reading: the column steal
+// of the line of the CPU in /proc/stat.
+struct CoreSteal {
+    std::uint32_t cpu = 0;
+    std::uint32_t pad = 0;
+    std::uint64_t ticks = 0;
 };
 
 // What the pause check reads at the start and at the end of a sampled loop:
-// the clocks and the switches of the measuring thread, its run delay, and the
-// run delay of each thread of the process.  basis is NotMeasured when a read
-// failed.
+// the clocks and the switches of the measuring thread, its run delay, the run
+// delay of each thread of the process, and the steal ticks of each core of the
+// claim.  basis is NotMeasured when a read of the measuring thread failed.
 struct PauseReading {
     PauseBasis basis = PauseBasis::NotMeasured;
     std::uint64_t wall_ns = 0;
@@ -1186,6 +1243,7 @@ struct PauseReading {
     VoluntarySwitches voluntary_switches{};
     ThreadDelay own{};
     ::fixy::FixedList<ThreadDelay, kPauseThreads> others{};
+    ::fixy::FixedList<CoreSteal, kStealCores> steal{};
 };
 
 // The counts of the voluntary switches that a test plants in the two readings
@@ -1207,6 +1265,22 @@ struct Pause {
     // The run delay of the other thread that the check names: the longest
     // delay that is a pause, or else the longest delay.
     ThreadDelay other{};
+    // The other threads that were on a CPU or ready for one at the first
+    // reading and made no voluntary switch in the window, which spin, and the
+    // rest, which park.  A spinning thread is judged by its lost time too: the
+    // wall time of the window minus the time that it ran.  spin_lost_ns is the
+    // longest such loss.  A parking thread lost the time of its sleeps too, so
+    // only the steal ticks judge its core.
+    std::uint32_t spinning_threads = 0;
+    std::uint32_t parked_threads = 0;
+    std::uint64_t spin_lost_ns = 0;
+    // The cores of the claim with a steal reading at both ends, the cores of
+    // them with steal in the window, and the sum of their steal ticks.  A
+    // tick of /proc/stat is 10 ms (USER_HZ), so a smaller loss of a core of
+    // another thread does not show here.
+    std::uint32_t steal_cores = 0;
+    std::uint32_t stolen_cores = 0;
+    std::uint64_t steal_ticks = 0;
 
     // The pause of the measuring thread by its basis: its lost time, its run
     // delay when it slept, or zero when the check did not read.
@@ -1223,14 +1297,18 @@ struct Pause {
         }
     }
 
-    // True when the measuring thread lost more than kPauseBoundNs, or when a
-    // run delay of a thread of the Run is a pause.
+    // True when the measuring thread lost more than kPauseBoundNs, when a run
+    // delay of a thread of the Run is a pause, or when a spinning thread lost
+    // more than kPauseBoundNs.
     [[nodiscard]] constexpr bool is_over_bound() const noexcept {
         const bool is_own_paused = basis == PauseBasis::LostTime ? lost_ns > kPauseBoundNs
                                  : basis == PauseBasis::RunDelay ? is_run_delay_paused(own)
                                                                  : false;
-        return is_own_paused || is_run_delay_paused(other);
+        return is_own_paused || is_run_delay_paused(other) || spin_lost_ns > kPauseBoundNs;
     }
+
+    // True when a core of the claim lost a tick to steal in the window.
+    [[nodiscard]] constexpr bool has_steal() const noexcept { return steal_ticks > 0; }
 };
 
 namespace side {
@@ -1298,20 +1376,48 @@ template <std::size_t Capacity>
     };
     return ThreadDelay{.tid = after.value().tid,
                        .run_delay_ns = delta(before.value().run_delay_ns, after.value().run_delay_ns),
-                       .arrivals = delta(before.value().arrivals, after.value().arrivals)};
+                       .arrivals = delta(before.value().arrivals, after.value().arrivals),
+                       .cpu_ns = delta(before.value().cpu_ns, after.value().cpu_ns),
+                       .switches = VoluntarySwitches{delta(static_cast<std::uint64_t>(before.value().switches),
+                                                           static_cast<std::uint64_t>(after.value().switches))}};
+}
+
+// The steal of the cores of the claim between two readings (the pause check):
+// the cores that both readings hold, the cores of them whose steal grew, and
+// the sum of the growth in ticks, into pause.  Complexity: O(n * m) in the
+// cores of the two readings.
+constexpr void count_steal(::fixy::View<CoreSteal const> before, ::fixy::View<CoreSteal const> after,
+                           Pause& pause) noexcept {
+    for (CoreSteal const& late : after) {
+        for (CoreSteal const& early : before) {
+            if (early.cpu != late.cpu) continue;
+            const std::uint64_t ticks = grown(::fixy::side_as<side::ReadingBefore>(early.ticks),
+                                              ::fixy::side_as<side::ReadingAfter>(late.ticks));
+            pause.steal_cores += 1;
+            pause.stolen_cores += ticks > 0 ? 1U : 0U;
+            pause.steal_ticks += ticks;
+        }
+    }
 }
 
 // The pause between two readings of one thread (the pause check).  The
 // measuring thread is judged by its run delay when it made a voluntary switch,
 // and else by its lost time.  The other threads that both readings hold give
-// the longest run delay that is a pause, or else the longest run delay.
+// the longest run delay that is a pause, or else the longest run delay.  An
+// other thread in the state R at the first reading with no voluntary switch
+// spins, and its lost time is the wall time of the measuring thread minus the
+// time that it ran.  Its readings stand outside the clocks of the measuring
+// thread, so the time that it ran can pass that wall time by the reads, and
+// the loss is then zero.  The steal of the cores of the claim comes from
+// count_steal(), also when a reading of the measuring thread failed.
 // Complexity: O(n * m) in the threads of the two readings, at most
-// kPauseThreads each.
+// kPauseThreads each, and in their cores, at most kStealCores each.
 [[nodiscard]] constexpr Pause pause_between(::fixy::Side<side::ReadingBefore, PauseReading> const& before_side,
                                             ::fixy::Side<side::ReadingAfter, PauseReading> const& after_side) noexcept {
     PauseReading const& before = before_side.value();
     PauseReading const& after = after_side.value();
     Pause pause{};
+    count_steal(before.steal.view(), after.steal.view(), pause);
     if (before.basis == PauseBasis::NotMeasured || after.basis == PauseBasis::NotMeasured) return pause;
     pause.wall_ns =
         grown(::fixy::side_as<side::ReadingBefore>(before.wall_ns), ::fixy::side_as<side::ReadingAfter>(after.wall_ns));
@@ -1331,6 +1437,18 @@ template <std::size_t Capacity>
             const bool was_paused = is_run_delay_paused(pause.other);
             const bool is_longer = window.run_delay_ns > pause.other.run_delay_ns;
             if ((is_paused && (!was_paused || is_longer)) || (!was_paused && is_longer)) pause.other = window;
+            // A thread spins when it was on a CPU or ready for one at the first
+            // reading and made no voluntary switch until the second: it slept
+            // at no time in the window.
+            const bool is_spinning = early.state == ThreadRunState::Running && late.state != ThreadRunState::Unread
+                                  && static_cast<std::uint64_t>(window.switches) == 0;
+            if (!is_spinning) {
+                pause.parked_threads += 1;
+                continue;
+            }
+            pause.spinning_threads += 1;
+            const std::uint64_t lost_ns = pause.wall_ns > window.cpu_ns ? pause.wall_ns - window.cpu_ns : 0;
+            if (lost_ns > pause.spin_lost_ns) pause.spin_lost_ns = lost_ns;
         }
     }
     return pause;
@@ -1366,7 +1484,8 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 // The run delay and the arrivals of the text of a schedstat file of procfs,
 // which holds the run time, the run delay in nanoseconds and the arrivals on a
 // CPU, or none when the text holds no such numbers.  The thread id of the
-// result is zero.
+// result is zero.  The run time is not read: the kernel moves it only at a
+// tick or at a switch (the pause check).
 [[nodiscard]] inline ::fixy::Option<ThreadDelay> schedstat_of_text(::fixy::TextView all) noexcept {
     namespace topology = crucible::warden::detail;
     ::fixy::TextView const delay_text = topology::text_suffix(all, ::fixy::find(all, ' ').value_or(all.size()) + 1);
@@ -1377,6 +1496,39 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
     if (delay.is_none() || arrivals.is_none()) return ::fixy::none;
     return ::fixy::some(
         ThreadDelay{.run_delay_ns = std::move(delay).value_or(0), .arrivals = std::move(arrivals).value_or(0)});
+}
+
+// The steal column of the line of a CPU in the text of /proc/stat: the eighth
+// number after the name of the CPU, or none when the text holds no such line
+// or number.  The line of each CPU starts with its name, such as "cpu224 ",
+// and the line of all CPUs is "cpu " with no number, which no CPU matches.
+// The search ends at a line with no line end, which a cut read gives.
+// Complexity: linear in the text.
+[[nodiscard]] inline ::fixy::Option<std::uint64_t> steal_ticks_of_stat(::fixy::TextView all,
+                                                                       std::uint32_t cpu) noexcept {
+    namespace topology = crucible::warden::detail;
+    constexpr std::size_t kStealColumn = 8;
+    constexpr std::size_t kPrefix = 3;
+    ::fixy::TextView rest = all;
+    while (rest.size() != 0) {
+        std::size_t const end = ::fixy::find(rest, '\n').value_or(rest.size());
+        // A line with no end is the last line of a read that filled its buffer,
+        // and its last number can be cut.
+        if (end == rest.size()) return ::fixy::none;
+        ::fixy::TextView line = topology::text_prefix(rest, end);
+        rest = topology::text_suffix(rest, end + 1);
+        if (!::fixy::starts_with(line, ::fixy::TextView{"cpu"})) continue;
+        ::fixy::TextView const named = topology::text_suffix(line, kPrefix);
+        std::size_t const blank = ::fixy::find(named, ' ').value_or(named.size());
+        if (blank == 0 || blank == named.size()) continue;
+        ::fixy::Option<std::uint64_t> number = leading_number(topology::text_prefix(named, blank));
+        if (number.is_none() || std::move(number).value_or(0) != std::uint64_t{cpu}) continue;
+        for (std::size_t column = 0; column < kStealColumn; ++column) {
+            line = topology::text_suffix(line, ::fixy::find(line, ' ').value_or(line.size()) + 1);
+        }
+        return leading_number(line);
+    }
+    return ::fixy::none;
 }
 
 // The run delay and the arrivals of the schedstat file of procfs at path, or
@@ -1414,22 +1566,56 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
     return freq_hz_of_text(text.view());
 }
 
-// The run delay of each thread of the process, at most kPauseThreads of them.
-// Complexity: one listing of /proc/self/task and one read for each thread.
+// The state of the text of a status file of procfs: Running for the state R,
+// Waiting for each other state, and Unread for a text with no line State.
+[[nodiscard]] inline ThreadRunState run_state_of_status(::fixy::TextView text) noexcept {
+    ::fixy::TextView const state = value_of_line(text, "State");
+    if (state.size() == 0) return ThreadRunState::Unread;
+    return ::fixy::starts_with(state, ::fixy::TextView{"R"}) ? ThreadRunState::Running : ThreadRunState::Waiting;
+}
+
+// The voluntary switches and the state of the status file of procfs at path,
+// into delay.  A file that does not read, or that holds no count of switches,
+// leaves the state Unread.
+inline void read_thread_status(::foundation::os::AbsoluteCText path, ThreadDelay& delay) noexcept {
+    ::fixy::FixedText<4096> text{};
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path, text)
+            .is_err())
+        return;
+    ::fixy::Option<std::uint64_t> switches = leading_number(value_of_line(text.view(), "voluntary_ctxt_switches"));
+    if (switches.is_none()) return;
+    delay.switches = VoluntarySwitches{std::move(switches).value_or(0)};
+    delay.state = run_state_of_status(text.view());
+}
+
+// The run delay, the CPU time, the voluntary switches and the state of each
+// thread of the process, at most kPauseThreads of them.  A thread whose status
+// or CPU clock does not read counts as a thread that parks, so the check never
+// judges it by a loss that it cannot tell from a sleep.  Complexity: one
+// listing of /proc/self/task, two reads and one read of a clock for each
+// thread.
 inline void read_thread_delays(::fixy::FixedList<ThreadDelay, kPauseThreads>& delays) noexcept {
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const auto clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
     static_cast<void>(::foundation::os::for_each_entry(
         ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, ::bench::detail::file_reads.nondet,
-        "/proc/self/task", [&delays](::foundation::os::DirectoryEntry const& entry) noexcept {
+        "/proc/self/task", [&delays, &clock](::foundation::os::DirectoryEntry const& entry) noexcept {
             ::fixy::CText const name = entry.name().c_text();
             ::fixy::Option<std::uint64_t> tid = leading_number(name.view());
             ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
-            const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok();
+            ::foundation::os::AbsolutePathText<64> status{"/proc/self/task/"};
+            const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok()
+                               && status.append(name).is_ok() && status.append(::fixy::CText{"/status"}).is_ok();
             if (tid.is_none() || !is_built) return ::foundation::os::Visit::proceed;
             ::fixy::Option<ThreadDelay> found = read_schedstat(path.c_text());
             if (found.is_none()) return ::foundation::os::Visit::proceed;
             ThreadDelay delay = std::move(found).value_or(ThreadDelay{});
             delay.tid =
                 ::fixy::process::ThreadId{::fixy::narrow<std::uint32_t>(std::move(tid).value_or(0)).value_or(0)};
+            read_thread_status(status.c_text(), delay);
+            clock.read_of(::bench::detail::file_reads.nondet, delay.tid)
+                .match([&delay](auto reading) noexcept { delay.cpu_ns = reading.peek(); },
+                       [&delay](::foundation::os::Errno) noexcept { delay.state = ThreadRunState::Unread; });
             return delays.append(delay).is_ok() ? ::foundation::os::Visit::proceed : ::foundation::os::Visit::stop;
         }));
 }
@@ -1460,10 +1646,15 @@ using ProcFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
 // voluntary switches, and its schedstat, with its run delay and its arrivals.
 // The thread opens them one time before the first reading, and each reading
 // reads them again from their start.  A file that did not open is an empty
-// handle, and a reading of it is not measured.
+// handle, and a reading of it is not measured.  stat is /proc/stat, which
+// each reading reads for the steal of the cores of the claim: the cores of
+// CRUCIBLE_BENCH_CORE_ORDER, which loop bench sets.  A run with no such
+// variable, as under ctest, reads no steal.
 struct PauseFiles {
     ProcFile status{};
     ProcFile schedstat{};
+    ProcFile stat{};
+    CoreOrder cores{};
 };
 
 // Opens the file of procfs at the absolute path for a read, under the root
@@ -1487,7 +1678,9 @@ struct PauseFiles {
 // /proc/thread-self names the thread that opens it.
 [[nodiscard, gnu::noinline]] inline PauseFiles open_pause_files() noexcept {
     return PauseFiles{.status = open_proc_file(::fixy::absolute_path("/proc/thread-self/status")),
-                      .schedstat = open_proc_file(::fixy::absolute_path("/proc/thread-self/schedstat"))};
+                      .schedstat = open_proc_file(::fixy::absolute_path("/proc/thread-self/schedstat")),
+                      .stat = open_proc_file(::fixy::absolute_path("/proc/stat")),
+                      .cores = read_core_order()};
 }
 
 // Reads a file of procfs that the caller holds open again, from its start,
@@ -1508,6 +1701,34 @@ read_proc_file_again(ProcFile const& file, ::fixy::FixedText<Capacity>& text) no
         if (text.append(::fixy::bit_cast<char>(byte)).is_err()) return ::fixy::err(::foundation::os::Errno::efbig);
     }
     return ::fixy::Unit{};
+}
+
+// The bytes of /proc/stat that a reading of the steal holds.  The lines of the
+// CPUs come first in the file, about 80 bytes each, so this holds the lines of
+// about 400 CPUs.  The lines of the interrupts after them can be cut, and the
+// reading does not need them.
+inline constexpr std::size_t kStatBytes = 32 * 1024;
+
+// The steal ticks of each core of the claim, at most kStealCores of them, from
+// the first kStatBytes of /proc/stat, into steal (the pause check).  A file
+// that does not read, and a core whose line is cut or absent, give no entry,
+// so the check counts no steal for that core, and the count of the cores with
+// a reading tells so.  Complexity: linear in the text, times the cores of the
+// claim.
+inline void read_core_steals(PauseFiles const& files, ::fixy::FixedList<CoreSteal, kStealCores>& steal) noexcept {
+    if (files.cores.size() == 0) return;
+    ::fixy::FixedText<kStatBytes> text{};
+    if (read_proc_file_again(files.stat, text).is_err()) return;
+    for (::fixy::CpuIndex const cpu : files.cores) {
+        const std::uint32_t number = std::uint32_t{cpu.raw()};
+        const bool is_full = steal_ticks_of_stat(text.view(), number)
+                                 .match(
+                                     [&steal, number](std::uint64_t ticks) noexcept {
+                                         return steal.append(CoreSteal{.cpu = number, .ticks = ticks}).is_err();
+                                     },
+                                     []() noexcept { return false; });
+        if (is_full) return;
+    }
 }
 
 // The texts of the two files of the measuring thread at one reading.
@@ -1541,14 +1762,16 @@ inline void fill_own_pause(OwnTexts const& texts, WindowClock const& clock, Paus
     reading.basis = PauseBasis::LostTime;
 }
 
-// The first reading of the pause check (the pause check): the run delay of
-// each thread of the process, then the files and the clocks of the measuring
-// thread.  The listing and its opens then come before the window.  The reads
-// cost a listing of /proc/self/task and some reads of procfs, outside the
-// timed regions.
+// The first reading of the pause check (the pause check): the steal of the
+// cores of the claim, the run delay of each thread of the process, then the
+// files and the clocks of the measuring thread.  The listing and its opens
+// then come before the window, and the steal reading holds each of them.  The
+// reads cost a read of /proc/stat, a listing of /proc/self/task and some reads
+// of procfs, outside the timed regions.
 [[nodiscard, gnu::noinline]] inline ::fixy::Side<side::ReadingBefore, PauseReading>
 read_pause_before(PauseFiles const& files) noexcept {
     PauseReading reading{};
+    read_core_steals(files, reading.steal);
     read_thread_delays(reading.others);
     OwnTexts texts{};
     const bool is_read = read_own_files(files, texts).is_ok();
@@ -1559,7 +1782,8 @@ read_pause_before(PauseFiles const& files) noexcept {
 
 // The second reading of the pause check (the pause check): the clocks and the
 // files of the measuring thread, then the run delay of each thread of the
-// process.  The listing and its opens then come after the window.
+// process, then the steal of the cores of the claim.  The listing and its
+// opens then come after the window, inside the steal reading.
 [[nodiscard, gnu::noinline]] inline ::fixy::Side<side::ReadingAfter, PauseReading>
 read_pause_after(PauseFiles const& files) noexcept {
     PauseReading reading{};
@@ -1567,6 +1791,7 @@ read_pause_after(PauseFiles const& files) noexcept {
     OwnTexts texts{};
     const bool is_read = read_own_files(files, texts).is_ok();
     read_thread_delays(reading.others);
+    read_core_steals(files, reading.steal);
     if (is_read) fill_own_pause(texts, clock, reading);
     return ::fixy::side_as<side::ReadingAfter>(std::move(reading));
 }
@@ -2072,6 +2297,14 @@ struct CI {
 // The pause of a report is the check of the whole loop, with the run delays of
 // the threads.
 //
+// The steal of the cores of the claim and the lost time of the spinning
+// threads are read only at the start and at the end of the sampled loop, so
+// they judge the whole report and not each window.  A read of /proc/stat at
+// each end of a window could sleep, for the reason above.  It would also pull
+// about 22 KB of text into the cache of the measuring core between two
+// windows, which would change the cache state of the next window, a bias that
+// no counter shows.
+//
 // The fields of a report before the windows keep their meaning: each
 // percentile is over all the samples of the run.  The report adds the count
 // of the windows, the median of the p50 of the windows, and their spread: the
@@ -2539,6 +2772,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
             ::fixy::report(Sink::Out, "  [NOT VALID: {} cycle a call, below {}]", Fixed<2>{p50_cycles},
                            Fixed<2>{kCycleFloor});
         }
+        if (pause.has_steal()) {
+            ::fixy::report(Sink::Out, "  [steal {} ticks on {} of {} cores]", pause.steal_ticks, pause.stolen_cores,
+                           pause.steal_cores);
+        }
         ::fixy::report(Sink::Out, "\n");
         if (pause.is_over_bound()) print_pause_();
 
@@ -2582,6 +2819,11 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        windows.windows, Fixed<3>{windows.median}, Fixed<5>{windows.spread},
                        window_basis == PauseBasis::LostTime ? 1 : 0, paused_windows, Fixed<3>{p50_cycles},
                        is_below_cycle_floor() ? 1 : 0);
+        ::fixy::report(Sink::Out,
+                       ",\"steal_ticks\":{},\"steal_cores\":{},\"stolen_cores\":{},\"spin_lost_ns\":{},"
+                       "\"spinning_threads\":{},\"parked_threads\":{}",
+                       pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
+                       pause.spinning_threads, pause.parked_threads);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         print_bpf_json_();
 #endif
@@ -2635,6 +2877,10 @@ private:
             ::fixy::report(Sink::Out, "  Thread {} waited {} us on its run queue in {} arrivals.",
                            static_cast<std::uint32_t>(pause.other.tid), pause.other.run_delay_ns / 1000,
                            pause.other.arrivals);
+        }
+        if (pause.spin_lost_ns > kPauseBoundNs) {
+            ::fixy::report(Sink::Out, "  A spinning thread did not run for {} us of the loop.",
+                           pause.spin_lost_ns / 1000);
         }
         ::fixy::report(Sink::Out,
                        "  The bounds are {} us in all and {} us for each arrival, so the row is NOT VALID.\n",

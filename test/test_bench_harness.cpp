@@ -1528,6 +1528,142 @@ void test_pause_between_planted_readings() {
     CHECK(unread.basis == bench::PauseBasis::NotMeasured && !unread.is_over_bound());
 }
 
+// A planted text of /proc/stat: the line of all CPUs, three lines of CPUs, and
+// a line of the interrupts.  The steal is the eighth number after the name.
+constexpr ::fixy::TextView kPlantedStat{"cpu  10 0 20 900 0 0 0 7 0 0\n"
+                                        "cpu2 1 0 2 90 0 0 0 3 0 0\n"
+                                        "cpu22 1 0 2 90 0 0 0 5 0 0\n"
+                                        "cpu224 1 0 2 90 0 0 0 41 0 0\n"
+                                        "intr 1234 0 0 0\n"};
+
+// The steal column of a CPU of a planted /proc/stat: the line of its number,
+// and not the line of a CPU whose number starts with it, nor the line of all
+// CPUs.  A CPU with no line gives none, and so does a line that is cut.
+void test_steal_ticks_of_planted_stat() {
+    const ::fixy::TextView text = kPlantedStat;
+    CHECK(bench::detail::steal_ticks_of_stat(text, 2).value_or(99) == 3u);
+    CHECK(bench::detail::steal_ticks_of_stat(text, 22).value_or(99) == 5u);
+    CHECK(bench::detail::steal_ticks_of_stat(text, 224).value_or(99) == 41u);
+    CHECK(bench::detail::steal_ticks_of_stat(text, 7).is_none());
+    CHECK(bench::detail::steal_ticks_of_stat(::fixy::TextView{"cpu3 1 2 3\n"}, 3).is_none());
+    CHECK(bench::detail::steal_ticks_of_stat(::fixy::TextView{"cpu3 1 0 2 90 0 0 0 4"}, 3).is_none());
+    CHECK(bench::detail::steal_ticks_of_stat(::fixy::TextView{"cpu3 1 0 2 90 0 0 0 4\n"}, 3).value_or(99) == 4u);
+    CHECK(bench::detail::steal_ticks_of_stat(::fixy::TextView{}, 0).is_none());
+    CHECK(bench::detail::run_state_of_status(::fixy::TextView{"Name:\tx\nState:\tR (running)\n"})
+          == bench::ThreadRunState::Running);
+    CHECK(bench::detail::run_state_of_status(::fixy::TextView{"State:\tS (sleeping)\n"})
+          == bench::ThreadRunState::Waiting);
+    CHECK(bench::detail::run_state_of_status(::fixy::TextView{"Name:\tx\n"}) == bench::ThreadRunState::Unread);
+}
+
+// The steal reader of the pause check reads the line of the first CPU of the
+// affinity of the test from the real /proc/stat, which it holds open.  Each
+// online CPU has a line, so the reading holds one entry for that CPU, and a
+// second read gives no fewer ticks.  The steal itself is not checked, because
+// the host sets it.  A claim with no core reads no steal.
+void test_core_steals_read_the_real_stat() {
+    const ::fixy::Option<::fixy::CpuIndex> first = []() noexcept {
+        constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+        return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
+    }();
+    CRUCIBLE_LET_ELSE(first_cpu, ::fixy::Option<::fixy::CpuIndex>{first}, );
+    bench::detail::PauseFiles files{.stat = bench::detail::open_proc_file(::fixy::absolute_path("/proc/stat"))};
+    ::fixy::FixedList<bench::CoreSteal, bench::kStealCores> unclaimed{};
+    bench::detail::read_core_steals(files, unclaimed);
+    CHECK(unclaimed.size() == 0u);
+    static_cast<void>(files.cores.append(first_cpu));
+    ::fixy::FixedList<bench::CoreSteal, bench::kStealCores> early{};
+    ::fixy::FixedList<bench::CoreSteal, bench::kStealCores> late{};
+    bench::detail::read_core_steals(files, early);
+    bench::detail::read_core_steals(files, late);
+    CHECK(early.size() == 1u && late.size() == 1u);
+    for (bench::CoreSteal const& core : early)
+        CHECK(core.cpu == first_cpu.raw());
+    bench::Pause pause{};
+    bench::detail::count_steal(early.view(), late.view(), pause);
+    CHECK(pause.steal_cores == 1u);
+}
+
+// The reading of the threads of the process holds the calling thread.  It
+// reads its own status while it runs, so its state is R, and its thread CPU
+// clock has counted the time of the test so far.
+void test_thread_delays_read_the_calling_thread() {
+    ::fixy::FixedList<bench::ThreadDelay, bench::kPauseThreads> delays{};
+    bench::detail::read_thread_delays(delays);
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::fixy::process::ThreadId self = ::fixy::process::current_thread(startup);
+    std::size_t found = 0;
+    for (bench::ThreadDelay const& delay : delays) {
+        if (delay.tid != self) continue;
+        ++found;
+        CHECK(delay.state == bench::ThreadRunState::Running && delay.cpu_ns > 0u);
+    }
+    CHECK(found == 1u);
+}
+
+// A planted reading with the steal ticks of one more core of the claim.
+[[nodiscard]] bench::PauseReading with_steal(bench::PauseReading reading, bench::CoreSteal const& core) {
+    static_cast<void>(reading.steal.append(core));
+    return reading;
+}
+
+// The steal of the cores of the claim between two planted readings: the cores
+// that both readings hold, the cores of them with steal, and the sum of the
+// ticks.  The steal counts also when a reading of the measuring thread failed.
+// A spinning thread is judged by its lost time, and a thread that waited at
+// the first reading or switched in the window parks.
+void test_pause_between_counts_steal_and_spinning_threads() {
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
+    const bench::PauseReading after_steal =
+        with_threads({.wall_ns = 10000000, .cpu_ns = 10000000, .voluntary_switches = bench::VoluntarySwitches{4}});
+    const bench::Pause stolen =
+        planted_pause(::fixy::side_as<ReadingBefore>(
+                          with_steal(with_steal(quiet, {.cpu = 224, .ticks = 40}), {.cpu = 226, .ticks = 9})),
+                      ::fixy::side_as<ReadingAfter>(with_steal(
+                          with_steal(with_steal(after_steal, {.cpu = 224, .ticks = 42}), {.cpu = 226, .ticks = 9}),
+                          {.cpu = 228, .ticks = 5})));
+    CHECK(stolen.steal_cores == 2u && stolen.stolen_cores == 1u && stolen.steal_ticks == 2u && stolen.has_steal());
+    CHECK(!stolen.is_over_bound());
+    const bench::Pause unmeasured =
+        planted_pause(::fixy::side_as<ReadingBefore>(with_steal(bench::PauseReading{}, {.cpu = 224, .ticks = 1})),
+                      ::fixy::side_as<ReadingAfter>(with_steal(bench::PauseReading{}, {.cpu = 224, .ticks = 3})));
+    CHECK(unmeasured.basis == bench::PauseBasis::NotMeasured && unmeasured.steal_ticks == 2u);
+
+    // The thread 7 runs at the first reading and makes no voluntary switch: it
+    // ran 8 ms of 10 ms, so it lost 2 ms.  The thread 9 waits at the first
+    // reading, and the thread 11 switches in the window: both park.
+    using bench::ThreadRunState;
+    const bench::ThreadDelay running{.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 1000};
+    const bench::ThreadDelay waiting{.tid = ::fixy::process::ThreadId{9}, .state = ThreadRunState::Waiting};
+    const bench::ThreadDelay switching{.tid = ::fixy::process::ThreadId{11},
+                                       .state = ThreadRunState::Running,
+                                       .switches = bench::VoluntarySwitches{3}};
+    const bench::PauseReading early =
+        with_other_delay(with_other_delay(with_other_delay(quiet, running), waiting), switching);
+    const bench::PauseReading busy =
+        with_threads({.wall_ns = 10000000, .cpu_ns = 10000000, .voluntary_switches = bench::VoluntarySwitches{4}});
+    const bench::PauseReading late = with_other_delay(
+        with_other_delay(
+            with_other_delay(busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 8001000}),
+            {.tid = ::fixy::process::ThreadId{9}, .state = ThreadRunState::Waiting}),
+        {.tid = ::fixy::process::ThreadId{11},
+         .state = ThreadRunState::Running,
+         .switches = bench::VoluntarySwitches{4}});
+    const bench::Pause spun = planted_pause(::fixy::side_as<ReadingBefore>(early), ::fixy::side_as<ReadingAfter>(late));
+    CHECK(spun.spinning_threads == 1u && spun.parked_threads == 2u && spun.spin_lost_ns == 2000000u);
+    CHECK(spun.is_over_bound() && !spun.has_steal());
+
+    // The same spinning thread that ran 9.5 ms of 10 ms lost 0.5 ms, under the
+    // bound.
+    const bench::PauseReading close =
+        with_other_delay(busy, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 9501000});
+    const bench::Pause near = planted_pause(::fixy::side_as<ReadingBefore>(with_other_delay(quiet, running)),
+                                            ::fixy::side_as<ReadingAfter>(close));
+    CHECK(near.spinning_threads == 1u && near.spin_lost_ns == 500000u && !near.is_over_bound());
+}
+
 // A plant replaces the count of voluntary switches of a reading and keeps
 // its clocks and its run delays.  A reading that did not read stays
 // NotMeasured, so the plant gives no pause for it.
@@ -1714,6 +1850,10 @@ int main() {
     test_fan_out_core_of_a_claim();
     test_pins_of_the_threads_of_a_run();
     test_pause_between_planted_readings();
+    test_steal_ticks_of_planted_stat();
+    test_core_steals_read_the_real_stat();
+    test_thread_delays_read_the_calling_thread();
+    test_pause_between_counts_steal_and_spinning_threads();
     test_planted_switches_replace_only_the_count();
     test_planted_pause_is_caught();
     test_planted_sleep_is_judged_by_run_delay();
