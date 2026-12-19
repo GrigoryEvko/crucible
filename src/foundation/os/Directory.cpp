@@ -20,6 +20,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/Sort.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/OpenFlags.h>
@@ -152,8 +153,8 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
     char const* const right_first = core::detail::text_first_(right);
     std::size_t const shorter = left.size() < right.size() ? left.size() : right.size();
     for (std::size_t index = 0; index < shorter; ++index) {
-        auto const left_byte = static_cast<unsigned char>(left_first[index]);
-        auto const right_byte = static_cast<unsigned char>(right_first[index]);
+        auto const left_byte = core::bit_cast<unsigned char>(left_first[index]);
+        auto const right_byte = core::bit_cast<unsigned char>(right_first[index]);
         if (left_byte != right_byte) return left_byte < right_byte;
     }
     return left.size() < right.size();
@@ -181,7 +182,7 @@ core::Result<RecordWalkEnd, RecordBreak> walk_records_(core::View<char const> re
         if (size == room) return core::err(RecordBreak::no_zero);
         if (size > kMaxEntryNameBytes) return core::err(RecordBreak::long_name);
         if (has_slash) return core::err(RecordBreak::slash_in_name);
-        CRUCIBLE_TRY(type, type_of_byte(static_cast<std::uint8_t>(bytes[offset + kTypeOffset])));
+        CRUCIBLE_TRY(type, type_of_byte(core::bit_cast<std::uint8_t>(bytes[offset + kTypeOffset])));
         bool const is_self = size == 1 && name[0] == '.';
         bool const is_parent = size == 2 && name[0] == '.' && name[1] == '.';
         if (!is_self && !is_parent) {
@@ -248,8 +249,11 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, Ab
     if (is_full) return core::err(ListingError{.step = ListingStep::capacity, .error = Errno::eoverflow});
     std::size_t const count = entries.size();
     core::HeapArray<std::uint32_t> order = core::mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0});
-    for (std::size_t position = 0; position < count; ++position) {
-        order.set(position, static_cast<std::uint32_t>(position));
+    // The bound holds at most kMaxListedEntries entries, so each position fits
+    // in 32 bits.
+    static_assert(kMaxListedEntries <= std::uint32_t{0xFFFFFFFF});
+    for (std::uint32_t position = 0; position < count; ++position) {
+        order.set(position, position);
     }
     core::HeapArray<std::uint32_t> scratch = core::mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0});
     auto const is_before = [&entries](std::uint32_t left, std::uint32_t right) noexcept {
