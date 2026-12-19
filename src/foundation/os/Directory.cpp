@@ -145,6 +145,27 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
     return walked;
 }
 
+// Opens the directory path relative to the descriptor at for a listing, and
+// gives the new descriptor.  A listing of a path gives kAtCurrentDirectory
+// and the absolute path.  A listing of an open directory gives its
+// descriptor and ".", so the new descriptor reads the entries from the first
+// one, and the offset of at does not move.  This is the one open of the
+// doors of this file.
+[[nodiscard]] core::Result<int, ListingError> open_listing(int at, char const* path) noexcept {
+    return result_of_restarted([at, path] {
+               return raw_syscall(DirectoryDoorKey::make_<Syscall::openat>(), at, path, kDirectoryFlags);
+           })
+        .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); })
+        .map_err([](Errno error) noexcept { return ListingError{.step = ListingStep::open, .error = error}; });
+}
+
+// Gives each entry of the directory path relative to at to visit, from a new
+// open (open_listing), and closes the new descriptor.
+[[nodiscard]] core::Result<core::Unit, ListingError> list_from(int at, char const* path, EntryVisit visit) noexcept {
+    return open_listing(at, path).and_then(
+        [visit](int descriptor) noexcept { return walk_and_close(descriptor, visit); });
+}
+
 // True when the name left comes before the name right in the order of their
 // bytes, each byte read as unsigned.  A name that is a prefix of the other
 // comes first.  Complexity: linear in the shorter name.
@@ -204,29 +225,28 @@ core::Result<RecordWalkEnd, RecordBreak> walk_records_(core::View<char const> re
 }
 
 core::Result<core::Unit, ListingError> list_directory_(AbsoluteCText path, EntryVisit visit) noexcept {
-    char const* const first = core::detail::c_text_first_(path.c_text());
-    return result_of_restarted([first] {
-               return raw_syscall(DirectoryDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory, first,
-                                  kDirectoryFlags);
-           })
-        .map_err([](Errno error) noexcept { return ListingError{.step = ListingStep::open, .error = error}; })
-        .and_then(
-            [visit](std::uint64_t descriptor) noexcept { return walk_and_close(static_cast<int>(descriptor), visit); });
+    return list_from(kAtCurrentDirectory, core::detail::c_text_first_(path.c_text()), visit);
 }
 
 core::Result<core::Unit, ListingError> list_open_directory_(OpenNumber descriptor, EntryVisit visit) noexcept {
     return walk(descriptor.raw(), visit);
 }
 
+core::Result<core::Unit, ListingError> list_directory_at_(core::IO, core::Block, core::Nondet, OpenNumber directory,
+                                                          EntryVisit visit) noexcept {
+    return list_from(directory.raw(), ".", visit);
+}
+
 class EntryListDoor final : ::foundation::NoObject<EntryListDoor> {
 public:
-    // The entries of the directory path in the byte order of their names,
-    // with at most bound entries (list_entries).
-    [[nodiscard]] static core::Result<EntryList, ListingError> list_(core::Alloc alloc, AbsoluteCText path,
+    // The entries of the directory path relative to the descriptor at, in the
+    // byte order of their names, with at most bound entries (list_entries and
+    // list_entries_at_).  The listing is a new open (open_listing).
+    [[nodiscard]] static core::Result<EntryList, ListingError> list_(core::Alloc alloc, int at, char const* path,
                                                                      EntryBound bound) noexcept;
 };
 
-core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, AbsoluteCText path,
+core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, int at, char const* path,
                                                            EntryBound bound) noexcept {
     using Stored = EntryList::Stored;
     core::SegmentList<Stored> entries{};
@@ -244,7 +264,7 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, Ab
         entries.append(alloc, static_cast<Stored&&>(stored));
         return Visit::proceed;
     };
-    CRUCIBLE_TRY(listed, list_directory_(path, erase_visitor_(keep)));
+    CRUCIBLE_TRY(listed, list_from(at, path, erase_visitor_(keep)));
     static_cast<void>(listed);
     if (is_full) return core::err(ListingError{.step = ListingStep::capacity, .error = Errno::eoverflow});
     std::size_t const count = entries.size();
@@ -274,13 +294,18 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, Ab
                      static_cast<core::HeapArray<std::uint32_t>&&>(order)};
 }
 
+auto list_entries_at_(core::Alloc alloc, core::IO, core::Block, OpenNumber directory, EntryBound bound) noexcept
+    -> core::Result<EntryList, ListingError> {
+    return EntryListDoor::list_(alloc, directory.raw(), ".", bound);
+}
+
 }  // namespace foundation::os::detail
 
 namespace foundation::os {
 
 auto list_entries(core::Alloc alloc, core::IO, core::Block, AbsoluteCText path, EntryBound bound) noexcept
     -> core::Result<EntryList, ListingError> {
-    return detail::EntryListDoor::list_(alloc, path, bound);
+    return detail::EntryListDoor::list_(alloc, kAtCurrentDirectory, core::detail::c_text_first_(path.c_text()), bound);
 }
 
 }  // namespace foundation::os

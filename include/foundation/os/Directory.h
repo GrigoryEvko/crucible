@@ -63,11 +63,15 @@
 //   file door of foundation/os/File.h does.  Only a context gives the tags,
 //   so a body whose context row has no IO lists no directory.
 //
-// A door of the base that holds the descriptor of a directory lists it with
-// detail::list_open_directory_, in the order of the kernel, from the offset
-// of the descriptor, and it keeps the descriptor open.  The tree removal of
-// fixy/os/Fs.h removes each entry that it lists, so its result does not
-// depend on the order.
+// A door of the base that holds the descriptor of a directory lists it in
+// one of two forms.  detail::list_directory_at_ and detail::list_entries_at_
+// list a new open of "." relative to the descriptor, so the offset of the
+// descriptor does not move.  The doors over a handle of fixy/os/Fs.h use
+// them.  detail::list_open_directory_ lists the descriptor itself, in the
+// order of the kernel, from its offset, and it keeps the descriptor open.
+// The tree removal of fixy/os/Fs.h uses it on a descriptor that it opened
+// for the listing, and it removes each entry that it lists, so its result
+// does not depend on the order.
 //
 // The calls of the kernel are in src/foundation/os/Directory.cpp, in
 // functions that are not templates, so the ledger of the rule syscalls names
@@ -221,6 +225,15 @@ template <class Visitor>
 [[nodiscard]] core::Result<core::Unit, ListingError> list_open_directory_(OpenNumber descriptor,
                                                                           EntryVisit visit) noexcept;
 
+// The listing of the directory of the open descriptor directory, in the
+// order of the kernel (Directory.cpp).  It opens "." relative to directory
+// one more time, lists the new descriptor and closes it, so the offset of
+// directory does not move, and each listing gives each entry.  The doors over
+// a handle of fixy/os/Fs.h list through it.
+[[nodiscard]] core::Result<core::Unit, ListingError> list_directory_at_(core::IO io, core::Block block,
+                                                                        core::Nondet nondet, OpenNumber directory,
+                                                                        EntryVisit visit) noexcept;
+
 }  // namespace detail
 
 class EntryList;
@@ -347,5 +360,16 @@ private:
 // n log n compares of names.
 [[nodiscard]] auto list_entries(core::Alloc alloc, core::IO io, core::Block block, AbsoluteCText path,
                                 EntryBound bound) noexcept -> core::Result<EntryList, ListingError>;
+
+namespace detail {
+
+// The entries of the directory of the open descriptor directory in the byte
+// order of their names, with at most bound entries, as list_entries gives
+// them (Directory.cpp).  It lists a new open of "." relative to directory,
+// as list_directory_at_ does, so the offset of directory does not move.
+[[nodiscard]] auto list_entries_at_(core::Alloc alloc, core::IO io, core::Block block, OpenNumber directory,
+                                    EntryBound bound) noexcept -> core::Result<EntryList, ListingError>;
+
+}  // namespace detail
 
 }  // namespace foundation::os
