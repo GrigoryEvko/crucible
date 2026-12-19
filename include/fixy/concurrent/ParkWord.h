@@ -18,15 +18,25 @@
 //               (notify).  A word that holds parked takes the cold wake: an
 //               exchange to running, and a futex wake of the consumer.
 //     consumer  stores parked, runs heavy(), and tests its condition
-//               (park_unless).  A condition that holds stores running and
-//               returns.  Otherwise the consumer waits on the word, with no
-//               deadline, while it holds parked.
+//               (park_unless).  A condition that holds takes the word back
+//               with the exchange of the cold wake, and returns.  Otherwise
+//               the consumer waits on the word, with no deadline, while it
+//               holds parked.
 //   So a notifier that stored its condition before the consumer ran heavy()
 //   has a condition that the test of the consumer reads, or the notifier
 //   reads parked after its light() and wakes the consumer.  No wake is lost,
 //   and the consumer needs no deadline.  The word holds running after each
 //   return of park_unless, so a later park, such as the park of a pipeline
 //   that starts again, starts with no stale parked mark.
+//
+// Race of a wake
+//   A notifier that stores its condition while the consumer runs heavy()
+//   can read parked, and then it pays the futex wake, although the test of
+//   the consumer finds the condition and the consumer does not sleep.  The
+//   heavy side can take microseconds, so the window is wide.  The exchange
+//   of the consumer that takes the word back finds running in that case, and
+//   the park ends with raced_a_wake in place of had_work.  So the owner of
+//   the word can count each wake that a notifier paid.
 //
 // Wake from any thread
 //   wake() wakes a parked consumer for a cause that no notify carries, such as
@@ -101,6 +111,7 @@ enum class ParkEnd : std::uint8_t {
     had_work,  // the condition held after the heavy side, and no wait ran
     woken,  // a notify or a wake ended the wait
     deadline_passed,  // the deadline passed, and no notify came first
+    raced_a_wake,  // the condition held and no wait ran, but a notifier had paid a futex wake (race of a wake)
 };
 
 // The fence and the futex key of a word (the seed).  It copies.
@@ -137,7 +148,6 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
     static constexpr std::uint32_t kParked = WakeWord::kParked;
 
     static void mark_parked_(WakeWord const& word) noexcept { word.word_.store_release(WakeWord::kParked); }
-    static void mark_running_(WakeWord const& word) noexcept { word.word_.store_release(WakeWord::kRunning); }
     [[nodiscard]] static bool is_parked_(WakeWord const& word) noexcept {
         return word.word_.load_acquire() == WakeWord::kParked;
     }
@@ -154,8 +164,9 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
     static void futex_word_(WakeWord const&& word) =
         delete("the futex word borrows its wake word, so a temporary word ends before the wait");
 
-    // The exchange of the cold wake at the deadline of the consumer: true when
-    // the word still held parked, so no notifier woke the consumer.
+    // The exchange of the cold wake by the consumer, after a test that found
+    // its condition or at its deadline: true when the word still held parked,
+    // so no notifier took the word and paid a futex wake.
     [[nodiscard]] static bool take_back_(WakeWord const& word) noexcept {
         return word.word_.exchange_acq_rel(WakeWord::kRunning) == WakeWord::kParked;
     }
@@ -182,16 +193,19 @@ public:
 
     // The consumer: parks on the word until a notify or a wake, unless
     // has_work(parts...) holds after the heavy side of the fence (the
-    // protocol).  True when the condition held and the consumer did not wait.
-    // The parts are the state that the check reads and that the caller owns,
-    // such as the end of a channel, so the check captures no such end.
+    // protocol).  The park ends with had_work when the condition held and no
+    // notifier read the mark, with raced_a_wake when the condition held and a
+    // notifier paid a futex wake first (race of a wake), and with woken after
+    // a wait.  The parts are the state that the check reads and that the
+    // caller owns, such as the end of a channel, so the check captures no such
+    // end.
     template <class Ctx, class HasWork, class... Parts>
         requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
             { static_cast<HasWork&&>(check)(parts...) } noexcept;
             static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
         }
-    bool park_unless(Ctx const& ctx, ::foundation::os::WakeWord const& word, HasWork&& has_work,
-                     Parts&... parts) const noexcept {
+    [[nodiscard]] ParkEnd park_unless(Ctx const& ctx, ::foundation::os::WakeWord const& word, HasWork&& has_work,
+                                      Parts&... parts) const noexcept {
         using Door = ::foundation::os::WakeWordDoor;
         // The consumer posts its open envelopes before it can park, so no
         // remote free waits in its outbox while it sleeps
@@ -202,14 +216,13 @@ public:
         Door::mark_parked_(word);
         fence_.heavy();
         if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
-            Door::mark_running_(word);
-            return true;
+            return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
         }
         Door::count_sleep_(word);
         while (Door::is_parked_(word)) {
             static_cast<void>(::fixy::futex::wait(ctx, Door::futex_word_(word), Door::kParked));
         }
-        return false;
+        return ParkEnd::woken;
     }
 
     // The consumer: parks on the word as park_unless does, until a notify, a
@@ -232,8 +245,7 @@ public:
         Door::mark_parked_(word);
         fence_.heavy();
         if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
-            Door::mark_running_(word);
-            return ParkEnd::had_work;
+            return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
         }
         Door::count_sleep_(word);
         while (Door::is_parked_(word)) {
@@ -293,7 +305,7 @@ public:
             { static_cast<HasWork&&>(check)(parts...) } noexcept;
             static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
         }
-    bool park_unless(Ctx const& ctx, HasWork&& has_work, Parts&... parts) const noexcept {
+    [[nodiscard]] ParkEnd park_unless(Ctx const& ctx, HasWork&& has_work, Parts&... parts) const noexcept {
         return parker_.park_unless(ctx, word_, static_cast<HasWork&&>(has_work), parts...);
     }
 

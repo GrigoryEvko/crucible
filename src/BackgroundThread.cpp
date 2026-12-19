@@ -1072,14 +1072,19 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
             return TraceRing::has_published_entry(ring);
         });
     };
-    // One park on the word of the ring.  A park that slept and ends with no
-    // stop ended at a record, which paid one futex wake, so the stage counts
-    // it (drain_record_wakes).  A record that races a stop counts no wake.
+    // One park on the word of the ring.  A park that slept, or whose test
+    // raced a wake (the race of a wake of fixy/concurrent/ParkWord.h), and
+    // that ends with no stop, cost a record one futex wake, so the stage
+    // counts it (drain_record_wakes).  A record that races a stop counts no
+    // wake.
     auto const park = [&ring_side, &stage, &ctx, &stop, &owner]() noexcept {
-        bool const had_work = ring_side.with_end(stage, [&ctx, &stop](TraceRing::Consumer& ring) noexcept {
-            return TraceRing::park_consumer(ring, ctx, [&stop]() noexcept { return stop.peek(); });
-        });
-        if (!had_work && !stop.peek()) static_cast<void>(owner.drain_record_wakes_.bump());
+        ::fixy::concurrent::ParkEnd const end =
+            ring_side.with_end(stage, [&ctx, &stop](TraceRing::Consumer& ring) noexcept {
+                return TraceRing::park_consumer(ring, ctx, [&stop]() noexcept { return stop.peek(); });
+            });
+        bool const was_woken_by_a_record =
+            end == ::fixy::concurrent::ParkEnd::woken || end == ::fixy::concurrent::ParkEnd::raced_a_wake;
+        if (was_woken_by_a_record && !stop.peek()) static_cast<void>(owner.drain_record_wakes_.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
     // The body of the frame of the batch: it fills the free rows of the batch

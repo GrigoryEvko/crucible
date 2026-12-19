@@ -15,7 +15,7 @@ using NoAllocCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 [[maybe_unused]] void attempt(NoAllocCtx const& ctx, fixy::concurrent::ParkWord const& word) {
-    [[maybe_unused]] bool const had_work = word.park_unless(ctx, []() noexcept { return true; });
+    [[maybe_unused]] fixy::concurrent::ParkEnd const end = word.park_unless(ctx, []() noexcept { return true; });
 }
 
 }  // namespace

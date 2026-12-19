@@ -729,11 +729,11 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 ::fixy::concurrent::ParkWord const word{
                     ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_fenced_fence(ctx))};
                 std::size_t open_at_park = kClasses;
-                bool const is_kept = word.park_unless(ctx, [&open_at_park]() noexcept {
+                ::fixy::concurrent::ParkEnd const end = word.park_unless(ctx, [&open_at_park]() noexcept {
                     open_at_park = open_envelopes_of_thread();
                     return true;
                 });
-                return is_kept && open_at_park == 0;
+                return end == ::fixy::concurrent::ParkEnd::had_work && open_at_park == 0;
             });
             bool const is_home_after_park = holds_each_block(heap);
             for (std::size_t position = 0; position < kOpenBlocks; ++position) {

@@ -704,11 +704,13 @@ public:
     // entry and stop() does not hold (fixy/concurrent/ParkWord.h, the
     // protocol).  Each publish of the producer reads the word of the park,
     // and a cause that no publish carries, such as a stop, ends the park
-    // through wake_consumer.  True when the ring held an entry or stop() held,
-    // and the consumer did not wait.
+    // through wake_consumer.  The end tells whether the consumer waited, and
+    // whether a notifier paid a futex wake that the test of the consumer
+    // raced (ParkEnd of fixy/concurrent/ParkWord.h).
     template <class Ctx, class Stop>
         requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
-    static bool park_consumer(Consumer& consumer, Ctx const& ctx, Stop&& stop) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    [[nodiscard]] static ::fixy::concurrent::ParkEnd park_consumer(Consumer& consumer, Ctx const& ctx,
+                                                                   Stop&& stop) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *consumer.owner_;
         uint64_t const own_tail = consumer.state_.own_tail.get();
         return ring.park_.park_unless(
