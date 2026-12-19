@@ -185,6 +185,12 @@ namespace detail {
 
 TickRate read_tick_rate_() noexcept { return tick_rate_at_load; }
 
+// The budget comes from the rate at each read, so it needs no cell of its
+// own: a few products, on the path of a wait that spins.
+::foundation::os::WaitBudget read_wait_budget_() noexcept {
+    return wait_budget_of(::foundation::os::WaitFacts{}, tick_rate_at_load);
+}
+
 }  // namespace detail
 
 }  // namespace fixy::time

@@ -1,7 +1,7 @@
 // The spin budget of fixy/os/SpinBudget.h: the rate of a counter from fixed
 // counts, the conversion of a budget to ticks, the wait budget of a rate, the
-// rate of the process, the opaque deadline, the two spin forms, the gate of
-// Nondet, and the rule of Determinism.
+// rate and the wait budget of the process, the opaque deadline, the two spin
+// forms, the gate of Nondet, and the rule of Determinism.
 //
 // The determinism test receives one stream of values with a budget of zero,
 // which takes the slower wait after each empty poll, and with the largest
@@ -106,6 +106,16 @@ void test_the_process_has_a_rate(::fixy::BgLoadCtx const& ctx) {
             .raw();
     CRUCIBLE_FATAL_INVARIANT(ticks_of_a_second >= 1000000U);
     CRUCIBLE_FATAL_INVARIANT(ticks_of_a_second <= 10000000000U);
+}
+
+// The start-up hook gave the process the wait budget of the defaults of
+// WaitFacts at its rate: a spin of the default wake cost, and a sign.
+void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
+    eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
+    ::foundation::os::WaitBudget const budget = spin::wait_budget_of_process(nondet);
+    CRUCIBLE_FATAL_INVARIANT(
+        budget == spin::wait_budget_of(::foundation::os::WaitFacts{}, spin::tick_rate_of_process(nondet)));
+    CRUCIBLE_FATAL_INVARIANT(budget.spin_ticks().raw() > 0 && budget.has_sign());
 }
 
 // A budget of zero gives a deadline that passed, and the largest budget a
@@ -268,6 +278,7 @@ int main() {
     test_the_rate_of_fixed_counts();
     test_the_wait_budget_of_the_rate();
     test_the_process_has_a_rate(ctx);
+    test_the_process_has_a_wait_budget(ctx);
     test_a_deadline_after_a_budget(ctx);
     test_a_spin_under_a_nondet_row();
     test_the_two_forms(ctx);

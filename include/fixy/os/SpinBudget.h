@@ -66,6 +66,14 @@
 //   reads no counter, so it takes no tag.  The engine of
 //   foundation/os/WaitEngine.h reads the budget.
 //
+// Wait budget of the process
+//   The wait budget of the process is the defaults of WaitFacts at the rate
+//   of the process, at each read.  A wait of the base that has no
+//   budget of its own, such as the start gate of a thread or the futex wait
+//   of a blocking lock, reads it at its start.  The read of a door of the
+//   base has no gate, because the budget goes only to the engine, and
+//   wait_budget_of_process gives it to a caller with the tag of Nondet.
+//
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
 // is src/fixy/os/SpinBudget.cpp.
 
@@ -169,6 +177,25 @@ namespace detail {
 // fact of the host, so the read takes the bare tag of Nondet.
 [[nodiscard]] inline TickRate tick_rate_of_process(eff::cap::Nondet /*nondet*/) noexcept {
     return detail::read_tick_rate_();
+}
+
+namespace detail {
+
+// The wait budget of the process (wait budget of the process), with no gate.
+// A wait of the base reads it at its start and gives it only to the engine
+// of foundation/os/WaitEngine.h, which gives no value of it to a caller.
+[[nodiscard]] ::foundation::os::WaitBudget read_wait_budget_() noexcept;
+
+}  // namespace detail
+
+// The wait budget of the process: the defaults of WaitFacts at the rate of
+// the process.  Before the start-up hook of the rate, and after a failed
+// calibration, the rate is zero and the budget is WaitBudget::zero(), so a wait
+// then parks at once by design.  The process holds no measured fact of a
+// wait.  The budget is a fact of the host, so the read takes the bare tag of
+// Nondet.
+[[nodiscard]] inline ::foundation::os::WaitBudget wait_budget_of_process(eff::cap::Nondet /*nondet*/) noexcept {
+    return detail::read_wait_budget_();
 }
 
 class SpinDeadline;
