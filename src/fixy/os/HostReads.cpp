@@ -39,8 +39,11 @@ constexpr std::size_t kStatLineBytes = 4096;
 // of 32 bits in 11 characters, so a line of cpu_capacity CPUs fits.
 constexpr std::size_t kInterruptLineBytes = 32768;
 
-// Whether a file of the kernel gave its text.
-enum class FileFound : std::uint8_t {
+// Whether a file of the kernel gave its text.  The base type has the size of
+// a HostReadError, so each alternative of a Result of the two writes each
+// byte of its storage, and a copy of the Result reads no byte that no store
+// wrote.
+enum class FileFound : std::uint32_t {
     present,
     absent,
 };

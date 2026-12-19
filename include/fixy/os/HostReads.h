@@ -92,9 +92,12 @@ enum class HostReadStep : std::uint8_t {
     capacity,
 };
 
-// The error of a read of a host fact: the step and its Errno.
+// The error of a read of a host fact: the step and its Errno.  The byte
+// between them is a named member, so a copy of the error reads no byte that
+// no store wrote.
 struct HostReadError final {
     HostReadStep step = HostReadStep::open;
+    std::uint8_t reserved = 0;
     ::foundation::os::Errno error = ::foundation::os::Errno::eio;
 
     [[nodiscard]] friend constexpr bool operator==(HostReadError, HostReadError) noexcept = default;
