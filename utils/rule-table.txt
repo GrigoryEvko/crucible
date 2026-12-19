@@ -524,6 +524,7 @@ home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroke
 home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the door of the span source to the reservation of a booked span: BookedSpan befriends it, and its one definition gives the reservation only to the feed of the span source, which moves an admitted span into a record
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
 home owner foundation::os::RegularOnlyDoor include/foundation/os/File.h | the door to the open word of a regular file only: OpenHowFlags befriends it, and its one definition gives the word with OPENAT2_REGULAR only to regular_only_word, which takes the proof of the row open_regular_only
+home owner foundation::os::DirectoryRecordDoor include/foundation/os/Directory.h | the door of a listing to the names and the entries that it makes: EntryName and DirectoryEntry befriend it, and its one definition gives them only to the walk of the records, which checks each record, and to the sorted list, which gives back the names that the walk checked
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
 home owner foundation::core::RegionRefDoor include/foundation/core/Region.h | the door of the Region family to the door of a Ref: RefDoor befriends it, and its one definition lends an element of a run only to View, ViewMut, the stage and the cursor of enumerate(), and the door of SegmentList.h, gives the body of get only to the first four and to the door of Array.h, and builds the root stage of enumerate() only for View and the door of Array.h
@@ -719,6 +720,14 @@ witness <foundation/os/File.h> deleted | foundation::os::RegularOnlyDoor | found
 # The bits of openat2 come into an open word only through its door, so no
 # caller builds the word with OPENAT2_REGULAR from two halves.
 witness <foundation/os/OpenFlags.h> private | foundation::os::OpenHowFlags | foundation::os::OpenHowFlags{forge::rvalue<std::uint32_t>(), forge::rvalue<std::uint32_t>()}
+# A name of an entry and an entry come only from the door of a listing, after
+# the checks of their record, so no caller builds a name that holds a "/".
+witness <foundation/os/EntryName.h> private | foundation::os::EntryName | foundation::os::EntryName{forge::rvalue<foundation::core::CText>()}
+witness <foundation/os/Directory.h> private | foundation::os::DirectoryEntry | foundation::os::DirectoryEntry{forge::rvalue<foundation::os::EntryName>(), forge::rvalue<foundation::core::Option<foundation::os::FileType>>(), forge::rvalue<foundation::os::InodeNumber>()}
+witness <foundation/os/Directory.h> deleted | foundation::os::DirectoryRecordDoor | foundation::os::DirectoryRecordDoor{}
+# A sorted list comes only from list_entries, which sorts the names that a
+# listing checked.
+witness <foundation/os/Directory.h> private | foundation::os::EntryList | foundation::os::EntryList{forge::rvalue<foundation::core::SegmentList<foundation::os::EntryList::Stored>>(), forge::rvalue<foundation::core::HeapArray<std::uint32_t>>()}
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}

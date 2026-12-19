@@ -182,6 +182,7 @@ foundation/effects/Effect.cpp | 0.1 | ::foundation::effects::cap
 foundation/effects/Resources.cpp | 2.4 | ::foundation::effects, ::foundation::effects::resource, ::foundation::permissions::permission_rows
 foundation/effects/ThreadClaim.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/heap/HeapScope.cpp | unmeasured | ::foundation::permissions::permission_rows
+foundation/os/Directory.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/File.cpp | unmeasured | ::foundation::os
 foundation/os/WakeWord.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown

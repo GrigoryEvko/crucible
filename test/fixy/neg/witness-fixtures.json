@@ -1832,9 +1832,29 @@
       "constructor": "(?<!~)\\bCommittedRange\\("
     },
     {
+      "name": "neg_witness_os_directoryentry_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bDirectoryEntry\\("
+    },
+    {
+      "name": "neg_witness_os_directoryrecorddoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bDirectoryRecordDoor\\("
+    },
+    {
       "name": "neg_witness_os_duplicatedoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bDuplicateDoor\\("
+    },
+    {
+      "name": "neg_witness_os_entrylist_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEntryList\\("
+    },
+    {
+      "name": "neg_witness_os_entryname_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEntryName\\("
     },
     {
       "name": "neg_witness_os_flagadmitted_direct_construction",
@@ -2604,6 +2624,22 @@
     {
       "type": "foundation::os::OpenHowFlags",
       "header": "foundation/os/OpenFlags.h"
+    },
+    {
+      "type": "foundation::os::EntryName",
+      "header": "foundation/os/EntryName.h"
+    },
+    {
+      "type": "foundation::os::DirectoryEntry",
+      "header": "foundation/os/Directory.h"
+    },
+    {
+      "type": "foundation::os::DirectoryRecordDoor",
+      "header": "foundation/os/Directory.h"
+    },
+    {
+      "type": "foundation::os::EntryList",
+      "header": "foundation/os/Directory.h"
     },
     {
       "type": "foundation::os::StatedCensusKey",
