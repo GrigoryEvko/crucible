@@ -726,7 +726,7 @@ core::Result<FileIdentity, os::Errno> file_identity_(StatusReadKey key, os::Open
     ::stat status{};
     return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, static_cast<void const*>(&status)))
         .map([&status](std::uint64_t) noexcept {
-            return FileIdentity{.device = status.st_dev, .inode = status.st_ino};
+            return FileIdentity{.device = status.st_dev, .inode = os::InodeNumber{status.st_ino}};
         });
 }
 
@@ -767,7 +767,7 @@ void poison_log_(FileIdentity identity) noexcept {
     for (PoisonedLog& log : poisoned_logs.logs) {
         if (index == slot) {
             log.device.store_release(identity.device);
-            log.inode.store_release(identity.inode);
+            log.inode.store_release(identity.inode.raw());
             log.is_marked.store_release(1);
             return;
         }
@@ -779,7 +779,7 @@ bool is_log_poisoned_(FileIdentity identity) noexcept {
     if (poisoned_logs.is_full.load_acquire() != 0) return true;
     for (PoisonedLog const& log : poisoned_logs.logs) {
         if (log.is_marked.load_acquire() != 0 && log.device.load_acquire() == identity.device
-            && log.inode.load_acquire() == identity.inode) {
+            && log.inode.load_acquire() == identity.inode.raw()) {
             return true;
         }
     }

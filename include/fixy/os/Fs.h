@@ -547,9 +547,11 @@ link_beneath_(LinkKey key, ::foundation::os::OpenNumber descriptor, int director
 
 // The identity of a file: the number of its device and the number of its
 // inode.  Each path and each descriptor of one file give the same identity.
+// The inode number is the InodeNumber of foundation/os/Directory.h, the type
+// of the inode number of an entry of a listing.
 struct FileIdentity {
     std::uint64_t device = 0;
-    std::uint64_t inode = 0;
+    ::foundation::os::InodeNumber inode{std::uint64_t{0}};
 };
 
 namespace detail {
