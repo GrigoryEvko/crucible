@@ -416,15 +416,18 @@ struct RemoteDoor;
 
 // The doors of the root for the remote free (the remote free).
 // src/foundation/alloc/Root.cpp holds each body.  No fast path calls one.
-//   claim_envelope_()      the address of a fresh envelope of the envelope
-//                          table of the root, built in zero bytes.  A full
-//                          table ends the process
+//   claim_envelope_()      the Built of a fresh envelope of the envelope
+//                          table of the root, built in zero bytes with its
+//                          link to itself.  A full table ends the process
+//   envelope_view_()       the view of the envelope table: the one door from
+//                          the Built of an envelope to the envelope
 //   push_to_inbox_(owner, envelope)
 //                          pushes the envelope to the HeapInbox of the heap
 //                          of the entry, a heap that a claim took, through
 //                          the heap slot voucher of the root.  The caller
 //                          forms no reference to the HeapState
-[[nodiscard, gnu::cold]] std::uint64_t claim_envelope_() noexcept;
+[[nodiscard, gnu::cold]] EnvelopeBuilt claim_envelope_() noexcept;
+[[nodiscard, gnu::cold]] EnvelopeView envelope_view_() noexcept;
 [[gnu::cold]] void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
 
 // The doors of the window of a claimed heap for the cold bodies of the refill
@@ -953,9 +956,10 @@ private:
     // The envelopes that other heaps post to this heap.  Only the owner
     // takes, and any thread pushes.
     HeapInbox inbox_{};
-    // The address of the first spare envelope of this heap, or zero.  The
-    // first word of a spare envelope holds the address of the next one.
-    std::uint64_t spare_envelopes_ = 0;
+    // The head of the spare list of this heap: the link to the first spare
+    // envelope, or none, and a tag (the envelope table of
+    // foundation/alloc/Envelope.h).  Each spare links the next one.
+    SpareHead spare_head_{};
     // The refills that an envelope of the inbox served with no bitmap work
     // (the census).
     std::uint64_t envelope_refills_ = 0;

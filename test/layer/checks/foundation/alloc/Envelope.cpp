@@ -13,10 +13,17 @@
 
 namespace foundation::alloc {
 
-// An envelope is 8 cache lines: a header of 16 bytes and 62 words.
+// An envelope is 8 cache lines: a header of 24 bytes and 61 words.  The
+// header holds the link of the inbox, the key, the count, the origin, and
+// the links of the envelope table (the envelope table).
 static_assert(sizeof(Envelope) == 512 && alignof(Envelope) == 64);
 static_assert(offsetof(Envelope, link) == 0 && offsetof(Envelope, key) == 8 && offsetof(Envelope, count) == 12
               && offsetof(Envelope, origin) == 14);
+static_assert(offsetof(Envelope, self) == 16 && offsetof(Envelope, next_spare) == 20);
+// An open slot and a spare list name an envelope by a link of 32 bits, and
+// zero is none, so a heap of zero bytes names no envelope.
+static_assert(sizeof(EnvelopeLink) == 4 && sizeof(SpareHead) == 8);
+static_assert(EnvelopeLink{}.is_none() && OutboxSlot{}.envelope.is_none() && Envelope{}.self.is_none());
 static_assert(::foundation::reflect::NamedBytes<Envelope> && ::foundation::reflect::NamedBytes<OutboxSlot>);
 
 // A fresh envelope of the envelope table starts in zero bytes, and so does

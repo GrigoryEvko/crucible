@@ -4009,6 +4009,11 @@ foundation_neg_compile_test(neg_alloc_record_lease_mint_of_a_record_with_no_cell
 foundation_neg_compile_test(neg_record_table_built_from_number
   "is private within this context"
   "neg_record_table_built_from_number\\.cpp:[0-9]+:[0-9]+: error:")
+# Only the claim of the envelope table makes the Built of an envelope, so no
+# raw word names an envelope.
+foundation_neg_compile_test(neg_alloc_envelope_from_a_raw_word
+  "Built<T, Tag>::Built\\(uint32_t\\) .with T = foundation::alloc::Envelope. Tag = foundation::alloc::EnvelopeTableTag.* is private within this context"
+  "neg_alloc_envelope_from_a_raw_word\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_record_table_read_by_index
   "no matching function for call to .foundation::alloc::RecordView<.*>::at\\("
   "neg_record_table_read_by_index\\.cpp:[0-9]+:[0-9]+: error:")

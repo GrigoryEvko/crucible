@@ -17,7 +17,9 @@
 //                                            of the doors that name a node by
 //                                            itself
 //   *lease, lease->member                    the node, while the lease holds it
-//   lease.address(key)                       the address of the node as a word
+//   lease.address(key)                       the address of the node as a word,
+//                                            an identity word and no route
+//                                            back to the node
 //   std::move(lease).end(reason)             ends the lease, with the reason of
 //                                            the caller: the one drop door
 //   queue.push(lease)                        a producer gives the lease and
@@ -184,8 +186,10 @@ public:
     [[nodiscard]] Node* operator->() & noexcept { return node_; }
     [[nodiscard]] Node const* operator->() const& noexcept { return node_; }
 
-    // The address of the node as a word, for an owner that keeps the node
-    // by its address, such as the spare envelopes of a heap.
+    // The address of the node as a word: an identity word of the node, such
+    // as a key of a census or a test, not a route to the node.  No door turns
+    // the word back into a node, and a cast of it to a pointer of a proof
+    // type is a route that the rule proof-routes refuses.
     [[nodiscard]] std::uint64_t address(detail::NodeLeaseKey /*key*/) const noexcept {
         return __builtin_bit_cast(std::uint64_t, node_);
     }

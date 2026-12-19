@@ -210,7 +210,7 @@ void first_free_of_a_foreign_block_claims_a_heap(TestRunnerCtx const& test) {
 }
 
 // The class of the tests of one envelope.  Its bin holds 128 words, so a
-// refill fills 64, and one envelope of 62 words fits.
+// refill fills 64, and one envelope of 61 words fits.
 constexpr std::uint32_t kEnvelopeClass = 5;
 
 void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
@@ -235,8 +235,9 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
             for (std::size_t position = 0; position < alloc::kEnvelopeBlocks.raw(); ++position) {
                 is_one_of_them = is_one_of_them || blocks.words.at(block_at(position)) == first;
             }
-            // The slots of the 62 blocks stay taken: one block is out of the
-            // bin and 61 are in it, so the refill wrote no bitmap.
+            // The slots of the kEnvelopeBlocks blocks stay taken: one block is
+            // out of the bin and the others are in it, so the refill wrote no
+            // bitmap.
             bool const is_from_envelope = census.envelope_refills().raw() == refills_before + 1
                                        && census.taken_slots().raw() == alloc::kEnvelopeBlocks.raw()
                                        && census.binned_blocks().raw() == alloc::kEnvelopeBlocks.raw() - 1U;

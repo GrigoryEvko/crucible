@@ -165,13 +165,19 @@ struct RootDoor {
                                    kProcessSpanRecords, core::enum_name_text(error));
                    });
         os::reserve_read_write(core::ByteCount{kEnvelopeTableBytes}, os::ReserveAlignment::page)
-            .match([&root](os::Reservation table) noexcept { root.envelope_table_.fill(std::move(table)); },
-                   [](os::Errno error) noexcept {
-                       core::fatal("foundation: the root of the allocator got no address space for its envelope "
-                                   "table of {} bytes, with {}.  Raise the address-space limit of the process "
-                                   "(ulimit -v), and start it again.",
-                                   kEnvelopeTableBytes, core::enum_name_text(error));
-                   });
+            .match(
+                [&root](os::Reservation table) noexcept {
+                    os::Reservation& held = *root.envelope_table_.fill(std::move(table));
+                    static_cast<void>(root.envelope_records_.fill(
+                        held, RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{kEnvelopeCount},
+                                          core::ByteCount{kEnvelopeTableBytes}}));
+                },
+                [](os::Errno error) noexcept {
+                    core::fatal("foundation: the root of the allocator got no address space for its envelope "
+                                "table of {} bytes, with {}.  Raise the address-space limit of the process "
+                                "(ulimit -v), and start it again.",
+                                kEnvelopeTableBytes, core::enum_name_text(error));
+                });
         HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
         start_canary(root);
         // The span cache registers its own hooks at its first fill, before
@@ -276,19 +282,34 @@ struct RootDoor {
         static_cast<void>(root.dropped_blocks_.fetch_add_acq_rel(blocks));
     }
 
-    // The address of a fresh envelope of the table, built in its zero bytes
-    // (the envelope table).
-    [[nodiscard]] static std::uint64_t claim_envelope(AllocRoot& root) noexcept {
+    // The Built of a fresh envelope of the table, which the record table
+    // builds with its link to itself (the envelope table).  A claim past
+    // kEnvelopeCount ends the process, so the table builds no envelope
+    // outside its records.
+    [[nodiscard]] static EnvelopeBuilt claim_envelope(AllocRoot& root) noexcept {
         std::uint32_t const taken = root.claimed_envelopes_.fetch_add_acq_rel(1);
         if (taken >= kEnvelopeCount) {
             core::fatal("foundation: the envelope table of the allocator holds {} envelopes, and the heaps hold each "
                         "one, so a remote free gets no envelope",
                         kEnvelopeCount);
         }
-        os::Reservation& table = *root.envelope_table_.get();
-        std::uint64_t const address = table.address_of(table.whole()) + std::uint64_t{taken} * sizeof(Envelope);
-        ::new(__builtin_bit_cast(void*, address)) Envelope{};
-        return address;
+        EnvelopeBuilt const built = root.envelope_records_.get()
+                                        ->build(RecordIndex{taken})
+                                        .match([](EnvelopeBuilt fresh) noexcept { return fresh; },
+                                               [](os::Errno error) noexcept -> EnvelopeBuilt {
+                                                   core::fatal("foundation: the kernel refused "
+                                                               "the commit of an envelope, with "
+                                                               "{}",
+                                                               core::enum_name_text(error));
+                                               });
+        root.envelope_records_.get()->view().at(built)->self = EnvelopeLink{built};
+        return built;
+    }
+
+    // The view of the envelope table: the one door from the Built of an
+    // envelope to the envelope (the envelope table).
+    [[nodiscard]] static EnvelopeView envelope_view(AllocRoot& root) noexcept {
+        return root.envelope_records_.get()->view();
     }
 
     // Pushes the envelope to the inbox of the heap of an owner entry (the
@@ -472,7 +493,9 @@ core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
     return RootDoor::claimed_chunks(alloc_root_, claimed);
 }
 
-std::uint64_t claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
+EnvelopeBuilt claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
+
+EnvelopeView envelope_view_() noexcept { return RootDoor::envelope_view(alloc_root_); }
 
 void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
     RootDoor::push_to_inbox(alloc_root_, owner, static_cast<EnvelopeLease&&>(envelope));

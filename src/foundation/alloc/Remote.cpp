@@ -44,6 +44,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace foundation::alloc {
 
@@ -62,6 +63,14 @@ namespace {
     core::fatal("foundation: a release gave the address {} to the ambient free of the heap {}, and the address is "
                 "outside the window of the heap.  Only a block of the allocator goes back through a release",
                 static_cast<std::uint64_t>(block), std::uint32_t{static_cast<std::uint16_t>(heap)});
+}
+
+// The address of the first word of the envelope, as a number: the cursor of a
+// slot starts there, and a free writes each word through it.  No word turns
+// back into an envelope: the post reaches the envelope through the link of
+// its slot.
+[[nodiscard]] std::uint64_t first_word_of(Envelope const& envelope) noexcept {
+    return __builtin_bit_cast(std::uint64_t, &envelope.blocks);
 }
 
 }  // namespace
@@ -88,12 +97,12 @@ struct RemoteDoor {
     static void post_slot(HeapState& heap, OutboxSlot& slot) noexcept {
         CRUCIBLE_FATAL_INVARIANT(heap.open_envelopes_ != 0);
         --heap.open_envelopes_;
-        std::uint64_t const address = slot.end - sizeof(Envelope);
+        EnvelopeBuilt const built = slot.envelope.built().expect("an open slot links its envelope");
+        Envelope& opened = *envelope_view_().at(built);
         // The envelope of an open slot is in no inbox, and the slot is its
         // one name, so the post makes its lease.
-        EnvelopeLease envelope = core::mint_node_lease<Envelope, &Envelope::link>(
-            core::detail::NodeLeaseKey{}, *__builtin_bit_cast(Envelope*, address));
-        std::uint64_t const first = address + kEnvelopeHeaderBytes;
+        EnvelopeLease envelope = core::mint_node_lease<Envelope, &Envelope::link>(core::detail::NodeLeaseKey{}, opened);
+        std::uint64_t const first = first_word_of(opened);
         envelope->count = EnvelopeWords{core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
                                             .expect("an envelope holds at most kEnvelopeBlocks words")};
         envelope->key = slot.key;
@@ -111,30 +120,32 @@ struct RemoteDoor {
         push_to(owner, static_cast<EnvelopeLease&&>(envelope));
     }
 
-    // The address of a spare envelope of the heap, else of a spare that a
-    // drain of its inbox gives back, else of a fresh one of the envelope
-    // table.  Complexity: O(1) with a spare, else the drain of the inbox.
-    [[nodiscard]] static std::uint64_t take_spare(HeapState& heap) noexcept {
-        if (heap.spare_envelopes_ == 0) static_cast<void>(heap.drain_linked_inbox_(SizeClass{}));
-        std::uint64_t const spare = heap.spare_envelopes_;
-        if (spare == 0) return claim_envelope_();
-        Envelope const& envelope = *__builtin_bit_cast(Envelope const*, spare);
-        heap.spare_envelopes_ = static_cast<std::uint64_t>(envelope.blocks.at(core::index<0>()));
+    // A spare envelope of the heap, else a spare that a drain of its inbox
+    // gives back, else a fresh one of the envelope table.  Complexity: O(1)
+    // with a spare, else the drain of the inbox.
+    [[nodiscard]] static EnvelopeBuilt take_spare(HeapState& heap) noexcept {
+        if (heap.spare_head_.link().is_none()) static_cast<void>(heap.drain_linked_inbox_(SizeClass{}));
+        SpareHead const head = heap.spare_head_;
+        core::Option<EnvelopeBuilt> top = head.link().built();
+        if (top.is_none()) return claim_envelope_();
+        EnvelopeBuilt const spare = std::move(top).expect("the test above found a spare");
+        heap.spare_head_ = head.moved_to(envelope_view_().at(spare)->next_spare);
         heap.spare_count_ = core::checked_sub(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("a heap counts each spare envelope that it holds");
         return spare;
     }
 
     // Keeps the empty envelope as a spare of the heap.  The list of the spares
-    // names the envelope by its address word from then on, so the lease ends.
+    // names the envelope by its link from then on, so the lease ends.
     static void keep_spare(HeapState& heap, EnvelopeLease envelope) noexcept {
         envelope->key = EnvelopeKey::none;
         envelope->count = EnvelopeWords{std::uint16_t{0}};
-        envelope->blocks.set(core::index<0>(), AddressWord{heap.spare_envelopes_});
-        heap.spare_envelopes_ = envelope.address(core::detail::NodeLeaseKey{});
+        EnvelopeBuilt const built = envelope->self.built().expect("the table links each envelope to itself");
+        envelope->next_spare = heap.spare_head_.link();
+        heap.spare_head_ = heap.spare_head_.moved_to(EnvelopeLink{built});
         heap.spare_count_ = core::checked_add(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("the envelope table holds fewer envelopes than a count of 32 bits");
-        static_cast<EnvelopeLease&&>(envelope).end("the spare list of the heap names the envelope by its address");
+        static_cast<EnvelopeLease&&>(envelope).end("the spare list of the heap names the envelope by its link");
     }
 
     // Keeps the drained envelope as a spare of the heap while the heap holds
@@ -171,12 +182,14 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     if (heap_of(owner).is_none()) die_no_owner(block, owner);
     OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
     if (slot.key != EnvelopeKey::none) detail::RemoteDoor::post_slot(*this, slot);
-    std::uint64_t const envelope = detail::RemoteDoor::take_spare(*this);
-    std::uint64_t const first = envelope + kEnvelopeHeaderBytes;
-    *__builtin_bit_cast(AddressWord*, first) = block;
+    EnvelopeBuilt const fresh = detail::RemoteDoor::take_spare(*this);
+    Envelope& opened = *detail::envelope_view_().at(fresh);
+    opened.blocks.set(core::index<0>(), block);
+    std::uint64_t const first = first_word_of(opened);
     slot.cursor = first + sizeof(AddressWord);
-    slot.end = envelope + sizeof(Envelope);
+    slot.end = first + std::uint64_t{kEnvelopeBlocks.raw()} * sizeof(AddressWord);
     slot.key = envelope_key_of(owner, size_class);
+    slot.envelope = EnvelopeLink{fresh};
     ++open_envelopes_;
 }
 

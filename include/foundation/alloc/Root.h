@@ -343,6 +343,7 @@ private:
     // envelope table).
     ::foundation::core::Atomic<std::uint32_t> claimed_envelopes_{0};
     ::foundation::core::Immortal<::foundation::os::Reservation> envelope_table_{};
+    ::foundation::core::Immortal<RecordTable<Envelope, EnvelopeTableTag>> envelope_records_{};
     // The orphan heaps of each node, and the count of the held heaps (the
     // life of a heap).
     NodeStacks<HeapState, HeapSlotTag, detail::HeapOrphanLink::member> orphans_{};

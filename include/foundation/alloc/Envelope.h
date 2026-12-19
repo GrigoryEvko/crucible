@@ -4,11 +4,16 @@
 // of the outbox that fills it (design 7.2).
 //
 //   Envelope           512 bytes of metadata: the link of the inbox of the
-//                      owner, the key, the count and 62 addresses of blocks
-//                      of one class of one owner heap
+//                      owner, the key, the count, the link of the envelope
+//                      to itself and to the next spare, and 61 addresses of
+//                      blocks of one class of one owner heap
+//   EnvelopeTableTag   the tag of the envelope table of the root, and its
+//   EnvelopeBuilt,     tokens: the Built of an envelope, a link to one, and
+//   EnvelopeLink,      the head of a spare list, a link with a tag
+//   SpareHead          (foundation/alloc/Records.h, the envelope table)
 //   EnvelopeKey        the owner heap and the class of an envelope, and none
 //   OutboxSlot         an open envelope of the outbox of a freeing heap: the
-//                      cursor and the end of its words, and its key
+//                      cursor and the end of its words, its key and its link
 //   outbox_slot_of     the slot of (owner, class): (owner + class) & 63
 //
 // Envelope
@@ -16,7 +21,7 @@
 //   envelope of (owner, class) in the outbox of the freeing heap.  The
 //   envelope never touches the freed block.  A full envelope goes to the
 //   inbox of the owner (the IntrusiveMpscQueue of
-//   foundation/core/IntrusiveMpscQueue.h), so 62 remote frees cost one
+//   foundation/core/IntrusiveMpscQueue.h), so 61 remote frees cost one
 //   exchange.  The owner gives the blocks back to its bins or its bitmaps.
 //   It keeps the empty envelope for its own posts while it holds fewer than
 //   kKeptEnvelopes spares.  Else it pushes the envelope back to the inbox of
@@ -33,21 +38,31 @@
 //   key is the kind bit of the device design (kind 1: 31 pairs of an address
 //   and a mark).  The host never sets it.
 //
+// Envelope table
+//   The envelope table of the root is a record table of foundation/alloc/
+//   RecordTable.h, and its claim builds each envelope with its link to
+//   itself.  An open slot and a spare list name an envelope by a link, the
+//   index plus one with none at zero, so a heap of zero bytes names none.
+//   Only the view of the table turns the Built of a link into a Ref of the
+//   envelope, so no word becomes an envelope that the table did not build.
+//   A lease of an envelope gives its Built back through its link to itself.
+//
 // Outbox slot
 //   The slot of (owner, class) is (owner + class) & 63, so a change of the
 //   owner moves to another slot and posts no part-full envelope, as a slot of
 //   the class alone would (design 6, PF3).  A slot is 32 bytes, so its index
 //   is a shift.  The cursor and the end are addresses of the words of the
-//   open envelope, and the envelope starts sizeof(Envelope) bytes before the
-//   end.  A slot with the key none holds no envelope: each slot of a new heap
-//   and of the sentinel, so the first remote free of a slot takes the cold
-//   post.
+//   open envelope, which a free writes, and the link names the envelope for
+//   its post.  A slot with the key none holds no envelope: each slot of a new
+//   heap and of the sentinel, so the first remote free of a slot takes the
+//   cold post.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt, so
 // foundation/alloc/HeapState.h can hold the outbox and the inbox.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
 #include <foundation/core/PowerOfTwo.h>
@@ -79,7 +94,7 @@ using SpareEnvelopes = ::foundation::core::CountOf<SpareEnvelopeTag, std::uint32
 
 // The words of an envelope, the slots of an outbox, and the spare envelopes
 // that a heap keeps before it sends an empty envelope back to its origin.
-inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{62}};
+inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{61}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
 
@@ -121,6 +136,18 @@ inline constexpr std::uint32_t kEnvelopeKindBit = std::uint32_t{1} << 31;
                                   + std::uint32_t{static_cast<std::uint8_t>(size_class)});
 }
 
+struct Envelope;
+
+// The tag of the envelope table of the root, and the tokens of its
+// envelopes: the Built of an envelope, a link to one, and the head of a
+// spare list, a link with a tag (foundation/alloc/Records.h, the envelope
+// table).
+struct EnvelopeTableTag final {};
+using EnvelopeBuilt = Built<Envelope, EnvelopeTableTag>;
+using EnvelopeLink = RecordLink<Envelope, EnvelopeTableTag>;
+using SpareHead = TaggedLink<Envelope, EnvelopeTableTag>;
+using EnvelopeView = RecordView<Envelope, EnvelopeTableTag>;
+
 // One envelope (the envelope): a plain record, whose fields the cold bodies
 // of src/foundation/alloc/Remote.cpp write.  The words lie at the end, so the
 // end of the words is the end of the envelope.  The link does not copy, so an
@@ -136,27 +163,34 @@ struct alignas(64) Envelope final {
     EnvelopeWords count{std::uint16_t{0}};
     // The owner entry of the heap that posted the envelope (the origin).
     ChunkOwner origin{ChunkOwner::none};
-    // The addresses of the freed blocks.  The first word of a spare envelope
-    // holds the address of the next spare envelope of its heap.
+    // The link of the envelope to itself, which the claim of the table
+    // writes, so a lease of the envelope gives its Built back (the envelope
+    // table).
+    EnvelopeLink self{};
+    // The next spare envelope of the heap of a spare envelope, or none.
+    EnvelopeLink next_spare{};
+    // The addresses of the freed blocks.
     ::foundation::core::FixedArray<AddressWord, kEnvelopeBlocks.raw()> blocks{};
 };
 
 // The bytes from the start of an envelope to its first word.
-inline constexpr std::size_t kEnvelopeHeaderBytes = 16;
+inline constexpr std::size_t kEnvelopeHeaderBytes = 24;
 
 // The lease of an envelope that is in no inbox (the nodes of
-// foundation/core/IntrusiveMpscQueue.h): a post makes one from the address of
-// the envelope of its slot, a push to an inbox takes it, and a drain gives
-// one for each envelope that it takes.
+// foundation/core/IntrusiveMpscQueue.h): a post makes one from the Ref of the
+// envelope of the link of its slot, a push to an inbox takes it, and a drain
+// gives one for each envelope that it takes.
 using EnvelopeLease = ::foundation::core::NodeLease<Envelope, &Envelope::link>;
 
-// One slot of the outbox (the outbox slot).
+// One slot of the outbox (the outbox slot): the cursor and the end of the
+// words of the open envelope, its key, and its link, which the post reads.
 struct OutboxSlot final {
     std::uint64_t cursor = 0;
     std::uint64_t end = 0;
     EnvelopeKey key{EnvelopeKey::none};
     std::uint32_t padding = 0;
-    std::uint64_t spare = 0;
+    EnvelopeLink envelope{};
+    std::uint32_t link_padding = 0;
 };
 
 }  // namespace foundation::alloc
