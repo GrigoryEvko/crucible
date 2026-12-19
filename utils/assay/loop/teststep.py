@@ -153,15 +153,18 @@ The host profiles of a test
     which is in the cache of the user.  A profile changes the count of the
     threads of a pool, so it changes the instructions and the timing of a
     test, but no result bit.  So the launcher sets CRUCIBLE_HOST_PROFILE_DIR,
-    which comes before the cache of the user, to an empty directory of the
-    test: BUILD/test-host-profiles/NAME, which it removes and makes again
-    before each run (host_profiles_of()).  A test thus reads the profile that
-    it writes itself, or none, and never the profile of the user.  The
-    variable of the shell does not reach the test and is in no key.  A test
-    with no build directory gets a new directory in the temporary directory
-    of the launcher, which the launcher removes after the test.  The
-    launcher does not move XDG_CACHE_HOME: the root of the caches of the
-    tools, the pinned tools and the cache of ccache stay where they are.
+    which comes before the cache of the user, to a new empty directory of
+    the launch: BUILD/test-host-profiles/crucible-test-PID-RANDOM/NAME
+    (host_profiles_of()).  The launcher removes that directory after the
+    test, and the next launch sweeps the directory of a launcher that a
+    signal ended (assay.core.scratch).  Two launches of one test at the same
+    time thus never remove the directory of the other.  A test reads the
+    profile that it writes itself, or none, and never the profile of the
+    user.  The variable of the shell does not reach the test and is in no
+    key.  A test with no build directory gets the same directory in the
+    temporary directory of the launcher.  The launcher does not move
+    XDG_CACHE_HOME: the root of the caches of the tools, the pinned tools
+    and the cache of ccache stay where they are.
 
 Core dumps
     A death test forks a child that aborts, and the parent waits for the
@@ -313,6 +316,9 @@ import contextlib
 import os
 import sys
 import time
+
+# assay.core.scratch imports pathlib itself, so the launcher pays no import for the name.
+from pathlib import Path
 
 from assay.core import budget as cost_budget
 from assay.core import cache_root, scratch
@@ -1045,25 +1051,29 @@ def level_verdict(level_text: str, build_dir: str | None, name: str) -> int | No
 
 
 def host_profiles_of(build_dir: str | None, name: str, stack: contextlib.ExitStack) -> str:
-    """Return the empty directory of the host profiles of one run of a test (the host profiles of a test).
+    """Return the empty directory of the host profiles of one launch of a test (the host profiles of a test).
+
+    Each launch owns its directory, so two launches of one test at the same time never remove the directory of the
+    other.  The stack removes the directory at the end of the launch, and the next launch sweeps the directory of a
+    launch that a signal ended (assay.core.scratch).
 
     Args:
         build_dir: The absolute build directory of the test, or None
         name: The name of the test, a word with no separator of a path
-        stack: The stack of the run, which removes a directory of a test with no build directory at the end of the run
+        stack: The stack of the launch, which removes its directory at its end
 
     Returns:
-        BUILD/test-host-profiles/NAME, which the function removes and makes again, or a new owned directory in the
-        temporary directory of the launcher for a test with no build directory
+        BUILD/test-host-profiles/crucible-test-PID-RANDOM/NAME, or the same directory NAME in an owned directory of
+        the temporary directory of the launcher for a test with no build directory
     """
-    if build_dir is None:
-        return str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))
-    import shutil
-
-    directory = os.path.join(build_dir, HOST_PROFILES_DIR, name)
-    shutil.rmtree(directory, ignore_errors=True)
-    os.makedirs(directory, exist_ok=True)
-    return directory
+    root = None
+    if build_dir is not None:
+        root = Path(build_dir) / HOST_PROFILES_DIR
+        root.mkdir(parents=True, exist_ok=True)
+    owned = stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL, root))
+    directory = owned / name
+    directory.mkdir()
+    return str(directory)
 
 
 def main(argv: list[str]) -> int:

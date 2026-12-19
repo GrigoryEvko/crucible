@@ -579,19 +579,37 @@ class Planted:
         (user_profiles / "host-0000000000000000.profile").write_text("crucible-host-profile 2\n", encoding="utf-8")
         shell_profiles = self.root / "shell-profiles"
         shell_profiles.mkdir()
-        own = self.build / test_launcher.HOST_PROFILES_DIR / "planted_profiles"
+        # A launch of the same test that runs at the same time, and a launch that a signal ended.
+        profiles = self.build / test_launcher.HOST_PROFILES_DIR
+        label = scratch.TEST_LABEL
+        live = profiles / f"{label}-{os.getpid()}-live" / "planted_profiles"
+        live.mkdir(parents=True)
+        (live / "host-live.profile").write_text("x", encoding="utf-8")
+        left = profiles / f"{label}-{ended_pid()}-left" / "planted_profiles"
+        left.mkdir(parents=True)
         variable = test_launcher.HOST_PROFILES_ENV
-        check = f'test "${variable}" = "{own}" && test -d "${variable}" && test -z "$(ls -A "${variable}")"'
-        write = f'{check} && echo x > "${variable}/host-planted.profile"'
-        environment = {variable: str(shell_profiles), cache_root.HOME_VARIABLE: str(user_cache)}
-        status, _ = self.launch_script("planted_profiles", "sh", "-c", write, **environment)
-        expect(
-            "a test gets the empty directory BUILD/test-host-profiles/NAME in place of the directory of the shell, "
-            "while XDG_CACHE_HOME holds a profile of the user",
-            status == 0,
+        seen = [self.root / "seen-first", self.root / "seen-second"]
+        check = (
+            f'case "${variable}" in {profiles}/{label}-*-*/planted_profiles) ;; *) exit 3 ;; esac '
+            f'&& test -d "${variable}" && test -z "$(ls -A "${variable}")"'
         )
-        status, _ = self.launch_script("planted_profiles", "sh", "-c", check, **environment)
-        expect("the next run of the test gets the directory empty again", status == 0)
+        environment = {variable: str(shell_profiles), cache_root.HOME_VARIABLE: str(user_cache)}
+        for path in seen:
+            write = f'{check} && echo x > "${variable}/host-planted.profile" && echo "${variable}" > "{path}"'
+            status, _ = self.launch_script("planted_profiles", "sh", "-c", write, **environment)
+            expect(
+                "a launch gets an empty directory of its own under BUILD/test-host-profiles in place of the directory "
+                "of the shell, while XDG_CACHE_HOME holds a profile of the user",
+                status == 0,
+            )
+        first, second = (path.read_text(encoding="utf-8") for path in seen)
+        expect("two launches of one test get two directories", first != second)
+        expect(
+            "a launch removes its own directory and the directory of an ended launcher, and keeps the directory of a "
+            "launch that runs",
+            sorted(entry.name for entry in profiles.iterdir()) == [live.parent.name]
+            and (live / "host-live.profile").exists(),
+        )
         expect(
             "the directory of the shell and the profiles of the user stay as they were",
             list(shell_profiles.iterdir()) == [] and len(list(user_profiles.iterdir())) == 1,
