@@ -3,7 +3,8 @@
 // after stop() with an op left in the ring gives pipeline_stopped at once,
 // and does not hang.  A start after the stop reads the op, and a flush then
 // gives Unit.  The wait spins and then parks, so only a context that owns
-// Block and Nondet can flush.
+// Block and Nondet can flush.  A flush over many batches pays at most one
+// notify of the publish stage.
 //
 // The tsan preset runs the same binary, so each notify and each park has a
 // check of ThreadSanitizer.
@@ -50,6 +51,9 @@ static_assert(!Flushes<::fixy::BgDrainCtx> && !Flushes<::fixy::ColdInitCtx>,
 constexpr uint64_t kPeriod = 5;
 constexpr uint64_t kSchemaBase = 0x700;
 constexpr uint64_t kIterations = 8;
+// The ops of the test of a flush over many batches: a fourth of the capacity
+// of the ring, so the ring never refuses an op.
+constexpr uint64_t kManyOps = TraceRing::CAPACITY / 4;
 
 [[nodiscard]] ::fixy::InitLoadCtx startup() noexcept {
     return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
@@ -86,6 +90,25 @@ void test_flush_of_a_running_pipeline(RigLog& shared_log) {
             static_cast<void>(record_ops(ring, 0, kIterations * kPeriod));
             CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
             CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == ring.total_produced());
+            static_cast<void>(std::move(running).stop());
+        });
+}
+
+// A flush over many batches pays at most one notify of the publish stage: the
+// stage notifies only when its count reaches the target of the flush, and not
+// after each batch.  The ring takes the ops faster than the drain takes them,
+// so the flush waits over many batches.
+void test_a_flush_over_many_batches_pays_one_notify(RigLog& shared_log) {
+    RigRing ring{};
+    crucible::with_background_thread(
+        kAlloc, ring.side(), shared_log.side(), {}, [&ring](BackgroundThread const& bt, auto stopped) noexcept {
+            ::foundation::effects::cap::Nondet const nondet =
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest);
+            auto running = std::move(stopped).start(startup());
+            uint64_t const before = bt.flush_notifies(nondet);
+            static_cast<void>(record_ops(ring, 0, kManyOps));
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush_notifies(nondet) <= before + 1);
             static_cast<void>(std::move(running).stop());
         });
 }
@@ -184,6 +207,7 @@ void test_flush_of_a_second_thread_on_a_used_ring(RigLog& shared_log) {
 int main() {
     RigLog shared_log{};
     test_flush_of_a_running_pipeline(shared_log);
+    test_a_flush_over_many_batches_pays_one_notify(shared_log);
     test_flush_of_a_stopped_pipeline(shared_log);
     test_flush_with_no_op_left_after_stop(shared_log);
     test_flush_before_start(shared_log);

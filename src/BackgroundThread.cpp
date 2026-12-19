@@ -1364,9 +1364,10 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(),
                                                         commit.commit_count);
                     // The count comes first, and then the notify wakes each flush
-                    // that parks.  With no flush that parks, the notify is one
-                    // fence and one load.
-                    owner.processed_events_.notify_all(ctx);
+                    // that parks, only when the count reaches the target of the
+                    // flushes (BackgroundThread::flush).  So a flush over many
+                    // batches pays one wake.
+                    owner.notify_settled_flushes_(ctx);
                     owner.provision_meta_log(PublishStage{});
                     return StageStep::Next;
                 });

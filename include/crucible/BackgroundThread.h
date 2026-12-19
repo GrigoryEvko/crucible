@@ -1626,11 +1626,18 @@ public:
     // that never started gives Unit when its ring took no op after the
     // construction, and pipeline_stopped when the ring took one.
     //
-    // The publish stage notifies the event count after each count, and the
-    // pipeline thread notifies it after the stop, so no wake is lost (the
-    // protocol of fixy/concurrent/EventCount.h).  A region callback or a job
-    // of the publish stage must not flush: it would wait on its own stage, so
-    // the check ends the process in each build.
+    // Before each test of its wait, the flush lowers the target of the flushes
+    // (flush_target_) to its own target, and then it reads the count.  The
+    // publish stage reads the target after each count, and it notifies the
+    // event count only when its count reaches the target.  It then raises the
+    // target to kNoFlushTarget before the notify, so a flush that the notify
+    // wakes lowers it again.  Each side runs a sequentially consistent fence
+    // between its write and its read, so either the flush reads the count, or
+    // the publish stage reads the target.  So a flush over many batches pays
+    // one wake, and no wake is lost.  The pipeline thread notifies the event
+    // count after the stop (the protocol of fixy/concurrent/EventCount.h).  A
+    // region callback or a job of the publish stage must not flush: it would
+    // wait on its own stage, so the check ends the process in each build.
     //
     // The head of the ring counts each op that the ring ever took, and the
     // flush compares it with count_processed_ring_ops, so a BackgroundThread
@@ -1647,6 +1654,10 @@ public:
         const uint64_t target_produced =
             ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
         const auto is_settled = [this, target_produced]() noexcept {
+            if (flush_target_.load_acquire() > target_produced) {
+                static_cast<void>(flush_target_.fetch_min_acq_rel(target_produced));
+            }
+            ::fixy::fence_seq_cst();
             return count_processed_ring_ops() >= target_produced
                 || pipeline_run_.load_acquire() != PipelineRun::running;
         };
@@ -2871,12 +2882,48 @@ private:
     alignas(64)::fixy::Atomic<PipelineRun> pipeline_run_{PipelineRun::stopped};
 
     // The event count of each flush that waits.  The publish stage notifies
-    // it after each count of total_processed, and the pipeline thread after
-    // its end.  The count has a line of its own (fixy/concurrent/EventCount.h).
-    // It is mutable, because the const flush parks on it, and two threads can
-    // write it.
+    // it after a count that reaches the target of the flushes, and the
+    // pipeline thread after its end.  The count has a line of its own
+    // (fixy/concurrent/EventCount.h).  It is mutable, because the const flush
+    // parks on it, and two threads can write it.
     mutable ::fixy::concurrent::EventCount processed_events_{};
 
+    // The target of the flushes: no flush waits for a count.
+    static constexpr uint64_t kNoFlushTarget = ~uint64_t{0};
+
+    // The lowest count of processed ring ops that a flush waits for, or
+    // kNoFlushTarget (the flush).  A flush lowers it, and the publish stage
+    // raises it to kNoFlushTarget when its count reaches it.  It has a line of
+    // its own, and it is mutable, because the const flush writes it.
+    alignas(64) mutable ::fixy::Atomic<uint64_t> flush_target_{kNoFlushTarget};
+
+    // The notifies of the flushes that the publish stage issued
+    // (flush_notifies).  The publish stage is the one writer.
+    ::fixy::AtomicMonotonic<uint64_t> flush_notifies_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
+    // Notifies the flushes after a count of the publish stage, when the count
+    // reaches the target of the flushes (the flush): the publish stage then
+    // raises the target, counts the notify and notifies the event count.  With
+    // no flush that waits, the call is one fence and one load.
+    template <class Ctx>
+    void notify_settled_flushes_(Ctx const& ctx) noexcept {
+        ::fixy::fence_seq_cst();
+        if (count_processed_ring_ops() < flush_target_.load_acquire()) return;
+        flush_target_.store_release(kNoFlushTarget);
+        static_cast<void>(flush_notifies_.bump());
+        processed_events_.notify_all(ctx);
+    }
+
+public:
+    // The notifies of the flushes that the publish stage issued: one each
+    // time its count reached the target of the flushes (the flush), so at
+    // most one for each flush.  The count depends on the schedule of the
+    // threads, so the read takes the bare tag of Nondet.
+    [[nodiscard]] uint64_t flush_notifies(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return flush_notifies_.get();
+    }
+
+private:
     // The thread that runs the pipeline, while one runs.  A start gives it a
     // thread, and a stop and the end of this object call request_stop_ and
     // join it.  It is the last data member, so it ends first, and each other
