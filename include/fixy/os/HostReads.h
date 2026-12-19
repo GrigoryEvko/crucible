@@ -43,8 +43,11 @@
 // Parses
 //   Each parse is a pure function of a text, so a test feeds it crafted
 //   text: kernel_clock_of_name, timekeeping_of_texts, idle_driver_of_name,
-//   idle_governor_of_name, cpu_steal_of_line, interrupt_columns_of_line,
-//   timer_counts_of_line and schedstat_of_text.
+//   idle_governor_of_name, cpu_times_of_line, cpu_steal_of_line,
+//   interrupt_columns_of_line, timer_counts_of_line and schedstat_of_text.
+//   cpu_times_of_line is the one parse of a line of /proc/stat: the steal of
+//   each CPU here and the steal share of the start-up hook of
+//   fixy/os/SpinBudget.h read their counts through it.
 //
 // Rate
 //   The ticks of procfs count at the rate of AT_CLKTCK of the auxiliary
@@ -62,12 +65,14 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/FlagBits.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -227,6 +232,62 @@ struct ProcfsTickRate {
 [[nodiscard]] ::foundation::core::Option<SpanNanoseconds> nanoseconds_of(ProcfsTicks ticks,
                                                                          ProcfsTickRate rate) noexcept;
 
+// The counts of a line of the times of the CPUs of /proc/stat that a reader
+// reads: user, nice, system, idle, iowait, irq, softirq and steal.
+inline constexpr std::size_t kCpuTimeCounts = 8;
+
+// The column of each count of a line of the times of the CPUs, in the order
+// of /proc/stat.
+namespace cpu_time_column {
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> user{::foundation::core::index<0>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> nice{::foundation::core::index<1>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> system{::foundation::core::index<2>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> idle{::foundation::core::index<3>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> iowait{::foundation::core::index<4>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> irq{::foundation::core::index<5>()};
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> softirq{::foundation::core::index<6>()};
+// The ticks in which the hypervisor ran another task while the vCPU could
+// run.
+inline constexpr ::foundation::core::Index<kCpuTimeCounts> steal{::foundation::core::index<7>()};
+}  // namespace cpu_time_column
+
+// Whose times a line of /proc/stat holds.
+enum class CpuTimesOwner : std::uint8_t {
+    // The line "cpu" of each CPU together.
+    all_cpus,
+    // The line "cpuN" of the CPU N.
+    one_cpu,
+};
+
+// The times of one line of /proc/stat: whose times it holds, the CPU of a
+// line of one CPU (zero for the line of each CPU together), and its first
+// kCpuTimeCounts counts (the columns).  The array holds the raw ticks,
+// because a FixedArray builds each element empty, and count_at gives each
+// one as ProcfsTicks.
+struct CpuTimes {
+    CpuTimesOwner owner = CpuTimesOwner::all_cpus;
+    CpuIndex cpu{std::uint32_t{0}};
+    ::foundation::core::FixedArray<std::uint64_t, kCpuTimeCounts> ticks{};
+
+    // The count of a column, such as cpu_time_column::steal.
+    [[nodiscard]] constexpr ProcfsTicks count_at(::foundation::core::Index<kCpuTimeCounts> column) const noexcept {
+        return ProcfsTicks{ticks.at(column)};
+    }
+};
+
+// The times of a line "cpu ..." or "cpuN ..." of /proc/stat, or none for each
+// other line.  The parse is a pure function of the text, with no IO and no
+// tag, so each reader of the file keeps its own read.  A line with fewer than
+// kCpuTimeCounts counts, a word that is no number, and a CPU number at or
+// past cpu_capacity give none.  The line can hold more counts after them.
+// Complexity: linear in the line.
+[[nodiscard]] ::foundation::core::Option<CpuTimes> cpu_times_of_line(::foundation::core::TextView line) noexcept;
+
+// The steal share of the times of a line: the steal over the sum of the
+// kCpuTimeCounts counts, in thousandths, or none for a sum of zero or a sum
+// that passes 64 bits.
+[[nodiscard]] ::foundation::core::Option<::foundation::os::StealShare> steal_share_of(CpuTimes const& times) noexcept;
+
 // The steal of one CPU: the ticks in which the hypervisor ran another task
 // while this vCPU could run.
 struct CpuSteal {
@@ -236,8 +297,7 @@ struct CpuSteal {
 
 // The steal of a line "cpuN user nice system idle iowait irq softirq steal
 // ..." of /proc/stat, or none for each other line, such as the line "cpu" of
-// each CPU together.  A line of a CPU with fewer than eight counts, or with a
-// word that is no number, gives none.
+// each CPU together (cpu_times_of_line).
 [[nodiscard]] ::foundation::core::Option<CpuSteal> cpu_steal_of_line(::foundation::core::TextView line) noexcept;
 
 // The steal of each CPU of /proc/stat in the order of the file (the header).

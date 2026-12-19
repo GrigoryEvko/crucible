@@ -1512,6 +1512,7 @@ inline constexpr StatedZero kZeros[] = {
      "the domain of a count of the ticks of the clock of procfs: an empty tag of a count, and no value of it "
      "exists"},
     {^^::fixy::os::ProcfsTickRate, kPayload},
+    {^^::fixy::os::CpuTimes, kPayload},
     {^^::fixy::os::CpuSteal, kPayload},
     {^^::fixy::os::TimerInterrupt,
      "the domain of a count of the interrupts of a local timer: an empty tag of a count, and no value of it exists"},

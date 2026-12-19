@@ -6,6 +6,8 @@
 #include <fixy/os/FileLines.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/TextJoin.h>
 #include <foundation/core/WordCursor.h>
@@ -389,21 +391,44 @@ core::Option<SpanNanoseconds> nanoseconds_of(ProcfsTicks ticks, ProcfsTickRate r
             []() noexcept { return core::Option<SpanNanoseconds>{}; });
 }
 
-core::Option<CpuSteal> cpu_steal_of_line(TextView line) noexcept {
-    // The steal is the eighth count after the label of the CPU.
-    constexpr std::size_t kStealPosition = 7;
+core::Option<CpuTimes> cpu_times_of_line(TextView line) noexcept {
     TextView const prefix{"cpu"};
     core::WordCursor words{line};
-    CRUCIBLE_LET_ELSE(label, words.next(), core::Option<CpuSteal>{});
-    if (!core::starts_with(label, prefix) || label.size() == prefix.size()) return core::Option<CpuSteal>{};
-    CRUCIBLE_LET_ELSE(number, number_of<std::uint32_t>(label.suffix_after(prefix.size())), core::Option<CpuSteal>{});
-    if (number >= ::foundation::algebra::lattices::cpu_capacity) return core::Option<CpuSteal>{};
-    std::uint64_t steal = 0;
-    for (std::size_t position = 0; position <= kStealPosition; ++position) {
-        CRUCIBLE_LET_ELSE(count, next_number<std::uint64_t>(words), core::Option<CpuSteal>{});
-        steal = count;
+    CRUCIBLE_LET_ELSE(label, words.next(), core::Option<CpuTimes>{});
+    if (!core::starts_with(label, prefix)) return core::Option<CpuTimes>{};
+    CpuTimes times{};
+    if (label.size() != prefix.size()) {
+        CRUCIBLE_LET_ELSE(number, number_of<std::uint32_t>(label.suffix_after(prefix.size())),
+                          core::Option<CpuTimes>{});
+        if (number >= ::foundation::algebra::lattices::cpu_capacity) return core::Option<CpuTimes>{};
+        times.owner = CpuTimesOwner::one_cpu;
+        times.cpu = CpuIndex{number};
     }
-    return core::Option<CpuSteal>::some(CpuSteal{.cpu = CpuIndex{number}, .steal = ProcfsTicks{steal}});
+    for (core::Index<kCpuTimeCounts> const column : core::IndexRange<kCpuTimeCounts>{}) {
+        CRUCIBLE_LET_ELSE(count, next_number<std::uint64_t>(words), core::Option<CpuTimes>{});
+        times.ticks.set(column, count);
+    }
+    return core::Option<CpuTimes>::some(times);
+}
+
+core::Option<os_door::StealShare> steal_share_of(CpuTimes const& times) noexcept {
+    using Share = core::Option<os_door::StealShare>;
+    std::uint64_t sum = 0;
+    for (std::uint64_t const count : times.ticks) {
+        CRUCIBLE_LET_ELSE(next, core::checked_add(sum, count), Share{});
+        sum = next;
+    }
+    if (sum == 0) return Share{};
+    // The steal is at most the sum, so the share is at most kWholeShare.
+    std::uint64_t const steal = times.count_at(cpu_time_column::steal).raw();
+    CRUCIBLE_LET_ELSE(share, core::checked_mul_div(steal, std::uint64_t{os_door::kWholeShare.raw()}, sum), Share{});
+    return Share::some(os_door::StealShare{core::saturating_narrow<std::uint32_t>(share)});
+}
+
+core::Option<CpuSteal> cpu_steal_of_line(TextView line) noexcept {
+    CRUCIBLE_LET_ELSE(times, cpu_times_of_line(line), core::Option<CpuSteal>{});
+    if (times.owner != CpuTimesOwner::one_cpu) return core::Option<CpuSteal>{};
+    return core::Option<CpuSteal>::some(CpuSteal{.cpu = times.cpu, .steal = times.count_at(cpu_time_column::steal)});
 }
 
 core::Result<core::HeapArray<CpuSteal>, HostReadError> read_cpu_steal(core::Alloc alloc, core::IO io, core::Block block,

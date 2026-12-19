@@ -98,6 +98,42 @@ void test_parses_the_steal_of_a_line() {
     ::fixy::check::pass(kTest, "the steal of a line of a CPU parses, and each other line gives none\n");
 }
 
+// The steal share of a line: the eighth count over the sum of the eight, in
+// thousandths.  The one parse of /proc/stat gives the line of each CPU
+// together and the line of one CPU, with counts after the eight.  Seven
+// counts, a word that is no number and a count past 2^64 give no times, and a
+// sum of zero or past 2^64 gives no share.
+void test_parses_the_times_and_the_steal_share_of_a_line() {
+    auto const share_of = [](TextView line) noexcept {
+        return host::cpu_times_of_line(line).and_then(
+            [](host::CpuTimes times) noexcept { return host::steal_share_of(times); });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, host::cpu_times_of_line(TextView{"cpu  100 0 100 600 0 0 0 200 0 0"})
+                                    .is_some_and([](host::CpuTimes const& times) noexcept {
+                                        return times.owner == host::CpuTimesOwner::all_cpus
+                                            && times.count_at(host::cpu_time_column::idle).raw() == 600
+                                            && times.count_at(host::cpu_time_column::steal).raw() == 200;
+                                    }));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, share_of(TextView{"cpu  100 0 100 600 0 0 0 200 0 0"})
+                   .is_some_and([](::foundation::os::StealShare share) noexcept { return share.raw() == 200; }));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, share_of(TextView{"cpu  1 0 0 0 0 0 0 0"}).is_some_and([](::foundation::os::StealShare share) noexcept {
+            return share.raw() == 0;
+        }));
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        host::cpu_times_of_line(TextView{"cpu0 1 1 1 1 1 1 1 1"}).is_some_and([](host::CpuTimes const& times) noexcept {
+            return times.owner == host::CpuTimesOwner::one_cpu && times.cpu.raw() == 0;
+        }));
+    CRUCIBLE_TEST_ASSERT(kTest, host::cpu_times_of_line(TextView{"cpu  0 0 0 0 0 0 0"}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, host::cpu_times_of_line(TextView{"cpu  1 1 x 1 1 1 1 1"}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, host::cpu_times_of_line(TextView{"cpu  99999999999999999999 1 1 1 1 1 1 1"}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, share_of(TextView{"cpu  0 0 0 0 0 0 0 0"}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, share_of(TextView{"cpu  18446744073709551615 1 0 0 0 0 0 0"}).is_none());
+    ::fixy::check::pass(kTest, "the times and the steal share of a line of /proc/stat parse\n");
+}
+
 // The header names the CPU of each column, with a gap for an offline CPU.  A
 // word that names no CPU and an empty line give none.
 void test_parses_the_interrupt_columns() {
@@ -253,6 +289,7 @@ int main() {
     test_parses_the_clocksources();
     test_parses_the_idle_names();
     test_parses_the_steal_of_a_line();
+    test_parses_the_times_and_the_steal_share_of_a_line();
     test_parses_the_interrupt_columns();
     test_parses_the_timer_lines();
     test_parses_the_schedstat_and_the_ticks();
