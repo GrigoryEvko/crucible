@@ -3,8 +3,9 @@
 //
 // On aarch64 the hook reads CNTFRQ_EL0.  On x86_64 it reads CPUID through
 // foundation/os/Cpuid.h, and it takes the rate of leaf 0x15 only on an Intel
-// core with no hypervisor.  Each other core takes the calibration against
-// CLOCK_MONOTONIC through the clock door of fixy/os/MonotonicClock.h.
+// core whose hypervisor door (foundation/os/Hypervisor.h) gives the presence
+// absent.  Each other core takes the calibration against CLOCK_MONOTONIC
+// through the clock door of fixy/os/MonotonicClock.h.
 //
 // The calibration reads the clock with no tag of Nondet, because a start-up
 // hook has no context.  The reading leaves the hook only as the rate, and the
@@ -18,6 +19,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/os/Cpuid.h>
+#include <foundation/os/Hypervisor.h>
 #include <foundation/os/SpinHint.h>
 
 #include <cstdint>
@@ -141,18 +143,16 @@ struct ClockSample {
 
 // The rate of leaf 0x15 of an Intel core with no hypervisor: the crystal
 // clock in ECX times the ratio EBX / EAX.  The rate of zero when the core
-// gives no such rate.
+// gives no such rate.  A presence other than absent counts as a guest.
 [[nodiscard]] TickRate read_rate_of_leaf_15() noexcept {
     constexpr std::uint32_t kLeafOfTheCounter = 0x15;
-    constexpr std::uint32_t kLeafOfModel = 1;
-    constexpr std::uint32_t kHypervisorBit = std::uint32_t{1} << 31;
     // "GenuineIntel" in the words EBX, EDX and ECX of leaf 0.
     constexpr std::uint32_t kIntelEbx = 0x756E6547U;
     constexpr std::uint32_t kIntelEdx = 0x49656E69U;
     constexpr std::uint32_t kIntelEcx = 0x6C65746EU;
     ::foundation::os::CpuidWords const vendor = ::foundation::os::read_cpuid(0, 0);
     bool const is_intel = vendor.ebx == kIntelEbx && vendor.edx == kIntelEdx && vendor.ecx == kIntelEcx;
-    bool const is_guest = (::foundation::os::read_cpuid(kLeafOfModel, 0).ecx & kHypervisorBit) != 0;
+    bool const is_guest = ::foundation::os::read_hypervisor_presence() != ::foundation::os::HypervisorPresence::absent;
     if (!is_intel || is_guest || vendor.eax < kLeafOfTheCounter) return TickRate{};
     ::foundation::os::CpuidWords const counter = ::foundation::os::read_cpuid(kLeafOfTheCounter, 0);
     if (counter.eax == 0 || counter.ebx == 0 || counter.ecx == 0) return TickRate{};
