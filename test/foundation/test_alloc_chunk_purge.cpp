@@ -17,6 +17,8 @@
 //   - Each refusal doubles the flips that a chunk waits before the next try,
 //     the purges between skip it with no call, and the purge that the kernel
 //     takes clears its count.
+//   - A child of a fork in the middle of a step takes the place of that
+//     step, and a second step of one process ends it.
 //   - Four threads send chunks through the stacks while a fifth purges.  Each
 //     take ends one life, so the generations of the chunks sum to the takes.
 //     The tsan preset runs it with no suppression.
@@ -33,8 +35,11 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 
@@ -49,6 +54,7 @@ namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
 using ::fixy::TestRunnerCtx;
+using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 
 constexpr std::size_t kWindowBytes = std::size_t{4} << 30;
@@ -292,6 +298,39 @@ void refused_decommit_backs_off(TestRunnerCtx const& test) {
     pass(test, "  refused_decommit_backs_off: PASSED\n");
 }
 
+// The end of a child whose step took the place of the step of its parent.
+constexpr core::TextView kChildPurged{"the child purged past the stopped purge of its parent"};
+
+// A step of a purge that a fork stopped leaves the word of the parent in the
+// child, and the first step of the child takes its place.  A word of the same
+// process is a second step at one time, which ends the process.
+void child_takes_the_place_of_a_stopped_purge(TestRunnerCtx const& test) {
+    // A fork raises the epoch of its child only after an arm
+    // (foundation/os/Fork.h).
+    os::arm_fork_epoch().expect("the C library registers the fork handlers of the base");
+    alloc::ChunkSource source{reserve_test_window()};
+    source.release_chunk(start_next_chunk(source, alloc::HeapId{3}), kNodeZero).expect("a new chunk holds no slab");
+    expect_dies(
+        test,
+        [&source] noexcept {
+            TestRunnerCtx const child{::foundation::effects::testing::test()};
+            ::fixy::pages::mark_purge_running(child, source);
+            static_cast<void>(TestPurger::step(source));
+        },
+        "two purges ran on one chunk source at one time");
+    ::fixy::pages::mark_purge_running(test, source);
+    expect_dies(
+        test,
+        [&source] noexcept {
+            alloc::PurgeStep const step = TestPurger::step(source);
+            if (step.progress == alloc::PurgeProgress::flipped) {
+                core::fatal("the child purged past the stopped purge of its parent");
+            }
+        },
+        kChildPurged);
+    pass(test, "  child_takes_the_place_of_a_stopped_purge: PASSED\n");
+}
+
 // The takes of the cyclers.
 constinit core::Atomic<std::uint32_t> shared_takes{0};
 
@@ -374,6 +413,7 @@ int main() {
     step_bounds_its_runs(test);
     refused_decommit_keeps_the_chunks_dirty(test);
     refused_decommit_backs_off(test);
+    child_takes_the_place_of_a_stopped_purge(test);
     threads_cycle_chunks_beside_a_purger(test);
     pass(test, "test_alloc_chunk_purge: PASSED\n");
     return 0;

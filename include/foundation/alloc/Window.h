@@ -173,7 +173,11 @@
 //   of it after the release dies with a report, and the take unpoisons it.
 //   A fork keeps the stacks: each push and each pop is one compare-and-swap,
 //   so a child sees each record on a stack or off it, and a pop of a thread
-//   that the fork left gives a chunk to no heap of the child.
+//   that the fork left gives a chunk to no heap of the child.  A purge that
+//   the fork stopped leaves its word set in the child, with the fork epoch of
+//   the parent (foundation/os/Fork.h), so the first step of the child takes
+//   its place.  The chunks of the batch of that purge are on no stack, as a
+//   pop of a thread that the fork left gives a chunk to no heap.
 //
 // Purge
 //   The decay reads no clock: the dirty chunks of a node are in two
@@ -548,6 +552,14 @@ private:
     [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
     bytes_of_chunk_(OwnedChunk chunk) noexcept;
 
+    // The word of a step of this process: its fork epoch plus one (the fork
+    // rule of the dirty chunks).
+    [[nodiscard]] static std::uint64_t purge_mark_() noexcept;
+
+    // Stores the word of a step of this process, as a step that runs, for the
+    // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
+    void mark_purge_running_() noexcept { purging_.store_release(purge_mark_()); }
+
     // How one batch of a purge ended (the purge).
     enum class BatchEnd : std::uint8_t {
         // The pop found the older generation of the node empty.
@@ -628,8 +640,9 @@ private:
     NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> dirty_odd_{};
     NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> purged_chunks_{};
     ::foundation::core::Atomic<std::uint32_t> dirty_epoch_{0};
-    // One while a purge runs (the purge).
-    ::foundation::core::Atomic<std::uint32_t> purging_{0};
+    // Zero while no step of a purge runs, else the fork epoch of the process
+    // of the step plus one (the purge and the fork rule of the dirty chunks).
+    ::foundation::core::Atomic<std::uint64_t> purging_{0};
     // The decommits of runs that the kernel refused in the life of the
     // source.  The purger is the one writer.
     ::foundation::core::Atomic<std::uint64_t> refused_decommits_{0};

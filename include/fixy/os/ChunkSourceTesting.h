@@ -11,6 +11,9 @@
 //   bytes_of_chunk(ctx, source, chunk)
 //                    the View of the committed bytes of an owned chunk, or no
 //                    value when its extent holds no range yet
+//   mark_purge_running(ctx, source)
+//                    stores the word of a step of a purge of this process,
+//                    as a step that a fork stops leaves it in the child
 //
 // The purge of a chunk source keeps a chunk dirty when the kernel refuses
 // the decommit of its run, and it leaves the pages of a purged chunk reading
@@ -21,7 +24,9 @@
 // below lends the reservation and the bytes only to the doors of this
 // header, which take a context that owns Test.  A chunk that the caller owns
 // holds no block of another heap, and a dirty chunk is poisoned for
-// AddressSanitizer, so the View is of an owned chunk only.
+// AddressSanitizer, so the View is of an owned chunk only.  The mark of a
+// running purge lets a test fork a child in the state that a fork in the
+// middle of a step leaves, with no race (the fork rule of the dirty chunks).
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  It issues no
 // system call.
@@ -53,12 +58,16 @@ template <class Ctx>
 bytes_of_chunk(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
                ::foundation::alloc::OwnedChunk chunk) noexcept;
 
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void mark_purge_running(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
+
 }  // namespace fixy::pages
 
 // The one definition of the test door of a chunk source.  The home row of
 // utils/rule-table.txt names this header as its one home.  Its members are
-// private, and its three friends are the doors of a test below.  No object
-// of the class exists.
+// private, and its four friends are the doors of a test below.  No object of
+// the class exists.
 class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<ChunkSourceTestingDoor> {
     template <class Ctx>
         requires ::fixy::pages::CtxRefusesDecommits<Ctx>
@@ -71,6 +80,9 @@ class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<C
     friend ::foundation::core::Option<::foundation::core::View<std::uint8_t>>
     fixy::pages::bytes_of_chunk(Ctx const& ctx, ::foundation::alloc::ChunkSource& source,
                                 ::foundation::alloc::OwnedChunk chunk) noexcept;
+    template <class Ctx>
+        requires ::fixy::pages::CtxRefusesDecommits<Ctx>
+    friend void fixy::pages::mark_purge_running(Ctx const& ctx, ::foundation::alloc::ChunkSource& source) noexcept;
 
     [[nodiscard]] static ::foundation::os::Reservation& window_of_(ChunkSource& source) noexcept {
         return source.window_reservation_();
@@ -79,6 +91,7 @@ class foundation::alloc::ChunkSourceTestingDoor final : ::foundation::NoObject<C
     bytes_of_(ChunkSource& source, OwnedChunk chunk) noexcept {
         return source.bytes_of_chunk_(chunk);
     }
+    static void mark_purge_running_(ChunkSource& source) noexcept { source.mark_purge_running_(); }
 };
 
 namespace fixy::pages {
@@ -101,6 +114,12 @@ template <class Ctx>
 bytes_of_chunk(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source,
                ::foundation::alloc::OwnedChunk chunk) noexcept {
     return ::foundation::alloc::ChunkSourceTestingDoor::bytes_of_(source, chunk);
+}
+
+template <class Ctx>
+    requires CtxRefusesDecommits<Ctx>
+void mark_purge_running(Ctx const& /*ctx*/, ::foundation::alloc::ChunkSource& source) noexcept {
+    ::foundation::alloc::ChunkSourceTestingDoor::mark_purge_running_(source);
 }
 
 }  // namespace fixy::pages

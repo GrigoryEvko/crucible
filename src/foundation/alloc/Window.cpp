@@ -22,6 +22,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Side.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -513,8 +514,15 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
     return count == kPurgeBatch ? BatchEnd::full : BatchEnd::emptied;
 }
 
+std::uint64_t ChunkSource::purge_mark_() noexcept { return os::current_fork_epoch().raw() + 1; }
+
 PurgeStep ChunkSource::purge_step_() noexcept {
-    if (purging_.exchange_acq_rel(1) != 0) {
+    // A word of this process is a second step at the same time.  A word of
+    // another fork epoch is a step of a parent that the fork stopped, which
+    // no thread of this process ends, so this step takes its place (the fork
+    // rule of the dirty chunks).
+    std::uint64_t const mark = purge_mark_();
+    if (purging_.exchange_acq_rel(mark) == mark) {
         core::fatal("foundation: two purges ran on one chunk source at one time.  The owner of the writer of the "
                     "purge must keep one purger of the source, such as with the singleton claim of the purger of "
                     "fixy/os/ChunkPurger.h");
