@@ -1,9 +1,9 @@
 // The trust of the host in the cell of fixy/concurrent/ParallelismRule.h:
 // the SMT declaration before the load, and the measure of the profile that
-// the load reads from the directory of the host profiles of the user after
-// it.  CMake sets XDG_CACHE_HOME to a directory of the build and makes its
-// directory of the profiles, so the test never reads or writes the cache of
-// the machine.
+// the load reads from the directory of the host profiles after it.  The test
+// launcher gives the test an empty directory of host profiles of its own in
+// the build directory (CRUCIBLE_HOST_PROFILE_DIR), so the test never reads or
+// writes the cache of the user.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -30,8 +30,10 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 // Writes text into the file of the identity in the directory of the profiles
 // of the switches of the process, and gives whether the write ended.
 [[nodiscard]] bool write_user_profile(ft::HostIdentity const& identity, ::fixy::TextView text) {
-    ft::ProfileDirectory const directory =
-        ft::host_profile_directory_of(*::fixy::env::switches()).expect("CMake sets XDG_CACHE_HOME for the test");
+    ft::ProfileDirectory const directory = ft::host_profile_directory_of(*::fixy::env::switches())
+                                               .expect("the test launcher sets CRUCIBLE_HOST_PROFILE_DIR");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(directory.c_text().view(), "/test-host-profiles/").is_some()
+                                    && ::fixy::ends_with(directory.c_text().view(), "/test_host_trust"));
     ::fixy::AbsolutePath const root =
         ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(directory.c_text().view()))
             .expect("the directory of the profiles is an absolute path");

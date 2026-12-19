@@ -176,9 +176,9 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
 }
 
 // The switches of the test reach the program in the text form that the
-// start-up hook reads.  The test sets a temporary directory and the two cache
-// directories in a copy of the record of the process, and only the temporary
-// directory reaches the program.
+// start-up hook reads.  The test sets a temporary directory, the two cache
+// directories and the directory of the host profiles in a copy of the record
+// of the process, and the two cache directories do not reach the program.
 [[nodiscard]] int check_passes_the_switches() {
     ::fixy::env::Switches switches = *::fixy::env::switches();
     switches.is_warden_quiet = true;
@@ -186,6 +186,7 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
     switches.temporary_directory = ::fixy::env::check_directory_path("/scratch/tmp");
     switches.cache_home = ::fixy::env::check_directory_path("/scratch/cache");
     switches.home = ::fixy::env::check_directory_path("/scratch/home");
+    switches.host_profile_directory = ::fixy::env::check_directory_path("/scratch/profiles");
     fp::ProgramEnvironment environment{};
     if (fp::add_switches(environment, switches).is_err()) return 71;
     if (!holds_value(environment, fp::EnvironmentName{"CRUCIBLE_WARDEN_QUIET"}, "1")) return 72;
@@ -195,6 +196,8 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
     // The cache directories never pass to a program by the switches.
     if (environment.value_of(fp::EnvironmentName{"XDG_CACHE_HOME"}).is_some()) return 76;
     if (environment.value_of(fp::EnvironmentName{"HOME"}).is_some()) return 77;
+    // The directory of the host profiles of a test reaches its program.
+    if (!holds_value(environment, fp::EnvironmentName{"CRUCIBLE_HOST_PROFILE_DIR"}, "/scratch/profiles")) return 78;
     return 0;
 }
 

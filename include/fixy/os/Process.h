@@ -1272,11 +1272,13 @@ detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys,
 // Puts each switch of the record switches that holds a value into
 // environment, in the text form that the start-up hook of
 // fixy/os/Environment.h reads: a switch that is on as 1, a number in decimal
-// digits, and TMPDIR as its path.  DEBUGINFOD_URLS has no entry, because the
-// record keeps only whether its value is empty.  XDG_CACHE_HOME and HOME have
-// no entry: the caller gives a program its cache directory, such as the
-// cache root of a test, so a program never writes to a cache by chance.  The
-// first refusal of a set ends the call.
+// digits, and TMPDIR and CRUCIBLE_HOST_PROFILE_DIR as their paths.  So a
+// program that a test starts reads the host profiles of the test.
+// DEBUGINFOD_URLS has no entry, because the record keeps only whether its
+// value is empty.  XDG_CACHE_HOME and HOME have no entry: the caller gives a
+// program its cache directory, such as the cache root of a test, so a
+// program never writes to a cache by chance.  The first refusal of a set ends
+// the call.
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, EnvironmentError>
 add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switches) noexcept {
     namespace core = ::foundation::core;
@@ -1306,11 +1308,16 @@ add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switc
         [](core::ByteCount pad) noexcept { return core::Option<std::uint64_t>::some(pad.raw()); },
         [] noexcept -> core::Option<std::uint64_t> { return core::none; });
     CRUCIBLE_TRY(_, set_number(pad_bytes, EnvironmentName{"CRUCIBLE_TEST_HEAP_PAD"}));
-    return switches.temporary_directory.match(
-        [&environment](::fixy::env::DirectoryPath const& path) noexcept -> Added {
-            return environment.set(EnvironmentName{"TMPDIR"}, path.c_text().view());
-        },
-        [] noexcept -> Added { return core::Unit{}; });
+    auto const set_path = [&environment](core::Option<::fixy::env::DirectoryPath> const& path,
+                                         EnvironmentName const& name) noexcept -> Added {
+        return path.match(
+            [&environment, &name](::fixy::env::DirectoryPath const& held) noexcept -> Added {
+                return environment.set(name, held.c_text().view());
+            },
+            [] noexcept -> Added { return core::Unit{}; });
+    };
+    CRUCIBLE_TRY(_, set_path(switches.temporary_directory, EnvironmentName{"TMPDIR"}));
+    return set_path(switches.host_profile_directory, EnvironmentName{"CRUCIBLE_HOST_PROFILE_DIR"});
 }
 
 // The gate of the start of a program: the row of execve, and the clock wait of

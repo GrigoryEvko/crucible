@@ -324,10 +324,12 @@ format_host_profile(::foundation::effects::cap::Alloc alloc, HostProfile const& 
 using ProfileDirectory = ::foundation::os::PathText<kPathBytes>;
 
 // The directory of the host profiles of the user in the switches of the
-// environment: crucible/host-profiles under XDG_CACHE_HOME, else under
-// HOME/.cache, else no directory when the switches hold neither path.  The
-// base loses its trailing slashes, so "/" gives "/crucible/host-profiles".
-// Complexity: linear in the paths.
+// environment: CRUCIBLE_HOST_PROFILE_DIR, else crucible/host-profiles under
+// XDG_CACHE_HOME, else under HOME/.cache, else no directory when the switches
+// hold none of the three paths.  The test launcher gives each test its own
+// CRUCIBLE_HOST_PROFILE_DIR in the build directory, so no test reads the
+// profile of the user.  A base loses its trailing slashes, so "/" gives
+// "/crucible/host-profiles".  Complexity: linear in the paths.
 [[nodiscard]] Option<ProfileDirectory> host_profile_directory_of(::fixy::env::Switches const& switches) noexcept;
 
 // The release of the running kernel, as /proc/sys/kernel/osrelease gives it,

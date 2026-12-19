@@ -11,7 +11,11 @@
 //   CRUCIBLE_PERF_PMU_PERIOD_SW=-5    no period: the grammar refuses a sign
 //   CRUCIBLE_TEST_HEAP_PAD=4080       the heap pad of 4080 bytes
 //   TMPDIR=/var/tmp/                  the checked path /var/tmp/
+//   XDG_CACHE_HOME=/var/cache/user    the checked path /var/cache/user
+//   HOME=relative/home                no path: the check refuses a relative path
 //   DEBUGINFOD_URLS absent            off
+// The test launcher sets CRUCIBLE_HOST_PROFILE_DIR to the directory of the
+// host profiles of the test in the build directory.
 // The launcher of the tests drops DEBUGINFOD_URLS, so no test can set it.
 // The values differ between the switches, so a hook that reads a switch
 // into the field of a different switch fails a check.  The check also
@@ -67,6 +71,15 @@ namespace {
     if (!is_cache_home_read) return 12;
     // CMake sets HOME to a relative path, which the check refuses.
     if (switches->home.is_some()) return 13;
+    // The test launcher gives the test the directory of host profiles of its
+    // own in the build directory, so the test reads no cache of the user.
+    bool const is_launcher_directory = switches->host_profile_directory.match(
+        [](fixy::env::DirectoryPath const& path) noexcept {
+            return fixy::find(path.c_text().view(), "/test-host-profiles/").is_some()
+                && fixy::ends_with(path.c_text().view(), "/test_os_environment");
+        },
+        [] noexcept { return false; });
+    if (!is_launcher_directory) return 14;
     if (switches->has_debuginfod_server) return 9;
     // Each call gives the one record of the process, and no copy of it.
     if (!fixy::same_object(fixy::env::switches(), switches)) return 10;

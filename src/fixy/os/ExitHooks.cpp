@@ -121,6 +121,7 @@ constinit Switches switches_at_start{};
         .temporary_directory = read_directory_path("TMPDIR"),
         .cache_home = read_directory_path("XDG_CACHE_HOME"),
         .home = read_directory_path("HOME"),
+        .host_profile_directory = read_directory_path("CRUCIBLE_HOST_PROFILE_DIR"),
     };
 }
 

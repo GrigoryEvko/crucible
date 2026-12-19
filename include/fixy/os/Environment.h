@@ -30,9 +30,9 @@
 namespace fixy::env {
 
 // The largest count of the characters of the path of a directory of the
-// environment: TMPDIR, XDG_CACHE_HOME and HOME.  A program makes paths under
-// such a directory, so the bound keeps most of the kPathBytes characters of a
-// path for them.
+// environment: TMPDIR, XDG_CACHE_HOME, HOME and CRUCIBLE_HOST_PROFILE_DIR.  A
+// program makes paths under such a directory, so the bound keeps most of the
+// kPathBytes characters of a path for them.
 inline constexpr std::size_t kDirectoryPathBytes = 1024;
 
 // The checked path of a directory of the environment.
@@ -142,6 +142,12 @@ struct Switches {
     // for a value that check_directory_path refuses.
     ::foundation::core::Option<DirectoryPath> cache_home{};
     ::foundation::core::Option<DirectoryPath> home{};
+    // CRUCIBLE_HOST_PROFILE_DIR: the directory of the host profiles, in place
+    // of the one under the cache directory of the user.  The test launcher
+    // gives each test an empty directory of its own in the build directory,
+    // so no test reads the cache of the user.  No value stands for an absent
+    // variable and for a value that check_directory_path refuses.
+    ::foundation::core::Option<DirectoryPath> host_profile_directory{};
 };
 
 // The switches that the start-up hook read.  The call gives a Ref of the one

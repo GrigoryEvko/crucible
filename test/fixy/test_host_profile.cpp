@@ -234,8 +234,9 @@ void test_group_level_of_the_matrix() {
         [text]() noexcept { return text.size() == 0; });
 }
 
-// The directory of the profiles is under XDG_CACHE_HOME, else under
-// HOME/.cache, else absent, and a trailing slash of the base drops.
+// The directory of the profiles is CRUCIBLE_HOST_PROFILE_DIR, else under
+// XDG_CACHE_HOME, else under HOME/.cache, else absent, and a trailing slash
+// of the base drops.
 void test_directory_of_the_profiles() {
     ::fixy::env::Switches switches{};
     CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, ""));
@@ -245,7 +246,11 @@ void test_directory_of_the_profiles() {
     CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/var/cache/user/crucible/host-profiles"));
     switches.cache_home = ::fixy::env::check_directory_path("/");
     CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/crucible/host-profiles"));
-    ::fixy::check::pass(kTest, "  the profiles live under XDG_CACHE_HOME, else under HOME/.cache\n");
+    switches.host_profile_directory = ::fixy::env::check_directory_path("/build/test-host-profiles/test_a/");
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/build/test-host-profiles/test_a"));
+    switches.host_profile_directory = ::fixy::env::check_directory_path("/");
+    CRUCIBLE_TEST_ASSERT(kTest, gives_directory(switches, "/"));
+    ::fixy::check::pass(kTest, "  the profiles live in CRUCIBLE_HOST_PROFILE_DIR, else in the cache of the user\n");
 }
 
 // The load of the profile of the user reads the file of the identity of the

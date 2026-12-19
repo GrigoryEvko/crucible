@@ -673,22 +673,30 @@ Option<ProfileDirectory> host_profile_directory_of(::fixy::env::Switches const& 
         while (kept.size() > 0 && base_core::ends_with(kept, "/")) {
             kept = kept.prefix_up_to(kept.size() - 1);
         }
+        // A named directory of the root stays the root.
+        if (kept.size() == 0 && tail.size() == 0) kept = TextView{"/"};
         ProfileDirectory directory{};
         directory.append(kept).expect("a directory of the environment fits a path");
         directory.append(tail).expect("a directory of the environment fits a path");
         return Option<ProfileDirectory>::some(directory);
     };
-    return switches.cache_home.match(
-        [&under](::fixy::env::DirectoryPath const& base) noexcept {
-            return under(base, TextView{"/crucible/host-profiles"});
-        },
-        [&switches, &under]() noexcept {
-            return switches.home.match(
-                [&under](::fixy::env::DirectoryPath const& base) noexcept {
-                    return under(base, TextView{"/.cache/crucible/host-profiles"});
-                },
-                []() noexcept -> Option<ProfileDirectory> { return base_core::none; });
-        });
+    auto const under_home = [&switches, &under]() noexcept {
+        return switches.home.match(
+            [&under](::fixy::env::DirectoryPath const& base) noexcept {
+                return under(base, TextView{"/.cache/crucible/host-profiles"});
+            },
+            []() noexcept -> Option<ProfileDirectory> { return base_core::none; });
+    };
+    auto const under_cache_home = [&switches, &under, &under_home]() noexcept {
+        return switches.cache_home.match(
+            [&under](::fixy::env::DirectoryPath const& base) noexcept {
+                return under(base, TextView{"/crucible/host-profiles"});
+            },
+            under_home);
+    };
+    return switches.host_profile_directory.match(
+        [&under](::fixy::env::DirectoryPath const& named) noexcept { return under(named, TextView{}); },
+        under_cache_home);
 }
 
 FixedText<64> read_kernel_release(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block) noexcept {
