@@ -5,11 +5,14 @@
 // that is all or nothing, and the batch pop that takes the published run.
 // The runs of many threads check the claims: each item leaves the ring
 // exactly one time, and each consumer reads the items of one producer in the
-// order of its pushes.  The tsan preset runs the same binary.
+// order of its pushes.  A thread of a run waits on an event count that its
+// peers notify, so a thread whose peer has no core parks and frees its core.
+// The tsan preset runs the same binary.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/os/ThreadTasks.h>
 
@@ -30,7 +33,12 @@ using ::foundation::core::Atomic;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+// A thread of a run spins for kWaitSpinNanos, and then parks on the event
+// count that a peer notifies after its step.  The spin is longer than a step
+// when each thread has a core, so the threads race with no park.  A thread
+// whose peer has no core parks, and its core runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
 
 // The value of a pop that the walk expects to give an item, or a value that
 // no walk pushes.
@@ -175,11 +183,15 @@ constexpr std::uint32_t kMaxProducers = 8;
 // The shared state of one run.  The consumers count each pop, and each adds
 // the key of each item that it popped, and the square of the key, at its
 // end.  A lost item or an item popped two times moves the count or the sums.
+// A producer waits on room, which each pop notifies, and a consumer waits on
+// items, which each push notifies.
 struct Run {
     Atomic<std::uint32_t> popped{0};
     Atomic<std::uint64_t> key_sum{0};
     Atomic<std::uint64_t> square_sum{0};
     Atomic<bool> has_failed{false};
+    c::EventCount room{};
+    c::EventCount items{};
 };
 
 // The key of an item: its place among each item of the run.
@@ -190,7 +202,10 @@ struct Run {
 // Runs producers and consumers on one ring at the same time.  Each producer
 // pushes kPerProducer items, and the consumers pop until each item left.
 // Each consumer checks that the items of one producer reach it in the order
-// of their pushes.
+// of their pushes.  A producer tries its push in a wait on room, and then
+// notifies items.  A consumer tries its pop in a wait on items until the pop
+// gives an item or each item left, and then notifies room.  The consumer of
+// the last item notifies each other consumer, so each one reads the end.
 template <c::CellSpacing Spacing>
 void run_many_threads(std::uint32_t producers, std::uint32_t consumers) noexcept {
     CRUCIBLE_PRE(producers <= kMaxProducers && producers + consumers <= 16);
@@ -198,23 +213,30 @@ void run_many_threads(std::uint32_t producers, std::uint32_t consumers) noexcept
     Run run{};
     std::uint32_t const total = producers * kPerProducer;
     auto body = [&ring, &run, producers, total](::fixy::thread::BesideIndex index) noexcept {
+        // The door gives the body no context, and a context names the thread
+        // of its owner, so each thread makes its own.
+        ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
         std::uint32_t const who = index.raw();
         if (who < producers) {
             for (std::uint32_t sequence = 0; sequence < kPerProducer; ++sequence) {
-                while (!ring.try_push(Item{.producer = who, .sequence = sequence}))
-                    CRUCIBLE_SPIN_PAUSE;
+                c::wait_for<WaitPolicy>(ctx, run.room, [&ring, who, sequence]() noexcept {
+                    return ring.try_push(Item{.producer = who, .sequence = sequence});
+                });
+                run.items.notify_one(ctx);
             }
             return;
         }
         ::fixy::FixedArray<std::uint32_t, kMaxProducers> next_of{};
         std::uint64_t key_sum = 0;
         std::uint64_t square_sum = 0;
-        while (run.popped.load_acquire() < total) {
-            ::fixy::Option<Item> popped = ring.try_pop(kNondet);
-            if (popped.is_none()) {
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
+        for (;;) {
+            ::fixy::Option<Item> popped{};
+            c::wait_for<WaitPolicy>(ctx, run.items, [&ring, &run, &popped, total]() noexcept {
+                popped = ring.try_pop(kNondet);
+                return popped.is_some() || run.popped.load_acquire() >= total;
+            });
+            if (popped.is_none()) break;
+            run.room.notify_one(ctx);
             Item const item = std::move(popped).expect("the test above found an item");
             if (item.producer >= producers) {
                 run.has_failed.store_release(true);
@@ -227,13 +249,13 @@ void run_many_threads(std::uint32_t producers, std::uint32_t consumers) noexcept
             std::uint64_t const key = key_of(item);
             key_sum += key;
             square_sum += key * key;
-            static_cast<void>(run.popped.fetch_add_acq_rel(1));
+            if (run.popped.fetch_add_acq_rel(1) + 1 == total) run.items.notify_all(ctx);
         }
         static_cast<void>(run.key_sum.fetch_add_acq_rel(key_sum));
         static_cast<void>(run.square_sum.fetch_add_acq_rel(square_sum));
     };
     using Count = ::fixy::thread::BesideCount<16>;
-    ::fixy::thread::run_beside_each(WorkerCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+    ::fixy::thread::run_beside_each(::fixy::BgLoadCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
                                     Count::check(producers + consumers).expect("the count is at most 16"), body,
                                     []() noexcept {})
         .expect("the door starts the producers and the consumers");

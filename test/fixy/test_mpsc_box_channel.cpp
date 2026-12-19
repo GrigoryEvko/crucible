@@ -4,7 +4,8 @@
 // that the ring holds at the end of the channel, the drain in the order of
 // the ring and its refusal while a handle lives, and three producer threads
 // that move many Boxes to one consumer thread.  The tsan preset runs the
-// threaded case.
+// threaded case.  Each thread of that case waits on an event count that its
+// peers notify, so a thread whose peer has no core parks and frees its core.
 //
 // Each test mints the root of its channel where it names the type of the
 // channel, so the brand of the root stays in that scope.  A test ends each
@@ -15,6 +16,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ChannelEnd.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
@@ -322,28 +324,56 @@ constexpr std::uint64_t kParcelsOfProducer = 20000;
     return (producer << 32) | place;
 }
 
+// A thread of the bulk test spins for kWaitSpinNanos, and then parks on the
+// event count that a peer notifies after its step.  The spin is longer than a
+// step when each thread has a core, so the threads race with no park.  A
+// thread whose peer has no core parks, and its core runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+
+// The event counts of the bulk test.  Each producer has a lane of its own, so
+// each producer waits on a room count of its own, and the consumer notifies
+// the room of the producer that the label of each receive names.  A wake of
+// one room count for all producers could reach a producer whose lane is still
+// full.  A producer notifies parcels after each push and after the end of its
+// handle.
+struct BulkSignals {
+    c::EventCountRow<kProducers> room{};
+    c::EventCount parcels{};
+};
+
 // A producer thread of the bulk test.  It takes its handle and pushes each
-// label of its stream in order.  A full ring gives the Box back, and the next
-// push takes it.  The handle ends on the thread, after the last push, so the
-// end of the last producer ends the stream.
-template <class Producer>
+// label of its stream in order.  A full ring gives the Box back, and the push
+// of the next try of the wait on room takes it.  The handle ends on the
+// thread, after the last push, so the end of the last producer ends the
+// stream, and the producer then notifies parcels for that end.
+template <class Producer, class Brand>
 struct ParcelFeeder {
     Producer handle;
     std::uint64_t producer = 0;
+    ::fixy::Ref<BulkSignals, Brand> signals;
 
-    ParcelFeeder(Producer&& lent, std::uint64_t index) noexcept : handle{std::move(lent)}, producer{index} {}
+    ParcelFeeder(Producer&& lent, std::uint64_t index, ::fixy::Ref<BulkSignals, Brand> shared) noexcept
+        : handle{std::move(lent)}, producer{index}, signals{shared} {}
 
-    void operator()() noexcept {
-        Producer local = std::move(handle);
-        for (std::uint64_t place = 0; place < kParcelsOfProducer; ++place) {
-            fixy::Box<Parcel> parcel = make_parcel(label_at(producer, place));
-            for (;;) {
-                fixy::Option<fixy::Box<Parcel>> kept = local.try_push(std::move(parcel));
-                if (kept.is_none()) break;
-                parcel = std::move(kept).expect("a full channel gives the Box back");
-                CRUCIBLE_SPIN_PAUSE;
+    template <class Ctx>
+    void operator()(Ctx const& bg) noexcept {
+        c::EventCount& room =
+            signals->room.at(fixy::Index<kProducers>::check(producer).expect("a producer index is below kProducers"));
+        {
+            Producer local = std::move(handle);
+            for (std::uint64_t place = 0; place < kParcelsOfProducer; ++place) {
+                fixy::Box<Parcel> parcel = make_parcel(label_at(producer, place));
+                c::wait_for<WaitPolicy>(bg, room, local, [&parcel](Producer& held) noexcept {
+                    fixy::Option<fixy::Box<Parcel>> kept = held.try_push(std::move(parcel));
+                    if (kept.is_none()) return true;
+                    parcel = std::move(kept).expect("a full channel gives the Box back");
+                    return false;
+                });
+                signals->parcels.notify_one(bg);
             }
         }
+        signals->parcels.notify_one(bg);
     }
 };
 
@@ -355,38 +385,54 @@ struct ParcelCount {
 };
 
 // The consumer thread of the bulk test.  It owns its handle, receives each
-// Box until the end of the stream, and counts the labels that arrive out of
-// the order of their producer.  It gives back its count, which the caller
-// reads after the join.  The thread calls the drain one time as an rvalue, and
-// the drain ends its handle at the drop door.
-template <class Consumer>
+// Box until the end of the stream in a wait on parcels, and counts the labels
+// that arrive out of the order of their producer.  It notifies the room of the
+// producer of each receive.  It gives back its count, which the caller reads after the
+// join.  The thread calls the drain one time as an rvalue, and the drain ends
+// its handle at the drop door.
+template <class Consumer, class Brand>
 struct ParcelDrain {
     Consumer handle;
+    ::fixy::Ref<BulkSignals, Brand> signals;
     fixy::FixedArray<std::uint64_t, kProducers> next_place{};
 
-    explicit ParcelDrain(Consumer&& consumer) noexcept : handle{std::move(consumer)} {}
+    ParcelDrain(Consumer&& consumer, ::fixy::Ref<BulkSignals, Brand> shared) noexcept
+        : handle{std::move(consumer)}, signals{shared} {}
 
-    [[nodiscard]] ParcelCount operator()() && noexcept {
+    template <class Ctx>
+    [[nodiscard]] ParcelCount operator()(Ctx const& bg) && noexcept {
         ParcelCount count{};
         for (;;) {
-            fixy::Result<fixy::Box<Parcel>, c::NoItem> parcel = handle.try_receive(eff::testing::test().nondet);
-            if (parcel.is_err()) {
-                if (std::move(parcel).err() == fixy::some(c::NoItem::Closed)) {
-                    ::foundation::linear::drop(std::move(handle));
-                    return count;
+            fixy::Option<fixy::Box<Parcel>> parcel{};
+            bool is_closed = false;
+            c::wait_for<WaitPolicy>(bg, signals->parcels, handle, [&parcel, &is_closed](Consumer& consumer) noexcept {
+                fixy::Result<fixy::Box<Parcel>, c::NoItem> received = consumer.try_receive(eff::testing::test().nondet);
+                if (received.is_err()) {
+                    is_closed = std::move(received).err() == fixy::some(c::NoItem::Closed);
+                    return is_closed;
                 }
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
+                parcel = std::move(received).ok();
+                return true;
+            });
+            if (is_closed) {
+                ::foundation::linear::drop(std::move(handle));
+                return count;
             }
-            std::uint64_t const label = label_of(std::move(parcel).ok());
+            std::uint64_t const label = label_of(parcel);
             std::uint64_t const place = label & 0xFFFFFFFFu;
             bool is_known_producer = false;
             for (auto const producer : fixy::Index<kProducers>::check(label >> 32)) {
+                signals->room.at(producer).notify_one(bg);
                 if (next_place.at(producer) != place) ++count.out_of_order;
                 next_place.set(producer, place + 1);
                 is_known_producer = true;
             }
-            if (!is_known_producer) ++count.out_of_order;
+            // A label that names no producer is a failure.  Each producer
+            // then gets a wake, so the test ends on the count of the failure.
+            if (!is_known_producer) {
+                signals->room.notify_each(bg);
+                ++count.out_of_order;
+            }
             ++count.received;
         }
     }
@@ -396,11 +442,12 @@ struct ParcelDrain {
 // consumer handle of the frames.  It gives the count of the consumer.
 template <class First, class Second, class Third, class Consumer>
 [[nodiscard]] ParcelCount move_many_boxes(First&& first, Second&& second, Third&& third, Consumer&& consumer) noexcept {
-    ParcelFeeder first_feed{std::move(first), 0};
-    ParcelFeeder second_feed{std::move(second), 1};
-    ParcelFeeder third_feed{std::move(third), 2};
-    ParcelDrain drain{std::move(consumer)};
-    auto const joined = ::fixy::thread::run_joined(::fixy::BgDrainCtx{eff::testing::bg()},
+    BulkSignals signals{};
+    ParcelFeeder first_feed{std::move(first), 0, ::foundation::core::to(signals)};
+    ParcelFeeder second_feed{std::move(second), 1, ::foundation::core::to(signals)};
+    ParcelFeeder third_feed{std::move(third), 2, ::foundation::core::to(signals)};
+    ParcelDrain drain{std::move(consumer), ::foundation::core::to(signals)};
+    auto const joined = ::fixy::thread::run_joined(::fixy::BgLoadCtx{eff::testing::bg()},
                                                    ::fixy::thread::ThreadOptions{}, std::move(first_feed),
                                                    std::move(second_feed), std::move(third_feed), std::move(drain))
                             .expect("the test starts the three producer threads and the consumer thread");

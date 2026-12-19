@@ -9,7 +9,9 @@
 // channel gives the same stream under the schedule of each seed: the order of
 // its lanes.  The wait of the producer handle, push_waiting, waits by its
 // policy while the channel is full, on a room count that a slow consumer
-// notifies after each receive.
+// notifies after each receive.  Each producer of the other tests also pushes
+// with push_waiting, on the room count of its lane, so a producer whose
+// consumer has no core parks and frees its core.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -66,20 +68,32 @@ enum class Lane : std::uint8_t {
     second = 1,
 };
 
+// The room counts of the producers, one for each lane.  The consumer notifies
+// the room of the lane of each item that it receives.  A merge gives each
+// producer a lane of its own, so a wake of one room count for both producers
+// could reach a producer whose lane is still full.
+using LaneRooms = cc::EventCountRow<2>;
+
+// The room count of a lane.
+[[nodiscard]] cc::EventCount& room_of(LaneRooms& rooms, Lane lane) noexcept {
+    return rooms.at(::fixy::Index<2>::check(static_cast<std::size_t>(lane)).expect("a lane is below two"));
+}
+
 // The body of a producer of kItems items.  The body owns the handle, pushes
-// each item, notifies after each push, and closes the stream at its end.  The
-// item is its count shifted left by one, with the bit of the lane.  It takes
-// the context of the call of run_beside.
+// each item with push_waiting on the room of its lane, notifies after each
+// push, and closes the stream at its end.  The item is its count shifted left
+// by one, with the bit of the lane.  It takes the context of the call of
+// run_beside.
 template <class Producer>
-[[nodiscard]] auto make_producer(cc::EventCount& events, Producer&& producer, Lane lane, std::uint64_t seed) noexcept {
-    return [&events, lane, seed, handle = std::move(producer)](auto const& ctx) mutable noexcept {
+[[nodiscard]] auto make_producer(cc::EventCount& events, LaneRooms& rooms, Producer&& producer, Lane lane,
+                                 std::uint64_t seed) noexcept {
+    return [&events, &rooms, lane, seed, handle = std::move(producer)](auto const& ctx) mutable noexcept {
         auto const lane_bit = static_cast<Item>(lane);
         ::crucible::test::PhiloxStream delays{seed + lane_bit};
+        cc::EventCount& room = room_of(rooms, lane);
         for (Item item = 0; item < kItems; ++item) {
             delay(delays);
-            while (!handle.try_push((item << 1) | lane_bit)) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
+            cc::push_waiting<SpinFirst>(ctx, handle, room, (item << 1) | lane_bit);
             events.notify_one(ctx);
         }
         std::move(handle).close();
@@ -96,10 +110,11 @@ struct Received {
 };
 
 // Receives until the end of the stream, with the tag of each pop, and checks
-// the order of each lane and the turn of the lanes.
+// the order of each lane and the turn of the lanes.  After each item it
+// notifies the room of the lane of the item.
 template <class Policy, class Consumer, typename... PopTag>
-[[nodiscard]] Received receive_each(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, Consumer& consumer,
-                                    PopTag... tag) noexcept {
+[[nodiscard]] Received receive_each(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, LaneRooms& rooms,
+                                    Consumer& consumer, PopTag... tag) noexcept {
     Received result{};
     ::fixy::FixedArray<Item, 2> next{};
     bool is_open = true;
@@ -112,6 +127,7 @@ template <class Policy, class Consumer, typename... PopTag>
         }
         Item const value = std::move(got).expect("the test above found an item");
         ::fixy::Index<2> const lane = ::fixy::Index<2>::check(value & 1).expect("a lane bit is below two");
+        rooms.at(lane).notify_one(ctx);
         Item const expected = next.at(lane);
         result.is_ordered = result.is_ordered && (value >> 1) == expected;
         result.is_in_turn = result.is_in_turn && value == result.count;
@@ -138,22 +154,23 @@ void expect_each_item_then_the_end_of_a_wire(::fixy::BgLoadCtx const& ctx, std::
     using Wire = cc::channel_t<Item, 8, decltype(root)>;
     Wire channel{};
     cc::EventCount events{};
+    LaneRooms rooms{};
     auto [producer_perm, consumer_perm] =
         perm::mint_permission_split<Wire::producer_tag, Wire::consumer_tag>(std::move(root));
     cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                  [&ctx, &events, seed](auto producer, auto consumer) noexcept {
+                  [&ctx, &events, &rooms, seed](auto producer, auto consumer) noexcept {
                       static_assert(CanReceiveWaiting<decltype(consumer), cc::Spin, ::fixy::HotFgCtx>);
                       static_assert(!CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::HotFgCtx>);
                       static_assert(CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::BgLoadCtx>);
-                      auto values =
-                          ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{},
-                                                     make_producer(events, std::move(producer), Lane::first, seed),
-                                                     [&ctx, &events, owned = std::move(consumer)]() mutable noexcept {
-                                                         Received const got = receive_each<Policy>(ctx, events, owned);
-                                                         ::foundation::linear::drop(std::move(owned));
-                                                         return got;
-                                                     })
-                              .expect("the thread door starts a producer");
+                      auto values = ::fixy::thread::run_beside(
+                                        ctx, ::fixy::thread::ThreadOptions{},
+                                        make_producer(events, rooms, std::move(producer), Lane::first, seed),
+                                        [&ctx, &events, &rooms, owned = std::move(consumer)]() mutable noexcept {
+                                            Received const got = receive_each<Policy>(ctx, events, rooms, owned);
+                                            ::foundation::linear::drop(std::move(owned));
+                                            return got;
+                                        })
+                                        .expect("the thread door starts a producer");
                       Received const received = values.at(::fixy::index<1>());
                       CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
                       CRUCIBLE_FATAL_INVARIANT(received.count == kItems);
@@ -164,12 +181,13 @@ void expect_each_item_then_the_end_of_a_wire(::fixy::BgLoadCtx const& ctx, std::
 // which runs through run_beside, and ends the consumer end.  The pack holds
 // the tag of Nondet for a merge and no value for lanes.
 template <class Consumer, class Producer, typename... PopTag>
-[[nodiscard]] Received receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, Consumer&& consumer,
-                                      Producer&& producer, PopTag... tag) noexcept {
+[[nodiscard]] Received receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, LaneRooms& rooms,
+                                      Consumer&& consumer, Producer&& producer, PopTag... tag) noexcept {
     auto values =
         ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(producer),
-                                   [&ctx, &events, receiving = std::move(consumer), tag...]() mutable noexcept {
-                                       Received const got = receive_each<ParkAtOnce>(ctx, events, receiving, tag...);
+                                   [&ctx, &events, &rooms, receiving = std::move(consumer), tag...]() mutable noexcept {
+                                       Received const got =
+                                           receive_each<ParkAtOnce>(ctx, events, rooms, receiving, tag...);
                                        ::foundation::linear::drop(std::move(receiving));
                                        return got;
                                    })
@@ -180,11 +198,12 @@ template <class Consumer, class Producer, typename... PopTag>
 // The continuation of the first producer: it owns the consumer end and the
 // second producer, and it receives beside the second producer.
 template <class Consumer, class Producer, typename... PopTag>
-[[nodiscard]] auto make_receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, Consumer&& consumer,
-                                       Producer&& producer, PopTag... tag) noexcept {
-    return [&ctx, &events, owned = std::move(consumer), second = std::move(producer), tag...]() mutable noexcept {
-        return receive_beside(ctx, events, std::move(owned), std::move(second), tag...);
-    };
+[[nodiscard]] auto make_receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, LaneRooms& rooms,
+                                       Consumer&& consumer, Producer&& producer, PopTag... tag) noexcept {
+    return
+        [&ctx, &events, &rooms, owned = std::move(consumer), second = std::move(producer), tag...]() mutable noexcept {
+            return receive_beside(ctx, events, rooms, std::move(owned), std::move(second), tag...);
+        };
 }
 
 // The gate of the wait of a push: a hot context takes Spin and no policy that
@@ -259,27 +278,29 @@ void expect_each_item_then_the_end_of_a_merge(::fixy::BgLoadCtx const& ctx, std:
         perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(producer_root)};
     cc::EventCount events{};
+    LaneRooms rooms{};
     eff::cap::Nondet const merge = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     // The frame of each producer opens in the frame of the one before it, and
     // the innermost body takes the consumer and the first producer by move.
     cc::with_consumer(
-        channel, std::move(consumer_perm), [&ctx, &channel, &events, merge, seed](auto consumer) noexcept {
+        channel, std::move(consumer_perm), [&ctx, &channel, &events, &rooms, merge, seed](auto consumer) noexcept {
             expect_lent(cc::with_producer(
                 channel, merge,
-                [&ctx, &channel, &events, merge, seed,
+                [&ctx, &channel, &events, &rooms, merge, seed,
                  consumer = std::move(consumer)](auto first_producer) mutable noexcept {
                     expect_lent(cc::with_producer(
                         channel, merge,
-                        [&ctx, &events, merge, seed, consumer = std::move(consumer),
+                        [&ctx, &events, &rooms, merge, seed, consumer = std::move(consumer),
                          first_producer = std::move(first_producer)](auto second_producer) mutable noexcept {
                             auto receive_beside_second = make_receive_beside(
-                                ctx, events, std::move(consumer),
-                                make_producer(events, std::move(second_producer), Lane::second, seed), merge);
-                            auto values = ::fixy::thread::run_beside(
-                                              ctx, ::fixy::thread::ThreadOptions{},
-                                              make_producer(events, std::move(first_producer), Lane::first, seed),
-                                              std::move(receive_beside_second))
-                                              .expect("the thread door starts the first producer");
+                                ctx, events, rooms, std::move(consumer),
+                                make_producer(events, rooms, std::move(second_producer), Lane::second, seed), merge);
+                            auto values =
+                                ::fixy::thread::run_beside(
+                                    ctx, ::fixy::thread::ThreadOptions{},
+                                    make_producer(events, rooms, std::move(first_producer), Lane::first, seed),
+                                    std::move(receive_beside_second))
+                                    .expect("the thread door starts the first producer");
                             Received const received = values.at(::fixy::index<1>());
                             CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
                             CRUCIBLE_FATAL_INVARIANT(received.count == 2 * kItems);
@@ -302,31 +323,33 @@ void expect_the_turn_of_two_lanes(::fixy::BgLoadCtx const& ctx, std::uint64_t se
     auto& channel = parts.channel();
     auto [first_token, second_token] = parts.take_lanes().expect("the first take gives the first set");
     cc::EventCount events{};
+    LaneRooms rooms{};
     // The lend of a lane reads the schedule, so it takes the tag of Nondet.
     eff::cap::Nondet const lend = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     // The frame of each producer opens in the frame of the one before it, and
     // the innermost body takes the consumer and the first producer by move.
     cc::with_consumer(
         channel, std::move(consumer_perm),
-        [&ctx, &events, lend, seed, first_token = std::move(first_token),
+        [&ctx, &events, &rooms, lend, seed, first_token = std::move(first_token),
          second_token = std::move(second_token)](auto consumer) mutable noexcept {
             static_assert(CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::BgLoadCtx>);
             expect_lent(cc::with_producer(
                 lend, std::move(first_token),
-                [&ctx, &events, lend, seed, second_token = std::move(second_token),
+                [&ctx, &events, &rooms, lend, seed, second_token = std::move(second_token),
                  consumer = std::move(consumer)](auto first_producer) mutable noexcept {
                     expect_lent(cc::with_producer(
                         lend, std::move(second_token),
-                        [&ctx, &events, seed, consumer = std::move(consumer),
+                        [&ctx, &events, &rooms, seed, consumer = std::move(consumer),
                          first_producer = std::move(first_producer)](auto second_producer) mutable noexcept {
                             auto receive_beside_second = make_receive_beside(
-                                ctx, events, std::move(consumer),
-                                make_producer(events, std::move(second_producer), Lane::second, seed));
-                            auto values = ::fixy::thread::run_beside(
-                                              ctx, ::fixy::thread::ThreadOptions{},
-                                              make_producer(events, std::move(first_producer), Lane::first, seed),
-                                              std::move(receive_beside_second))
-                                              .expect("the thread door starts the first producer");
+                                ctx, events, rooms, std::move(consumer),
+                                make_producer(events, rooms, std::move(second_producer), Lane::second, seed));
+                            auto values =
+                                ::fixy::thread::run_beside(
+                                    ctx, ::fixy::thread::ThreadOptions{},
+                                    make_producer(events, rooms, std::move(first_producer), Lane::first, seed),
+                                    std::move(receive_beside_second))
+                                    .expect("the thread door starts the first producer");
                             Received const received = values.at(::fixy::index<1>());
                             CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
                             CRUCIBLE_FATAL_INVARIANT(received.is_in_turn);

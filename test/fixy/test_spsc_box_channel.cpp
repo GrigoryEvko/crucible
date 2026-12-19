@@ -1,7 +1,9 @@
 // The SPSC channel of Box values: the push of a Box and the pop of the same
 // object, the give-back of a full ring, the end of the stream, the end of
 // each object that the ring holds at the end of the channel, and two threads
-// that move many Boxes.  The tsan preset runs the threaded case.
+// that move many Boxes.  The tsan preset runs the threaded case.  Each thread
+// of that case waits on an event count that the other thread notifies, so a
+// thread whose peer has no core parks and frees its core.
 //
 // Each test mints the root of its channel where it names the type of the
 // channel, so the brand of the root stays in that scope, and each test ends
@@ -11,6 +13,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ChannelEnd.h>
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/os/ThreadTasks.h>
@@ -184,25 +187,43 @@ void end_of_channel_ends_each_object(fixy::TestRunnerCtx const& test) noexcept {
 
 constexpr std::uint64_t kBulkParcels = 100000;
 
+// A thread of the bulk test spins for kWaitSpinNanos, and then parks on the
+// event count that the other thread notifies after its step.  The spin is
+// longer than a step when each thread has a core, so the threads race with no
+// park.  A thread whose peer has no core parks, and its core runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+
+// The event counts of the bulk test: the consumer notifies room after each
+// pop, and the producer notifies parcels after each push.
+struct BulkSignals {
+    c::EventCount room{};
+    c::EventCount parcels{};
+};
+
 // The producer thread of the bulk test.  It owns its handle and pushes each
-// label in order.  A full ring gives the Box back, and the next push takes it.
-// The thread calls the feeder one time as an rvalue, and the feeder ends its
-// handle at the drop door.
-template <class Producer>
+// label in order.  A full ring gives the Box back, and the push of the next
+// try of the wait on room takes it.  The thread calls the feeder one time as
+// an rvalue, and the feeder ends its handle at the drop door.
+template <class Producer, class Brand>
 struct ParcelFeeder {
     Producer handle;
+    ::fixy::Ref<BulkSignals, Brand> signals;
 
-    explicit ParcelFeeder(Producer&& producer) noexcept : handle{std::move(producer)} {}
+    ParcelFeeder(Producer&& producer, ::fixy::Ref<BulkSignals, Brand> shared) noexcept
+        : handle{std::move(producer)}, signals{shared} {}
 
-    void operator()() && noexcept {
+    template <class Ctx>
+    void operator()(Ctx const& bg) && noexcept {
         for (std::uint64_t label = 0; label < kBulkParcels; ++label) {
             fixy::Box<Parcel> parcel = make_parcel(label);
-            for (;;) {
-                fixy::Option<fixy::Box<Parcel>> kept = handle.try_push(std::move(parcel));
-                if (kept.is_none()) break;
+            c::wait_for<WaitPolicy>(bg, signals->room, handle, [&parcel](Producer& producer) noexcept {
+                fixy::Option<fixy::Box<Parcel>> kept = producer.try_push(std::move(parcel));
+                if (kept.is_none()) return true;
                 parcel = std::move(kept).expect("a full channel gives the Box back");
-                CRUCIBLE_SPIN_PAUSE;
-            }
+                return false;
+            });
+            signals->parcels.notify_one(bg);
         }
         ::foundation::linear::drop(std::move(handle));
     }
@@ -215,24 +236,29 @@ struct ParcelCount {
     std::uint64_t out_of_order = 0;
 };
 
-// The consumer thread of the bulk test.  It owns its handle, pops each Box,
-// and counts the labels that arrive out of order.  It gives back its count,
-// which the caller reads after the join.  The thread calls the drain one time
-// as an rvalue, and the drain ends its handle at the drop door.
-template <class Consumer>
+// The consumer thread of the bulk test.  It owns its handle, pops each Box in
+// a wait on parcels, and counts the labels that arrive out of order.  It
+// notifies room after each pop.  It gives back its count, which the caller
+// reads after the join.  The thread calls the drain one time as an rvalue, and
+// the drain ends its handle at the drop door.
+template <class Consumer, class Brand>
 struct ParcelDrain {
     Consumer handle;
+    ::fixy::Ref<BulkSignals, Brand> signals;
 
-    explicit ParcelDrain(Consumer&& consumer) noexcept : handle{std::move(consumer)} {}
+    ParcelDrain(Consumer&& consumer, ::fixy::Ref<BulkSignals, Brand> shared) noexcept
+        : handle{std::move(consumer)}, signals{shared} {}
 
-    [[nodiscard]] ParcelCount operator()() && noexcept {
+    template <class Ctx>
+    [[nodiscard]] ParcelCount operator()(Ctx const& bg) && noexcept {
         ParcelCount count{};
         while (count.received < kBulkParcels) {
-            fixy::Option<fixy::Box<Parcel>> const parcel = handle.try_pop();
-            if (parcel.is_none()) {
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
+            fixy::Option<fixy::Box<Parcel>> parcel{};
+            c::wait_for<WaitPolicy>(bg, signals->parcels, handle, [&parcel](Consumer& consumer) noexcept {
+                parcel = consumer.try_pop();
+                return parcel.is_some();
+            });
+            signals->room.notify_one(bg);
             if (label_of(parcel) != count.received) ++count.out_of_order;
             ++count.received;
         }
@@ -252,13 +278,14 @@ void two_threads_move_many_boxes(fixy::TestRunnerCtx const& test) noexcept {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, BulkTag>>();
         using BulkChannel = c::box_channel_t<Parcel, 64, decltype(root)>;
         BulkChannel channel{};
+        BulkSignals signals{};
         auto [producer_perm, consumer_perm] =
             perm::mint_permission_split<BulkChannel::producer_tag, BulkChannel::consumer_tag>(std::move(root));
         count = c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                             [](auto producer, auto consumer) noexcept {
-                                 ParcelFeeder feed{std::move(producer)};
-                                 ParcelDrain drain{std::move(consumer)};
-                                 auto const joined = ::fixy::thread::run_joined(::fixy::BgDrainCtx{eff::testing::bg()},
+                             [&signals](auto producer, auto consumer) noexcept {
+                                 ParcelFeeder feed{std::move(producer), ::foundation::core::to(signals)};
+                                 ParcelDrain drain{std::move(consumer), ::foundation::core::to(signals)};
+                                 auto const joined = ::fixy::thread::run_joined(::fixy::BgLoadCtx{eff::testing::bg()},
                                                                                 ::fixy::thread::ThreadOptions{},
                                                                                 std::move(feed), std::move(drain))
                                                          .expect("the test starts the producer thread and the "
