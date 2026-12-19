@@ -117,7 +117,7 @@ void wait_for(RelaxedWord const& word) noexcept {
 }
 
 // The device /dev/null under devices, which must open.
-[[nodiscard]] NullDevice open_null(auto const& ctx, fs::DirectoryHandle const& devices) {
+[[nodiscard]] NullDevice open_null(auto const& ctx, fs::ReadRootHandle const& devices) {
     return fs::mint_character_device_at<fs::DeviceAccess::read_only>(ctx, devices.ref(), "null")
         .expect("/dev/null opens for a read")
         .consume();
@@ -132,7 +132,7 @@ constexpr std::size_t kOpenTries = 64;
 // lowest free number, so a number that a different part of the process freed
 // below the first number comes first.  It closes the descriptor with the first number
 // through the C library, and gives true when it found and closed it.
-[[nodiscard]] bool open_again_and_close(auto const& ctx, fs::DirectoryHandle const& devices, int first_number,
+[[nodiscard]] bool open_again_and_close(auto const& ctx, fs::ReadRootHandle const& devices, int first_number,
                                         std::size_t tries_left) {
     if (tries_left == 0) return false;
     NullDevice null = open_null(ctx, devices);
@@ -145,7 +145,8 @@ constexpr std::size_t kOpenTries = 64;
 // reports no race.
 [[nodiscard]] int check_reused_number_keeps_no_state() {
     BgCtx const ctx{eff::testing::bg()};
-    fs::DirectoryHandle const devices = fs::open_root_directory(ctx, fixy::absolute_path("/dev")).expect("/dev opens");
+    fs::ReadRootHandle const devices =
+        fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/dev")).expect("/dev opens");
     RelaxedWord closed{};
     // Only the thread of a body writes its result, and the main thread reads
     // it after the join, so the result gives the two bodies no edge.

@@ -204,7 +204,7 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
     ::fixy::Result<fs::DirectoryHandle, Errno> made = dir_path.match(
         [](::fixy::AbsolutePath const& path) noexcept {
             return fs::split_final_path(path).and_then([](fs::FinalPath split) noexcept {
-                return fs::open_root_directory(kCtx, split.parent)
+                return fs::open_root_directory<fs::directory_rights>(kCtx, split.parent)
                     .and_then([&split](fs::DirectoryHandle parent) noexcept {
                         fs::make_directory_at(kCtx, parent.ref(), split.name.c_text())
                             .match([](::fixy::Unit) noexcept {}, [](Errno) noexcept {});
@@ -294,7 +294,7 @@ using SanitizedPath = ::fixy::AbsolutePath;
     ::fixy::Option<SeedBytes> read{};
     fs::split_final_path(path)
         .and_then([](fs::FinalPath split) noexcept -> Minted {
-            CRUCIBLE_TRY(directory, fs::open_root_directory(kCtx, split.parent));
+            CRUCIBLE_TRY(directory, fs::open_root_directory<fs::read_root_rights>(kCtx, split.parent));
             return fs::mint_file_at<fs::read_only>(kCtx, directory.ref(), split.name.c_text());
         })
         .match(
@@ -315,7 +315,7 @@ inline constexpr ::foundation::os::EntryBound kCorpusBound =
 // order.  An entry that does not open or read as a file, such as a directory
 // or a symbolic link, gives no seed.  A directory that does not list gives no
 // seed, and the runner reports it.
-inline void add_directory_seeds(SanitizedPath const& path, fs::DirectoryHandle const& dir, SeedList& seeds) noexcept {
+inline void add_directory_seeds(SanitizedPath const& path, fs::ReadRootHandle const& dir, SeedList& seeds) noexcept {
     auto add_entry = [&dir, &seeds](::foundation::os::DirectoryEntry const& entry) noexcept {
         fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), entry.name().c_text())
             .match(
@@ -346,9 +346,9 @@ inline void add_directory_seeds(SanitizedPath const& path, fs::DirectoryHandle c
         SanitizedPath const path = std::move(checked).expect("the argument passed the sanitizer");
         bool is_directory = false;
         bool is_other_entry = false;
-        fs::open_root_directory(kCtx, path)
+        fs::open_root_directory<fs::read_root_rights>(kCtx, path)
             .match(
-                [&](fs::DirectoryHandle dir) noexcept {
+                [&](fs::ReadRootHandle dir) noexcept {
                     is_directory = true;
                     add_directory_seeds(path, dir, seeds);
                 },

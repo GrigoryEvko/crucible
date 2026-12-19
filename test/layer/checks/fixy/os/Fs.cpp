@@ -103,6 +103,20 @@ static_assert(!CtxFitsDirectorySync<IoBlockCtx, sync_op::Fsync, directory_rights
               && !CtxFitsDirectorySync<IoBlockCtx, sync_op::None, directory_rights>);
 static_assert(!CtxFitsSync<IoOnlyCtx, sync_op::Fsync>);
 
+// A root holds one right of a directory or more, and no other right (the
+// root door).  Each named set of a root is such a set.
+static_assert(RootRights<directory_rights> && RootRights<read_root_rights> && RootRights<RightSet::create>);
+static_assert(RootRights<temporary_parent_rights> && RootRights<sweep_root_rights>
+              && RootRights<durable_directory_rights>);
+static_assert(!RootRights<RightSet::none>, "a root with no right opens nothing beneath it");
+static_assert(!RootRights<RightSet::read> && !RootRights<directory_rights | RightSet::write>,
+              "a root holds no right that a directory lacks");
+static_assert(!::fixy::os::HoldsRights<read_root_rights, RightSet::create>
+                  && !::fixy::os::HoldsRights<read_root_rights, RightSet::remove>
+                  && !::fixy::os::HoldsRights<read_root_rights, RightSet::sync>,
+              "a root of a reader writes nothing");
+static_assert(CtxFitsRootOpen<IoBlockCtx, read_root_rights> && !CtxFitsRootOpen<IoBlockCtx, RightSet::read>);
+
 // The rights of each open mode (the rights of fixy/os/Handle.h).  A map
 // reads its file, so the map right goes only with the read right, and an
 // open for an append has no seek right.

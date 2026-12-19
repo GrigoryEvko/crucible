@@ -20,6 +20,6 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     auto const relative = fixy::sanitize_path(fixy::mint_tagged<src::External>(fixy::TextView{"tmp"}))
                               .expect("a relative text passes the sanitizer of a path");
-    [[maybe_unused]] auto opened = fs::open_root_directory(ctx, relative);
+    [[maybe_unused]] auto opened = fs::open_root_directory<fs::read_root_rights>(ctx, relative);
     return 0;
 }

@@ -150,6 +150,24 @@ inline constexpr ::fixy::os::RightSet directory_rights = ::fixy::os::RightSet::l
 // The handle of a directory.
 using DirectoryHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, directory_rights>;
 
+// The rights of a root that a reader opens: a lookup of a path beneath it
+// and a listing of its entries, and no create, no remove and no sync (the
+// root door).
+inline constexpr ::fixy::os::RightSet read_root_rights = ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::list;
+
+// True when Rights names one right of a directory or more, and no right that
+// a directory lacks: the rights that the root door can give (the root door).
+template <::fixy::os::RightSet Rights>
+concept RootRights = Rights != ::fixy::os::RightSet::none && ::fixy::os::HoldsRights<directory_rights, Rights>;
+
+// The handle of a directory with the rights Rights, which the root door gives.
+template <::fixy::os::RightSet Rights>
+    requires RootRights<Rights>
+using RootHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, Rights>;
+
+// The handle of a root that a reader opens.
+using ReadRootHandle = RootHandle<read_root_rights>;
+
 // The handle of a file with no name.
 using TemporaryFile = ::fixy::os::Handle<::fixy::os::kind::File, temporary_file_rights>;
 
@@ -943,9 +961,10 @@ concept CtxFitsCommitAtomic =
     KnownAtomicity<Atomicity> && !std::is_same_v<Atomicity, atomicity::None>
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Atomicity>>;
 
-// The open of a directory at an absolute path (openat).
-template <typename Ctx>
-concept CtxFitsRootOpen = CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+// The open of a directory at an absolute path with the rights Rights
+// (openat).
+template <typename Ctx, ::fixy::os::RightSet Rights>
+concept CtxFitsRootOpen = RootRights<Rights> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
 
 // The open of a directory under a directory with the rights Held (openat2).
 template <typename Ctx, ::fixy::os::RightSet Held>
@@ -989,11 +1008,18 @@ concept CtxFitsImmutableMemoryAdopt = CtxFitsFileCall<Ctx, ::fixy::atom::syscall
 // with the calls under a directory below.  The kernel reads the CText of the
 // path, each character and the zero after them.
 //
+// The caller states the rights of the root, and the root holds no other
+// right: read_root_rights for a root that a reader opens, and
+// directory_rights only for a root that its owner fills and empties.  The
+// door has no default rights, so no call gets the rights to create and to
+// remove without asking for them.  The open is the same for each set of
+// rights, and the type of the handle keeps a reader from a door that writes.
+//
 // Declared here and defined below FileDoor, because FileDoor names it as a
 // friend, and a friend must already have been declared.
-template <eff::IsCtx Ctx>
-    requires CtxFitsRootOpen<Ctx>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsRootOpen<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
 open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 
 // The opens of a path under a directory (the calls under a directory below),
@@ -1067,10 +1093,10 @@ adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descripto
 // The trailing return types are necessary: fixy/os/CpuPinned.h gives the
 // parse reason.
 class FileDoor final : ::foundation::NoObject<FileDoor> {
-    template <eff::IsCtx FriendCtx>
-        requires CtxFitsRootOpen<FriendCtx>
+    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
+        requires CtxFitsRootOpen<FriendCtx, FriendRights>
     friend auto open_root_directory(FriendCtx const&, AbsolutePath const&) noexcept
-        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
+        -> ::foundation::core::Result<RootHandle<FriendRights>, ::foundation::os::Errno>;
 
     template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsFileMintAt<FriendCtx, FriendRights, FriendAtoms...>
@@ -1254,11 +1280,11 @@ sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
     return detail::sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), directory);
 }
 
-template <eff::IsCtx Ctx>
-    requires CtxFitsRootOpen<Ctx>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsRootOpen<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
 open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept {
-    return FileDoor::own_<DirectoryHandle>(
+    return FileDoor::own_<RootHandle<Rights>>(
         FileDoor::open_directory_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat>(ctx),
                                   ::foundation::core::detail::c_text_first_(root.value().c_text().c_text())));
 }
@@ -1914,6 +1940,12 @@ read_pid_namespace(Ctx const& ctx) noexcept {
 
 class TemporaryDirectoryDoor;
 
+// The rights of the root of a temporary directory, the temporary directory of
+// the host: the lookup that opens the new directory, the create that makes
+// it, and the remove that removes it at the end of its owner.
+inline constexpr ::fixy::os::RightSet temporary_parent_rights =
+    ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove;
+
 // The owner of a temporary directory (the temporary directory).
 class [[nodiscard]] TemporaryDirectory final {
 public:
@@ -1973,11 +2005,11 @@ private:
                 keys, ::fixy::os::detail::HandleDoor::owned_descriptor_of(parent_), name_.c_text()));
         }
         directory_ = DirectoryHandle{};
-        parent_ = DirectoryHandle{};
+        parent_ = RootHandle<temporary_parent_rights>{};
     }
 
     // The temporary directory of the host, and the new directory under it.
-    DirectoryHandle parent_{};
+    RootHandle<temporary_parent_rights> parent_{};
     DirectoryHandle directory_{};
     // The absolute path of the new directory, and its name under the parent.
     ::foundation::os::AbsolutePathText<kPathBytes> path_{};
@@ -2025,7 +2057,7 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
     CRUCIBLE_TRY(host_path, sanitize_absolute_path(mint_tagged<tags::source::External>(host))
                                 .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(parent, open_root_directory(ctx, host_path));
+    CRUCIBLE_TRY(parent, open_root_directory<temporary_parent_rights>(ctx, host_path));
     ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
     TemporaryDirectory owner{};
     // The state of the tries: a name is made, a name is in use, or the make
@@ -2113,6 +2145,13 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
 //   a status read and a probe for each entry of the form and of the namespace
 //   of the caller, and the tree removal of each tree of an ended process.
 
+// The rights of the root of a sweep, the temporary directory of the host: the
+// listing of its entries, the lookup of the owner of an entry beneath it,
+// and the remove of a tree.  The sweep makes nothing and syncs nothing, so
+// its root holds no create and no sync.
+inline constexpr ::fixy::os::RightSet sweep_root_rights =
+    ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::list | ::fixy::os::RightSet::remove;
+
 // What a sweep did (the sweep).
 struct SweepReport {
     // The count of the trees that the sweep removed.
@@ -2168,7 +2207,7 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
                  sanitize_absolute_path(mint_tagged<tags::source::External>(detail::host_temporary_text_(switches)))
                      .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(host, open_root_directory(ctx, host_path));
+    CRUCIBLE_TRY(host, open_root_directory<sweep_root_rights>(ctx, host_path));
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
     int const host_number = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
     SweepReport report{};
@@ -2691,6 +2730,14 @@ template <ReplaceCommit Commit>
 using DurableCommitted =
     std::conditional_t<std::is_same_v<Commit, atomicity::Rename>, ::foundation::core::Unit, ReplaceOutcome>;
 
+// The rights of a directory under which a door puts a durable file: the
+// lookup and the create of the file, the remove of a file of a failed step,
+// and the sync of the entry.  A root of a writer of durable files asks for
+// this set.
+inline constexpr ::fixy::os::RightSet durable_directory_rights =
+    ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove
+    | ::fixy::os::RightSet::sync;
+
 // The gate of a durable file with the commit Commit under a directory with
 // the rights Held: the open of a file with no name under the directory, the
 // second handle of the directory, the link or the rename of the commit and
@@ -2698,11 +2745,9 @@ using DurableCommitted =
 // The mint makes the keys of the remove of a name after an error from its
 // context, and the file holds them, so the end of the file needs no context.
 template <typename Ctx, typename Commit, ::fixy::os::RightSet Held>
-concept CtxFitsDurableFileAt =
-    ReplaceCommit<Commit> && CtxFitsTemporaryMint<Ctx, Held>
-    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::unlinkat>
-    && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
-                                         | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::sync>;
+concept CtxFitsDurableFileAt = ReplaceCommit<Commit> && CtxFitsTemporaryMint<Ctx, Held>
+                            && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::unlinkat>
+                            && ::fixy::os::HoldsRights<Held, durable_directory_rights>;
 
 // The commit of a durable file with the commit Commit: the rename of the
 // commit beneath the directory of the file.

@@ -184,8 +184,11 @@ void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permiss
             .expect("the second map of the memory");
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 11) && shares_a_word(second, first, 1, 13));
 
-    fs::DirectoryHandle const descriptors =
-        fs::open_root_directory(ctx, fixy::absolute_path("/proc/self/fd/")).expect("/proc/self/fd opens");
+    // The open below has a mode that can make its file, so the root asks for
+    // lookup and create, and the kernel refuses the open by the type.
+    constexpr fixy::os::RightSet kOpenRights = fixy::os::RightSet::lookup | fixy::os::RightSet::create;
+    fs::RootHandle<kOpenRights> const descriptors =
+        fs::open_root_directory<kOpenRights>(ctx, fixy::absolute_path("/proc/self/fd/")).expect("/proc/self/fd opens");
     NumberText const name = number_of(minted.memory);
     using OpenReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
     Errno const link_error =
@@ -232,8 +235,8 @@ void keeps_its_size_for_each_descriptor(IoBlockCtx const& ctx, perm::Permission<
 // the process with SIGBUS when the file gets shorter.
 template <class Brand>
 void shows_the_risk_of_the_licence(IoBlockCtx const& ctx, perm::Permission<FileRegion, Brand> const& owner) {
-    fs::DirectoryHandle const directory =
-        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+    fs::RootHandle<fixy::os::RightSet::create> const directory =
+        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     fs::TemporaryFile const file =
         fs::mint_temporary_file_at(ctx, directory.ref())
             .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },

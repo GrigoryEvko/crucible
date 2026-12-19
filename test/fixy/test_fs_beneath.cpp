@@ -57,7 +57,7 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // The handle of the directory at the absolute path, which must open.
 [[nodiscard]] fs::DirectoryHandle directory_at(fixy::AbsolutePath const& path) {
     IoBlockCtx const ctx{eff::testing::test()};
-    return fs::open_root_directory(ctx, path).expect("each directory of the test opens");
+    return fs::open_root_directory<fs::directory_rights>(ctx, path).expect("each directory of the test opens");
 }
 
 // The error of a result, or the zero Errno for a result that holds a value.

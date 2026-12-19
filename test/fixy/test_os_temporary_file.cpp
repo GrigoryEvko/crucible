@@ -49,7 +49,8 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // its own size.
 [[nodiscard]] int check_temporary_file_takes_bytes() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const temporary = fs::open_root_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
+    fs::RootHandle<fixy::os::RightSet::create> const temporary =
+        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
     Opened first = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
     if (first.is_err()) {
         fixy::report(fixy::Sink::Err, "the temporary file under /tmp did not open (errno {})\n",
@@ -71,8 +72,9 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // system call.
 [[nodiscard]] int check_empty_directory_gives_ebadf() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle emptied = fs::open_root_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
-    fs::DirectoryHandle const taken = std::move(emptied);
+    fs::RootHandle<fixy::os::RightSet::create> emptied =
+        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
+    fs::RootHandle<fixy::os::RightSet::create> const taken = std::move(emptied);
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, emptied.ref()));
     if (opened.err().value_or(Errno{}) != Errno::ebadf) return 11;
     if (!taken.is_open()) return 12;
@@ -83,7 +85,10 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // descriptor.
 [[nodiscard]] int check_procfs_refuses_the_file() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const proc = fs::open_root_directory(ctx, sanitized("/proc")).expect("/proc opens");
+    // The root asks for create, so the mint below compiles, and the kernel
+    // refuses a file with no name under /proc.
+    fs::RootHandle<fixy::os::RightSet::create> const proc =
+        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/proc")).expect("/proc opens");
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, proc.ref()));
     if (opened.is_ok()) return 21;
     return 0;

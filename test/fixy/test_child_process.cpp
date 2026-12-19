@@ -566,8 +566,8 @@ void probe_judges_each_error(::fixy::TestRunnerCtx const& test) {
 [[nodiscard]] ::fixy::Option<std::uint32_t> status_effective_user(::fixy::TestRunnerCtx const& test) {
     ::foundation::os::AbsolutePathText<::fixy::kPathBytes> path{"/proc/"};
     path.append_decimal(std::to_underlying(fp::current_process(test))).expect("the path of the process fits a path");
-    ::fixy::fs::DirectoryHandle const self =
-        ::fixy::fs::open_root_directory(
+    ::fixy::fs::ReadRootHandle const self =
+        ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(
             test,
             ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
                 .expect("the path of the process passes the sanitizer"))

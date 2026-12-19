@@ -380,8 +380,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 [] noexcept {
                     if (!use_default_pipe_action()) fixy::fatal("the child does not set the default SIGPIPE action");
                     SocketCtx const ctx{eff::testing::test()};
-                    fs::DirectoryHandle const tmp =
-                        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+                    fs::RootHandle<fixy::os::RightSet::create> const tmp =
+                        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp"))
+                            .expect("/tmp opens");
                     fs::TemporaryFile const source =
                         fs::mint_temporary_file_at(ctx, tmp.ref()).expect("the file of the source opens").consume();
                     fixy::FixedArray<std::byte, 64> bytes{};

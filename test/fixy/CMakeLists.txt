@@ -9246,7 +9246,7 @@ fixy_neg_compile_test(neg_os_fs_replace_at_ctx_lacks_block
 # relative is refused at its signature.
 fixy_neg_compile_test(neg_os_fs_root_directory_relative_path
   "no matching function for call"
-  "open_root_directory\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>")
+  "open_root_directory<fixy::fs::read_root_rights>\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>")
 
 fixy_neg_compile_test(neg_os_fs_replace_commit_none
   "no matching function for call"
@@ -9413,7 +9413,7 @@ fixy_neg_compile_test(neg_os_fs_mint_file_at_empty_atoms
 # refused at its signature.
 fixy_neg_compile_test(neg_os_fs_root_directory_external_path
   "no matching function for call"
-  "open_root_directory\\(.*Tagged<foundation::os::AbsolutePathText<4096>, fixy::tags::source::External>\\)")
+  "open_root_directory<fixy::fs::read_root_rights>\\(.*Tagged<foundation::os::AbsolutePathText<4096>, fixy::tags::source::External>\\)")
 
 fixy_neg_compile_test(neg_os_fs_sync_none
   "no matching function for call"

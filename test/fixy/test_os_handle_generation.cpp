@@ -240,7 +240,7 @@ template <typename T>
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory(ctx, fixy::absolute_path("/tmp"));
+    auto opened = fs::open_root_directory<fs::directory_rights>(ctx, fixy::absolute_path("/tmp"));
     if (opened.is_err()) {
         fixy::report(fixy::Sink::Err, "the open of /tmp failed\n");
         return 1;

@@ -981,8 +981,9 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the 
     const ::fixy::View<std::byte const> file_image = written.view();
     const bool is_written = sanitized.match(
         [&io, file_image](const Sanitized& checked) noexcept {
-            return ::fixy::fs::open_root_directory(io, checked.parent)
-                .and_then([&io, &checked, file_image](::fixy::fs::DirectoryHandle directory) noexcept {
+            return ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(io, checked.parent)
+                .and_then([&io, &checked, file_image](
+                              ::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> directory) noexcept {
                     return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
                         io, directory.ref(), checked.name.c_text(), file_image);
                 })

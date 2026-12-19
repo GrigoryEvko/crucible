@@ -158,7 +158,8 @@ struct RootAndName {
 
 [[nodiscard]] RootAndName root_and_name(fixy::TextView text) {
     fs::FinalPath split = fs::split_final_path(sanitized(text)).expect("each test path names a final entry");
-    fs::DirectoryHandle root = fs::open_root_directory(kTest, split.parent).expect("the directory part opens");
+    fs::DirectoryHandle root =
+        fs::open_root_directory<fs::directory_rights>(kTest, split.parent).expect("the directory part opens");
     return RootAndName{.root = std::move(root), .split = std::move(split)};
 }
 
@@ -259,7 +260,11 @@ void test_no_file_door_opens_another_type() {
 // The doors beneath a directory refuse the same types.  A link at the last part
 // gives link_error(), because these doors follow none.
 void test_no_door_beneath_opens_another_type() {
-    fs::DirectoryHandle const devices = fs::open_root_directory(kTest, sanitized("/dev")).expect("/dev opens");
+    // An open below has a mode that can make its file, so the root asks for
+    // lookup and create, and each open is refused by the type.
+    constexpr fixy::os::RightSet kOpenRights = fixy::os::RightSet::lookup | fixy::os::RightSet::create;
+    fs::RootHandle<kOpenRights> const devices =
+        fs::open_root_directory<kOpenRights>(kTest, sanitized("/dev")).expect("/dev opens");
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
     CRUCIBLE_TEST_ASSERT(kTest, make_device_link(make_scratch_path(scratch, "link")));
@@ -365,7 +370,8 @@ void test_device_door_opens_devices() {
         [&null](auto run) noexcept { return fs::read_full(kTest, null.ref(), std::move(run)).value_or(99); });
     CRUCIBLE_TEST_ASSERT(kTest, read_of_null == 0 && "/dev/null is at its end at once");
 
-    fs::DirectoryHandle const devices = fs::open_root_directory(kTest, sanitized("/dev")).expect("/dev opens");
+    fs::ReadRootHandle const devices =
+        fs::open_root_directory<fs::read_root_rights>(kTest, sanitized("/dev")).expect("/dev opens");
     fs::CharacterDevice<DeviceAccess::read_only> const zero =
         fs::mint_character_device_at<DeviceAccess::read_only>(kTest, devices.ref(), "zero")
             .expect("/dev/zero opens beneath /dev")

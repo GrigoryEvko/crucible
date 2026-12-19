@@ -37,7 +37,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 
 // The directory that the setup test made, which each case builds under.
 [[nodiscard]] fs::DirectoryHandle open_root() {
-    return fs::open_root_directory(kCtx, fixy::absolute_path(CRUCIBLE_REMOVE_TREE_FIXTURE))
+    return fs::open_root_directory<fs::directory_rights>(kCtx, fixy::absolute_path(CRUCIBLE_REMOVE_TREE_FIXTURE))
         .expect("the setup test made the fixture tree");
 }
 

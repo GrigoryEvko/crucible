@@ -1881,7 +1881,8 @@ struct PauseFiles {
     using Minted = ::fixy::Result<::fixy::Linear<ProcFile>, ::foundation::os::Errno>;
     return ::fixy::fs::split_final_path(path)
         .and_then([&startup](::fixy::fs::FinalPath split) noexcept -> Minted {
-            CRUCIBLE_TRY(directory, ::fixy::fs::open_root_directory(startup, split.parent));
+            CRUCIBLE_TRY(directory,
+                         ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(startup, split.parent));
             return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(startup, directory.ref(), split.name.c_text());
         })
         .match([](::fixy::Linear<ProcFile> opened) noexcept -> ProcFile { return std::move(opened).consume(); },

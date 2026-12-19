@@ -1257,7 +1257,8 @@ load_trace_(Ctx const& io, ::fixy::AbsolutePath const& path,
         trace_file,
         ::fixy::fs::split_final_path(path)
             .and_then([&io](::fixy::fs::FinalPath split) noexcept -> Minted {
-                CRUCIBLE_TRY(directory, ::fixy::fs::open_root_directory(io, split.parent));
+                CRUCIBLE_TRY(directory,
+                             ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(io, split.parent));
                 return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(io, directory.ref(), split.name.c_text());
             })
             .match(

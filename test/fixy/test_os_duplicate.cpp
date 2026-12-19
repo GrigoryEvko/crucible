@@ -128,17 +128,17 @@ void test_a_duplicate_of_sealed_memory_maps() {
 // right reads the size of the file.
 void test_a_duplicate_of_a_directory_and_a_file_works() {
     IoBlockCtx const ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory(ctx, sanitized("/proc"));
+    auto opened = fs::open_root_directory<fs::read_root_rights>(ctx, sanitized("/proc"));
     CRUCIBLE_TEST_ASSERT(kTest, opened.is_ok());
-    fs::DirectoryHandle directory = std::move(opened).expect("/proc opens");
+    fs::ReadRootHandle directory = std::move(opened).expect("/proc opens");
     auto const lookup = duplicate_of(fixy::os::mint_duplicate<RightSet::lookup>(ctx, directory.ref()));
-    directory = fs::DirectoryHandle{};
+    directory = fs::ReadRootHandle{};
     CRUCIBLE_TEST_ASSERT(kTest, lookup.ref().is_open());
     CRUCIBLE_TEST_ASSERT(kTest, handle_of(fs::mint_file_at<fs::read_only>(ctx, lookup.ref(), "uptime")).is_open());
 
-    auto temporary = fs::open_root_directory(ctx, sanitized("/tmp"));
+    auto temporary = fs::open_root_directory<RightSet::create>(ctx, sanitized("/tmp"));
     CRUCIBLE_TEST_ASSERT(kTest, temporary.is_ok());
-    fs::DirectoryHandle const parent = std::move(temporary).expect("/tmp opens");
+    fs::RootHandle<RightSet::create> const parent = std::move(temporary).expect("/tmp opens");
     fs::TemporaryFile const file = handle_of(fs::mint_temporary_file_at(ctx, parent.ref()));
     CRUCIBLE_TEST_ASSERT(kTest, file.is_open());
     auto const synced = duplicate_of(fixy::os::mint_duplicate<RightSet::sync>(ctx, file.ref()));

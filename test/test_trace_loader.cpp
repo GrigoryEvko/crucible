@@ -86,7 +86,8 @@ static ::fixy::AbsolutePath sanitized(::fixy::TextView raw) {
 // The working directory of the test.  It is in the build directory of the
 // test, so two builds on one host write two files.
 static ::fixy::fs::DirectoryHandle open_working_directory() {
-    return ::fixy::fs::open_root_directory(kTestIo, ::fixy::absolute_path(CRUCIBLE_TEST_WORK_DIRECTORY))
+    return ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(
+               kTestIo, ::fixy::absolute_path(CRUCIBLE_TEST_WORK_DIRECTORY))
         .expect("the working directory opens");
 }
 

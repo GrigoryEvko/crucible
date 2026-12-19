@@ -300,7 +300,7 @@ template <::fixy::os::RightSet Rights>
 [[nodiscard]] fixy::Result<fixy::Unit, Errno> replace_at_path(fixy::TextView text, fixy::View<std::byte const> bytes) {
     using Replaced = fixy::Result<fixy::Unit, Errno>;
     return fs::split_final_path(sanitized(text)).and_then([bytes](fs::FinalPath split) noexcept -> Replaced {
-        CRUCIBLE_TRY(directory, fs::open_root_directory(kCtx, split.parent));
+        CRUCIBLE_TRY(directory, fs::open_root_directory<fs::durable_directory_rights>(kCtx, split.parent));
         return fs::replace_file_at<Rename>(kCtx, directory.ref(), split.name.c_text(), bytes);
     });
 }
@@ -312,7 +312,7 @@ template <::fixy::os::RightSet Rights>
     Contents const bytes = contents_of(kOldText);
     if (replace_at_path(CRUCIBLE_REPLACE_FIXTURE "/link/file", bytes.view()).is_err()) return 51;
     fs::DirectoryHandle const target =
-        fs::open_root_directory(kCtx, fixy::absolute_path(CRUCIBLE_REPLACE_FIXTURE "/target"))
+        fs::open_root_directory<fs::directory_rights>(kCtx, fixy::absolute_path(CRUCIBLE_REPLACE_FIXTURE "/target"))
             .expect("the directory of the fixture opens");
     if (!holds_bytes(target.ref(), "file", bytes.view())) return 52;
     if (fs::unlink_at(kCtx, target.ref(), "file").is_err()) return 53;

@@ -72,9 +72,9 @@ enum class WakeLine : std::uint8_t {
     ::fixy::FixedText<32> const name = ft::profile_file_name(identity);
     ::foundation::os::PathText<64> leaf{};
     leaf.append(name.view()).expect("a name fits 64 characters");
-    return ::fixy::fs::open_root_directory(kTest, root)
+    return ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(kTest, root)
         .match(
-            [&leaf, text](::fixy::fs::DirectoryHandle handle) noexcept {
+            [&leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
                 return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(kTest, handle.ref(), leaf.c_text(),
                                                                                   text)
                     .is_ok();

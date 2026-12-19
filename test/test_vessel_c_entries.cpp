@@ -453,9 +453,9 @@ template <std::size_t Capacity>
 
 // Removes the file of the exports from the binary directory of the test.
 void remove_export_file() noexcept {
-    const ::fixy::fs::DirectoryHandle directory =
-        ::fixy::fs::open_root_directory(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_DIRECTORY))
-            .expect("the binary directory opens");
+    const ::fixy::fs::DirectoryHandle directory = ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(
+                                                      kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_DIRECTORY))
+                                                      .expect("the binary directory opens");
     EXPECT(::fixy::fs::unlink_at(kTest, directory.ref(), kExportName).is_ok(), "the file of the exports goes");
 }
 

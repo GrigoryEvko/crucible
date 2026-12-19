@@ -19,7 +19,7 @@ using IoBlockCtx =
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    [[maybe_unused]] auto opened =
-        fs::open_root_directory(ctx, fixy::mint_tagged<src::External>(foundation::os::AbsolutePathText<4096>{}));
+    [[maybe_unused]] auto opened = fs::open_root_directory<fs::read_root_rights>(
+        ctx, fixy::mint_tagged<src::External>(foundation::os::AbsolutePathText<4096>{}));
     return 0;
 }

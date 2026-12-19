@@ -67,8 +67,8 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 // name under the root directory of its directory part.
 [[nodiscard]] bool holds_path(fixy::CText path) {
     fs::FinalPath const split = fs::split_final_path(sanitized(path.view())).expect("the path names a final entry");
-    return fs::open_root_directory(kCtx, split.parent)
-        .and_then([&split](fs::DirectoryHandle directory) noexcept {
+    return fs::open_root_directory<fs::read_root_rights>(kCtx, split.parent)
+        .and_then([&split](fs::ReadRootHandle directory) noexcept {
             return fs::has_entry_at(kCtx, directory.ref(), split.name.c_text());
         })
         .value_or(false);
@@ -88,7 +88,8 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 // The fixture directory.
 [[nodiscard]] fs::DirectoryHandle open_fixture() {
     Path const host = fixture_path();
-    return fs::open_root_directory(kCtx, sanitized(host.c_text().view())).expect("the setup test made the fixture");
+    return fs::open_root_directory<fs::directory_rights>(kCtx, sanitized(host.c_text().view()))
+        .expect("the setup test made the fixture");
 }
 
 // The name of the text before, the decimal digits of the namespace and the

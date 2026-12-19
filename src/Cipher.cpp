@@ -210,7 +210,9 @@ open_prefix_(Ctx const& ctx, Cipher::RootPath const& prefix) noexcept {
     return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(prefix.c_text().view()))
         .map_err([](::fixy::PathTraversalError) noexcept { return Cipher::OpenError::path_refused; })
         .and_then([&](::fixy::AbsolutePath path) noexcept {
-            return ::fixy::fs::open_root_directory(ctx, path).map_err(open_error_of_);
+            // A part of the root takes each right of a directory: the walk
+            // makes the next part under it and syncs it.
+            return ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(ctx, path).map_err(open_error_of_);
         });
 }
 
@@ -1445,7 +1447,9 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const
     using Opened = ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>;
     return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
         CRUCIBLE_TRY(_, make_root_directories_(ctx, root.value().c_text().view()));
-        return ::fixy::fs::open_root_directory(ctx, root).map_err(open_error_of_);
+        // The root of the store takes each right of a directory: the store
+        // makes, lists, renames, removes and syncs the entries beneath it.
+        return ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(ctx, root).map_err(open_error_of_);
     });
 }
 

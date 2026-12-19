@@ -129,7 +129,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 [[nodiscard]] int dirfd_opens_and_flushes_the_entry(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
 
-    auto opened_dir = fs::open_root_directory(ctx, absolute(scratch.path().view()));
+    auto opened_dir = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_dir.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_dir));
@@ -148,7 +148,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     // A regular file is refused by O_DIRECTORY, so the door only opens
     // onto what the type claims.
     ScratchPath const plain = make_scratch_path(scratch, "plain");
-    auto not_a_dir = fs::open_root_directory(ctx, absolute(plain.c_text().view()));
+    auto not_a_dir = fs::open_root_directory<fs::read_root_rights>(ctx, absolute(plain.c_text().view()));
     if (not_a_dir.is_ok()) {
         fixy::report(fixy::Sink::Err, "open_root_directory opened a regular file as a directory\n");
         return 1;
@@ -235,7 +235,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteAppend = fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
+    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
@@ -373,7 +373,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteExclusive = fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
+    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
@@ -565,7 +565,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     IoBlockCtx ctx{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
+    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
@@ -661,13 +661,13 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         == foundation::os::FlagVerdict::admitted;
     int const link_error = is_refused_in_the_open ? std::to_underlying(foundation::os::Errno::eftype) : ELOOP;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_proc = fs::open_root_directory(ctx, absolute("/proc"));
+    auto opened_proc = fs::open_root_directory<fs::read_root_rights>(ctx, absolute("/proc"));
     if (opened_proc.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on /proc failed (errno {})\n", errno_of(opened_proc));
         return 1;
     }
-    fs::DirectoryHandle const proc_handle = std::move(opened_proc).expect("/proc opened");
-    fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
+    fs::ReadRootHandle const proc_handle = std::move(opened_proc).expect("/proc opened");
+    fs::DirectoryRef<fs::read_root_rights> const proc = proc_handle.ref();
     if (opened_of(fs::mint_file_at<fs::read_only>(ctx, proc, "self")).error_number != link_error) {
         fixy::report(fixy::Sink::Err, "mint_file_at followed the symbolic link /proc/self\n");
         return 1;
@@ -700,7 +700,7 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     fixy::TestRunnerCtx const test{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
+    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
@@ -746,8 +746,9 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
 // gives the error of the kernel for a path that does not resolve.
 [[nodiscard]] int has_entry_reads_a_path_under_a_root() {
     IoBlockCtx ctx{eff::testing::test()};
-    fs::DirectoryHandle const proc_handle = fs::open_root_directory(ctx, absolute("/proc")).expect("/proc opened");
-    fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
+    fs::ReadRootHandle const proc_handle =
+        fs::open_root_directory<fs::read_root_rights>(ctx, absolute("/proc")).expect("/proc opened");
+    fs::DirectoryRef<fs::read_root_rights> const proc = proc_handle.ref();
     if (!fs::has_entry_at(ctx, proc, "self/status").value_or(false)) {
         fixy::report(fixy::Sink::Err, "has_entry_at did not see /proc/self/status\n");
         return 1;
@@ -769,13 +770,13 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
 // gives reads the current directory or climbs out of its root.
 [[nodiscard]] int root_door_takes_only_an_absolute_path() {
     IoBlockCtx ctx{eff::testing::test()};
-    if (fs::open_root_directory(ctx, fixy::absolute_path("/proc")).is_err()) {
+    if (fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc")).is_err()) {
         fixy::report(fixy::Sink::Err, "open_root_directory of /proc failed\n");
         return 1;
     }
     // /proc/self is a symbolic link, and the root door follows no link at
     // the last part of its path.
-    if (errno_of(fs::open_root_directory(ctx, fixy::absolute_path("/proc/self"))) == 0) {
+    if (errno_of(fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc/self"))) == 0) {
         fixy::report(fixy::Sink::Err, "open_root_directory followed the link /proc/self\n");
         return 1;
     }

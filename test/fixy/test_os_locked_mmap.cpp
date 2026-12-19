@@ -465,8 +465,8 @@ void a_shared_mapping_keeps_its_bytes() {
 // a host whose mount refuses the user a file reports a skip.
 void a_file_of_hugetlbfs_is_refused() {
     ::fixy::fs::TemporaryFile const file =
-        ::fixy::fs::open_root_directory(kCtx, ::fixy::absolute_path("/dev/hugepages"))
-            .and_then([](::fixy::fs::DirectoryHandle directory) noexcept {
+        ::fixy::fs::open_root_directory<::fixy::os::RightSet::create>(kCtx, ::fixy::absolute_path("/dev/hugepages"))
+            .and_then([](::fixy::fs::RootHandle<::fixy::os::RightSet::create> directory) noexcept {
                 return ::fixy::fs::mint_temporary_file_at(kCtx, directory.ref());
             })
             .match([](::fixy::Linear<::fixy::fs::TemporaryFile> made) { return std::move(made).consume(); },

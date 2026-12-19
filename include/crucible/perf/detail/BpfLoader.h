@@ -208,8 +208,8 @@ template <::foundation::effects::IsCtx Ctx>
     ::foundation::os::PathText<kTracepointPathBytes> path{};
     bool const is_built = path.append(event).is_ok() && path.append(::fixy::CText{"/id"}).is_ok();
     if (!is_built) return false;
-    return ::fixy::fs::open_root_directory(ctx, root)
-        .and_then([&ctx, &path](::fixy::fs::DirectoryHandle events) noexcept {
+    return ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(ctx, root)
+        .and_then([&ctx, &path](::fixy::fs::ReadRootHandle events) noexcept {
             return ::fixy::fs::has_entry_at(ctx, events.ref(), path.c_text());
         })
         .value_or(false);

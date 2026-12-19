@@ -45,7 +45,7 @@ auto g_test = ::foundation::effects::testing::test();
 
 // The directory of the root of cipher.
 [[nodiscard]] ::fixy::fs::DirectoryHandle root_directory_of(crucible::Cipher const& cipher) {
-    return ::fixy::fs::open_root_directory(
+    return ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(
                store_ctx(),
                ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(cipher.root()))
                    .expect("the sanitizer passes the root of the test"))

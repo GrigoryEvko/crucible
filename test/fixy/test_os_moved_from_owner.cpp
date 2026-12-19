@@ -92,9 +92,9 @@ template <typename T>
     using CopyFileRange = fixy::atom::io::zerocopy<fixy::io::zerocopy::CopyFileRange>;
     fixy::TextView const name{"file"};
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory(ctx, sanitized("/tmp"));
+    auto opened = fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp"));
     if (opened.is_err()) return answered(name, "nothing: the open of /tmp failed");
-    fs::DirectoryHandle const temporary = std::move(opened).expect("/tmp opened");
+    fs::RootHandle<fixy::os::RightSet::create> const temporary = std::move(opened).expect("/tmp opened");
     fs::TemporaryFile source = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
     if (!source.is_open()) return answered(name, "nothing: the open of a file under /tmp failed");
     fs::TemporaryFile const live = std::move(source);
@@ -171,7 +171,9 @@ template <typename T>
     fixy::TextView const name{"directory"};
     IoBlockCtx ctx{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
-    auto opened = fs::open_root_directory(ctx, sanitized("/proc"));
+    // The borrow of an empty handle refuses each door, the sync of a
+    // directory among them, so the root asks for each right of a directory.
+    auto opened = fs::open_root_directory<fs::directory_rights>(ctx, sanitized("/proc"));
     if (opened.is_err()) return answered(name, "nothing: the open of /proc failed");
     fs::DirectoryHandle source_handle = std::move(opened).expect("/proc opened");
     fs::DirectoryHandle const live = std::move(source_handle);

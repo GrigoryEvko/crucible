@@ -634,8 +634,8 @@ void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::f
     ::fixy::FixedText<32> const name = profile_file_name(identity);
     os::PathText<64> leaf{};
     leaf.append(name.view()).expect("a name fits 64 characters");
-    bool const is_written = ::fixy::fs::open_root_directory(ctx, root).match(
-        [&ctx, &leaf, text](::fixy::fs::DirectoryHandle handle) noexcept {
+    bool const is_written = ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(ctx, root).match(
+        [&ctx, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
             return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, handle.ref(), leaf.c_text(), text)
                 .is_ok();
         },
@@ -653,8 +653,8 @@ void make_directories(::fixy::TextView directory) noexcept {
     ::fixy::AbsolutePath const root =
         ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/"}))
             .expect("the root is an absolute path");
-    ::fixy::fs::open_root_directory(ctx, root).match(
-        [&ctx, directory](::fixy::fs::DirectoryHandle handle) noexcept {
+    ::fixy::fs::open_root_directory<::fixy::os::RightSet::create>(ctx, root).match(
+        [&ctx, directory](::fixy::fs::RootHandle<::fixy::os::RightSet::create> handle) noexcept {
             auto const make_up_to = [&ctx, &handle, directory](std::size_t end) noexcept {
                 os::PathText<::fixy::kPathBytes> part{};
                 part.append(directory.prefix_up_to(end).suffix_after(1)).expect("a part of a path fits a path");

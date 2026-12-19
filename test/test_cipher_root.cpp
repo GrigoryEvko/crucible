@@ -139,8 +139,10 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
     return fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(root.c_text().view()))
         .map_err([](fixy::PathTraversalError) noexcept { return foundation::os::Errno::einval; })
-        .and_then([&ctx](fixy::AbsolutePath path) noexcept { return fixy::fs::open_root_directory(ctx, path); })
-        .and_then([&ctx](fixy::fs::DirectoryHandle directory) noexcept {
+        .and_then([&ctx](fixy::AbsolutePath path) noexcept {
+            return fixy::fs::open_root_directory<fixy::fs::read_root_rights>(ctx, path);
+        })
+        .and_then([&ctx](fixy::fs::ReadRootHandle directory) noexcept {
             return fixy::fs::has_entry_at(ctx, directory.ref(), "objects");
         })
         .value_or(false);
@@ -149,7 +151,7 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // The directory of the scratch directory, opened by its absolute path.
 [[nodiscard]] fixy::fs::DirectoryHandle open_scratch(fixy::TestRunnerCtx const& ctx,
                                                      fixy::fs::TemporaryDirectory const& scratch) {
-    return fixy::fs::open_root_directory(
+    return fixy::fs::open_root_directory<fixy::fs::directory_rights>(
                ctx, fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
                         .expect("the scratch path passes the sanitizer"))
         .expect("the scratch directory opens");

@@ -129,8 +129,8 @@ template <class Region>
 
 // A file with no name under /tmp, or an empty handle when the open failed.
 [[nodiscard]] fs::TemporaryFile temporary_file(IoBlockCtx const& ctx) {
-    fs::DirectoryHandle const directory =
-        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+    fs::RootHandle<fixy::os::RightSet::create> const directory =
+        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, directory.ref())
         .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },
                [](Errno) { return fs::TemporaryFile{}; });
