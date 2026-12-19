@@ -191,7 +191,12 @@ class Locked final : Pinned<Locked<T>> {
     }
 
     // Claims the lock after a spin with no bound, whose pauses between two
-    // reads of the claim back off (the spin).
+    // reads of the claim back off (the spin).  The back-off is a delay after
+    // a release: a waiter at the cap reads the claim again only after
+    // kMostSpinPauses pauses.  One PAUSE took about 33 ns on the development
+    // host, so a waiter can see the lock free for about 4 us before its next
+    // read.  A caller with a bound on the latency of a handoff takes the lock
+    // through with_turns, which reads the claim after each pause.
     void claim_with_no_bound_() noexcept {
         SpinBackoff backoff = SpinBackoff::first();
         while (!holder_.try_claim_by_caller()) {
