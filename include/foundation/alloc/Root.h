@@ -67,8 +67,9 @@
 //   so the table holds the one placement new of a HeapState, and the claim
 //   casts no address.  A slot is 20 KiB, five
 //   pages (the decision of 2026-11-21): the stacks take 13,760 bytes, and
-//   the HeapState with the outbox and the inbox of the remote free takes
-//   4,800 bytes, more than the 16 KiB of the first plan.  So the
+//   the HeapState with the outbox and the inbox of the remote free and the
+//   ids of its slab heaps takes 5,120 bytes, more than the 16 KiB of the
+//   first plan.  So the
 //   slots of the table take 1.25 GiB of address space, and a step of 2 MiB
 //   holds 102 slots.  A slot is a whole count of pages, so no two heaps share
 //   a page, and the first touch of the owner thread puts each page of its

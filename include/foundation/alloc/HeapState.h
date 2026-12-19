@@ -292,6 +292,15 @@ using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, ActiveClassInd
 inline constexpr std::size_t kHeapNodeCount = 254;
 using HeapNode = ::foundation::core::Index<kHeapNodeCount>;
 
+// The ids of the slab heaps of a heap (the heap id of
+// foundation/alloc/SlabHeap.h): the partial heaps of the indexes 0 to 52 take
+// 1 to 53, the two empty heaps 54 and 55, and the heaps of the large runs 56
+// to 87.  So the heap mark of a slab names one heap of its heap.
+inline constexpr SlabHeapId kFirstPartialHeap{1};
+inline constexpr SlabHeapId kEmptySmallHeap{54};
+inline constexpr SlabHeapId kEmptyMediumHeap{55};
+inline constexpr SlabHeapId kFirstLargeRunHeap{56};
+
 // The proof that a heap is a claimed heap, not the sentinel (the claimed
 // heap).  A claim builds a heap after the init of the root, on a thread that
 // read the ready state of the root, so the root is ready while a proof
@@ -937,19 +946,11 @@ private:
     // The bin of each class, at the index of the class.  Index 0 names no
     // class.
     Bin bins_[kSizeClassCount + 1]{};
-    // The partial slabs of each class with a slab, at the index of the
-    // class, and the empty slabs of each slab kind (the slab heap of
-    // foundation/alloc/SlabHeap.h).
-    SlabHeap partial_[kLastMediumClass + 1]{};
-    SlabHeap empty_small_{};
-    SlabHeap empty_medium_{};
-    // The chunks of large runs with a free unit, by the length of their
-    // longest free run: index k holds the chunks whose longest run is k + 1
-    // units (the large runs).  Each chunk is in one slab heap as the link of
-    // its unit 0, keyed by its address.
-    SlabHeap large_chunks_[kUnitsPerChunk]{};
-    // The bytes to the end of the cache line before the outbox.
-    std::uint8_t spare_[76]{};
+    // The partial slabs of each class with a slab, at the index of the class
+    // (the slab heap of foundation/alloc/SlabHeap.h).  The row fills the
+    // bytes from the end of the bins to the outbox, so the outbox starts at
+    // offset 2048.  The other slab heaps lie after the hot fields.
+    SlabHeapRow<kLastMediumClass + 1> partial_ = slab_heap_row<kFirstPartialHeap, kLastMediumClass + 1>();
     // The open envelopes of the remote frees of this heap, at the slot of
     // (owner, class) (foundation/alloc/Envelope.h).
     OutboxSlot outbox_[kOutboxSlots.value()]{};
@@ -983,9 +984,19 @@ private:
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
     std::uint32_t life_padding_ = 0;
-    // The slow paths of the heap since its claim (the ticks), to the end of
-    // the last cache line.
+    // The slow paths of the heap since its claim (the ticks).
     HeapTick ticks_{};
+    // The empty slabs of each slab kind (the slab heap of
+    // foundation/alloc/SlabHeap.h).
+    SlabHeap empty_small_{kEmptySmallHeap};
+    SlabHeap empty_medium_{kEmptyMediumHeap};
+    // The chunks of large runs with a free unit, by the length of their
+    // longest free run: index k holds the chunks whose longest run is k + 1
+    // units (the large runs).  Each chunk is in one slab heap as the link of
+    // its unit 0, keyed by its address.
+    SlabHeapRow<kUnitsPerChunk> large_chunks_ = slab_heap_row<kFirstLargeRunHeap, kUnitsPerChunk>();
+    // The bytes to the end of the last cache line.
+    std::uint8_t tail_spare_[48]{};
 };
 
 namespace detail {

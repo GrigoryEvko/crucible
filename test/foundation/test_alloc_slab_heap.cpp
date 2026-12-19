@@ -12,8 +12,13 @@
 //     ascending order, and the heap ends empty.
 //   - A removal of the root, of a first child and of a later sibling, each
 //     with the order of the rest after it.
+//   - The mark of each slab is the id of its heap while the heap holds it,
+//     and none after.  The proof of a slab of a heap for a second heap, and a
+//     remove of it from a second heap, end the process in a child: the lone
+//     root, and a slab below the root.
 
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
@@ -111,6 +116,41 @@ struct Records {
     }
 };
 
+// The proof of the slab of the record index RAW, which is in no heap.
+[[nodiscard]] alloc::DetachedSlab detached_at(Records const& state, std::size_t raw) noexcept {
+    return alloc::SlabHeap::prove_detached(state.records, state.built_at(raw));
+}
+
+// The link of the lowest slab of the heap after its pop, or none for an
+// empty heap.  The slab stays in no heap.
+[[nodiscard]] alloc::SlabLink pop_link(alloc::SlabHeap& heap, Records const& state) noexcept {
+    return heap.pop_min(state.records)
+        .match(
+            [](alloc::DetachedSlab popped) noexcept {
+                alloc::SlabLink const link{popped.slab()};
+                std::move(popped).end("the test keeps the popped slab out of each heap");
+                return link;
+            },
+            [] noexcept { return alloc::SlabLink{}; });
+}
+
+// Removes the slab of the record index RAW from the heap.  The slab stays in
+// no heap.
+void remove_at(alloc::SlabHeap& heap, Records const& state, std::size_t raw) noexcept {
+    heap.remove(state.records, state.built_at(raw)).end("the test keeps the removed slab out of each heap");
+}
+
+// The heap mark of the slab of the record index RAW: the id of the heap that
+// holds it, or none.
+[[nodiscard]] alloc::SlabHeapId mark_of(Records const& state, std::size_t raw) noexcept {
+    return state.records.at(state.built_at(raw))->heap_mark();
+}
+
+// The ids of the heaps of the test: the ids of the two empty heaps of a
+// HeapState.
+constexpr alloc::SlabHeapId kFirstHeap = alloc::kEmptySmallHeap;
+constexpr alloc::SlabHeapId kSecondHeap = alloc::kEmptyMediumHeap;
+
 [[nodiscard]] Records start_records() noexcept {
     alloc::WindowDiagnostic diagnostic{};
     core::Result<alloc::Window, alloc::WindowFull> reserved =
@@ -182,8 +222,19 @@ struct Oracle {
     return visited == oracle.count;
 }
 
+// True when the mark of each slab of the oracle is the id of the heap, and
+// the mark of each other slab is none.  Complexity: linear in kSlabs.
+[[nodiscard]] bool are_marks_right(alloc::SlabHeap const& heap, Records const& state, Oracle const& oracle) noexcept {
+    bool is_right = true;
+    for (SlabSlot const slot : core::IndexRange<kSlabs>{}) {
+        alloc::SlabHeapId const expected = oracle.held.at(slot) ? heap.id() : alloc::SlabHeapId::none;
+        is_right = is_right && mark_of(state, slot.raw()) == expected;
+    }
+    return is_right;
+}
+
 void sequence_follows_the_oracle(TestRunnerCtx const& test, Records const& state) {
-    alloc::SlabHeap heap{};
+    alloc::SlabHeap heap{kFirstHeap};
     Oracle oracle{};
     bool is_min_right = true;
     bool is_sound = true;
@@ -193,12 +244,12 @@ void sequence_follows_the_oracle(TestRunnerCtx const& test, Records const& state
         std::uint32_t const kind = word & 7;
         if (kind < 4 && oracle.count < kSlabs) {
             std::size_t const raw = oracle.find_from(slot_of(pick), Holding::not_held);
-            heap.insert(state.records, state.built_at(raw));
+            heap.insert(state.records, detached_at(state, raw));
             oracle.mark(slot_of(raw), Holding::held);
             ++oracle.count;
         } else if (kind < 6) {
             alloc::SlabLink const expected = oracle.lowest(state);
-            alloc::SlabLink const popped = heap.pop_min(state.records);
+            alloc::SlabLink const popped = pop_link(heap, state);
             is_min_right = is_min_right && popped == expected;
             if (!popped.is_none()) {
                 oracle.mark(slot_of(raw_of(popped)), Holding::not_held);
@@ -206,29 +257,29 @@ void sequence_follows_the_oracle(TestRunnerCtx const& test, Records const& state
             }
         } else if (oracle.count != 0) {
             std::size_t const raw = oracle.find_from(slot_of(pick), Holding::held);
-            heap.remove(state.records, state.built_at(raw));
+            remove_at(heap, state, raw);
             oracle.mark(slot_of(raw), Holding::not_held);
             --oracle.count;
         }
         is_min_right = is_min_right && heap.min() == oracle.lowest(state);
         if (step % kWalkEvery == 0) {
-            is_sound =
-                is_sound && is_tree_sound(heap, state, oracle) && heap.count(state.records).raw() == oracle.count;
+            is_sound = is_sound && is_tree_sound(heap, state, oracle) && are_marks_right(heap, state, oracle)
+                    && heap.count(state.records).raw() == oracle.count;
         }
     }
     CRUCIBLE_TEST_ASSERT(test, is_min_right);
-    CRUCIBLE_TEST_ASSERT(test, is_sound && is_tree_sound(heap, state, oracle));
+    CRUCIBLE_TEST_ASSERT(test, is_sound && is_tree_sound(heap, state, oracle) && are_marks_right(heap, state, oracle));
     // The drain gives the held slabs in ascending order.
     bool is_ascending = true;
     std::size_t drained = 0;
     for (std::size_t raw = 0; raw < kSlabs; ++raw) {
         if (!oracle.held.at(slot_of(raw))) continue;
-        alloc::SlabLink const popped = heap.pop_min(state.records);
+        alloc::SlabLink const popped = pop_link(heap, state);
         is_ascending = is_ascending && popped == state.link_at(raw);
         ++drained;
     }
     CRUCIBLE_TEST_ASSERT(test, is_ascending && drained == oracle.count);
-    CRUCIBLE_TEST_ASSERT(test, heap.is_empty() && heap.pop_min(state.records).is_none());
+    CRUCIBLE_TEST_ASSERT(test, heap.is_empty() && pop_link(heap, state).is_none());
     pass(test, "  sequence_follows_the_oracle: PASSED\n");
 }
 
@@ -237,38 +288,113 @@ void sequence_follows_the_oracle(TestRunnerCtx const& test, Records const& state
 // and 1: each insert becomes the first child.  So 5 is the first child and 3
 // a later sibling.
 void removal_of_each_place(TestRunnerCtx const& test, Records const& state) {
-    alloc::SlabHeap heap{};
+    alloc::SlabHeap heap{kFirstHeap};
     Oracle oracle{};
     for (std::size_t raw = 0; raw < 6; ++raw) {
-        heap.insert(state.records, state.built_at(raw));
+        heap.insert(state.records, detached_at(state, raw));
         oracle.mark(slot_of(raw), Holding::held);
         ++oracle.count;
     }
     CRUCIBLE_TEST_ASSERT(test, state.child_of(state.link_at(0)) == state.link_at(5));
-    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle));
-    heap.remove(state.records, state.built_at(5));
-    heap.remove(state.records, state.built_at(3));
-    heap.remove(state.records, state.built_at(0));
+    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle) && are_marks_right(heap, state, oracle));
+    remove_at(heap, state, 5);
+    remove_at(heap, state, 3);
+    remove_at(heap, state, 0);
     oracle.mark(slot_of(5), Holding::not_held);
     oracle.mark(slot_of(3), Holding::not_held);
     oracle.mark(slot_of(0), Holding::not_held);
     oracle.count -= 3;
-    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle));
+    CRUCIBLE_TEST_ASSERT(test, is_tree_sound(heap, state, oracle) && are_marks_right(heap, state, oracle));
     CRUCIBLE_TEST_ASSERT(test, heap.count(state.records).raw() == 3);
-    alloc::SlabLink const first = heap.pop_min(state.records);
-    alloc::SlabLink const second = heap.pop_min(state.records);
-    alloc::SlabLink const third = heap.pop_min(state.records);
+    alloc::SlabLink const first = pop_link(heap, state);
+    alloc::SlabLink const second = pop_link(heap, state);
+    alloc::SlabLink const third = pop_link(heap, state);
     CRUCIBLE_TEST_ASSERT(test, first == state.link_at(1) && second == state.link_at(2) && third == state.link_at(4));
     CRUCIBLE_TEST_ASSERT(test, heap.is_empty());
-    // Each slab leaves the heap with no link.
+    // Each slab leaves the heap with no link and no mark.
     bool is_unlinked = true;
     for (std::size_t raw = 0; raw < 6; ++raw) {
         alloc::SlabLink const slab = state.link_at(raw);
         is_unlinked = is_unlinked && state.child_of(slab).is_none() && state.next_of(slab).is_none()
-                   && state.prev_of(slab).is_none();
+                   && state.prev_of(slab).is_none() && mark_of(state, raw) == alloc::SlabHeapId::none;
     }
     CRUCIBLE_TEST_ASSERT(test, is_unlinked);
     pass(test, "  removal_of_each_place: PASSED\n");
+}
+
+// The text of the record mint of a slab that a heap holds.
+constexpr ::fixy::TextView kHeldSlab{"fatal invariant failed: records.at(slab)->heap_mark() == SlabHeapId::none"};
+
+// The lone root of a heap has no link, as a slab in no heap has, but its mark
+// is the id of its heap.  So the proof of it for an insert into a second heap
+// ends the process in a child, and one slab is in one heap at most.  A slab
+// below the root, a popped root that goes back, and a removed slab show the
+// other places of the mark.
+void slab_of_a_heap_enters_no_second_heap(TestRunnerCtx const& test, Records const& state) {
+    ::fixy::check::expect_dies(
+        test,
+        [&state] noexcept {
+            alloc::SlabHeap first{kFirstHeap};
+            alloc::SlabHeap second{kSecondHeap};
+            first.insert(state.records, detached_at(state, 7));
+            second.insert(state.records, detached_at(state, 7));
+        },
+        kHeldSlab);
+    ::fixy::check::expect_dies(
+        test,
+        [&state] noexcept {
+            alloc::SlabHeap first{kFirstHeap};
+            alloc::SlabHeap second{kSecondHeap};
+            first.insert(state.records, detached_at(state, 7));
+            first.insert(state.records, detached_at(state, 9));
+            second.insert(state.records, detached_at(state, 9));
+        },
+        kHeldSlab);
+    // A slab out of its heap enters another one, and its mark follows it.
+    alloc::SlabHeap first{kFirstHeap};
+    alloc::SlabHeap second{kSecondHeap};
+    first.insert(state.records, detached_at(state, 7));
+    CRUCIBLE_TEST_ASSERT(test, mark_of(state, 7) == kFirstHeap);
+    alloc::DetachedSlab popped = first.pop_min(state.records).expect("the heap holds one slab");
+    CRUCIBLE_TEST_ASSERT(test, mark_of(state, 7) == alloc::SlabHeapId::none && first.is_empty());
+    second.insert(state.records, std::move(popped));
+    CRUCIBLE_TEST_ASSERT(test, mark_of(state, 7) == kSecondHeap && second.min() == state.link_at(7));
+    remove_at(second, state, 7);
+    CRUCIBLE_TEST_ASSERT(test, mark_of(state, 7) == alloc::SlabHeapId::none && second.is_empty());
+    pass(test, "  slab_of_a_heap_enters_no_second_heap: PASSED\n");
+}
+
+// The text of a remove of a slab that another heap holds.
+constexpr ::fixy::TextView kForeignSlab{"fatal invariant failed: meta->heap_mark() == id_"};
+
+// A remove of a slab below the root of one heap from a second heap would cut
+// the slab out of the first tree and meld its children into the second, so
+// each heap would hold a part of the other.  The mark names the heap of the
+// slab, so the remove ends the process in a child, before a link changes.
+// The lone root of the first heap ends the process the same way.
+void remove_from_another_heap_ends_the_process(TestRunnerCtx const& test, Records const& state) {
+    ::fixy::check::expect_dies(
+        test,
+        [&state] noexcept {
+            alloc::SlabHeap first{kFirstHeap};
+            alloc::SlabHeap second{kSecondHeap};
+            first.insert(state.records, detached_at(state, 7));
+            first.insert(state.records, detached_at(state, 9));
+            second.insert(state.records, detached_at(state, 11));
+            remove_at(second, state, 9);
+        },
+        kForeignSlab);
+    ::fixy::check::expect_dies(
+        test,
+        [&state] noexcept {
+            alloc::SlabHeap first{kFirstHeap};
+            alloc::SlabHeap second{kSecondHeap};
+            first.insert(state.records, detached_at(state, 7));
+            second.insert(state.records, detached_at(state, 11));
+            remove_at(second, state, 7);
+        },
+        kForeignSlab);
+    pass(test, "  remove_from_another_heap_ends_the_process: PASSED\n");
 }
 
 }  // namespace
@@ -277,6 +403,8 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     Records const state = start_records();
     removal_of_each_place(test, state);
+    slab_of_a_heap_enters_no_second_heap(test, state);
+    remove_from_another_heap_ends_the_process(test, state);
     sequence_follows_the_oracle(test, state);
     pass(test, "test_alloc_slab_heap: PASSED\n");
     return 0;

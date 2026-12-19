@@ -172,7 +172,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
         while (true) {
             core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
             if (rest.is_none()) break;
-            SlabLink const lowest = partial_[static_cast<std::uint8_t>(size_class)].min();
+            SlabLink const lowest = partial_.heaps[static_cast<std::uint8_t>(size_class)].min();
             SlabBuilt const slab = lowest.is_none()
                                      ? start_slab_(claimed, size_class)
                                      : lowest.built().expect("a partial heap that is not empty names a built slab");
@@ -195,7 +195,7 @@ AddressWord HeapState::take_run_(ClaimedHeap const& claimed, SizeClass size_clas
     // the order of the addresses, so the lowest link is the lowest chunk.
     SlabLink lowest{};
     for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
-        SlabLink const candidate = large_chunks_[longest - 1].min();
+        SlabLink const candidate = large_chunks_.heaps[longest - 1].min();
         if (candidate.is_none()) continue;
         if (lowest.is_none() || candidate < lowest) lowest = candidate;
     }
@@ -234,7 +234,7 @@ SlabBuilt HeapState::start_large_chunk_(ClaimedHeap const& claimed) noexcept {
     record->set_free_units(kAllUnitsFree);
     SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk_records_, ChunkVoucher::chunk_of(chunk), kFirstUnit)
                                      .expect("the loop above built the record of each unit");
-    large_chunks_[kUnitsPerChunk - 1].insert(slab_records_, first_unit);
+    large_chunks_.heaps[kUnitsPerChunk - 1].insert(slab_records_, SlabHeap::prove_detached(slab_records_, first_unit));
     return first_unit;
 }
 
@@ -242,8 +242,16 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
     std::size_t const longest_before = free_units_of(before).longest_run().raw();
     std::size_t const longest_after = free_units_of(after).longest_run().raw();
     if (longest_before == longest_after) return;
-    if (longest_before != 0) large_chunks_[longest_before - 1].remove(slab_records_, chunk);
-    if (longest_after != 0) large_chunks_[longest_after - 1].insert(slab_records_, chunk);
+    // A chunk with no free unit is in no slab heap.  A take of its last free
+    // unit and a later give-back are two calls, so the record mint proves the
+    // full chunk detached at the give-back.
+    DetachedSlab detached = longest_before != 0 ? large_chunks_.heaps[longest_before - 1].remove(slab_records_, chunk)
+                                                : SlabHeap::prove_detached(slab_records_, chunk);
+    if (longest_after == 0) {
+        std::move(detached).end("a chunk with no free unit is in no slab heap");
+        return;
+    }
+    large_chunks_.heaps[longest_after - 1].insert(slab_records_, std::move(detached));
 }
 
 core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,
@@ -284,19 +292,29 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
         core::narrow<std::uint16_t>(std::size_t{free_before} - taken).expect("a take leaves at most the free slots");
     meta->set_summary(SummaryBits{summary});
     meta->set_free_count(SlabSlotCount{free_after});
-    if (free_after == 0) partial_[static_cast<std::uint8_t>(size_class)].remove(slab_records_, slab);
+    if (free_after == 0) {
+        partial_.heaps[static_cast<std::uint8_t>(size_class)]
+            .remove(slab_records_, slab)
+            .end("a full slab is in no slab heap until a give-back frees a slot");
+    }
     return core::ElementCount{taken};
 }
 
 SlabBuilt HeapState::start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
     bool const is_small = static_cast<std::uint8_t>(size_class) <= kLastSmallClass;
     SlabHeap& empties = is_small ? empty_small_ : empty_medium_;
-    SlabLink const empty = empties.pop_min(slab_records_);
-    SlabBuilt const slab = !empty.is_none() ? empty.built().expect("an empty heap gave a built slab")
-                         : is_small         ? start_small_unit_(claimed)
-                                            : start_medium_chunk_(claimed);
+    // An empty slab of the kind, else a fresh one, whose record is zero bytes
+    // and so in no heap.
+    DetachedSlab detached =
+        empties.pop_min(slab_records_)
+            .match([](DetachedSlab empty) noexcept { return empty; },
+                   [this, &claimed, is_small]() noexcept {
+                       return SlabHeap::prove_detached(slab_records_, is_small ? start_small_unit_(claimed)
+                                                                               : start_medium_chunk_(claimed));
+                   });
+    SlabBuilt const slab = detached.slab();
     start_bitmap(*slab_records_.at(slab), size_class);
-    partial_[static_cast<std::uint8_t>(size_class)].insert(slab_records_, slab);
+    partial_.heaps[static_cast<std::uint8_t>(size_class)].insert(slab_records_, std::move(detached));
     return slab;
 }
 
@@ -396,10 +414,10 @@ HeapCensus HeapState::census() const noexcept {
     }
     std::size_t partial_heaps = 0;
     for (std::uint32_t value = 1; value <= kLastMediumClass; ++value) {
-        partial_heaps += partial_[value].count(slab_records_).raw();
+        partial_heaps += partial_.heaps[value].count(slab_records_).raw();
     }
     std::size_t large_heap_chunks = 0;
-    for (SlabHeap const& chunks_of_run : large_chunks_) {
+    for (SlabHeap const& chunks_of_run : large_chunks_.heaps) {
         large_heap_chunks += chunks_of_run.count(slab_records_).raw();
     }
     counts.chunks_ = core::ElementCount{chunks};

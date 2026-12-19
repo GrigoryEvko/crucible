@@ -349,13 +349,16 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         std::uint16_t const free_after =
             core::narrow<std::uint16_t>(free_sum).expect("the slots of a slab fit the free count");
         meta->set_free_count(SlabSlotCount{free_after});
-        SlabHeap& partial = heap.partial_[class_value];
+        // A full slab is in no slab heap: the take of its last free slot was
+        // an earlier call, so the record mint proves it detached here.
+        SlabHeap& partial = heap.partial_.heaps[class_value];
         if (free_after == slab_slots) {
-            if (free_before != 0) partial.remove(records, slab);
+            DetachedSlab detached =
+                free_before != 0 ? partial.remove(records, slab) : SlabHeap::prove_detached(records, slab);
             SlabHeap& empties = is_small ? heap.empty_small_ : heap.empty_medium_;
-            empties.insert(records, slab);
+            empties.insert(records, std::move(detached));
         } else if (free_before == 0) {
-            partial.insert(records, slab);
+            partial.insert(records, SlabHeap::prove_detached(records, slab));
         }
         remaining = kept;
     }

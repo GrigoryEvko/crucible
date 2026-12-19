@@ -11,6 +11,7 @@
 #include <foundation/reflect/ZeroImage.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 namespace foundation::alloc {
@@ -32,8 +33,9 @@ static_assert(backoff_flips(PurgeRefusals{2}) == 2 && backoff_flips(PurgeRefusal
 
 // A SlabMeta is a header of one cache line and a bitmap of 512 bytes, and
 // each byte of the header is a named member: the class, its padding, the free
-// count, its padding, the summary, the three links of the slab heap, 36 spare
-// bytes and the bitmap.
+// count, its padding, the summary, the three links and the mark of the slab
+// heap, 35 spare bytes and the bitmap.  The mark takes a spare byte, so the
+// size and each offset before it stay.
 static_assert(sizeof(SlabMeta) == kSlabMetaBytes && alignof(SlabMeta) == 64);
 static_assert(kSlabBitmapWords == 64);
 static_assert(::foundation::reflect::NamedBytes<SlabMeta>);
@@ -78,8 +80,14 @@ static_assert(free_units_of(UnitMap{}).longest_run().raw() == 0
 static_assert(unit_map_check::kMixed.longest_run().raw() == 8
               && free_units_of(UnitMap{0x80000001U}).longest_run().raw() == 1);
 static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == SummaryBits{});
-static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none()
-              && SlabMeta{}.heap_prev().is_none());
+static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none() && SlabMeta{}.heap_prev().is_none()
+              && SlabMeta{}.heap_mark() == SlabHeapId::none);
+static_assert(sizeof(SlabHeapId) == 1 && static_cast<std::uint8_t>(SlabHeapId::none) == 0);
+
+// Only SlabHeap writes the mark of a record.
+template <class Meta>
+concept WritesHeapMark = requires(Meta& meta) { meta.set_heap_mark(SlabHeapId{1}); };
+static_assert(!WritesHeapMark<SlabMeta>);
 
 // The voucher gives the Built of a chunk record only from an OwnedChunk or
 // from the Built of a slab record, and the Built of a slab record only from

@@ -1,15 +1,17 @@
 // The bodies of the slab heap of the allocator of the base
 // (foundation/alloc/SlabHeap.h, the slab heap).  This file holds no variable:
-// each link is a field of a record of the metadata region.
+// each link and each mark is a field of a record of the metadata region.
 
 #include <foundation/alloc/SlabHeap.h>
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace foundation::alloc {
 
@@ -115,32 +117,48 @@ core::ElementCount SlabHeap::count(SlabView records) const noexcept {
     return core::ElementCount{total};
 }
 
-void SlabHeap::insert(SlabView records, SlabBuilt slab) noexcept {
-    auto const meta = records.at(slab);
-    // A slab in a heap has a link, unless it is the root of a heap of one
-    // slab, so each check is a fatal invariant in each build.
+DetachedSlab SlabHeap::prove_detached(SlabView records, SlabBuilt slab) noexcept {
+    // The mark is metadata in memory, so the test runs in each build: a slab
+    // that a heap holds would enter a second heap.
+    CRUCIBLE_FATAL_INVARIANT(records.at(slab)->heap_mark() == SlabHeapId::none);
+    return DetachedSlab{slab};
+}
+
+void SlabHeap::insert(SlabView records, DetachedSlab&& slab) noexcept {
+    SlabBuilt const built = slab.slab();
+    std::move(slab).enter_heap_();
+    auto const meta = records.at(built);
+    // A detached slab has no link and no mark: its doors clear them, and a
+    // fresh record is zero bytes.  The records are metadata in memory, so each
+    // check is a fatal invariant in each build.
     CRUCIBLE_FATAL_INVARIANT(meta->heap_child().is_none());
     CRUCIBLE_FATAL_INVARIANT(meta->heap_next().is_none());
     CRUCIBLE_FATAL_INVARIANT(meta->heap_prev().is_none());
-    CRUCIBLE_FATAL_INVARIANT(SlabLink{slab} != root_);
-    root_ = root_.is_none() ? SlabLink{slab} : SlabLink{meld_(records, built_of(root_), slab)};
+    CRUCIBLE_FATAL_INVARIANT(SlabLink{built} != root_);
+    meta->set_heap_mark(id_);
+    root_ = root_.is_none() ? SlabLink{built} : SlabLink{meld_(records, built_of(root_), built)};
 }
 
-SlabLink SlabHeap::pop_min(SlabView records) noexcept {
-    if (root_.is_none()) return SlabLink{};
+core::Option<DetachedSlab> SlabHeap::pop_min(SlabView records) noexcept {
+    if (root_.is_none()) return core::none;
     SlabBuilt const top = built_of(root_);
     auto const meta = records.at(top);
+    // The records are metadata in memory, so the test of the mark runs in
+    // each build (the heap id).
+    CRUCIBLE_FATAL_INVARIANT(meta->heap_mark() == id_);
     root_ = merge_siblings_(records, meta->heap_child());
     meta->set_heap_child(SlabLink{});
-    return SlabLink{top};
+    meta->set_heap_mark(SlabHeapId::none);
+    return core::Option<DetachedSlab>::some(DetachedSlab{top});
 }
 
-void SlabHeap::remove(SlabView records, SlabBuilt slab) noexcept {
-    if (SlabLink{slab} == root_) {
-        static_cast<void>(pop_min(records));
-        return;
-    }
+DetachedSlab SlabHeap::remove(SlabView records, SlabBuilt slab) noexcept {
     auto const meta = records.at(slab);
+    // A slab of another heap would leave its tree, and its children would
+    // join this one, so the test of the mark comes before each link changes
+    // (the heap id).
+    CRUCIBLE_FATAL_INVARIANT(meta->heap_mark() == id_);
+    if (SlabLink{slab} == root_) return pop_min(records).expect("the root of a heap is a slab of the heap");
     SlabLink const prev = meta->heap_prev();
     SlabLink const next = meta->heap_next();
     // A slab of the heap below the root has a parent or a last sibling, so
@@ -156,7 +174,9 @@ void SlabHeap::remove(SlabView records, SlabBuilt slab) noexcept {
     meta->set_heap_child(SlabLink{});
     meta->set_heap_next(SlabLink{});
     meta->set_heap_prev(SlabLink{});
+    meta->set_heap_mark(SlabHeapId::none);
     if (!children.is_none()) root_ = SlabLink{meld_(records, built_of(root_), built_of(children))};
+    return DetachedSlab{slab};
 }
 
 }  // namespace foundation::alloc

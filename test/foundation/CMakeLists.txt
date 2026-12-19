@@ -4060,6 +4060,29 @@ foundation_neg_compile_test(neg_record_table_built_from_number
 foundation_neg_compile_test(neg_alloc_envelope_from_a_raw_word
   "Built<T, Tag>::Built\\(uint32_t\\) .with T = foundation::alloc::Envelope. Tag = foundation::alloc::EnvelopeTableTag.* is private within this context"
   "neg_alloc_envelope_from_a_raw_word\\.cpp:[0-9]+:[0-9]+: error:")
+# Only the doors of SlabHeap make the proof that a slab is in no heap, a proof
+# enters one heap, and only SlabHeap writes the mark of a record.  So one slab
+# is in one heap at most.
+foundation_neg_compile_test(neg_alloc_detached_slab_from_a_built
+  ".constexpr foundation::alloc::DetachedSlab::DetachedSlab\\(foundation::alloc::SlabBuilt\\). is private within this context"
+  "neg_alloc_detached_slab_from_a_built\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_detached_slab_copied
+  "use of deleted function .foundation::alloc::DetachedSlab::DetachedSlab\\(const foundation::alloc::DetachedSlab&\\).: a detached slab enters one heap"
+  "neg_alloc_detached_slab_copied\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_slab_heap_insert_of_a_named_proof
+  "use of deleted function .void foundation::alloc::SlabHeap::insert\\(foundation::alloc::SlabView, foundation::alloc::DetachedSlab&\\).: an insert takes the proof that the caller gives up"
+  "neg_alloc_slab_heap_insert_of_a_named_proof\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_slab_heap_mark_written_outside_the_heap
+  ".constexpr void foundation::alloc::SlabMeta::set_heap_mark\\(foundation::alloc::SlabHeapId\\). is private within this context"
+  "neg_alloc_slab_heap_mark_written_outside_the_heap\\.cpp:[0-9]+:[0-9]+: error:")
+# A slab heap holds the id of its mark, so no heap has no id, and it lives at
+# its place, so no two roots name one tree.
+foundation_neg_compile_test(neg_alloc_slab_heap_with_no_id
+  "no matching function for call to .foundation::alloc::SlabHeap::SlabHeap\\(<brace-enclosed initializer list>\\)."
+  "neg_alloc_slab_heap_with_no_id\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_slab_heap_copied
+  "use of deleted function .foundation::alloc::SlabHeap::SlabHeap\\(const foundation::alloc::SlabHeap&\\).: a heap lives at its place"
+  "neg_alloc_slab_heap_copied\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_record_table_read_by_index
   "no matching function for call to .foundation::alloc::RecordView<.*>::at\\("
   "neg_record_table_read_by_index\\.cpp:[0-9]+:[0-9]+: error:")

@@ -35,8 +35,11 @@
 //                              first_run and longest_run read its runs (the
 //                              large runs)
 //   SlabMeta                   the class, the free count, the summary word,
-//                              the three links of its slab heap and the
-//                              bitmap of one unit: 576 bytes
+//                              the three links and the mark of its slab
+//                              heap, and the bitmap of one unit: 576 bytes
+//   SlabHeapId                 the id of a slab heap, and the heap mark of a
+//                              record: the id of the heap that holds the
+//                              slab, or none in a record of zero bytes
 //   MetadataLayout::of(chunks) the offset of each section of the region of
 //                              a window of that many chunks, and of each
 //                              record
@@ -456,6 +459,14 @@ enum class SlotBits : std::uint64_t {
 enum class SummaryBits : std::uint64_t {
 };
 
+// The id of a slab heap (foundation/alloc/SlabHeap.h), and the heap mark of a
+// slab record: the id of the heap that holds the slab.  The zero byte is
+// none, which names no heap, so a record of zero bytes is in no heap.  Each
+// other byte names one heap of a HeapState, and a test names its own heaps.
+enum class SlabHeapId : std::uint8_t {
+    none,
+};
+
 // The record of one unit (the records): a header of one cache line and a
 // bitmap of 512 bytes.  A set bit is a free slot.  Bit k of the summary word
 // is set when word k of the bitmap holds a free slot.  The class of a unit
@@ -463,9 +474,12 @@ enum class SummaryBits : std::uint64_t {
 //
 // The three links are the place of the slab in one slab heap of its owner
 // (foundation/alloc/SlabHeap.h): its first child, its next sibling, and its
-// last sibling or its parent.  They are named fields in the spare bytes of
-// the header, so the record keeps its size and each field before them keeps
-// its offset (the decision of 2026-11-21).
+// last sibling or its parent.  The heap mark is the id of the heap that holds
+// the slab, so a lone root, which has no link, still reads as a slab of its
+// heap, and a slab of one heap reads as no slab of another.  Only SlabHeap
+// writes the mark.  The links and the mark are named fields in the spare
+// bytes of the header, so the record keeps its size and each field before
+// them keeps its offset (the decision of 2026-11-21).
 class alignas(64) SlabMeta final {
 public:
     constexpr SlabMeta() noexcept = default;
@@ -479,6 +493,7 @@ public:
     [[nodiscard]] constexpr SlabLink heap_child() const noexcept { return heap_child_; }
     [[nodiscard]] constexpr SlabLink heap_next() const noexcept { return heap_next_; }
     [[nodiscard]] constexpr SlabLink heap_prev() const noexcept { return heap_prev_; }
+    [[nodiscard]] constexpr SlabHeapId heap_mark() const noexcept { return heap_mark_; }
 
     constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class; }
     constexpr void set_free_count(SlabSlotCount free_count) noexcept { free_count_ = free_count.raw(); }
@@ -489,6 +504,13 @@ public:
     constexpr void set_heap_prev(SlabLink prev) noexcept { heap_prev_ = prev; }
 
 private:
+    // The slab heap of foundation/alloc/SlabHeap.h, the one writer of the
+    // mark.  A home owner row of utils/rule-table.txt keeps its definition in
+    // that header.
+    friend class SlabHeap;
+
+    constexpr void set_heap_mark(SlabHeapId heap) noexcept { heap_mark_ = heap; }
+
     SizeClass size_class_{};
     std::uint8_t class_padding_{0};
     std::uint16_t free_count_{0};
@@ -497,7 +519,8 @@ private:
     SlabLink heap_child_{};
     SlabLink heap_next_{};
     SlabLink heap_prev_{};
-    std::uint8_t spare_[36]{};
+    SlabHeapId heap_mark_{SlabHeapId::none};
+    std::uint8_t spare_[35]{};
     SlotBits bitmap_[kSlabBitmapWords]{};
 };
 
