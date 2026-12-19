@@ -30,6 +30,11 @@
 #include <foundation/core/FpMode.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
+#include <foundation/os/ClaimRegistry.h>
 #include <foundation/os/FpControl.h>
 #include <foundation/reflect/Hash.h>
 
@@ -988,33 +993,42 @@ template <class ChildBrand, CtxGivesThreadContexts CtxT>
 namespace detail::producer_claim {
 
 // The record of one brand (host::ProducerClaim below): the thread that holds
-// the live claims of the brand, and how many it holds.  The record names the
-// brand by its stable id, and zero names no brand.  A record takes its brand
-// under the lock of the registry, and it keeps the brand for the life of the
-// process.  The type holds no key and builds no context.  The two words are
-// cells of the Atomic family (foundation/core/Atomic.h), so a model check of
-// the family reaches the registry.
+// the live claims of the brand, and how many it holds.  The claim registry
+// of the brands gives the record of a brand its slot one time, and the
+// record keeps the brand for the life of the process.  The type holds no key
+// and builds no context.  The two words are cells of the Atomic family
+// (foundation/core/Atomic.h), so a model check of the family reaches the
+// registry.
+//
+// Holder.  The holder is no thread exactly when claims is zero.  A thread
+// enters the record when it is the holder, or when its compare-and-swap of
+// the holder from no thread to itself wins, and then it adds one to claims.
+// A thread whose swap loses gets the refusal of its claim at once, and it
+// never waits.  The last leave of the holder stores no thread with release,
+// so the swap of the next holder acquires each write of the last one.  The
+// record takes no lock.  claims is an atomic, and its changes are a fetch_add
+// and a fetch_sub, because the end of a static claim at the exit of the
+// process can run on a thread that is not the holder.
 struct BrandRecord {
-    ::foundation::core::Atomic<std::uint64_t> brand{std::uint64_t{0}};
     ::foundation::core::Atomic<::foundation::core::ThreadIdentity> holder{
         ::foundation::core::ThreadIdentity::no_thread};
-    std::size_t claims = 0;
+    ::foundation::core::Atomic<std::uint64_t> claims{std::uint64_t{0}};
 };
 
 // The number of brands that one process can claim.  The claim of one more
 // brand ends the process.
 inline constexpr std::size_t brand_capacity = 64;
 
-// The records of every brand.  The claims fill them in order, and a record
-// never becomes free, so a scan can stop at the first record with no brand.
-//
-// The lock of the registry is no gate and holds no gate level (the level of a
-// gate).  Its section is a leaf with no code of a caller: a scan of the
-// records and the writes of one record, which take no other lock.  So no
-// order of the gates passes through it.
+// The slot of a brand in the registry.
+using BrandSlot = ::foundation::core::Index<brand_capacity>;
+
+// The keys of every brand, in the claim registry of
+// foundation/os/ClaimRegistry.h, and the record of each slot.  A claim of a
+// brand that meets the claim of another thread waits for its publish with a
+// bounded spin and a futex wait.
 struct BrandRegistry {
-    ::foundation::core::Atomic<bool> lock{false};
-    std::array<BrandRecord, brand_capacity> records{};
+    ::foundation::os::ClaimRegistry<brand_capacity> keys{};
+    ::foundation::core::FixedArray<BrandRecord, brand_capacity> records{};
 };
 
 // One registry for the process.  A claim won in one shared library and the
@@ -1023,16 +1037,33 @@ struct BrandRegistry {
 // of the brand, which is hidden, so each shared library would hold a copy.
 CRUCIBLE_PROCESS_WIDE inline constinit BrandRegistry brand_registry{};
 
-// The key of a brand in the registry: its stable type id.  A brand with no
-// stable identity, or with the id zero, stops the constant evaluation.
-// Zero marks a record with no brand, so it names no brand.
-[[nodiscard]] consteval std::uint64_t brand_key_of(std::meta::info brand) {
-    const std::uint64_t key = ::foundation::reflect::stable_type_id(brand);
-    if (key == 0) {
-        throw std::meta::exception(u8"zero names no brand in the registry of producer claims", brand);
-    }
-    return key;
-}
+// The doors of the record of a brand take the key or the slot of the brand
+// and no template, and their bodies are in src/foundation/ProducerClaim.cpp.
+// So each library holds one copy of them, and a unit that includes this
+// header compiles none of them.  They reach the one registry of the process
+// above, and they give a slot or a value, never an address of a record.
+
+// Enters the record of the brand of key for the calling thread (the holder
+// of BrandRecord), and gives its slot, or none when another thread holds a
+// live claim of the brand.  The first claim of a brand claims and publishes
+// its slot of the claim registry.  A second thread that wins a claim of the
+// brand while the first holds one is refused at once, because the record
+// then cannot tell the two threads apart.  A collision of two names, or more
+// brands than brand_capacity, ends the process.  Only a won claim and its
+// destructor write a record, so the record is never on the path that runs
+// for each op.  Complexity: linear in brand_capacity.
+[[nodiscard]] ::foundation::core::Option<BrandSlot>
+enter_brand_record(::foundation::os::RegistryIds key, ::foundation::core::ThreadIdentity thread_identity) noexcept;
+
+// The leave of one claim of the record of slot.  The last leave frees the
+// holder with release.
+void leave_brand_record(BrandSlot slot) noexcept;
+
+// The thread that holds the live claims of the brand of key, or no thread
+// when no claim of the brand is live or none was ever won.  It reads with no
+// claim and no wait: a slot takes its brand once and keeps it (find of
+// foundation/os/ClaimRegistry.h).  Complexity: linear in brand_capacity.
+[[nodiscard]] ::foundation::core::ThreadIdentity holder_of_brand(::foundation::os::RegistryIds key) noexcept;
 
 }  // namespace detail::producer_claim
 
@@ -1078,7 +1109,9 @@ public:
     // then build a claim over bytes that a thread already holds.  A claim
     // that a thread won also removes itself from the record of its brand.
     ~ProducerClaim() noexcept {
-        if (entered_record_ != nullptr) leave_brand_(*entered_record_);
+        for (BrandSlot const slot : entered_slot_) {
+            detail::producer_claim::leave_brand_record(slot);
+        }
     }
 
     // The part that inlines is a relaxed load, a comparison and a branch: the
@@ -1114,16 +1147,18 @@ public:
     // holder with a release store.  A claim reads the free holder with an
     // acquire swap, so each write of the last holder happens before each
     // access of the next holder, and the next holder finds the record free.
-    // The release takes the lock of the registry, so it is cold.
+    // The release writes the shared record of the brand, so it is cold.
     [[gnu::cold, gnu::noinline]] void release_claim() noexcept {
         if (!holder_.is_held_by_caller()) {
             // Not a contract clause, for the reason of claim_or_reject_.
             CRUCIBLE_FATAL_INVARIANT(holder_.load_acquire() == ::foundation::core::ThreadIdentity::no_thread);
             return;
         }
-        BrandRecord* const record = entered_record_;
-        entered_record_ = nullptr;
-        if (record != nullptr) leave_brand_(*record);
+        ::foundation::core::Option<BrandSlot> const entered = entered_slot_;
+        entered_slot_ = ::foundation::core::none;
+        for (BrandSlot const slot : entered) {
+            detail::producer_claim::leave_brand_record(slot);
+        }
         holder_.release_by_caller();
     }
 
@@ -1138,9 +1173,7 @@ public:
     // holds the live claims.  A cold gate of the brand asks this through
     // require_brand_thread below.
     [[nodiscard]] static bool can_caller_use_brand() noexcept {
-        const BrandRecord* const record = find_brand_record_();
-        if (record == nullptr) return true;
-        const ::foundation::core::ThreadIdentity holder = record->holder.load_acquire();
+        const ::foundation::core::ThreadIdentity holder = detail::producer_claim::holder_of_brand(brand_key_);
         return holder == ::foundation::core::ThreadIdentity::no_thread
             || holder == ::foundation::core::calling_thread_identity();
     }
@@ -1169,15 +1202,21 @@ private:
         return ::foundation::SoleWriterProof<ProducerClaim, Role>{};
     }
 
-    using BrandRecord = detail::producer_claim::BrandRecord;
-    using BrandRegistry = detail::producer_claim::BrandRegistry;
+    using BrandSlot = detail::producer_claim::BrandSlot;
 
-    // The key of the brand in the process-wide registry.  A brand needs a
-    // stable identity, because the key must be the same in every shared
-    // library: stable_type_id refuses a brand with internal linkage or with
-    // no declared name, and it names the reason.  The first use of the key
-    // evaluates the initializer one time, so a refused brand gives one error.
-    static constexpr std::uint64_t brand_key_ = detail::producer_claim::brand_key_of(^^Brand);
+    // The key of the brand in the process-wide registry: the stable type id
+    // of the brand, and the stable type id of this claim class, whose stable
+    // name is the name of the brand after a fixed prefix.  So an accidental
+    // collision of the first word ends the process at the first claim.  A
+    // brand needs a stable identity, because the key must be the same in
+    // every shared library: stable_type_id refuses a brand with internal
+    // linkage or with no declared name, and it names the reason.  The first
+    // use of the key evaluates the initializer one time, so a refused brand
+    // gives one error.
+    static constexpr ::foundation::os::RegistryIds brand_key_{
+        .type_id = ::foundation::reflect::stable_type_id(^^Brand),
+        .name_hash = ::foundation::reflect::stable_type_id(^^ProducerClaim),
+    };
 
     // The outcome of a claim of the calling thread: the thread holds the
     // claim, another thread holds it, or another thread holds a live claim of
@@ -1197,15 +1236,16 @@ private:
         // access of this thread.  A failed swap means that another thread
         // holds the claim.
         if (!holder_.try_claim_by_caller()) return ClaimOutcome::held_by_other_thread;
-        BrandRecord* const record = enter_brand_(::foundation::core::calling_thread_identity());
-        if (record == nullptr) {
+        ::foundation::core::Option<BrandSlot> const entered =
+            detail::producer_claim::enter_brand_record(brand_key_, ::foundation::core::calling_thread_identity());
+        if (entered.is_none()) {
             // Another thread holds a live claim of this brand.  The claim is
             // undone first, so that its destructor removes no entry that it
             // did not make.
             holder_.release_by_caller();
             return ClaimOutcome::brand_held_by_other_thread;
         }
-        entered_record_ = record;
+        entered_slot_ = entered;
         return ClaimOutcome::claimed;
     }
 
@@ -1218,75 +1258,6 @@ private:
         CRUCIBLE_FATAL_INVARIANT(outcome != ClaimOutcome::held_by_other_thread);
     }
 
-    // The record of a brand names the one thread that holds its live
-    // claims, and counts them.  A second thread that wins a claim of the
-    // brand while the first holds one is refused, because the record then
-    // cannot tell the two threads apart.  Only a won claim and its
-    // destructor write a record, so the lock of the registry is never on the
-    // path that runs for each op.  Null when another thread holds a live
-    // claim of the brand.  Complexity: linear in brand_capacity.
-    [[gnu::cold, gnu::noinline]] static BrandRecord*
-    enter_brand_(::foundation::core::ThreadIdentity thread_identity) noexcept {
-        BrandRegistry& registry = detail::producer_claim::brand_registry;
-        lock_registry_(registry);
-        BrandRecord* record = nullptr;
-        // Each write of a record runs under the lock, and the lock acquires
-        // the release of the last holder of the lock, so the reads under the
-        // lock take acquire order as each read of a cell of each thread does.
-        for (BrandRecord& candidate : registry.records) {
-            const std::uint64_t brand = candidate.brand.load_acquire();
-            if (brand == brand_key_ || brand == 0) {
-                record = &candidate;
-                break;
-            }
-        }
-        if (record == nullptr) [[unlikely]] {
-            unlock_registry_(registry);
-            // More brands than brand_capacity hold producer claims.
-            CRUCIBLE_FATAL_INVARIANT(record != nullptr);
-            return nullptr;
-        }
-        record->brand.store_release(brand_key_);
-        const bool is_only_brand_thread = record->claims == 0 || record->holder.load_acquire() == thread_identity;
-        if (is_only_brand_thread) {
-            record->holder.store_release(thread_identity);
-            ++record->claims;
-        }
-        unlock_registry_(registry);
-        return is_only_brand_thread ? record : nullptr;
-    }
-
-    [[gnu::cold, gnu::noinline]] static void leave_brand_(BrandRecord& record) noexcept {
-        BrandRegistry& registry = detail::producer_claim::brand_registry;
-        lock_registry_(registry);
-        const bool has_entry = record.claims != 0;
-        if (has_entry && --record.claims == 0)
-            record.holder.store_release(::foundation::core::ThreadIdentity::no_thread);
-        unlock_registry_(registry);
-        CRUCIBLE_FATAL_INVARIANT(has_entry);
-    }
-
-    // The record of the brand, or null when no claim of the brand was ever
-    // won.  It reads with no lock: a record takes its brand once, with a
-    // release store, and keeps it.  Complexity: linear in brand_capacity.
-    [[nodiscard]] static const BrandRecord* find_brand_record_() noexcept {
-        for (const BrandRecord& candidate : detail::producer_claim::brand_registry.records) {
-            const std::uint64_t brand = candidate.brand.load_acquire();
-            if (brand == brand_key_) return &candidate;
-            if (brand == 0) return nullptr;
-        }
-        return nullptr;
-    }
-
-    // The lock takes the exchange of acq_rel order, the xchg of the flag that
-    // it was on x86-64, and the unlock is a release store.
-    static void lock_registry_(BrandRegistry& registry) noexcept {
-        while (registry.lock.exchange_acq_rel(true))
-            CRUCIBLE_SPIN_PAUSE;
-    }
-
-    static void unlock_registry_(BrandRegistry& registry) noexcept { registry.lock.store_release(false); }
-
     // The thread that holds the claim, or no thread: the claim cell of the
     // Atomic family (the claim of a thread of foundation/core/Atomic.h).  Its
     // one relaxed read asks if the calling thread holds the claim, and no
@@ -1294,13 +1265,13 @@ private:
     // the tree, so the check on the dispatch path takes no hidden mutex.
     ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
 
-    // The record that the win of this claim entered, or null before a win.
-    // The destructor leaves that record without a second scan of the
-    // registry.  Only the winning thread writes the pointer, one time, after
-    // its entry.  test/foundation/test_producer_claim_across_libraries.cpp and
-    // test/test_process_wide_across_libraries.cpp win a claim in one shared
-    // library and read or destroy it in another.
-    BrandRecord* entered_record_ = nullptr;
+    // The slot of the record that the win of this claim entered, or none
+    // before a win.  The destructor leaves that record without a second scan
+    // of the registry.  Only the winning thread writes the slot, one time,
+    // after its entry.  test/foundation/test_producer_claim_across_libraries.cpp
+    // and test/test_process_wide_across_libraries.cpp win a claim in one
+    // shared library and read or destroy it in another.
+    ::foundation::core::Option<BrandSlot> entered_slot_{};
 };
 
 // The run-time half of a cold gate of a brand.  The context is evidence

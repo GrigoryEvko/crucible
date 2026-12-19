@@ -2508,10 +2508,10 @@ foundation_neg_compile_test(neg_producer_claim_outside_brand
 # the brand, so a brand with no stable identity is refused where it mints.
 foundation_neg_compile_test(neg_producer_claim_brand_internal_linkage
   "a stable id refuses the type .anonymous.::Hidden, because its part .anonymous.::Hidden has internal linkage"
-  "In instantiation of .constexpr const uint64_t foundation::effects::host::ProducerClaim<.anonymous.::Hidden>::brand_key_.")
+  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<.anonymous.::Hidden>::brand_key_.")
 foundation_neg_compile_test(neg_producer_claim_brand_in_closure
   "because its part main\\(\\)::<lambda\\(\\)>::InClosure is declared in a function body"
-  "In instantiation of .constexpr const uint64_t foundation::effects::host::ProducerClaim<main\\(\\)::<lambda\\(\\)>::InClosure>::brand_key_.")
+  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<main\\(\\)::<lambda\\(\\)>::InClosure>::brand_key_.")
 foundation_neg_compile_test(neg_branded_ctx_other_brand
   "invalid initialization of reference"
   "ctx_cap::BrandedFg<other_brand_probe::Stranger>")
