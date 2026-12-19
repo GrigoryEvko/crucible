@@ -18,4 +18,20 @@ static_assert(LevelTrust::of_declaration(SmtDeclaration::trusted).is_trusted(Top
 // Each level has a slot.
 static_assert(static_cast<std::size_t>(TopologyLevel::node) + 1 == topology_level_count);
 
+// A measure that holds makes a level measured, and stable after a hold.  A
+// measure that fails makes it contradicted.  A measure that cannot tell
+// keeps the level.
+static_assert(observe_confidence(LevelConfidence::declared, LevelConfidence::measured) == LevelConfidence::measured);
+static_assert(observe_confidence(LevelConfidence::unconfirmed, LevelConfidence::measured) == LevelConfidence::measured);
+static_assert(observe_confidence(LevelConfidence::measured, LevelConfidence::measured) == LevelConfidence::stable);
+static_assert(observe_confidence(LevelConfidence::stable, LevelConfidence::measured) == LevelConfidence::stable);
+static_assert(observe_confidence(LevelConfidence::contradicted, LevelConfidence::measured)
+              == LevelConfidence::measured);
+static_assert(observe_confidence(LevelConfidence::stable, LevelConfidence::contradicted)
+              == LevelConfidence::contradicted);
+static_assert(observe_confidence(LevelConfidence::unconfirmed, LevelConfidence::declared)
+              == LevelConfidence::unconfirmed);
+static_assert(observe_confidence(LevelConfidence::contradicted, LevelConfidence::declared)
+              == LevelConfidence::contradicted);
+
 }  // namespace fixy::topology

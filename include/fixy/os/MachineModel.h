@@ -6,6 +6,7 @@
 //   LevelTrust::of_declaration(smt)  the confidence before any measure
 //   trust.confidence(level)          the confidence of one level
 //   trust.with(level, confidence)    the same trust with one level changed
+//   trust.observe(level, observed)   the trust after a new measure of a level
 //   trusted_siblings_of(topology, trust, cpu)
 //                                    the SMT siblings of the CPU that a
 //                                    placement may treat as one core
@@ -23,13 +24,21 @@
 //   unconfirmed   sysfs names the level, but the host gives a reason to doubt
 //                 it, such as the SMT level of a guest with shared vCPUs
 //   measured      the calibration saw the level: its handoff classes separate
-//   stable        the drift probes saw the measure hold
+//   stable        a later calibration saw the measure hold again
 //   contradicted  the calibration saw the level fail, such as a pair of SMT
 //                 siblings that hand off a line and share no core
 //   A level that is declared, measured or stable is trusted.  A placement
 //   reads only a trusted level.  An SMT level that is not trusted makes each
 //   CPU a core of its own, so no CPU stays idle for a sibling that shares no
 //   core with it.
+//
+// Drift
+//   Each calibration is a probe of the drift: it folds its measure of a level
+//   into the kept trust (observe_confidence).  A level that held twice is
+//   stable.  A level that failed is contradicted.  A contradicted level that
+//   holds again is measured: the SMT pairs of a guest whose vCPUs moved onto
+//   the two threads of one core start to slow each other, so a placement
+//   keeps them apart again.
 //
 // Default
 //   Bare metal, and a guest with dedicated vCPUs, declare their SMT level, and
@@ -73,6 +82,17 @@ enum class LevelConfidence : std::uint8_t {
         || confidence == LevelConfidence::stable;
 }
 
+// The confidence of a level after a new measure of it (the drift).  A
+// measure gives measured when the level held, contradicted when it failed,
+// and declared when the probe could not tell.  A measure that cannot tell,
+// and each other value, keeps the kept confidence.
+[[nodiscard]] constexpr LevelConfidence observe_confidence(LevelConfidence kept, LevelConfidence observed) noexcept {
+    if (observed == LevelConfidence::contradicted) return LevelConfidence::contradicted;
+    if (observed != LevelConfidence::measured) return kept;
+    if (kept == LevelConfidence::measured || kept == LevelConfidence::stable) return LevelConfidence::stable;
+    return LevelConfidence::measured;
+}
+
 // What the host says of its SMT level before any measure (the default).
 enum class SmtDeclaration : std::uint8_t {
     trusted,
@@ -104,6 +124,11 @@ public:
         LevelTrust changed = *this;
         changed.levels_.set(index_of_(level), confidence);
         return changed;
+    }
+
+    // The same trust after a new measure of one level (observe_confidence).
+    [[nodiscard]] constexpr LevelTrust observe(TopologyLevel level, LevelConfidence observed) const noexcept {
+        return with(level, observe_confidence(confidence(level), observed));
     }
 
     [[nodiscard]] friend constexpr bool operator==(LevelTrust const&, LevelTrust const&) noexcept = default;

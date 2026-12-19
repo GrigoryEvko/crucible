@@ -1,6 +1,6 @@
 // The trust of fixy/os/MachineModel.h on a planted host with SMT: a trusted
-// SMT level gives one CPU of each core, and an SMT level that is not trusted
-// makes each CPU a core of its own.
+// SMT level gives one CPU of each core, an SMT level that is not trusted
+// makes each CPU a core of its own, and each new measure moves the level.
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
@@ -70,12 +70,34 @@ void test_trusted_cores_follow_the_sibling_level() {
     ::fixy::check::pass(kTest, "  a trusted SMT level gives one CPU of each core, and else each CPU\n");
 }
 
+// The drift of the SMT level of a guest over four calibrations: the pairs
+// share no core, then share one, then hold, and a probe that cannot tell
+// keeps the level.  The placement follows each step.
+void test_drift_of_the_sibling_level() {
+    ShapeTree const tree{};
+    Topology const topo = probe_smt_host(tree);
+    AffinityMask const all = topo.online_cpus();
+    LevelTrust const first = LevelTrust::of_declaration(SmtDeclaration::unconfirmed)
+                                 .observe(TopologyLevel::sibling, LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, first.confidence(TopologyLevel::sibling) == LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, first, all, AffinityMask{}) == mask("0-7"));
+    LevelTrust const moved = first.observe(TopologyLevel::sibling, LevelConfidence::measured);
+    CRUCIBLE_TEST_ASSERT(kTest, moved.confidence(TopologyLevel::sibling) == LevelConfidence::measured);
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, moved, all, AffinityMask{}) == mask("0-3"));
+    LevelTrust const held = moved.observe(TopologyLevel::sibling, LevelConfidence::measured);
+    CRUCIBLE_TEST_ASSERT(kTest, held.confidence(TopologyLevel::sibling) == LevelConfidence::stable);
+    CRUCIBLE_TEST_ASSERT(kTest, held.observe(TopologyLevel::sibling, LevelConfidence::declared) == held);
+    CRUCIBLE_TEST_ASSERT(kTest, held.confidence(TopologyLevel::node) == LevelConfidence::declared);
+    ::fixy::check::pass(kTest, "  a contradicted SMT level that holds again is measured, then stable\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTest, "test_machine_model:\n");
     test_trust_of_each_declaration();
     test_trusted_cores_follow_the_sibling_level();
+    test_drift_of_the_sibling_level();
     ::fixy::check::pass(kTest, "test_machine_model: ALL PASSED\n");
     return 0;
 }
