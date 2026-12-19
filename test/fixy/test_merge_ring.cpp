@@ -14,9 +14,16 @@
 //     values of each producer in the order of their pushes, and the same set
 //     for each count of producers.  Under ThreadSanitizer, a missing order of a
 //     lane or of a claim is a race of the cells or of the copies of a lane.
+//     A producer whose lane is full parks on the event count of its lane, and
+//     the consumer wakes it when it publishes the tail of that lane
+//     (try_pop_freeing).  The consumer parks on one event count when a walk
+//     finds no item, and each producer wakes it after each push.  So a thread
+//     whose peer does not run sleeps in the kernel, and the count of the
+//     instructions of the race does not grow with the load of the host.
 
 #include <fixy/concurrent/MergeRing.h>
 
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -58,6 +65,20 @@ using RaceRing = c::MergeRing<std::uint64_t, c::LaneCells{256}, c::LaneCount{kMo
 
 using ProducerCount = ::fixy::thread::BesideCount<kMostProducers>;
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+
+// A side of the race that finds its lane full or the ring empty spins for
+// kWaitSpinNanos, and then parks (fixy/concurrent/EventCount.h).
+inline constexpr std::uint32_t kWaitSpinNanos = 2000;
+using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+
+// The event counts of the race: the room of each lane, which its producer
+// waits on and the consumer notifies after it publishes the tail of the lane,
+// and the items, which the consumer waits on and each producer notifies after
+// each push.
+struct RaceWaits {
+    c::EventCountRow<kMostProducers> room{};
+    c::EventCount items{};
+};
 
 // The value of the next pop of the ring, or a value that no push gives.
 inline constexpr std::uint64_t kNoValue = ~std::uint64_t{0};
@@ -237,31 +258,42 @@ template <std::size_t Producers>
 [[nodiscard, gnu::noinline]] bool producers_push_one_set(RaceRing& ring) noexcept {
     static_assert(kValues % Producers == 0);
     constexpr std::uint64_t per = kValues / Producers;
+    RaceWaits waits{};
     return ::fixy::thread::run_beside_each(
                WorkerCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
                ProducerCount::check(Producers).expect("the count of producers is at most the bound"),
-               [&ring](::fixy::thread::BesideIndex index) noexcept {
+               [&ring, &waits](::fixy::thread::BesideIndex index) noexcept {
+                   ::fixy::BgLoadCtx const bg{eff::testing::bg()};
                    RaceRing::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a lane for each producer");
+                   c::EventCount& room = waits.room.at(lease.lane());
                    std::uint64_t const first = std::uint64_t{index.raw()} * per;
                    for (std::uint64_t value = first; value < first + per; ++value) {
-                       while (!lease.try_push(value))
-                           CRUCIBLE_SPIN_PAUSE;
+                       c::wait_for<WaitPolicy>(bg, room, lease, [value](RaceRing::LaneLease& held) noexcept {
+                           return held.try_push(value);
+                       });
+                       waits.items.notify_one(bg);
                    }
                    std::move(lease).release();
                },
-               [&ring] noexcept {
+               [&ring, &waits] noexcept {
+                   ::fixy::BgLoadCtx const bg{eff::testing::bg()};
                    RaceRing::ConsumerProof const proof = TestOwner::consumer<RaceRing>();
                    ::fixy::FixedArray<std::uint64_t, kValues / 64> seen{};
                    ::fixy::FixedArray<std::uint64_t, Producers> next{};
                    bool is_whole = true;
                    std::uint64_t received = 0;
+                   // Each publish of the tail of a lane wakes the producer of
+                   // that lane.
+                   auto const wake_lane = [&waits, &bg](RaceRing::lane_index lane) noexcept {
+                       waits.room.at(lane).notify_one(bg);
+                   };
                    while (received < kValues) {
-                       ::fixy::Option<std::uint64_t> item = ring.try_pop(proof, kNondet);
-                       if (item.is_none()) {
-                           CRUCIBLE_SPIN_PAUSE;
-                           continue;
-                       }
-                       std::uint64_t const value = std::move(item).expect("the test above found an item");
+                       ::fixy::Option<std::uint64_t> item = ::fixy::none;
+                       c::wait_for<WaitPolicy>(bg, waits.items, [&ring, &proof, &item, &wake_lane]() noexcept {
+                           item = ring.try_pop_freeing(proof, kNondet, wake_lane);
+                           return item.is_some();
+                       });
+                       std::uint64_t const value = std::move(item).expect("the wait ends with an item");
                        auto const producer = ::fixy::Index<Producers>::check(value / per).expect("a value of a part");
                        is_whole = is_whole && value == producer.raw() * per + next.at(producer);
                        next.set(producer, next.at(producer) + 1);
