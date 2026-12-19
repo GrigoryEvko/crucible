@@ -99,6 +99,17 @@ function(crucible_bench_reference target tool definition)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${directory}")
 endfunction()
 
+# The steal clock of the host for the cores of a claim, which loop bench reads
+# before and after each run (utils/assay/loop/bench.py).  It is no bench, so
+# it has no folder crucible_bench, and `loop bench` lists it as no target.  A
+# build with no BPF substrate has no steal clock, and loop bench then reads the
+# steal ticks of /proc/stat.
+if(CRUCIBLE_HAVE_BPF)
+  add_executable(steal_clock_read steal_clock_read.cpp)
+  target_link_libraries(steal_clock_read PRIVATE crucible)
+  target_compile_definitions(steal_clock_read PRIVATE CRUCIBLE_BENCH)
+endif()
+
 # ── Migrated to the new bench::Run / Report / Compare API ─────────────
 crucible_bench(bench_meta_zero)
 crucible_bench(bench_observe_metrics_swmr)

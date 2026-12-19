@@ -74,6 +74,25 @@ def read_cases(expect: testing.Expect) -> None:
         and second.steal_cores == 0
         and second.spin_paused_threads == 0,
     )
+    clocked = json.dumps(
+        [
+            dict(REPORT, steal_ticks=2, steal_source="clock", stolen=0, clock_steal_max_ns=50_000, window_rule="park"),
+            dict(REPORT, steal_ticks=0, steal_source="clock", stolen=1, clock_unknown_cores=1, window_rule="none"),
+        ]
+    )
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{clocked}\n") or (None, None)
+    expect(
+        "a report that names the steal clock as its source is stolen by its flag and not by its ticks, and it gives "
+        "the rule of its windows",
+        first is not None
+        and second is not None
+        and not first.is_stolen
+        and first.clock_steal_max_ns == 50_000
+        and first.window_rule == "park"
+        and second.is_stolen
+        and second.clock_unknown_cores == 1
+        and second.steal_source == "clock",
+    )
     text = "host-0123456789abcdef.profile measured sibling=contradicted l3-group=measured die=declared node=declared"
     profiled = json.dumps([dict(REPORT, host_profile=text), REPORT])
     first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{profiled}\n") or (None, None)
@@ -97,6 +116,10 @@ def refusal_cases(expect: testing.Expect) -> None:
         (
             "a report with a host profile that is no text",
             f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, host_profile=3)])}\n",
+        ),
+        (
+            "a report with a source of steal that is no text",
+            f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, steal_source=1)])}\n",
         ),
     ):
         try:

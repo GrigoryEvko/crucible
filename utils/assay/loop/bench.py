@@ -154,12 +154,33 @@ Steal time
     which the hypervisor ran other work while the core had work, in ticks of
     the clock of the kernel.  The command reads it for each core of the claim
     before and after each run, and it prints the steal time in milliseconds
-    after the output of the bench.  The harness reads the same column for
-    each core of the claim at the start and at the end of the sampled loop
-    of each report, and a report whose loop lost a tick is dropped.  The
-    steal time of the run is then a note.  A run of a program whose reports
-    read no steal, with steal time above zero on one of its cores, is not
-    valid, and the line says so.  A report with a variation above 5 % is
+    after the output of the bench.
+
+    The steal clock of the host gives the same steal in ns: the steal_time
+    record of each CPU that a KVM host writes at each entry of the vCPU.  The
+    guest adds to the ticks only at a tick or at the exit of an idle span, so
+    the ticks of a core that idled give the steal of the idle span to the
+    first tick of the next run, and the clock does not.  The tool STEAL_TOOL
+    of the bench preset (bench/steal_clock_read.cpp) reads the clock of the
+    cores of the claim, outside the claim and through the launcher.  The
+    command builds it beside the benches, and it reads it before and after
+    each run (steal_of_run()).  When it reads each core at both ends, the
+    clock is the steal of the run: its line, its judgment and its lines of
+    the record.  A run that no window judged is then stolen when one core
+    lost more than CLOCK_BOUND_MS of assay.loop.bench_record, the bound of
+    one clean window of the harness, 0.1 ms.  A quiet core reads 0, so a
+    quiet run passes, and the bound does not grow with the length of the
+    run.  With no tool or no clock, the ticks judge, after a wake of each
+    core of the claim (wake_cores()), a step whose cure the host has not
+    shown yet.  The form --command builds nothing, so it takes the tool of
+    a build that holds it.
+
+    The harness reads the ticks and the clock for each core of the claim at
+    the start and at the end of the sampled loop of each report, and a report
+    whose loop lost steal by its source is dropped (Report.is_stolen of
+    assay.readers.bench).  The steal time of the run is then a note.  A run
+    of a program whose reports read no steal, with steal over the bound of
+    its source on one of its cores, is not valid, and the line says so.  A report with a variation above 5 % is
     valid, and it asks for a second run (the run of
     assay.loop.evidence.measurement).  A run with no pin prints no steal time.  A
     tick is 10 ms, so a pause of a few milliseconds reads as no steal.  The
@@ -307,6 +328,14 @@ WAIT_S = 2.0
 STAT_FILE = Path("/proc/stat")
 # The index of the column steal in the line of a CPU of STAT_FILE, after the name of the CPU.
 STEAL_COLUMN = 8
+# The tool of the bench preset that reads the steal clock of the host for the cores of a claim
+# (bench/steal_clock_read.cpp), and the time limit of one of its runs and of one wake of the cores, in seconds (the
+# steal clock).  The clock gives the steal of each core in ns, and the guest does not delay it as it delays the ticks
+# of STAT_FILE, so a run takes the clock when the tool reads it at both ends.
+STEAL_TOOL = "steal_clock_read"
+STEAL_TOOL_S = 30.0
+# The program of wake_cores(): it moves its affinity to each core of its arguments in turn (the steal ticks).
+WAKE_PROGRAM = "import os, sys\nfor core in sys.argv[1:]:\n    os.sched_setaffinity(0, {int(core)})\n"
 # The record of the runs on each core, with their steal time and their wall time, in CORE_LOCK_DIR (the steal time).
 STEAL_RECORD = "steal-record.txt"
 # The runs of a core whose steal judges it, its last runs, and the least busy time over which its share is judged, in
@@ -847,6 +876,97 @@ def stolen_ms_of(before: dict[int, int | None], after: dict[int, int | None]) ->
     return stolen
 
 
+@dataclass(frozen=True, slots=True)
+class StealClockTool:
+    """The tool STEAL_TOOL of a build of the bench preset, and the words that run it, through the launcher of the
+    capabilities when the launcher is ready (the steal clock)."""
+
+    words: tuple[str, ...]
+
+    def read(self, cores: tuple[int, ...]) -> dict[int, float] | None:
+        """Return the steal clock of each core in ms, or None when the tool does not run or gives no whole read of
+        each core (the steal clock).  The tool runs outside the claim and gets the cores in ORDER_VARIABLE."""
+        if not cores:
+            return None
+        environment = {**proc.environment(), ORDER_VARIABLE: ",".join(str(core) for core in cores)}
+        done = proc.run(
+            proc.Command(
+                list(self.words),
+                timeout_s=STEAL_TOOL_S,
+                env=environment,
+                stdout=proc.Output.CAPTURE,
+                stderr=proc.Output.DISCARD,
+            )
+        )
+        return clock_of_lines(done.out, cores) if done.exit == 0 else None
+
+
+def clock_of_lines(text: str, cores: tuple[int, ...]) -> dict[int, float] | None:
+    """Return the steal clock of each core in ms from the lines of STEAL_TOOL, such as "cpu224 177394525123", or None
+    when a core of `cores` has no line with a number: a read that was not whole, a CPU that the kernel lacks, or a line
+    that does not read (the steal clock).  Complexity: linear in the lines."""
+    found: dict[int, float] = {}
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0].startswith("cpu") and words[0][3:].isdigit() and words[1].isdigit():
+            found[int(words[0][3:])] = int(words[1]) / 1e6
+    return found if all(core in found for core in cores) else None
+
+
+def steal_clock_of(directories: tuple[Path, ...], launcher: Path = caps.LAUNCHER) -> StealClockTool | None:
+    """Return the tool of the first build directory that holds it, or None when none does (the steal clock).
+
+    The tool needs the capabilities of a BPF load, so it runs through the launcher when the launcher is ready.  A tool
+    with no capabilities does not load the clock, and its read gives None, so the run takes the steal ticks.
+    """
+    for directory in directories:
+        tool = directory / "bench" / STEAL_TOOL
+        if os.access(tool, os.X_OK):
+            words = (str(tool),)
+            return StealClockTool(
+                tuple(caps.wrapped(words, launcher)) if not caps.launcher_problem(launcher) else words
+            )
+    return None
+
+
+def steal_of_run(
+    before: dict[int, int | None],
+    after: dict[int, int | None],
+    clock_before: dict[int, float] | None,
+    clock_after: dict[int, float] | None,
+) -> tuple[dict[int, float], str]:
+    """Return the steal of each core of one run in ms and its source: the steal clock when it read each core whole at
+    both ends of the run, and else the steal ticks (the steal clock)."""
+    if clock_before is not None and clock_after is not None:
+        clocked = {
+            core: max(clock_after[core] - start, 0.0) for core, start in clock_before.items() if core in clock_after
+        }
+        return clocked, bench_record.SOURCE_CLOCK
+    return stolen_ms_of(before, after), bench_record.SOURCE_TICKS
+
+
+def wake_cores(where: Placement) -> None:
+    """Wake each core of the claim before the first read of the steal ticks of a run (the steal ticks).
+
+    The guest adds the steal of an idle span of a core to its ticks at the first tick after the span, so the first
+    tick of a run can hold steal of before the run.  One program in the placement of the claim moves its affinity to
+    each core in turn, so each core leaves its idle span before the read.  The host has not shown this cure yet:
+    three claims after idle spans of 90 s held no pending steal to move.  Only the ticks source takes this step, and
+    the steal clock needs none.
+    """
+    if not where.cores:
+        return
+    words = (sys.executable, "-I", "-c", WAKE_PROGRAM, *(str(core) for core in where.cores))
+    proc.run(
+        proc.Command(
+            list(where.command(words)),
+            timeout_s=STEAL_TOOL_S,
+            stdout=proc.Output.DISCARD,
+            stderr=proc.Output.DISCARD,
+        )
+    )
+
+
 def probe_lost(core: int, seconds: float = PROBE_S) -> int | None:
     """Run a busy loop on a core for the seconds, and return the time in ns that the loop lost: its wall time minus its
     thread CPU time.
@@ -1073,8 +1193,9 @@ def record_run(
 ) -> None:
     """Add the line of one run on one core to the record, under an exclusive lock of flock(2) (the steal time).
 
-    The line of a return probe holds its lost time in ms with three decimals, then its length, PROBE_WORD and its
-    bound in ms, so its verdict reads again from the line (the way back).  When the record grows past
+    Each line holds the steal in ms with three decimals, so the steal of the steal clock keeps its microseconds.  The
+    line of a return probe holds its lost time, then its length, PROBE_WORD and its bound in ms, so its verdict reads
+    again from the line (the way back).  When the record grows past
     RECORD_PRUNE_BYTES, the write keeps only the lines of the last RECORD_KEEP_S seconds, under the same lock, so the
     record stays bounded.  Complexity: linear in the lines of the record for a write that prunes, and constant for the
     others.
@@ -1091,7 +1212,7 @@ def record_run(
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     record.parent.mkdir(parents=True, exist_ok=True)
     line = (
-        f"{stamp} cpu{core} {stolen_ms:.0f} ms {wall_s:.3f} s\n"
+        f"{stamp} cpu{core} {stolen_ms:.3f} ms {wall_s:.3f} s\n"
         if probe_bound_ms is None
         else f"{stamp} cpu{core} {stolen_ms:.3f} ms {wall_s:.3f} s {PROBE_WORD} {probe_bound_ms:.3f} ms\n"
     )
@@ -1113,12 +1234,13 @@ def record_run(
         handle.writelines(kept)
 
 
-def note_runs(where: Placement, before: dict[int, int | None], after: dict[int, int | None], wall_s: float) -> None:
+def note_runs(where: Placement, stolen: dict[int, float], wall_s: float) -> None:
     """Add the line of a run to the record of its claim for each core with a reading, also with no steal, and nothing
-    for a placement of no claim (the steal time)."""
+    for a placement of no claim (the steal time).  `stolen` gives the steal of each core in ms, from the steal clock or
+    from the ticks (steal_of_run())."""
     if where.record is None:
         return
-    for core, stolen_ms in stolen_ms_of(before, after).items():
+    for core, stolen_ms in stolen.items():
         record_run(where.record, core, stolen_ms, wall_s)
 
 
@@ -1481,30 +1603,41 @@ def moved(where: Placement, order: tuple[int, ...]) -> Placement:
 
 
 def steal_verdict(
-    cores: tuple[int, ...], before: dict[int, int | None], after: dict[int, int | None], has_readings: bool = False
+    cores: tuple[int, ...],
+    stolen: dict[int, float],
+    source: str = bench_record.SOURCE_TICKS,
+    has_readings: bool = False,
 ) -> tuple[str, bool]:
     """Return the line of the steal time of one run and True when the run is valid by it (the steal time).
 
-    A run with no pin, or cores with no line in the statistics, give a line that says so and True.  When the reports
-    read the steal of their own sampled loops (has_readings), the steal of the run judges no report, and the line
-    says so with True (the judgment of assay.loop.bench_record).
+    A run with no pin, or cores with no line in the statistics, give a line that says so and True.  A core counts
+    when its steal is over the bound of its source (steal_bound_ms() of assay.loop.bench_record): by the steal clock,
+    more than the bound of one clean window, and by the ticks, a tick.  When the reports read the steal of their own
+    sampled loops (has_readings), the steal of the run judges no report, and the line says so with True (the
+    judgment of assay.loop.bench_record).
     """
     if not cores:
         return "steal time: not measured, the bench ran with no pin", True
-    stolen = stolen_ms_of(before, after)
     if not stolen:
         return f"steal time: not measured, /proc/stat has no line for cpu{format_cpu_list(cores)}", True
-    lost = {core: stolen_ms for core, stolen_ms in sorted(stolen.items()) if stolen_ms > 0}
-    if lost:
-        listed = ", ".join(f"cpu{core} {stolen_ms:.0f} ms" for core, stolen_ms in lost.items())
+    by_clock = " by the steal clock" if source == bench_record.SOURCE_CLOCK else ""
+    listed = bench_record.steal_text(stolen, source)
+    if listed:
         if has_readings:
             return (
-                f"steal time during the run: {listed}.  Each report is judged by the steal of its own sampled loop"
+                f"steal time during the run{by_clock}: {listed}.  Each report is judged by the steal of its own "
+                "sampled loop"
             ), True
         return (
-            f"steal time during the run: {listed}.  The hypervisor ran other work on the host cores, so each result "
-            "of the run is NOT VALID"
+            f"steal time during the run{by_clock}: {listed}.  The hypervisor ran other work on the host cores, so each "
+            "result of the run is NOT VALID"
         ), False
+    if source == bench_record.SOURCE_CLOCK:
+        largest = max(stolen.values(), default=0.0)
+        return (
+            f"steal time on cpu{format_cpu_list(tuple(sorted(stolen)))}{by_clock}: {largest:.3f} ms at most on one core "
+            f"during the run, at most {bench_record.CLOCK_BOUND_MS:g} ms"
+        ), True
     return f"steal time on cpu{format_cpu_list(tuple(sorted(stolen)))}: 0 ms during the run", True
 
 
@@ -1532,6 +1665,26 @@ def uses_launcher(build_dir: Path, launcher: Path = caps.LAUNCHER) -> bool:
     return True
 
 
+def build_steal_tool(build_cmake: str | Path, build_dir: Path) -> None:
+    """Build the tool of the steal clock in the build directory, and warn when it does not build (the steal clock).
+
+    A build with no BPF substrate has no such target, and a failed build leaves the runs on the steal ticks, so no
+    failure here stops a bench.
+    """
+    built = proc.run(
+        proc.Command(
+            [str(build_cmake), "--build", str(build_dir), "--target", STEAL_TOOL, "-j", str(proc.DEFAULT_JOBS)],
+            timeout_s=proc.BUILD_S,
+            stdout=proc.Output.DISCARD,
+            stderr=proc.Output.DISCARD,
+        )
+    )
+    if built.exit != 0:
+        warn(
+            f"the tool {STEAL_TOOL} of the steal clock does not build in {build_dir}, so the runs read the steal ticks"
+        )
+
+
 def run(root: Path, request: Request, settings: Settings) -> int:
     """Build and run each bench of the request, through the launcher when it can, or list the bench targets.
 
@@ -1547,14 +1700,16 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         BenchError: If a step cannot go on
     """
     roots = Roots(lock_dir_of(root))
+    build_dir = root / settings.build
     if request.command:
+        # The form --command builds nothing, so it takes the tool of the steal clock that a build already holds.
+        clock = steal_clock_of((build_dir,))
         with claimed(settings, request.cores or ONE_CORE, roots) as where:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
             program = Path(shutil.which(request.command[0]) or request.command[0])
-            record = run_placed(request.command, where, COMMAND_TARGET, program, root)
+            record = run_placed(request.command, where, COMMAND_TARGET, program, root, clock=clock)
             return record.exit if record.exit is not None else 1
-    build_dir = root / settings.build
     if not cmake_reader.is_configured(build_dir):
         raise BenchError(f"{build_dir} not configured — run: cmake --preset {settings.preset}")
     try:
@@ -1570,6 +1725,9 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         return 0
     counts = core_counts(build_dir, request)
     is_launched = uses_launcher(build_dir)
+    if request.should_build:
+        build_steal_tool(build_cmake, build_dir)
+    clock = steal_clock_of((build_dir,))
     for target in request.targets:
         binary = build_dir / "bench" / target
         if request.should_build:
@@ -1597,7 +1755,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         placed = tuple(caps.wrapped(words)) if is_launched else words
         with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
             announce(where)
-            rounds = Rounds(where)
+            rounds = Rounds(where, clock=clock)
 
             def run_round(
                 rounds: Rounds = rounds, target: str = target, binary: Path = binary, placed: tuple[str, ...] = placed
@@ -1729,10 +1887,12 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
         plain = Request(False, False, (request.target,), ())
         count = core_counts(request.first, plain).get(request.target)
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
+    # The tool of the steal clock comes from the build of A, then from the build of the tree.
+    clock = steal_clock_of((programs["A"].parent.parent, root / settings.build))
     with claimed(settings, count or ONE_CORE, Roots(lock_dir_of(root))) as where:
         announce(where)
         # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
-        pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2)
+        pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2, clock=clock)
 
         def run_one(label: str) -> bench_record.RunRecord:
             """Run the program of one side of the A/B one time on the placement of its pair, and give its record."""
@@ -1779,18 +1939,23 @@ def run_placed(
     program: Path,
     root: Path = REPO_ROOT,
     records: Path | None = None,
+    clock: StealClockTool | None = None,
 ) -> bench_record.RunRecord:
     """Run a program on the cores of a placement, print its text and the steal time, and write the record of the run.
 
     `program` is the file of the program, whose hash goes into the record.  The program gets JSON_VARIABLE of assay.readers.bench, so a bench of the harness prints its reports as a JSON tail.
     The command prints the output of the program before that tail when the program ends.  It judges the run with
     reasons_of() of assay.loop.bench_record, and it writes the record into `records`, or the directory of the records
-    (the record).
+    (the record).  The steal of the run comes from the steal clock of `clock` when the tool reads each core at both
+    ends, and else from the steal ticks, after a wake of each core (steal_of_run(), wake_cores()).
 
     Returns:
         The record of the run, with the exit status of the program
     """
     environment = {**proc.environment(), bench_reader.JSON_VARIABLE: "1"}
+    clock_before = clock.read(where.cores) if clock is not None else None
+    if clock_before is None:
+        wake_cores(where)
     before = read_steals(where.cores)
     host_before = loop_history.sample_host()
     started = time.monotonic()
@@ -1806,6 +1971,8 @@ def run_placed(
     wall_s = time.monotonic() - started
     others_pct = loop_history.others_share(host_before, loop_history.sample_host(), wall_s)
     after = read_steals(where.cores)
+    clock_after = clock.read(where.cores) if clock is not None and clock_before is not None else None
+    stolen, steal_source = steal_of_run(before, after, clock_before, clock_after)
     text = completed.out
     marker_at = text.rfind(f"{bench_reader.MARKER}\n")
     print(text if marker_at < 0 else text[:marker_at], end="", flush=True)
@@ -1815,15 +1982,16 @@ def run_placed(
     except bench_reader.BenchError as problem:
         found = str(problem)
     has_readings = isinstance(found, tuple) and any(report.steal_cores > 0 for report in found)
-    line, is_valid = steal_verdict(where.cores, before, after, has_readings)
+    line, is_valid = steal_verdict(where.cores, stolen, steal_source, has_readings)
     if is_valid:
         log(line)
     else:
         warn(line)
-    note_runs(where, before, after, wall_s)
-    stolen = stolen_ms_of(before, after)
+    note_runs(where, stolen, wall_s)
     is_fenced = bool(where.cores) and where.reserved.source in ("partition", "isolated")
-    judgment = bench_record.judgment_of(completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced)
+    judgment = bench_record.judgment_of(
+        completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced, steal_source
+    )
     reasons = judgment.reasons
     moment = time.time()
     record = bench_record.RunRecord(
@@ -1872,12 +2040,14 @@ class Rounds:
     their cores.  After each step, the steal time and the wall time of its runs give the placement of the next step.
     """
 
-    __slots__ = ("placement", "runs", "span", "stolen_ms", "wall_s")
+    __slots__ = ("clock", "placement", "runs", "span", "stolen_ms", "wall_s")
 
-    def __init__(self, placement: Placement, span: int = 1) -> None:
-        """Hold the placement of the first step, of `span` runs, at least one."""
+    def __init__(self, placement: Placement, span: int = 1, clock: StealClockTool | None = None) -> None:
+        """Hold the placement of the first step, of `span` runs, at least one, and the tool of the steal clock of its
+        runs, or None for the steal ticks."""
         if span < 1:
             raise BenchError(f"a step of the rounds holds at least one run, and {span} is fewer")
+        self.clock = clock
         self.placement = placement
         self.span = span
         self.runs = 0
@@ -1910,7 +2080,7 @@ class Rounds:
         side = f"{label}: " if label else ""
         log(f"run  {side}{target}   (cpu {where.listed()}{order})")
         started = time.monotonic()
-        record = run_placed(words, where, target, program, root)
+        record = run_placed(words, where, target, program, root, clock=self.clock)
         self.note(stolen_by_core(record.stolen_ms), time.monotonic() - started)
         return record
 
@@ -2600,22 +2770,50 @@ def self_test() -> int:
             "the steal ticks of the cores of a claim read one by one",
             read_steals((220, 222, 224), stat) == {220: 8, 222: None, 224: None},
         )
-        line, is_valid = steal_verdict((220,), {220: 8}, {220: 8})
+        ticks = bench_record.SOURCE_TICKS
+        clocked = bench_record.SOURCE_CLOCK
+        line, is_valid = steal_verdict((220,), stolen_ms_of({220: 8}, {220: 8}), ticks)
         expect("a run with no steal time is valid, and its line gives 0 ms", is_valid and "0 ms" in line)
-        line, is_valid = steal_verdict((224,), {224: 8}, {224: 11})
+        line, is_valid = steal_verdict((224,), stolen_ms_of({224: 8}, {224: 11}), ticks)
         expect("a run with steal time is not valid, and its line says so", not is_valid and "NOT VALID" in line)
-        line, is_valid = steal_verdict((224, 226), {224: 8, 226: 3}, {224: 8, 226: 5})
+        line, is_valid = steal_verdict((224, 226), stolen_ms_of({224: 8, 226: 3}, {224: 8, 226: 5}), ticks)
         expect(
             "a run with steal time on one core of two is not valid, and its line names that core",
             not is_valid and "NOT VALID" in line and "cpu226" in line and "cpu224" not in line,
         )
-        line, is_valid = steal_verdict((224,), {224: 8}, {224: 11}, has_readings=True)
+        line, is_valid = steal_verdict((224,), stolen_ms_of({224: 8}, {224: 11}), ticks, has_readings=True)
         expect(
             "a run whose reports read the steal of their sampled loops is valid by the steal of the run, and its line "
             "says that the reports judge it",
             is_valid and "cpu224 30 ms" in line and "steal of its own sampled loop" in line,
         )
-        expect("a run with no pin is valid, with no steal time", steal_verdict((), {}, {})[1])
+        expect("a run with no pin is valid, with no steal time", steal_verdict((), {}, ticks)[1])
+        # The ticks of a core that idled grew by 2 at the first tick of the run, and the steal clock of the same run
+        # read 0.050 ms: the clock judges, and the run is valid.  A clock of 0.150 ms on one core passes the bound of
+        # one clean window, 0.1 ms, and the run is not valid.
+        stolen, source = steal_of_run({224: 8}, {224: 10}, {224: 1000.0}, {224: 1000.05})
+        line, is_valid = steal_verdict((224,), stolen, source)
+        expect(
+            f"a run whose ticks grew and whose steal clock stayed under 0.1 ms is valid by the clock: {line}",
+            source == clocked and is_valid and "0.050 ms at most on one core" in line,
+        )
+        stolen, source = steal_of_run({224: 8}, {224: 8}, {224: 1000.0}, {224: 1000.15})
+        line, is_valid = steal_verdict((224,), stolen, source)
+        expect(
+            f"a run whose steal clock passed 0.1 ms on one core is not valid, by the clock: {line}",
+            source == clocked and not is_valid and "cpu224 0.150 ms" in line and "by the steal clock" in line,
+        )
+        stolen, source = steal_of_run({224: 8}, {224: 10}, {224: 1000.0}, None)
+        expect(
+            "a run whose steal clock did not read at its end takes the ticks",
+            source == ticks and stolen == {224: 2 * tick_ms()},
+        )
+        expect(
+            "the lines of the tool give the steal clock of each core in ms, and a torn core gives no reading",
+            clock_of_lines("cpu224 1500000\ncpu226 20\n", (224, 226)) == {224: 1.5, 226: 2e-05}
+            and clock_of_lines("cpu224 1500000\ncpu226 torn\n", (224, 226)) is None
+            and clock_of_lines("", (224,)) is None,
+        )
         record = locks / STEAL_RECORD
         record_run(record, 220, 4.0, 30.0, 1794835123.0)
         record_run(record, 220, 6.0, 30.0, 1794835124.0)
@@ -2627,7 +2825,7 @@ def self_test() -> int:
         expect(
             "the record holds the date in UTC, the core, the steal time and the wall time of each run, and a bad line "
             "or a line of the form with no wall time counts nothing",
-            read_text(record).splitlines()[0] == "2026-11-16T13:18:43Z cpu220 4 ms 30.000 s"
+            read_text(record).splitlines()[0] == "2026-11-16T13:18:43Z cpu220 4.000 ms 30.000 s"
             and load == {220: CoreLoad(10.0, 60.0, 2), 224: CoreLoad(30.0, 50.0, 1)}
             and abs(load[220].share_pct - 10.0 / 600.0) < 1e-12
             and abs(load[220].judged_pct - 10.0 / 1000.0) < 1e-12,
@@ -2657,13 +2855,20 @@ def self_test() -> int:
                     second.cores == (222,) and third.cores == (226,) and fourth.cores == (224,),
                 )
         noted = Path(work, "noted.txt")
-        note_runs(Placement((226, 228), Reserved(), (), noted), {226: 5, 228: 1}, {226: 7, 228: 4}, 5.0)
-        note_runs(Placement((226,), Reserved(), (), noted), {226: 7}, {226: 7}, 5.0)
-        note_runs(Placement((226,), Reserved(), ()), {226: 5}, {226: 9}, 5.0)
+        note_runs(Placement((226, 228), Reserved(), (), noted), stolen_ms_of({226: 5, 228: 1}, {226: 7, 228: 4}), 5.0)
+        note_runs(Placement((226,), Reserved(), (), noted), stolen_ms_of({226: 7}, {226: 7}), 5.0)
+        note_runs(Placement((226,), Reserved(), ()), stolen_ms_of({226: 5}, {226: 9}), 5.0)
         expect(
             "a run on a claim adds one line for each core of the claim, also with no steal, and a run of no claim adds "
             "none",
             read_steal_load(noted) == {226: CoreLoad(2 * tick_ms(), 10.0, 2), 228: CoreLoad(3 * tick_ms(), 5.0, 1)},
+        )
+        clock_noted = locks / "clock-noted.txt"
+        note_runs(Placement((226,), Reserved(), (), clock_noted), {226: 0.075}, 5.0)
+        expect(
+            "a line of the steal clock keeps its microseconds in the record, and the load reads them back",
+            read_steal_load(clock_noted) == {226: CoreLoad(0.075, 5.0, 1)}
+            and " cpu226 0.075 ms 5.000 s" in read_text(clock_noted),
         )
         pruned = Path(work, "pruned.txt")
         old_line = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - RECORD_KEEP_S - 60)) + " cpu230 0 ms 1.000 s\n"
@@ -2673,7 +2878,7 @@ def self_test() -> int:
         expect(
             "a write past RECORD_PRUNE_BYTES keeps only the lines of the last day",
             read_text(pruned).splitlines()
-            == [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " cpu232 0 ms 1.000 s"],
+            == [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " cpu232 0.000 ms 1.000 s"],
         )
         l3_cases(expect, plant, Path(work, "l3"), now)
         expect("a build with no reply of the cache runs each bench with no capabilities", not uses_launcher(Path(work)))

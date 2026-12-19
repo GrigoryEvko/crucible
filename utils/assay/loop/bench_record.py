@@ -109,6 +109,14 @@ CLAIM_SHARE_PCT = 0.1
 # assay.loop.bench refuses a count that differs (the judgment).
 CLEAN_WINDOWS = 32
 WINDOW_BOUND_US = 100
+# The sources of the steal of a run: the steal clock of the host in ns, read through the tool of the bench preset
+# (assay.loop.bench), and the steal ticks of /proc/stat.  The ticks add the steal of an idle span of a core to its
+# first tick of the next run, and the clock does not.  A run that no window judged is stolen by the clock when one core
+# lost more than CLOCK_BOUND_MS, the bound of one clean window, so a quiet run passes and the bound does not grow with
+# the length of the run (the judgment).
+SOURCE_CLOCK = "clock"
+SOURCE_TICKS = "ticks"
+CLOCK_BOUND_MS = WINDOW_BOUND_US / 1000.0
 # The kinds of the drop of a report from a round: its cores lost a tick of steal in its sampled loop, a thread lost
 # more than the bound of the pause check, a report that the windows judged has too few clean windows, the round has a
 # reason so no report of it counts, or the round has no such report (the rounds).
@@ -195,9 +203,23 @@ class RunRecord:
 # ── The judgment ───────────────────────────────────────────────────────────
 
 
-def steal_text(stolen: Mapping[int, float]) -> str:
-    """Return the steal time of each core with steal, such as "cpu224 40 ms, cpu226 10 ms", or ""."""
-    return ", ".join(f"cpu{core} {stolen_ms:.0f} ms" for core, stolen_ms in sorted(stolen.items()) if stolen_ms > 0)
+def steal_text(stolen: Mapping[int, float], source: str = SOURCE_TICKS) -> str:
+    """Return the steal time of each core over the bound of its source, such as "cpu224 40 ms, cpu226 10 ms", or "".
+
+    The steal clock gives three decimals and the bound of one clean window (CLOCK_BOUND_MS), and the ticks give whole
+    milliseconds and no bound (the judgment).
+    """
+    bound = steal_bound_ms(source)
+    digits = 3 if source == SOURCE_CLOCK else 0
+    return ", ".join(
+        f"cpu{core} {stolen_ms:.{digits}f} ms" for core, stolen_ms in sorted(stolen.items()) if stolen_ms > bound
+    )
+
+
+def steal_bound_ms(source: str) -> float:
+    """Return the most steal in ms that one core of a run that no window judged can lose: the bound of one clean window
+    by the steal clock, and no steal by the ticks (the judgment)."""
+    return CLOCK_BOUND_MS if source == SOURCE_CLOCK else 0.0
 
 
 def number_of(report: Mapping[str, float | str], key: str) -> float:
@@ -215,6 +237,17 @@ def windows_needed(report: Mapping[str, float | str]) -> float:
 
 def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
     """Return the line of the drop of one report, with the facts of its fields (the judgment)."""
+    if kind == DROP_STEAL and report.get("steal_source") == SOURCE_CLOCK:
+        unknown = number_of(report, "clock_unknown_cores")
+        known = (
+            f"one core lost {number_of(report, 'clock_steal_max_ns') / 1000:.0f} us of steal in its sampled loop by "
+            f"the steal clock, against a bound of {WINDOW_BOUND_US} us"
+        )
+        return (
+            f"the report {name} is dropped: {known}"
+            if unknown == 0
+            else f"the report {name} is dropped: the steal of {unknown:.0f} cores of its claim is not known, and {known}"
+        )
     if kind == DROP_STEAL:
         return (
             f"the report {name} is dropped: its cores lost {number_of(report, 'steal_ticks'):.0f} ticks of steal of "
@@ -278,13 +311,15 @@ def judgment_of(
     others_pct: float | None,
     is_pinned: bool = True,
     is_fenced: bool = False,
+    steal_source: str = SOURCE_TICKS,
 ) -> Judgment:
     """Return the judgment of one run of a bench: each reason in the sequence of the judgment, each note and each drop.
 
     On fenced cores, a busy host, or a host that gives no busy time, is a note: the fence keeps the other processes
     off the cores of the run.  Steal time and a pause reach a fenced core, so they stay reasons or drops.  When a
     report reads the steal of its own cores, the steal of the whole run is a note, and each report whose sampled loop
-    saw a tick is a drop (the judgment).
+    saw steal is a drop (the judgment).  The steal of the whole run counts a core over the bound of its source
+    (steal_bound_ms): by the steal clock, more than the bound of one clean window, and by the ticks, a tick.
 
     Args:
         status: The exit of the program, or None for a run past its time limit
@@ -293,6 +328,7 @@ def judgment_of(
         others_pct: The share of the other processes of the host in percent, or None when the host gives none
         is_pinned: False for a run with no pin
         is_fenced: True for a run on the cores of a fence of the host: a partition or the isolated CPUs
+        steal_source: The source of `stolen`, SOURCE_CLOCK or SOURCE_TICKS
     """
     reasons: list[str] = []
     notes: list[str] = []
@@ -316,27 +352,39 @@ def judgment_of(
     elif host:
         reasons.append(host)
     drops = {report.name: kind for report in reports if (kind := report_drop(report)) is not None}
-    lost = steal_text(stolen or {})
+    lost = steal_text(stolen or {}, steal_source)
     if lost:
-        total = sum(stolen_ms for stolen_ms in (stolen or {}).values() if stolen_ms > 0)
-        steal = f"the cores lost {total:.0f} ms to steal ({lost})"
+        bound = steal_bound_ms(steal_source)
+        total = sum(stolen_ms for stolen_ms in (stolen or {}).values() if stolen_ms > bound)
+        digits = 3 if steal_source == SOURCE_CLOCK else 0
+        by_clock = " by the steal clock" if steal_source == SOURCE_CLOCK else ""
+        steal = f"the cores lost {total:.{digits}f} ms to steal{by_clock} ({lost})"
         if not any(report.steal_cores > 0 for report in reports):
             reasons.append(f"{steal}: the hypervisor ran other work on their host cores")
         elif not any(report.is_stolen for report in reports):
             notes.append(f"{steal} outside the sampled loops of the reports, so no sample holds it")
     notes += [
-        f"the report {report.name} has {report.parked_threads:.0f} threads that park, so only the steal ticks of "
-        f"{TICK_MS} ms judge their cores"
+        f"the report {report.name} has {report.parked_threads:.0f} threads that park, so only the steal "
+        + ("clock of its whole loop judges" if report.steal_source == SOURCE_CLOCK else f"ticks of {TICK_MS} ms judge")
+        + " their cores"
         for report in reports
-        if report.parked_threads > 0
+        if report.parked_threads > 0 and not report.is_window_judged
     ]
     notes += [
-        f"the report {report.name} saw {report.steal_ticks:.0f} ticks of steal or a pause in its sampled loop, and "
-        f"its windows placed each loss: {report.clean_windows:.0f} of {report.window_count:.0f} windows were clean"
+        f"the report {report.name} saw {seen_steal_text(report)} or a pause in its sampled loop, and its windows "
+        f"placed each loss: {report.clean_windows:.0f} of {report.window_count:.0f} windows were clean"
         for report in reports
         if report.is_window_judged and (report.is_stolen or report.is_paused) and report.name not in drops
     ]
     return Judgment(tuple(reasons), tuple(notes), drops)
+
+
+def seen_steal_text(report: bench_reader.Report) -> str:
+    """Return the steal of the sampled loop of a report by its source, such as "120 us of steal on one core by the
+    steal clock" or "2 ticks of steal" (the judgment)."""
+    if report.steal_source == SOURCE_CLOCK:
+        return f"{report.clock_steal_max_ns / 1000:.0f} us of steal on one core by the steal clock"
+    return f"{report.steal_ticks:.0f} ticks of steal"
 
 
 # ── The record ─────────────────────────────────────────────────────────────
@@ -372,7 +420,7 @@ def report_fields(report: bench_reader.Report) -> dict[str, float | str]:
 
 def stolen_names(stolen: Mapping[int, float]) -> dict[str, float]:
     """Return the steal time of each core by the name of the core, such as cpu224, for a record."""
-    return {f"cpu{core}": round(stolen_ms, 1) for core, stolen_ms in sorted(stolen.items())}
+    return {f"cpu{core}": round(stolen_ms, 3) for core, stolen_ms in sorted(stolen.items())}
 
 
 def written(record: RunRecord, directory: Path | None = None, now: float | None = None) -> Path:

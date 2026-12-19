@@ -50,6 +50,20 @@ Report
     each zero for a report with fewer clean windows than it needs.  A report
     with no such field reads as a report that the windows did not judge.
 
+    The fields of the steal clock are optional for the same reason (the steal
+    clock of bench/bench_harness.h).  steal_source is the text "clock",
+    "ticks" or "none", the source that judges the steal of the report.
+    clock_steal_cores counts the cores with a whole read at both ends,
+    clock_stolen_cores those of them with steal, and clock_unknown_cores the
+    cores with no known steal.  clock_steal_ns is the sum of their steal and
+    clock_steal_max_ns its largest part on one core.  stolen is 1 when the
+    steal of the report judges it stolen: by the clock, a core that lost more
+    than the bound of one clean window or has no known steal, and by the
+    ticks, a tick.  window_rule is the text "spin", "park" or "none", the rule
+    of the windows, and steal_unknown_windows counts the windows of the rule
+    park whose steal is not known.  A report with no steal_source is stolen by
+    its ticks (Report.is_stolen).
+
     The field host_profile is an optional text: the host profile and the
     trust of each level of the topology that the placement of the run read
     (host_profile_text() of bench/bench_harness.h).  A report of a program
@@ -89,9 +103,20 @@ OPTIONAL_NUMBERS = (
     "clean_p50",
     "clean_p99",
     "clean_max",
+    "clock_steal_cores",
+    "clock_stolen_cores",
+    "clock_unknown_cores",
+    "clock_steal_ns",
+    "clock_steal_max_ns",
+    "stolen",
+    "steal_unknown_windows",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
+# The optional text fields of the source of the steal of a report ("clock", "ticks" or "none") and of the rule of its
+# windows ("spin", "park" or "none"), each empty when the report does not give it (the report).
+STEAL_SOURCE = "steal_source"
+WINDOW_RULE = "window_rule"
 
 
 class BenchError(ValueError):
@@ -132,9 +157,18 @@ class Report:
     clean_p50: float = 0.0
     clean_p99: float = 0.0
     clean_max: float = 0.0
+    clock_steal_cores: float = 0.0
+    clock_stolen_cores: float = 0.0
+    clock_unknown_cores: float = 0.0
+    clock_steal_ns: float = 0.0
+    clock_steal_max_ns: float = 0.0
+    stolen: float = 0.0
+    steal_unknown_windows: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
+    steal_source: str = ""
+    window_rule: str = ""
 
     @property
     def is_paused(self) -> bool:
@@ -148,8 +182,9 @@ class Report:
 
     @property
     def is_stolen(self) -> bool:
-        """True when the steal of a core of the claim grew by a tick or more over the sampled loop."""
-        return self.steal_ticks > 0
+        """True when a core of the claim lost steal over the sampled loop: the flag stolen of a report that names its
+        source of steal, which holds the bound of the steal clock, or else a tick or more."""
+        return self.stolen > 0 if self.steal_source else self.steal_ticks > 0
 
 
 def number_of(value: dict[str, object], field: str) -> float:
@@ -175,10 +210,20 @@ def report_of(value: object) -> Report:
         raise BenchError(f"a report of the JSON tail has no name: {str(value)[:200]}")
     numbers = [number_of(value, field) for field in NUMBERS]
     optional = [number_of(value, field) if field in value else 0.0 for field in OPTIONAL_NUMBERS]
-    profile = value.get(HOST_PROFILE, "")
-    if not isinstance(profile, str):
-        raise BenchError(f"the field {HOST_PROFILE} of the report {value['name']!r} is no text")
-    return Report(str(value["name"]), *numbers, *optional, host_profile=profile)
+    texts = {}
+    for field in (HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE):
+        text = value.get(field, "")
+        if not isinstance(text, str):
+            raise BenchError(f"the field {field} of the report {value['name']!r} is no text")
+        texts[field] = text
+    return Report(
+        str(value["name"]),
+        *numbers,
+        *optional,
+        host_profile=texts[HOST_PROFILE],
+        steal_source=texts[STEAL_SOURCE],
+        window_rule=texts[WINDOW_RULE],
+    )
 
 
 def reports(output: str) -> tuple[Report, ...] | None:

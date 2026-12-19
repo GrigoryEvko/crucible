@@ -34,7 +34,7 @@ REPORT: dict[str, float | str] = {
 }
 
 
-def report(**fields: float) -> bench_reader.Report:
+def report(**fields: float | str) -> bench_reader.Report:
     """Return a report of the harness with some fields changed."""
     found = bench_reader.reports(f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, **fields)])}\n")
     if found is None:
@@ -89,6 +89,55 @@ def judgment_cases(expect: testing.Expect) -> None:
     )
     both = bench_record.judgment_of(0, (report(steal_ticks=1, steal_cores=1, stolen_cores=1, paused=1),), None, 2.0)
     expect("a report with steal and a pause is dropped for the steal", both.drops == {"push": bench_record.DROP_STEAL})
+    clock = bench_record.SOURCE_CLOCK
+    quiet_clock = bench_record.judgment_of(0, None, {224: 0.05}, 2.0, steal_source=clock)
+    stolen_clock = bench_record.judgment_of(0, None, {224: 0.15, 226: 0.02}, 2.0, steal_source=clock)
+    stolen_reason = (
+        "the cores lost 0.150 ms to steal by the steal clock (cpu224 0.150 ms): the hypervisor ran other work on "
+        "their host cores"
+    )
+    expect(
+        "a run with no report is valid when the steal clock of each core stayed at most 0.1 ms, and it gives a reason "
+        f"for a core over it: {stolen_clock.reasons}",
+        quiet_clock.reasons == () and stolen_clock.reasons == (stolen_reason,),
+    )
+    clocked = report(
+        steal_cores=1, steal_ticks=2, steal_source=clock, stolen=1, clock_steal_cores=1, clock_steal_max_ns=150_000
+    )
+    by_clock = bench_record.judgment_of(0, (clocked,), {224: 0.15}, 2.0, steal_source=clock)
+    expect(
+        f"a report stolen by the steal clock is dropped, and its line names the clock: {by_clock.skip_reasons((clocked,))}",
+        by_clock.drops == {"push": bench_record.DROP_STEAL}
+        and "one core lost 150 us of steal in its sampled loop by the steal clock, against a bound of 100 us"
+        in by_clock.skip_reasons((clocked,))[-1],
+    )
+    ticked = report(steal_cores=1, steal_ticks=2, steal_source=clock, stolen=0, clock_steal_max_ns=50_000)
+    ticks_only = bench_record.judgment_of(0, (ticked,), {224: 0.05}, 2.0, steal_source=clock)
+    expect(
+        f"a report whose ticks grew and whose steal clock stayed under the bound is not dropped: {ticks_only.drops}",
+        ticks_only.drops == {} and ticks_only.reasons == (),
+    )
+    parked_clock = bench_record.judgment_of(
+        0, (report(steal_cores=1, parked_threads=2, steal_source=clock),), {224: 0.0}, 2.0, steal_source=clock
+    )
+    parked_windows = bench_record.judgment_of(
+        0,
+        (
+            report(
+                steal_cores=1, parked_threads=2, steal_source=clock, window_judged=1, window_count=5, clean_windows=5
+            ),
+        ),
+        {224: 0.0},
+        2.0,
+        steal_source=clock,
+    )
+    expect(
+        f"a report whose threads park and that no window judged is judged by the steal clock of its whole loop, and a "
+        f"report whose windows the clock judged gives no such note: {parked_clock.notes}",
+        parked_clock.notes
+        == ("the report push has 2 threads that park, so only the steal clock of its whole loop judges their cores",)
+        and parked_windows.notes == (),
+    )
     expect(
         "a run past its time limit, a tail that does not read and a host with no busy time each give their reason",
         bench_record.judgment_of(None, "the tail does not read", None, None).reasons
