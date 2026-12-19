@@ -55,6 +55,8 @@ static_assert(kInodeOffset == offsetof(dirent64, d_ino), "d_ino of struct dirent
 static_assert(kLengthOffset == offsetof(dirent64, d_reclen), "d_reclen of struct dirent64 is not at kLengthOffset");
 static_assert(kTypeOffset == offsetof(dirent64, d_type), "d_type of struct dirent64 is not at kTypeOffset");
 static_assert(kNameOffset == offsetof(dirent64, d_name), "d_name of struct dirent64 is not at kNameOffset");
+static_assert(kMaxEntryNameBytes + 1 == sizeof(dirent64{}.d_name),
+              "d_name of struct dirent64 does not hold the longest name and its zero");
 
 // The bytes of the records that one getdents64 call can write.  A record of
 // the longest name, kMaxEntryNameBytes bytes, takes at most 280 bytes, so

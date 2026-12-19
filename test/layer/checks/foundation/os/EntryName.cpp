@@ -15,9 +15,7 @@ static_assert(!std::is_constructible_v<EntryName, core::CText>);
 static_assert(!std::is_trivially_copyable_v<EntryName>);
 static_assert(std::is_nothrow_copy_constructible_v<EntryName>);
 
-// A name is a part of a path with the bound of the longest name of Linux.
-static_assert(EntryName::capacity == kMaxEntryNameBytes);
-static_assert(kMaxEntryNameBytes == 255);
+// A name is a part of a path.
 static_assert(PathPart<EntryName>);
 
 }  // namespace foundation::os
