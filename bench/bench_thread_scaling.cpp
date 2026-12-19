@@ -61,12 +61,13 @@
 //                      try_pop of its consumer handle (the permissioned rows)
 //   mpsc slow push     the mpsc push, with one slow producer (the slow producer)
 //   lanes slow push    the lanes push, with one slow producer
-//   spsc push          try_push of fixy/concurrent/SpscRing.h on the main
-//                      thread, and try_pop on one consumer
-//   spsc proven push   try_push_proven and try_pop_proven of a ring that the
-//                      bench owns, the calls of the handles of a wire channel
-//   spsc batch push    try_push_batch of kBatch items on the main thread, and
-//                      try_pop_batch of up to kPopBatch items on the consumer
+//   spsc push          try_push_proven of fixy/concurrent/SpscRing.h on the
+//                      main thread, and try_pop_proven on one consumer, with
+//                      the proofs that the bench owns, as the handles of a
+//                      wire channel call them
+//   spsc batch push    try_push_batch_proven of kBatch items on the main
+//                      thread, and try_pop_batch_proven of up to kPopBatch
+//                      items on the consumer
 //   spsc reference     try_push and try_pop of the pinned SPSCQueue of Erik
 //                      Rigtorp (utils/pins.txt)
 //   mpmc push          try_push of fixy/concurrent/MpmcRing.h from the first
@@ -239,9 +240,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 32 ops.
+// The rows of one op, at most, and the latency reports of the 31 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 32 * kMaxRows;
+constexpr std::size_t kMaxReports = 31 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -377,7 +378,6 @@ enum class OpKind : std::uint8_t {
     MpscSlowPush,
     LanesSlowPush,
     SpscPush,
-    SpscProvenPush,
     SpscBatchPush,
     SpscReferencePush,
     MpmcPush,
@@ -387,12 +387,12 @@ enum class OpKind : std::uint8_t {
     MpmcReferencePush,
 };
 
-// The owner of the ring of the proven rows (the proven form of
+// The owner of the SPSC ring of the rows (the proofs of
 // fixy/concurrent/SpscRing.h).  A row runs one producer and one consumer of
 // that ring, so the bench makes the proof of each side, as the channel of a
 // wire makes it for its handles.
-struct ProvenOwner final {
-    using Ring = ::fixy::concurrent::SpscRing<Item, kRingCapacity, ProvenOwner>;
+struct SpscOwner final {
+    using Ring = ::fixy::concurrent::SpscRing<Item, kRingCapacity, SpscOwner>;
 
     [[nodiscard]] static constexpr auto producer() noexcept { return Ring::producer_proof{}; }
     [[nodiscard]] static constexpr auto consumer() noexcept { return Ring::consumer_proof{}; }
@@ -432,8 +432,8 @@ inline constexpr bool kHasConsumer =
 
 // True for an op of the SPSC ring or of its reference.
 template <OpKind Kind>
-inline constexpr bool kIsSpsc = Kind == OpKind::SpscPush || Kind == OpKind::SpscProvenPush
-                             || Kind == OpKind::SpscBatchPush || Kind == OpKind::SpscReferencePush;
+inline constexpr bool kIsSpsc =
+    Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::SpscReferencePush;
 
 // True for an op of a pinned reference.
 template <OpKind Kind>
@@ -574,8 +574,7 @@ struct RowState : RowControl {
     ::fixy::concurrent::MpmcRing<Item, kRingCapacity> mpmc{};
     ::fixy::concurrent::MpmcRing<Item, kRingCapacity, ::fixy::concurrent::CellSpacing::packed> mpmc_packed{};
     LanesOwner::Ring lanes{};
-    ::fixy::concurrent::SpscRing<Item, kRingCapacity> spsc{};
-    ProvenOwner::Ring spsc_proven{};
+    SpscOwner::Ring spsc{};
     // The items of each batch push.  No thread writes them after the start.
     ::fixy::FixedArray<Item, kBatch> batch{};
     // The histogram of the hdr record, whose counts are Atomic.
@@ -624,7 +623,8 @@ template <class Push>
 [[gnu::always_inline]] inline void push_spsc_batch(RowState& state) noexcept {
     std::size_t pushed = 0;
     while (pushed < kBatch) {
-        std::size_t const taken = state.spsc.try_push_batch(
+        std::size_t const taken = state.spsc.try_push_batch_proven(
+            SpscOwner::producer(),
             state.batch.view().window(pushed, kBatch - pushed).expect("the rest of a batch lies inside it"));
         pushed += taken;
         if (taken != 0) continue;
@@ -757,10 +757,7 @@ template <OpKind Kind, class Line>
     } else if constexpr (Kind == OpKind::MpscReferencePush) {
         push_waiting(state, [&home]() noexcept { return home.references.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::SpscPush) {
-        push_waiting(state, [&state]() noexcept { return state.spsc.try_push(Item{1}); });
-    } else if constexpr (Kind == OpKind::SpscProvenPush) {
-        push_waiting(
-            state, [&state]() noexcept { return state.spsc_proven.try_push_proven(ProvenOwner::producer(), Item{1}); });
+        push_waiting(state, [&state]() noexcept { return state.spsc.try_push_proven(SpscOwner::producer(), Item{1}); });
     } else if constexpr (Kind == OpKind::SpscBatchPush) {
         push_spsc_batch(state);
     } else {
@@ -864,12 +861,11 @@ template <OpKind Kind, class Items>
         out = std::move(back);
         return take_batch(count);
     } else if constexpr (Kind == OpKind::SpscPush) {
-        return take_one(state.spsc.try_pop());
-    } else if constexpr (Kind == OpKind::SpscProvenPush) {
-        return take_one(state.spsc_proven.try_pop_proven(ProvenOwner::consumer()));
+        return take_one(state.spsc.try_pop_proven(SpscOwner::consumer()));
     } else {
-        auto [count, back] = ::fixy::reborrow(
-            std::move(out), [&state](auto lent) noexcept { return state.spsc.try_pop_batch(std::move(lent)); });
+        auto [count, back] = ::fixy::reborrow(std::move(out), [&state](auto lent) noexcept {
+            return state.spsc.try_pop_batch_proven(SpscOwner::consumer(), std::move(lent));
+        });
         out = std::move(back);
         return take_batch(count);
     }
@@ -1044,7 +1040,6 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::MpscSlowPush) return ::fixy::TextView{"mpsc slow push"};
     if constexpr (Kind == OpKind::LanesSlowPush) return ::fixy::TextView{"lanes slow push"};
     if constexpr (Kind == OpKind::SpscPush) return ::fixy::TextView{"spsc push"};
-    if constexpr (Kind == OpKind::SpscProvenPush) return ::fixy::TextView{"spsc proven push"};
     if constexpr (Kind == OpKind::SpscBatchPush) return ::fixy::TextView{"spsc batch push"};
     if constexpr (Kind == OpKind::MpmcPush) return ::fixy::TextView{"mpmc push"};
     if constexpr (Kind == OpKind::MpmcPackedPush) return ::fixy::TextView{"mpmc packed push"};
@@ -1823,9 +1818,8 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
                                            reports);
     }
     if (has_group(OpGroup::Spsc)) {
-        run_op_rows<OpKind::SpscPush>(spread, counts, "spsc push: the main thread produces", reports);
-        run_op_rows<OpKind::SpscProvenPush>(spread, counts,
-                                            "spsc proven push: the calls that take the proof of each side", reports);
+        run_op_rows<OpKind::SpscPush>(spread, counts,
+                                      "spsc push: the main thread produces, with the proof of each side", reports);
         run_op_rows<OpKind::SpscBatchPush>(spread, counts, "spsc batch push: batches of 16, and batch pops of up to 64",
                                            reports);
         if (kHasSpscReference) {

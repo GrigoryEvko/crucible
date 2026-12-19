@@ -12,7 +12,8 @@ namespace c = fixy::concurrent;
 
 // 12 is not a power of two: 12 - 1 is 0b1011, so positions 4 and 12
 // both map to slot 0 while both are in flight.
-using Broken = c::SpscRing<int, 12>;
+struct Owner final {};
+using Broken = c::SpscRing<int, 12, Owner>;
 
 int main() {
     Broken ring{};

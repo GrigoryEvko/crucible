@@ -56,10 +56,24 @@ template <class T, class Row>
     return report;
 }
 
+// The owner of the rings of the bench.  It makes the proof of each side (the
+// proofs of fixy/concurrent/SpscRing.h), because one thread runs both sides
+// of a ring.
+struct SaturationOwner final {
+    template <class Ring>
+    [[nodiscard]] static typename Ring::producer_proof producer() noexcept {
+        return typename Ring::producer_proof{};
+    }
+    template <class Ring>
+    [[nodiscard]] static typename Ring::consumer_proof consumer() noexcept {
+        return typename Ring::consumer_proof{};
+    }
+};
+
 // Batch capacity must be ≥ 1024 so we can pre-fill once and never wrap.
 template <std::size_t N>
 struct SaturationCase {
-    using Ring = SpscRing<Item, (1U << 20)>;  // 1M slots — never fills
+    using Ring = SpscRing<Item, (1U << 20), SaturationOwner>;  // 1M slots — never fills
 
     static bench::Report run() {
         return report_on<Ring>([](auto const ring) {
@@ -69,9 +83,10 @@ struct SaturationCase {
                 tx.set(index, index.raw());
 
             return bench::run(bench::format_name("spsc_ring batch<{}> round-trip (push+pop)", N), [&] {
-                const std::size_t np = ring->try_push_batch(tx.view());
-                const std::size_t nc =
-                    rx.with_mut([&ring](auto run) noexcept { return ring->try_pop_batch(std::move(run)); });
+                const std::size_t np = ring->try_push_batch_proven(SaturationOwner::producer<Ring>(), tx.view());
+                const std::size_t nc = rx.with_mut([&ring](auto run) noexcept {
+                    return ring->try_pop_batch_proven(SaturationOwner::consumer<Ring>(), std::move(run));
+                });
                 bench::do_not_optimize(np);
                 bench::do_not_optimize(nc);
                 // The sink reads and writes each byte of rx, so the copy of
@@ -153,10 +168,10 @@ int main() {
 
     ::fixy::FixedArray<bench::Report, 15> reports{
         // Single-call SPSC — N=1 baseline.
-        report_on<SpscRing<Item, (1U << 20)>>([](auto const ring) {
+        report_on<SaturationCase<1>::Ring>([](auto const ring) {
             std::uint64_t i = 0;
             return bench::run("spsc_ring.try_push (N=1, single-call)", [&] {
-                const bool ok = ring->try_push(++i);
+                const bool ok = ring->try_push_proven(SaturationOwner::producer<SaturationCase<1>::Ring>(), ++i);
                 bench::do_not_optimize(ok);
             });
         }),

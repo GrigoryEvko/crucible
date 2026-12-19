@@ -11,4 +11,5 @@
 
 namespace c = fixy::concurrent;
 
-int main() { return c::SpscRing<int, 8589934592>::capacity() == 0 ? 1 : 0; }
+struct Owner final {};
+int main() { return c::SpscRing<int, 8589934592, Owner>::capacity() == 0 ? 1 : 0; }

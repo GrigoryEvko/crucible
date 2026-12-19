@@ -47,11 +47,25 @@ namespace {
 using ::fixy::concurrent::AtomicSnapshot;
 using ::fixy::concurrent::SpscRing;
 
+// The owner of the SPSC rings of the bench.  It makes the proof of each side
+// (the proofs of fixy/concurrent/SpscRing.h), because one thread runs both
+// sides of a ring.
+struct SpscBenchOwner final {
+    template <class Ring>
+    [[nodiscard]] static typename Ring::producer_proof producer() noexcept {
+        return typename Ring::producer_proof{};
+    }
+    template <class Ring>
+    [[nodiscard]] static typename Ring::consumer_proof consumer() noexcept {
+        return typename Ring::consumer_proof{};
+    }
+};
+
 // 1M-slot SPSC ring: 1M × 8B = 8 MB.  Default 100k samples ≪ 1M ⇒ no
 // fill across a sample run; pure try_push cost without drain noise.
-using HugeSpsc = SpscRing<std::uint64_t, (1U << 20)>;
+using HugeSpsc = SpscRing<std::uint64_t, (1U << 20), SpscBenchOwner>;
 // 1024-slot for the round-trip (push then pop) bench — depth stays 0/1.
-using SmallSpsc = SpscRing<std::uint64_t, 1024>;
+using SmallSpsc = SpscRing<std::uint64_t, 1024, SpscBenchOwner>;
 
 // AtomicSnapshot payload — 8B uint64_t for the simplest-possible
 // publish/load measurement (single cache line for storage_).  SnapWriter is
@@ -139,7 +153,7 @@ int main() {
         report_on<HugeSpsc>([&](auto const ring) {
             std::uint64_t i = 0;
             return bench::run("spsc_ring.try_push (huge cap, no drain)", [&] {
-                const bool ok = ring->try_push(++i);
+                const bool ok = ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), ++i);
                 bench::do_not_optimize(ok);
             });
         }),
@@ -165,9 +179,10 @@ int main() {
             for (::fixy::Index<64> const index : tx.indices())
                 tx.set(index, index.raw());
             return bench::run("spsc_ring.{try_push_batch,try_pop_batch}<64> round-trip", [&] {
-                const std::size_t np = ring->try_push_batch(tx.view());
-                const std::size_t nc =
-                    rx.with_mut([&ring](auto run) noexcept { return ring->try_pop_batch(std::move(run)); });
+                const std::size_t np = ring->try_push_batch_proven(SpscBenchOwner::producer<HugeSpsc>(), tx.view());
+                const std::size_t nc = rx.with_mut([&ring](auto run) noexcept {
+                    return ring->try_pop_batch_proven(SpscBenchOwner::consumer<HugeSpsc>(), std::move(run));
+                });
                 bench::do_not_optimize(np);
                 bench::do_not_optimize(nc);
             });
@@ -177,10 +192,10 @@ int main() {
         report_on<HugeSpsc>([&](auto const ring) {
             // Pre-fill enough so 100k pops don't drain — push 200k.
             for (std::uint64_t i = 0; i < 200000; ++i) {
-                (void)ring->try_push(i);
+                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), i));
             }
             return bench::run("spsc_ring.try_pop (pre-filled)", [&] {
-                auto v = ring->try_pop();
+                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<HugeSpsc>());
                 bench::do_not_optimize(v);
             });
         }),
@@ -189,8 +204,8 @@ int main() {
         report_on<SmallSpsc>([&](auto const ring) {
             std::uint64_t i = 0;
             return bench::run("spsc_ring round-trip (push+pop)", [&] {
-                (void)ring->try_push(++i);
-                auto v = ring->try_pop();
+                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<SmallSpsc>(), ++i));
+                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<SmallSpsc>());
                 bench::do_not_optimize(v);
             });
         }),

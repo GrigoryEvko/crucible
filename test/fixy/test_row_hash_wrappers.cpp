@@ -433,7 +433,7 @@ static_assert(row_hash_contribution_v<MpscWitness::ProducerEnd> != row_hash_cont
 static_assert(row_hash_contribution_v<LanesWitness::ProducerEnd> != row_hash_contribution_v<MpscWitness::ProducerEnd>);
 static_assert(row_hash_contribution_v<LanesWitness::ProducerEnd> != row_hash_contribution_v<LanesWitness::ConsumerEnd>);
 static_assert(row_hash_contribution_v<::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>>
-              != row_hash_contribution_v<::fixy::concurrent::SpscRing<int, 8>>);
+              != row_hash_contribution_v<::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>>);
 
 }  // namespace census
 

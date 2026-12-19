@@ -916,7 +916,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::ChaseLevDeque, ^^::fixy::concurrent::ChaseLevDeque<int, 8>},
     {^^::fixy::concurrent::MpscRing, ^^::fixy::concurrent::MpscRing<int, 8, void>},
     {^^::fixy::concurrent::MpmcRing, ^^::fixy::concurrent::MpmcRing<int, 8>},
-    {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8>},
+    {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
     {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},

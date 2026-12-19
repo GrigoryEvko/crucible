@@ -5703,21 +5703,27 @@ fixy_neg_compile_test(neg_ring_capacity_not_power_of_two
 # A ring takes at most 2^32 cells, so a step of the own index of a side is a
 # step of a wide count.  The MPSC ring takes the same bound.
 fixy_neg_compile_test(neg_spsc_ring_capacity_past_the_step_bound
-  "template constraint failure for .template<class T, long unsigned int Capacity, class Owner>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::SpscRing."
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Owner>  requires \\(RingValue<T>\\) && \\(\\(WideStepBound<Capacity>\\) && \\(is_class_v<Owner>\\)\\) class fixy::concurrent::SpscRing."
   "constraints not satisfied")
 fixy_neg_compile_test(neg_mpsc_ring_capacity_past_the_step_bound
   "template constraint failure for .template<class T, long unsigned int Capacity, class Owner, fixy::concurrent::CellSpacing Spacing>  requires \\(RingValue<T>\\) && \\(WideStepBound<Capacity>\\) class fixy::concurrent::MpscRing."
   "constraints not satisfied")
 
-# Only the owner of a ring makes the proof of the one writer of a side, and a
-# ring with no owner has no proven form.  So no caller publishes an index with
-# no check unless a type proves its one writer.
+# Only the owner of a ring makes the proof of the one writer of a side, each
+# ring names an owner class, and each door of a side takes its proof.  So no
+# caller publishes an index unless a type proves its one writer.
 fixy_neg_compile_test(neg_sole_writer_proof_outside_owner
   "is private within this context"
   "SoleWriterProof")
-fixy_neg_compile_test(neg_spsc_ring_proven_push_without_owner
-  "no matching function for call to"
-  "try_push_proven")
+fixy_neg_compile_test(neg_spsc_ring_of_a_void_owner
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Owner>  requires \\(RingValue<T>\\) && \\(\\(WideStepBound<Capacity>\\) && \\(is_class_v<Owner>\\)\\) class fixy::concurrent::SpscRing."
+  "constraints not satisfied")
+fixy_neg_compile_test(neg_spsc_ring_push_without_producer_proof
+  "class fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>. has no member named .try_push."
+  "neg_spsc_ring_push_without_producer_proof\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_spsc_ring_pop_without_consumer_proof
+  "class fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>. has no member named .try_pop."
+  "neg_spsc_ring_pop_without_consumer_proof\\.cpp:[0-9]+:[0-9]+: error")
 # A counter of many writers takes no proof of one writer.
 fixy_neg_compile_test(neg_sole_writer_proof_many_writers
   "use of deleted function"
@@ -7682,7 +7688,7 @@ fixy_neg_compile_test(neg_os_clock_reader_shared_with_a_thread
   "its type is not Shareable")
 # A snapshot of a ring takes the tag of Nondet, as the read of a clock does.
 fixy_neg_compile_test(neg_ring_snapshot_without_nondet_tag
-  "no matching function for call to .fixy::concurrent::SpscRing<int, 8>::empty_approx\\(\\)."
+  "no matching function for call to .fixy::concurrent::SpscRing<int, 8, Owner>::empty_approx\\(\\)."
   "candidate expects 1 argument, 0 provided")
 # Only the Owner of the cells mints a ticket, and a ticket writes its cell one
 # time: a stranger cannot build one, and a ticket in a name does not write.

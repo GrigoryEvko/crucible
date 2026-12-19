@@ -8,7 +8,9 @@
 
 #include <fixy/concurrent/SpscRing.h>
 
+struct Owner final {};
+
 int main() {
-    ::fixy::concurrent::SpscRing<int, 8> ring;
+    ::fixy::concurrent::SpscRing<int, 8, Owner> ring;
     return ring.empty_approx() ? 0 : 1;
 }

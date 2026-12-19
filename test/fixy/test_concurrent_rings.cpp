@@ -175,7 +175,47 @@ struct MpscOwner final {
     }
 };
 
-using Spsc = c::SpscRing<Plain, 8>;
+// The owner of each SPSC ring of the test.  It makes the proof of each side
+// of a ring (the proofs of fixy/concurrent/SpscRing.h), and each case runs a
+// side on one thread.
+struct SpscOwner final {
+    template <class Ring>
+    [[nodiscard]] static constexpr typename Ring::producer_proof producer() noexcept {
+        return typename Ring::producer_proof{};
+    }
+    template <class Ring>
+    [[nodiscard]] static constexpr typename Ring::consumer_proof consumer() noexcept {
+        return typename Ring::consumer_proof{};
+    }
+};
+
+// The doors of an SPSC ring of the test, each with the proof of its side.
+template <class Ring, class T>
+[[nodiscard]] bool push_into(Ring& ring, T const& item) noexcept {
+    return ring.try_push_proven(SpscOwner::producer<Ring>(), item);
+}
+template <class Ring>
+[[nodiscard]] auto pop_from(Ring& ring) noexcept {
+    return ring.try_pop_proven(SpscOwner::consumer<Ring>());
+}
+template <std::size_t Interval, class Ring>
+[[nodiscard]] auto pop_deferred_from(Ring& ring) noexcept {
+    return ring.template try_pop_deferred_proven<Interval>(SpscOwner::consumer<Ring>());
+}
+template <class Ring>
+void publish_tail_of(Ring& ring) noexcept {
+    ring.publish_tail_proven(SpscOwner::consumer<Ring>());
+}
+template <class Ring, class T>
+[[nodiscard]] std::size_t push_batch_into(Ring& ring, ::fixy::View<T const> items) noexcept {
+    return ring.try_push_batch_proven(SpscOwner::producer<Ring>(), items);
+}
+template <class Ring, class Cells>
+[[nodiscard]] std::size_t pop_batch_from(Ring& ring, Cells&& cells) noexcept {
+    return ring.try_pop_batch_proven(SpscOwner::consumer<Ring>(), std::forward<Cells>(cells));
+}
+
+using Spsc = c::SpscRing<Plain, 8, SpscOwner>;
 using Mpsc = c::MpscRing<Plain, 8, MpscOwner>;
 
 // The address is the identity: both rings hold atomics other threads
@@ -225,19 +265,19 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
         std::fprintf(stderr, "a fresh SPSC ring did not read as empty\n");
         return 1;
     }
-    if (ring.try_pop().is_some()) {
+    if (pop_from(ring).is_some()) {
         std::fprintf(stderr, "an empty SPSC ring returned an item\n");
         return 1;
     }
 
     // Filling to capacity and one past it: the gate is h - t >= Capacity.
     for (int i = 0; i < 8; ++i) {
-        if (!ring.try_push(Plain{i, 0})) {
+        if (!push_into(ring, Plain{i, 0})) {
             std::fprintf(stderr, "SPSC push %d was refused below capacity\n", i);
             return 1;
         }
     }
-    if (ring.try_push(Plain{8, 0})) {
+    if (push_into(ring, Plain{8, 0})) {
         std::fprintf(stderr, "SPSC accepted a push past capacity\n");
         return 1;
     }
@@ -250,7 +290,7 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
     // positions are past the buffer end and the mask brings them back.
     // An empty pop gives the value -1, which no push gave.
     for (int i = 0; i < 8; ++i) {
-        const Plain item = ring.try_pop().value_or(Plain{-1, 0});
+        const Plain item = pop_from(ring).value_or(Plain{-1, 0});
         if (item.value != i) {
             std::fprintf(stderr, "SPSC pop %d came back out of order\n", i);
             return 1;
@@ -262,17 +302,17 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
     Run<Plain, 6> six{};
     for (::fixy::Index<6> const i : ::fixy::IndexRange<6>{})
         six.set(i, Plain{100 + static_cast<int>(i.raw()), 0});
-    if (ring.try_push_batch(six.first(6)) != 6) {
+    if (push_batch_into(ring, six.first(6)) != 6) {
         std::fprintf(stderr, "SPSC batch push did not take all six\n");
         return 1;
     }
-    if (ring.try_push_batch(six.first(6)) != 2) {
+    if (push_batch_into(ring, six.first(6)) != 2) {
         std::fprintf(stderr, "SPSC batch push did not fill the remaining two\n");
         return 1;
     }
 
     Run<Plain, 8> drained{};
-    if (drained.with_each([&ring](auto cells) noexcept { return ring.try_pop_batch(std::move(cells)); }) != 8) {
+    if (drained.with_each([&ring](auto cells) noexcept { return pop_batch_from(ring, std::move(cells)); }) != 8) {
         std::fprintf(stderr, "SPSC batch pop did not drain the ring\n");
         return 1;
     }
@@ -295,58 +335,58 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 // empty ring gives no item, and a push gives an item to the next pop.  The
 // batch calls must take the count of a fresh read too.
 [[nodiscard]] int spsc_caches_follow_the_other_side() {
-    c::SpscRing<int, 4> ring{};
+    c::SpscRing<int, 4, SpscOwner> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC cache: {}\n", what);
         return 1;
     };
     // The cached head is zero, and a push moves the head to one.  The pop
     // must read the head again and find the item.
-    if (!ring.try_push(10)) return fail(fixy::TextView{"a push into an empty ring was refused"});
-    if (ring.try_pop().value_or(-1) != 10) return fail(fixy::TextView{"a pop missed an item behind its cache"});
-    if (ring.try_pop().is_some()) return fail(fixy::TextView{"a pop of an empty ring gave an item"});
+    if (!push_into(ring, 10)) return fail(fixy::TextView{"a push into an empty ring was refused"});
+    if (pop_from(ring).value_or(-1) != 10) return fail(fixy::TextView{"a pop missed an item behind its cache"});
+    if (pop_from(ring).is_some()) return fail(fixy::TextView{"a pop of an empty ring gave an item"});
 
     // Fill the ring.  The cached tail is behind, so the fifth push must read
     // the tail, find no room, and refuse.
     for (int i = 0; i < 4; ++i) {
-        if (!ring.try_push(20 + i)) return fail(fixy::TextView{"a push below capacity was refused"});
+        if (!push_into(ring, 20 + i)) return fail(fixy::TextView{"a push below capacity was refused"});
     }
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push into a full ring was accepted"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push into a full ring was accepted"});
 
     // One pop frees one cell.  The cached tail still says full, so the push
     // must read the tail again and take the cell.
-    if (ring.try_pop().value_or(-1) != 20) return fail(fixy::TextView{"the first item of a full ring"});
-    if (!ring.try_push(24)) return fail(fixy::TextView{"a push after a pop did not read the tail again"});
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
+    if (pop_from(ring).value_or(-1) != 20) return fail(fixy::TextView{"the first item of a full ring"});
+    if (!push_into(ring, 24)) return fail(fixy::TextView{"a push after a pop did not read the tail again"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
 
     // The cached head of the consumer is behind the head by the pushes above.
     // The consumer takes each item in order across the wrap.
     for (int i = 21; i <= 24; ++i) {
-        if (ring.try_pop().value_or(-1) != i) return fail(fixy::TextView{"an item came back out of order"});
+        if (pop_from(ring).value_or(-1) != i) return fail(fixy::TextView{"an item came back out of order"});
     }
-    if (ring.try_pop().is_some()) return fail(fixy::TextView{"a drained ring gave an item"});
+    if (pop_from(ring).is_some()) return fail(fixy::TextView{"a drained ring gave an item"});
 
     // A batch push of six into four free cells takes four, and a batch pop
     // with a cached head behind them takes all four.
     Run<int, 6> six{};
     for (::fixy::Index<6> const i : ::fixy::IndexRange<6>{})
         six.set(i, 30 + static_cast<int>(i.raw()));
-    if (ring.try_push_batch(six.first(6)) != 4) return fail(fixy::TextView{"a batch push took the wrong count"});
-    if (ring.try_push_batch(six.first(1)) != 0) return fail(fixy::TextView{"a batch push into a full ring"});
+    if (push_batch_into(ring, six.first(6)) != 4) return fail(fixy::TextView{"a batch push took the wrong count"});
+    if (push_batch_into(ring, six.first(1)) != 0) return fail(fixy::TextView{"a batch push into a full ring"});
     Run<int, 3> three{};
-    if (three.with_each([&ring](auto cells) noexcept { return ring.try_pop_batch(std::move(cells)); }) != 3
+    if (three.with_each([&ring](auto cells) noexcept { return pop_batch_from(ring, std::move(cells)); }) != 3
         || three.at(0) != 30 || three.at(2) != 32) {
         return fail(fixy::TextView{"a batch pop of three"});
     }
     // The cached tail says no free cell, and three are free.  A batch push
     // of three must read the tail again and take all three.
-    if (ring.try_push_batch(six.first(3)) != 3) return fail(fixy::TextView{"a batch push behind a stale cache"});
+    if (push_batch_into(ring, six.first(3)) != 3) return fail(fixy::TextView{"a batch push behind a stale cache"});
     Run<int, 8> rest{};
-    if (rest.with_each([&ring](auto cells) noexcept { return ring.try_pop_batch(std::move(cells)); }) != 4
+    if (rest.with_each([&ring](auto cells) noexcept { return pop_batch_from(ring, std::move(cells)); }) != 4
         || rest.at(0) != 33 || rest.at(1) != 30 || rest.at(3) != 32) {
         return fail(fixy::TextView{"the batch pop of the rest"});
     }
-    if (!ring.empty_approx(kNondet) || ring.try_pop().is_some()) return fail(fixy::TextView{"the ring is not empty"});
+    if (!ring.empty_approx(kNondet) || pop_from(ring).is_some()) return fail(fixy::TextView{"the ring is not empty"});
     return 0;
 }
 
@@ -356,41 +396,41 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 // counts the deferred pops as items.  A deferred pop can follow a plain pop.
 [[nodiscard]] int spsc_deferred_tail_follows_its_publishes() {
     constexpr std::size_t kInterval = 4;
-    c::SpscRing<int, 8> ring{};
+    c::SpscRing<int, 8, SpscOwner> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC deferred tail: {}\n", what);
         return 1;
     };
     for (int i = 0; i < 8; ++i) {
-        if (!ring.try_push(i)) return fail(fixy::TextView{"a push below capacity was refused"});
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push below capacity was refused"});
     }
     // Three deferred pops publish no tail, so the full ring refuses a push.
     for (int i = 0; i < 3; ++i) {
-        if (ring.try_pop_deferred<kInterval>().value_or(-1) != i) return fail(fixy::TextView{"a deferred pop"});
+        if (pop_deferred_from<kInterval>(ring).value_or(-1) != i) return fail(fixy::TextView{"a deferred pop"});
     }
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
     if (ring.size_approx(kNondet) != 8) return fail(fixy::TextView{"a snapshot did not count the deferred pops"});
     // The fourth pop publishes the tail, and the four cells take four pushes.
-    if (ring.try_pop_deferred<kInterval>().value_or(-1) != 3) return fail(fixy::TextView{"the fourth deferred pop"});
+    if (pop_deferred_from<kInterval>(ring).value_or(-1) != 3) return fail(fixy::TextView{"the fourth deferred pop"});
     for (int i = 8; i < 12; ++i) {
-        if (!ring.try_push(i)) return fail(fixy::TextView{"a push missed a cell of the publish at the interval"});
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push missed a cell of the publish at the interval"});
     }
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
     // publish_tail publishes one deferred pop, and a second call has no pop
     // to publish.
-    if (ring.try_pop_deferred<kInterval>().value_or(-1) != 4) return fail(fixy::TextView{"a deferred pop"});
-    ring.publish_tail();
-    ring.publish_tail();
-    if (!ring.try_push(12)) return fail(fixy::TextView{"a push missed the cell of publish_tail"});
+    if (pop_deferred_from<kInterval>(ring).value_or(-1) != 4) return fail(fixy::TextView{"a deferred pop"});
+    publish_tail_of(ring);
+    publish_tail_of(ring);
+    if (!push_into(ring, 12)) return fail(fixy::TextView{"a push missed the cell of publish_tail"});
     // A plain pop after the publish, and a deferred pop after the plain pop.
-    if (ring.try_pop().value_or(-1) != 5) return fail(fixy::TextView{"a plain pop after publish_tail"});
+    if (pop_from(ring).value_or(-1) != 5) return fail(fixy::TextView{"a plain pop after publish_tail"});
     for (int i = 6; i < 13; ++i) {
-        if (ring.try_pop_deferred<kInterval>().value_or(-1) != i) {
+        if (pop_deferred_from<kInterval>(ring).value_or(-1) != i) {
             return fail(fixy::TextView{"a deferred pop after a plain pop"});
         }
     }
-    if (ring.try_pop_deferred<kInterval>().is_some()) return fail(fixy::TextView{"an empty ring gave an item"});
-    ring.publish_tail();
+    if (pop_deferred_from<kInterval>(ring).is_some()) return fail(fixy::TextView{"an empty ring gave an item"});
+    publish_tail_of(ring);
     if (!ring.empty_approx(kNondet) || ring.size_approx(kNondet) != 0) {
         return fail(fixy::TextView{"a snapshot after publish_tail counted an item"});
     }
@@ -398,27 +438,17 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
     // Three pops of a larger interval, and then a pop of a smaller interval:
     // the count passes the smaller interval, so that pop publishes the tail.
     for (int i = 20; i < 28; ++i) {
-        if (!ring.try_push(i)) return fail(fixy::TextView{"a push below capacity was refused"});
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push below capacity was refused"});
     }
     for (int i = 20; i < 23; ++i) {
-        if (ring.try_pop_deferred<8>().value_or(-1) != i) return fail(fixy::TextView{"a pop of the larger interval"});
+        if (pop_deferred_from<8>(ring).value_or(-1) != i) return fail(fixy::TextView{"a pop of the larger interval"});
     }
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
-    if (ring.try_pop_deferred<2>().value_or(-1) != 23) return fail(fixy::TextView{"a pop of the smaller interval"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
+    if (pop_deferred_from<2>(ring).value_or(-1) != 23) return fail(fixy::TextView{"a pop of the smaller interval"});
     for (int i = 0; i < 4; ++i) {
-        if (!ring.try_push(30 + i)) return fail(fixy::TextView{"a pop past its interval did not publish the tail"});
+        if (!push_into(ring, 30 + i)) return fail(fixy::TextView{"a pop past its interval did not publish the tail"});
     }
     return 0;
-}
-
-// A plain pop after a deferred pop with no publish_tail takes the copy of the
-// tail as the published tail, and its check ends the process.
-void plain_pop_after_a_deferred_pop() noexcept {
-    c::SpscRing<int, 8> ring{};
-    static_cast<void>(ring.try_push(1));
-    static_cast<void>(ring.try_push(2));
-    static_cast<void>(ring.try_pop_deferred<4>());
-    static_cast<void>(ring.try_pop());
 }
 
 // The pop of the consumer of a threaded SPSC case: an item, or the end of its
@@ -445,7 +475,7 @@ template <class Pop>
 [[nodiscard]] int spsc_roles_move_between_threads() {
     constexpr int kPerTurn = 2000;
     constexpr int kTurns = 4;
-    c::SpscRing<int, 64> ring{};
+    c::SpscRing<int, 64, SpscOwner> ring{};
     // The door gives each body this context, and a body waits with it.
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
@@ -455,7 +485,7 @@ template <class Pop>
         ::fixy::Atomic<bool> has_producer_ended{false};
         auto producer = [&ring, &waits, &has_producer_ended, first](auto const& bg) noexcept {
             for (int i = first; i < first + kPerTurn; ++i) {
-                if (!push_waiting(bg, waits, [&ring, i]() noexcept { return ring.try_push(i); })) break;
+                if (!push_waiting(bg, waits, [&ring, i]() noexcept { return push_into(ring, i); })) break;
             }
             has_producer_ended.store_release(true);
             waits.items.notify_all(bg);
@@ -463,7 +493,7 @@ template <class Pop>
         auto consumer = [&ring, &waits, &next_expected, &has_producer_ended, first](auto const& bg) noexcept {
             while (next_expected < first + kPerTurn) {
                 ::fixy::Option<int> item =
-                    pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept { return ring.try_pop(); });
+                    pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept { return pop_from(ring); });
                 if (std::move(item).value_or(-1) != next_expected) {
                     waits.stop(bg);
                     return;
@@ -492,14 +522,14 @@ template <class Pop>
 [[nodiscard]] int spsc_deferred_two_threads() {
     constexpr int kItems = 20000;
     constexpr std::size_t kInterval = 16;
-    c::SpscRing<int, 64> ring{};
+    c::SpscRing<int, 64, SpscOwner> ring{};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
     ::fixy::Atomic<bool> has_producer_ended{false};
     int next_expected = 0;
     auto producer = [&ring, &waits, &has_producer_ended](auto const& bg) noexcept {
         for (int i = 0; i < kItems; ++i) {
-            if (!push_waiting(bg, waits, [&ring, i]() noexcept { return ring.try_push(i); })) break;
+            if (!push_waiting(bg, waits, [&ring, i]() noexcept { return push_into(ring, i); })) break;
         }
         has_producer_ended.store_release(true);
         waits.items.notify_all(bg);
@@ -507,8 +537,8 @@ template <class Pop>
     auto consumer = [&ring, &waits, &next_expected, &has_producer_ended](auto const& bg) noexcept {
         while (next_expected < kItems) {
             ::fixy::Option<int> item = pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept {
-                ::fixy::Option<int> popped = ring.try_pop_deferred<kInterval>();
-                if (popped.is_none()) ring.publish_tail();
+                ::fixy::Option<int> popped = pop_deferred_from<kInterval>(ring);
+                if (popped.is_none()) publish_tail_of(ring);
                 return popped;
             });
             if (std::move(item).value_or(-1) != next_expected) {
@@ -517,7 +547,7 @@ template <class Pop>
             }
             ++next_expected;
         }
-        ring.publish_tail();
+        publish_tail_of(ring);
     };
     ::fixy::thread::run_joined_raw_probe(ctx, ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
                                          "the bare ring is the state under test", ::fixy::thread::ThreadOptions{},
@@ -530,135 +560,66 @@ template <class Pop>
     return ring.empty_approx(kNondet) ? 0 : 1;
 }
 
-// The owner of the rings of the proven tests (the proven form of
-// fixy/concurrent/SpscRing.h).  Each test runs one producer and one consumer,
-// so the owner makes the proof of each side.
-struct ProvenOwner final {
-    using Ring = c::SpscRing<int, 8, ProvenOwner>;
-
-    [[nodiscard]] static constexpr auto producer() noexcept { return Ring::producer_proof{}; }
-    [[nodiscard]] static constexpr auto consumer() noexcept { return Ring::consumer_proof{}; }
-};
-
-// The checked calls and the proven calls keep the same copies of each side,
-// so one ring takes each form on each call.  The walk crosses the wrap, fills
-// the ring and drains it in each form.
-[[nodiscard]] int spsc_proven_and_checked_calls_share_one_ring() {
-    ProvenOwner::Ring ring{};
+// The single calls and the batch calls keep the same copies of each side, so
+// one ring takes each kind of call.  The walk crosses the wrap, fills the
+// ring and drains it in each round.
+[[nodiscard]] int spsc_single_and_batch_calls_share_one_ring() {
+    c::SpscRing<int, 8, SpscOwner> ring{};
     const auto fail = [](fixy::TextView what) {
-        fixy::report(fixy::Sink::Err, "SPSC proven form: {}\n", what);
+        fixy::report(fixy::Sink::Err, "SPSC single and batch calls: {}\n", what);
         return 1;
     };
     int next_in = 0;
     int next_out = 0;
     for (int round = 0; round < 5; ++round) {
         for (int i = 0; i < 8; ++i) {
-            const bool is_pushed =
-                (i % 2 == 0) ? ring.try_push_proven(ProvenOwner::producer(), next_in) : ring.try_push(next_in);
-            if (!is_pushed) return fail(fixy::TextView{"a push below capacity was refused"});
+            if (!push_into(ring, next_in)) return fail(fixy::TextView{"a push below capacity was refused"});
             ++next_in;
         }
-        if (ring.try_push_proven(ProvenOwner::producer(), -1) || ring.try_push(-1)) {
-            return fail(fixy::TextView{"a push into a full ring was accepted"});
-        }
+        if (push_into(ring, -1)) return fail(fixy::TextView{"a push into a full ring was accepted"});
         for (int i = 0; i < 8; ++i) {
-            fixy::Option<int> item = (i % 3 == 0) ? ring.try_pop() : ring.try_pop_proven(ProvenOwner::consumer());
-            if (std::move(item).value_or(-1) != next_out) {
-                return fail(fixy::TextView{"an item came back out of order"});
-            }
+            if (pop_from(ring).value_or(-1) != next_out) return fail(fixy::TextView{"an item came back out of order"});
             ++next_out;
         }
-        if (ring.try_pop_proven(ProvenOwner::consumer()).is_some() || ring.try_pop().is_some()) {
-            return fail(fixy::TextView{"a drained ring gave an item"});
-        }
+        if (pop_from(ring).is_some()) return fail(fixy::TextView{"a drained ring gave an item"});
         // A batch between the single calls keeps the copies too.
         Run<int, 3> three{};
         for (::fixy::Index<3> const i : ::fixy::IndexRange<3>{})
             three.set(i, next_in + static_cast<int>(i.raw()));
-        if (ring.try_push_batch(three.first(3)) != 3) return fail(fixy::TextView{"a batch push"});
+        if (push_batch_into(ring, three.first(3)) != 3) return fail(fixy::TextView{"a batch push"});
         next_in += 3;
         for (int i = 0; i < 3; ++i) {
-            if (ring.try_pop_proven(ProvenOwner::consumer()).value_or(-1) != next_out) {
-                return fail(fixy::TextView{"a proven pop after a batch push"});
-            }
+            if (pop_from(ring).value_or(-1) != next_out) return fail(fixy::TextView{"a pop after a batch push"});
             ++next_out;
         }
     }
     return ring.empty_approx(kNondet) ? 0 : fail(fixy::TextView{"the ring is not empty at the end"});
 }
 
-// The proven deferred pop publishes the tail at each Interval pops, and the
-// proven publish publishes it at any time, as the checked forms do (the
-// deferred tail of fixy/concurrent/SpscRing.h).  The producer sees the free
-// cells only after a publish.  A checked pop after a proven publish finds the
-// published tail at the copy, so its check holds.
-[[nodiscard]] int spsc_proven_deferred_tail_follows_its_publishes() {
-    constexpr std::size_t kInterval = 4;
-    ProvenOwner::Ring ring{};
-    const auto fail = [](fixy::TextView what) {
-        fixy::report(fixy::Sink::Err, "SPSC proven deferred tail: {}\n", what);
-        return 1;
-    };
-    for (int i = 0; i < 8; ++i) {
-        if (!ring.try_push_proven(ProvenOwner::producer(), i)) {
-            return fail(fixy::TextView{"a push below capacity was refused"});
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        if (ring.try_pop_deferred_proven<kInterval>(ProvenOwner::consumer()).value_or(-1) != i) {
-            return fail(fixy::TextView{"a deferred pop"});
-        }
-    }
-    if (ring.try_push(99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
-    if (ring.try_pop_deferred_proven<kInterval>(ProvenOwner::consumer()).value_or(-1) != 3) {
-        return fail(fixy::TextView{"the fourth deferred pop"});
-    }
-    for (int i = 8; i < 12; ++i) {
-        if (!ring.try_push(i)) return fail(fixy::TextView{"a push missed a cell of the publish at the interval"});
-    }
-    if (ring.try_pop_deferred_proven<kInterval>(ProvenOwner::consumer()).value_or(-1) != 4) {
-        return fail(fixy::TextView{"a deferred pop"});
-    }
-    ring.publish_tail_proven(ProvenOwner::consumer());
-    ring.publish_tail_proven(ProvenOwner::consumer());
-    if (!ring.try_push(12)) return fail(fixy::TextView{"a push missed the cell of the proven publish"});
-    if (ring.try_pop().value_or(-1) != 5) return fail(fixy::TextView{"a checked pop after the proven publish"});
-    for (int i = 6; i < 13; ++i) {
-        if (ring.try_pop_deferred_proven<kInterval>(ProvenOwner::consumer()).value_or(-1) != i) {
-            return fail(fixy::TextView{"a deferred pop after a checked pop"});
-        }
-    }
-    ring.publish_tail_proven(ProvenOwner::consumer());
-    return ring.empty_approx(kNondet) && ring.size_approx(kNondet) == 0
-             ? 0
-             : fail(fixy::TextView{"a snapshot after the proven publish counted an item"});
-}
-
-// The proven calls on two threads: one producer and one consumer, each with
-// the proof of its side.  The stream keeps its order and loses no item.
-// Under TSan, a publish that does not release the cell is a data race.
-[[nodiscard]] int spsc_proven_two_threads() {
+// A ring of eight cells on two threads: one producer and one consumer, each
+// with the proof of its side.  The small ring is full and empty often, so the
+// two sides read the index of the other side often.  The stream keeps its
+// order and loses no item.  Under TSan, a publish that does not release the
+// cell is a data race.
+[[nodiscard]] int spsc_small_ring_two_threads() {
     constexpr int kItems = 5000;
-    ProvenOwner::Ring proven{};
+    c::SpscRing<int, 8, SpscOwner> ring{};
     // The door gives each body this context, and a body waits with it.
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
     ::fixy::Atomic<bool> has_producer_ended{false};
-    auto producer = [&proven, &waits, &has_producer_ended](auto const& bg) noexcept {
+    auto producer = [&ring, &waits, &has_producer_ended](auto const& bg) noexcept {
         for (int i = 0; i < kItems; ++i) {
-            bool const is_pushed = push_waiting(
-                bg, waits, [&proven, i]() noexcept { return proven.try_push_proven(ProvenOwner::producer(), i); });
-            if (!is_pushed) break;
+            if (!push_waiting(bg, waits, [&ring, i]() noexcept { return push_into(ring, i); })) break;
         }
         has_producer_ended.store_release(true);
         waits.items.notify_all(bg);
     };
     int next_expected = 0;
-    auto consumer = [&proven, &waits, &next_expected, &has_producer_ended](auto const& bg) noexcept {
+    auto consumer = [&ring, &waits, &next_expected, &has_producer_ended](auto const& bg) noexcept {
         while (next_expected < kItems) {
-            fixy::Option<int> item = pop_or_end(bg, waits, has_producer_ended, [&proven]() noexcept {
-                return proven.try_pop_proven(ProvenOwner::consumer());
-            });
+            fixy::Option<int> item =
+                pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept { return pop_from(ring); });
             if (std::move(item).value_or(-1) != next_expected) {
                 waits.stop(bg);
                 return;
@@ -671,7 +632,7 @@ struct ProvenOwner final {
                                          std::move(producer), std::move(consumer))
         .expect("the thread door starts the producer and the consumer");
     if (next_expected != kItems) {
-        fixy::report(fixy::Sink::Err, "SPSC proven form lost item {} or gave it out of order\n", next_expected);
+        fixy::report(fixy::Sink::Err, "SPSC small ring lost item {} or gave it out of order\n", next_expected);
         return 1;
     }
     return 0;
@@ -886,7 +847,7 @@ template <c::CellSpacing Spacing, std::size_t... Capacities>
 
 [[nodiscard]] int spsc_two_threads() {
     constexpr int kItems = 20000;
-    c::SpscRing<int, 1024> ring{};
+    c::SpscRing<int, 1024, SpscOwner> ring{};
     ::fixy::Atomic<bool> producer_done{false};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
@@ -897,7 +858,7 @@ template <c::CellSpacing Spacing, std::size_t... Capacities>
     {
         std::jthread producer([&ring, &producer_done, &ctx, &waits] {
             for (int i = 0; i < kItems; ++i) {
-                if (!push_waiting(ctx, waits, [&ring, i]() noexcept { return ring.try_push(i); })) break;
+                if (!push_waiting(ctx, waits, [&ring, i]() noexcept { return push_into(ring, i); })) break;
             }
             producer_done.store_release(true);
             waits.items.notify_all(ctx);
@@ -907,7 +868,7 @@ template <c::CellSpacing Spacing, std::size_t... Capacities>
         while (received < kItems) {
             ::fixy::Option<int> item = ::fixy::none;
             pop_waiting(ctx, waits, [&ring, &item, &producer_done]() noexcept {
-                item = ring.try_pop();
+                item = pop_from(ring);
                 return item.is_some() || (producer_done.load_acquire() && ring.empty_approx(kNondet));
             });
             if (item.is_some()) {
@@ -1213,18 +1174,13 @@ static_assert(kCapacity >= kProducers * kPushesPerProducer, "the ring must hold 
 }  // namespace
 
 int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     if (const int rc = spsc_single_threaded(); rc != 0) return rc;
     if (const int rc = spsc_caches_follow_the_other_side(); rc != 0) return rc;
     if (const int rc = spsc_deferred_tail_follows_its_publishes(); rc != 0) return rc;
-    // The death case runs while the process has one thread.
-    ::fixy::check::expect_dies(test, plain_pop_after_a_deferred_pop,
-                               ::fixy::TextView{"!Cmp{}(current, stored) && !Cmp{}(stored, current)"});
     if (const int rc = spsc_roles_move_between_threads(); rc != 0) return rc;
     if (const int rc = spsc_deferred_two_threads(); rc != 0) return rc;
-    if (const int rc = spsc_proven_and_checked_calls_share_one_ring(); rc != 0) return rc;
-    if (const int rc = spsc_proven_deferred_tail_follows_its_publishes(); rc != 0) return rc;
-    if (const int rc = spsc_proven_two_threads(); rc != 0) return rc;
+    if (const int rc = spsc_single_and_batch_calls_share_one_ring(); rc != 0) return rc;
+    if (const int rc = spsc_small_ring_two_threads(); rc != 0) return rc;
     if (const int rc = mpsc_single_threaded(); rc != 0) return rc;
     if (const int rc = mpsc_small_and_wide(); rc != 0) return rc;
     if (const int rc = mpsc_batch_paths_each_spacing(); rc != 0) return rc;
