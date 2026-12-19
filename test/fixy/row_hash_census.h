@@ -2575,6 +2575,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::HostIdentity,
      "the identity of the host of a profile: a plain value that makes no claim and is never a template argument of "
      "a kernel signature"},
+    {^^::fixy::topology::LevelTrust,
+     "the confidence of the machine model in each level of the topology: a plain value that makes no claim and "
+     "changes no result bit"},
     {^^::fixy::topology::HostProfile,
      "the measures of one host, read by placement and never a value in a kernel signature"},
     {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},

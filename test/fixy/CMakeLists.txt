@@ -6948,8 +6948,11 @@ target_compile_definitions(test_topology PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCI
 fixy_test(test_topology_shapes)
 # The calibrated profile of a host: the defaults of the facts, the round trip
 # of a profile through its text, the refusal of a stale or cut text, the load
-# of a kept file, and the key that moves with each fact.
+# of a kept file, and the identity that moves with each fact.
 fixy_test(test_host_profile)
+# The trust of the machine model in each level of the topology: one CPU of
+# each core for a trusted SMT level, and each CPU for one that is not.
+fixy_test(test_machine_model)
 
 # Topology::probe_tree reads a sysfs tree under another root, and only a
 # context that owns the Test capability reaches it.
