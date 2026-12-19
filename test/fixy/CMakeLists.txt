@@ -8193,6 +8193,17 @@ fixy_neg_compile_test(neg_os_sched_apply_affinity_to_mask_test_ctx
 # be off entirely, and copy_file_range refuses some filesystem pairs.
 fixy_test(test_os_mmap)
 fixy_test(test_os_stdio)
+
+# The lines of a file through the scoped read and the line reader: the order
+# of the lines, a last line with no newline, the count of the long lines, a
+# stop, and the open step of a missing file.
+fixy_test(test_os_file_lines)
+
+# A visitor of the lines of a file stores no borrow outside the call, so no
+# line outlives the buffer of its reader.
+fixy_neg_compile_test(neg_os_file_lines_keeps_a_line
+  "use of deleted function .void fixy::os::for_each_file_line\\(foundation::core::IO, foundation::core::Block, foundation::os::AbsoluteCText, Visitor&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 fixy_test(test_os_io)
 fixy_test(test_os_write_pipe_signal)
 # A step of a reader of lines that holds a token by value: the linear twin of
