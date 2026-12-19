@@ -2578,6 +2578,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::LevelTrust,
      "the confidence of the machine model in each level of the topology: a plain value that makes no claim and "
      "changes no result bit"},
+    {^^::fixy::topology::MeasuredTrust,
+     "a measured trust and the CPUs that it covered: a plain value that makes no claim and changes no result bit"},
+    {^^::fixy::topology::HostTrust,
+     "the trust of each core of a host, measured or declared: a plain value that makes no claim and changes no "
+     "result bit"},
     {^^::fixy::topology::HostProfile,
      "the measures of one host, read by placement and never a value in a kernel signature"},
     {^^::fixy::topology::CoRunSpeedTag,

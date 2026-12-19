@@ -61,6 +61,7 @@
 //       futex-wake 4200
 //       interference 128
 //       clock 2250
+//       covered 0-15
 //       trust sibling contradicted
 //       trust l3-group measured
 //       trust die declared
@@ -68,9 +69,12 @@
 //       end
 //
 //   The units are nanoseconds, megabytes per second, bytes and megahertz.  A
-//   wait arm, the futex wake, the clock and the trust lines are optional
-//   lines, and a trust line that a file omits keeps the level declared (the
-//   trust of fixy/os/MachineModel.h).
+//   wait arm, the futex wake, the clock and the trust are optional lines.  The
+//   trust is the line covered, the CPUs that the calibration measured, and a
+//   line for each level that it measured.  A level that the file omits stays
+//   declared.  The trust speaks only for the covered CPUs (the coverage of
+//   fixy/os/MachineModel.h).  A file with trust lines and no line covered, or
+//   with a line covered and no trust line, reads as no profile.
 //
 // Version
 //   The first line names the version of the format.  A file of another
@@ -224,9 +228,10 @@ public:
     void set_clock_under_load(Megahertz clock) noexcept;
 
     // The trust in each level of the topology that a calibration measured,
-    // or no value for a profile with no such measure (fixy/os/MachineModel.h).
-    [[nodiscard]] Option<LevelTrust> trust() const noexcept { return trust_; }
-    void set_trust(LevelTrust trust) noexcept { trust_ = Option<LevelTrust>::some(trust); }
+    // with the CPUs that it covered, or no value for a profile with no such
+    // measure (fixy/os/MachineModel.h).
+    [[nodiscard]] Option<MeasuredTrust> trust() const noexcept { return trust_; }
+    void set_trust(MeasuredTrust const& trust) noexcept { trust_ = Option<MeasuredTrust>::some(trust); }
 
 private:
     HostProfile(ProfileOrigin origin, HostIdentity const& identity, HeapArray<AffinityMask>&& groups,
@@ -243,15 +248,18 @@ private:
     std::uint32_t futex_wake_ns_ = 0;
     std::uint32_t interference_ = kDefaultInterference;
     std::uint32_t clock_mhz_ = 0;
-    Option<LevelTrust> trust_{};
+    Option<MeasuredTrust> trust_{};
     ProfileOrigin origin_ = ProfileOrigin::Defaults;
 };
 
-// The trust of the levels of the host: the trust that the profile measured,
-// or the default of the SMT declaration of the host when it measured none
-// (the default of fixy/os/MachineModel.h).
-[[nodiscard]] inline LevelTrust trust_of(HostProfile const& profile, SmtDeclaration smt) noexcept {
-    return profile.trust().value_or(LevelTrust::of_declaration(smt));
+// The trust of the host: the trust that the profile measured on the CPUs
+// that it covered, and the default of the SMT declaration of the host on
+// each other CPU, or on each CPU when the profile measured none (the
+// coverage of fixy/os/MachineModel.h).
+[[nodiscard]] inline HostTrust trust_of(HostProfile const& profile, SmtDeclaration smt) noexcept {
+    return profile.trust().match(
+        [smt](MeasuredTrust measured) noexcept { return HostTrust::of_measure(measured, smt); },
+        [smt]() noexcept { return HostTrust::of_declaration(smt); });
 }
 
 // The speed of a loop on the multiplier of a core while a second such loop

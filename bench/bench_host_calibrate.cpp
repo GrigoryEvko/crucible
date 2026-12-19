@@ -34,19 +34,20 @@
 //               wait on another core of one group, for a waiter that sleeps
 //               in the kernel: the waker waits 50 microseconds before each
 //               wake.
-//   trust       the confidence of the SMT level from the first allowed CPU
-//               with a sibling: the handoff of the pair against the handoff
-//               of two cores of one group, and the speed of two loops on the
-//               multiplier of the pair at once against one alone.  A pair
-//               that hands off as two cores at 80 % or more of their time and
-//               keeps 90 % of its speed shares no core: contradicted.  A pair
-//               at half the time or less that keeps 80 % or less: measured.
-//               The L3 group level is measured when the handoff in each group
-//               is below three quarters of each handoff out of it, and
-//               contradicted else.  Each answer folds into the trust of the
-//               kept profile of the host (observe_confidence of
-//               fixy/os/MachineModel.h), so a second run that measures the
-//               same answer makes the level stable.
+//   trust       the confidence of the SMT level from a sample of each group
+//               of the run: one CPU with a sibling, the handoff of the pair
+//               against the handoff to a CPU of another core of the group,
+//               and the speed of two loops on the multiplier of the pair at
+//               once against one alone (sibling_confidence_of).  The level
+//               takes the one answer of the groups, and two answers keep it
+//               as it was.  The L3 group level is measured when the handoff
+//               in each group is below three quarters of each handoff out of
+//               it, and contradicted else.  The trust covers the CPUs of the
+//               groups of the run, and it speaks for no other CPU (the
+//               coverage of fixy/os/MachineModel.h).  Each answer folds into
+//               the trust of the kept profile of the host when that trust
+//               covered the same CPUs (observe_confidence), so a second run
+//               that measures the same answer makes the level stable.
 //   The clock under load stays unmeasured: it needs the APERF and MPERF
 //   registers, which a process with no root cannot read.
 //
@@ -536,20 +537,15 @@ constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
     return CoRunSpeed{::fixy::narrow<std::uint32_t>(permille).value_or(0xFFFFFFFF)};
 }
 
-// The confidence of the SMT level from the first allowed CPU with an allowed
-// sibling and with a CPU of another core in its group, or declared when the
-// host has no such CPU.  Complexity: two handoffs and three loops on the
-// multiplier, after a walk of the allowed CPUs.
-[[nodiscard]] LevelConfidence measure_sibling_level(Topology const& topology, ::fixy::View<AffinityMask const> groups,
-                                                    AffinityMask const& allowed) noexcept {
-    os::OfferedSpinArm const plain_word = os::spin_choice_of_process().word;
-    for (::fixy::CpuIndex const cpu : allowed) {
-        AffinityMask own_group{};
-        for (AffinityMask const& group : groups) {
-            if (group.holds(cpu)) own_group = group;
-        }
-        ::fixy::Option<::fixy::CpuIndex> sibling = AffinityLattice::meet(topology.siblings_of(cpu), allowed).first();
-        ::fixy::Option<::fixy::CpuIndex> core = core_partner_in(topology, own_group, cpu);
+// The confidence of the SMT level of one group: the measure of the first CPU
+// of the group with a sibling and a CPU of another core in the group, or
+// declared when the group has no such CPU.  Complexity: two handoffs and three
+// loops on the multiplier, after a walk of the group.
+[[nodiscard]] LevelConfidence sample_sibling_level(Topology const& topology, AffinityMask const& group,
+                                                   os::OfferedSpinArm plain_word) noexcept {
+    for (::fixy::CpuIndex const cpu : group) {
+        ::fixy::Option<::fixy::CpuIndex> sibling = AffinityLattice::meet(topology.siblings_of(cpu), group).first();
+        ::fixy::Option<::fixy::CpuIndex> core = core_partner_in(topology, group, cpu);
         if (sibling.is_none() || core.is_none()) continue;
         ::fixy::CpuIndex const pair = std::move(sibling).value_or(cpu);
         ::fixy::CpuIndex const other = std::move(core).value_or(cpu);
@@ -558,11 +554,36 @@ constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
             .core_handoff = Nanoseconds{measure_handoff(cpu, other, WaitKind::Pause, plain_word)},
             .co_run = measure_co_run(cpu, pair),
         };
-        bench::print("  sibling pair {} {}: handoff {} ns against {} ns of two cores, co-run {} permille\n", cpu.raw(),
-                     pair.raw(), measure.pair_handoff.raw(), measure.core_handoff.raw(), measure.co_run.raw());
-        return sibling_confidence_of(measure);
+        LevelConfidence const confidence = sibling_confidence_of(measure);
+        bench::print("  sibling pair {} {}: handoff {} ns against {} ns of two cores, co-run {} permille: {}\n",
+                     cpu.raw(), pair.raw(), measure.pair_handoff.raw(), measure.core_handoff.raw(),
+                     measure.co_run.raw(), confidence_name(confidence));
+        return confidence;
     }
     return LevelConfidence::declared;
+}
+
+// The confidence of the SMT level of the groups of the run: the one answer of
+// the samples of the groups that answer.  Declared, which keeps the kept
+// level, when no group answers, and when two groups give two answers, because
+// one level of the trust cannot hold both.  Complexity: one sample of each
+// group.
+[[nodiscard]] LevelConfidence measure_sibling_level(Topology const& topology,
+                                                    ::fixy::View<AffinityMask const> groups) noexcept {
+    os::OfferedSpinArm const plain_word = os::spin_choice_of_process().word;
+    ::fixy::Option<LevelConfidence> answer{};
+    bool is_split = false;
+    for (AffinityMask const& group : groups) {
+        LevelConfidence const sample = sample_sibling_level(topology, group, plain_word);
+        if (sample == LevelConfidence::declared) continue;
+        is_split = is_split || (answer.is_some() && answer != ::fixy::Option<LevelConfidence>::some(sample));
+        answer = ::fixy::Option<LevelConfidence>::some(sample);
+    }
+    if (is_split) {
+        bench::print("  the groups give two answers for the SMT level, so the level keeps its kept confidence\n");
+        return LevelConfidence::declared;
+    }
+    return std::move(answer).value_or(LevelConfidence::declared);
 }
 
 // The arm of the profile of a spin arm of the core, or no slot.
@@ -652,24 +673,29 @@ void print_host_load(::fixy::TextView moment) noexcept {
         []() noexcept { return host_profile_directory_of(*::fixy::env::switches()); });
 }
 
-// The trust of the kept profile of the identity in the directory, with the
-// declaration of a trusted SMT level for each level that it did not measure,
-// or the declaration alone when the directory holds no such profile.
+// The levels of the trust of the kept profile of the identity in the
+// directory, when that trust covered the same CPUs as this run, else the
+// declaration of a trusted SMT level.  A measure of other CPUs does not fold
+// into this run, because a trust speaks only for the CPUs that it covered.
 // Complexity: one read of a file and its parse.
-[[nodiscard]] LevelTrust kept_trust_in(::fixy::Option<ProfileDirectory> const& directory, Topology const& topology,
-                                       HostIdentity const& identity) noexcept {
+[[nodiscard]] LevelTrust kept_levels_in(::fixy::Option<ProfileDirectory> const& directory, Topology const& topology,
+                                        HostIdentity const& identity, AffinityMask const& covered) noexcept {
     LevelTrust const declared = LevelTrust::of_declaration(SmtDeclaration::trusted);
     return directory.match(
-        [&topology, &identity, declared](ProfileDirectory const& kept) noexcept {
+        [&topology, &identity, &covered, declared](ProfileDirectory const& kept) noexcept {
             ::fixy::FixedText<32> const name = profile_file_name(identity);
             ProfileDirectory path = kept;
             path.append(::fixy::TextView{"/"}).expect("a directory and a name fit a path");
             path.append(name.view()).expect("a directory and a name fit a path");
             return os::mint_absolute_path_text(path).match(
-                [&topology, &identity](auto absolute) noexcept {
+                [&topology, &identity, &covered, declared](auto absolute) noexcept {
                     HostProfile const kept_profile = load_host_profile(
                         kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(), topology, identity);
-                    return trust_of(kept_profile, SmtDeclaration::trusted);
+                    return kept_profile.trust().match(
+                        [&covered, declared](MeasuredTrust measured) noexcept {
+                            return measured.covered == covered ? measured.levels : declared;
+                        },
+                        [declared]() noexcept { return declared; });
                 },
                 [declared](os::Errno) noexcept { return declared; });
         },
@@ -746,11 +772,17 @@ int main() {
     }
 
     // The trust: the measures of the SMT level and of the L3 group level fold
-    // into the trust of the kept profile of the host (the drift).
+    // into the trust of the kept profile of the host (the drift), and the
+    // trust covers the CPUs of the groups of the run (the coverage).
+    AffinityMask covered{};
+    for (AffinityMask const& group : groups.view()) {
+        covered = AffinityLattice::join(covered, group);
+    }
     ::fixy::Option<ProfileDirectory> const directory = profile_directory_of_run();
-    profile.set_trust(kept_trust_in(directory, topology, identity)
-                          .observe(TopologyLevel::l3_group, group_confidence_of(profile))
-                          .observe(TopologyLevel::sibling, measure_sibling_level(topology, groups.view(), allowed)));
+    LevelTrust const levels = kept_levels_in(directory, topology, identity, covered)
+                                  .observe(TopologyLevel::l3_group, group_confidence_of(profile))
+                                  .observe(TopologyLevel::sibling, measure_sibling_level(topology, groups.view()));
+    profile.set_trust(MeasuredTrust{.levels = levels, .covered = covered});
 
     ::foundation::core::HeapText const text =
         format_host_profile(kTest.cap().alloc, profile).expect("the profile of the host fits its capacity");

@@ -66,6 +66,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/CpuList.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/HostProfile.h>
@@ -81,6 +82,7 @@
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
 #include <foundation/os/PathText.h>
+#include <foundation/reflect/Mix.h>
 
 namespace bench {
 
@@ -901,15 +903,15 @@ public:
     // The spread of the calling thread: the claim when its affinity holds an
     // isolated CPU, else the topology of its affinity, with the SMT groups of
     // the map of the topology of the host that its trust holds
-    // (trusted_siblings_of of fixy/os/MachineModel.h).  A trust that holds no
-    // SMT level gives each CPU a group of its own.  Complexity: one read of
-    // procfs.
+    // (trusted_siblings_of of fixy/os/MachineModel.h).  A core whose trust
+    // holds no SMT level gives each of its CPUs a group of its own.
+    // Complexity: one read of procfs.
     [[nodiscard]] static Spread of_calling_thread() noexcept {
         Cores const cores = Cores::of_calling_thread();
         if (cores.count() > 0) return of_claim(cores);
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
         crucible::warden::TopologyRef const topology = detail::harness_topology();
-        ::fixy::topology::LevelTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
+        ::fixy::topology::HostTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
         return of_topology(cpus_of_bench_host(crucible::warden::allowed_cpus(startup)),
                            [topology, trust](::fixy::CpuIndex cpu) noexcept {
                                return ::fixy::AffinityLattice::join(
@@ -953,21 +955,44 @@ namespace detail {
 // The text of the host profile of the run, which the JSON of each report
 // gives as its field host_profile: the name of the file of the identity of
 // the host and the origin of the profile, or "none" before the load of the
-// host facts, then the confidence of each level of the trust that the
-// placement of the run reads (ParallelismRule::host_trust), such as
-// "host-0123456789abcdef.profile measured sibling=contradicted l3-group=measured
-// die=declared node=declared".  Two runs under two profiles or two trusts
-// then give two texts, and no compare takes their rows as equal.  The
-// longest text has 116 characters, so it fits the 128 characters of a name
-// of a report, which the JSON text of a name holds (kNameBytes).
-using HostProfileText = ::fixy::FixedText<128>;
+// host facts, then the CPUs that the measure covered, the confidence of each
+// level of the measured trust on those CPUs, and the SMT level of the
+// declaration on each other CPU, as the placement of the run reads them
+// (ParallelismRule::host_trust).  Such as "host-0123456789abcdef.profile
+// measured covered=176-191 sibling=contradicted l3-group=measured
+// die=declared node=declared outside-sibling=declared".  A covered list past
+// 256 characters gives its count and a fold of its CPUs in place of the
+// list.  Two runs under two profiles, two trusts or two covered sets then
+// give two texts, and no compare takes their rows as equal.  The text holds
+// only letters, digits, spaces and the characters "-.,=", so its JSON string
+// needs no escape.
+using HostProfileText = ::fixy::FixedText<512>;
+
+// The covered CPUs of the text of the host profile: their CPU list, or their
+// count and a fold of their CPUs for a list past 256 characters, or "none".
+[[nodiscard]] inline ::fixy::FixedText<256> covered_text(::fixy::AffinityMask const& covered) noexcept {
+    ::fixy::FixedText<256> text{};
+    if (covered.is_empty()) {
+        text.append(::fixy::TextView{"none"}).expect("a word fits 256 characters");
+        return text;
+    }
+    if (::fixy::topology::append_cpu_list(text, covered).is_ok()) return text;
+    std::uint64_t state = covered.popcount();
+    for (::fixy::CpuIndex const cpu : covered) {
+        state = ::foundation::reflect::combine_ids(state, cpu.raw());
+    }
+    text = ::fixy::FixedText<256>{};
+    static_cast<void>(::fixy::format(text, "{}-cpus-{}", covered.popcount(), ::fixy::Hex<16>{state})
+                          .expect("a count and a fold fit 256 characters"));
+    return text;
+}
 
 [[nodiscard]] inline HostProfileText host_profile_text() noexcept {
     using ::fixy::topology::HostProfile;
     using ::fixy::topology::TopologyLevel;
     HostProfileText text{};
     auto const add = [&text](::fixy::TextView part) noexcept {
-        if (text.append(part).is_err()) ::fixy::fatal("the text of a host profile fits 128 characters");
+        if (text.append(part).is_err()) ::fixy::fatal("the text of a host profile fits 512 characters");
     };
     ::fixy::concurrent::ParallelismRule::with_host_profile(
         [&add](HostProfile const& profile) noexcept {
@@ -977,14 +1002,20 @@ using HostProfileText = ::fixy::FixedText<128>;
                                                                               : ::fixy::TextView{" defaults"});
         },
         [&add]() noexcept { add(::fixy::TextView{"none"}); });
-    ::fixy::topology::LevelTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
+    ::fixy::topology::HostTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
+    ::fixy::topology::MeasuredTrust const measured = trust.measured();
+    ::fixy::FixedText<256> const covered = covered_text(measured.covered);
+    add(::fixy::TextView{" covered="});
+    add(covered.view());
     for (TopologyLevel const level : ::fixy::FixedArray<TopologyLevel, ::fixy::topology::topology_level_count>{
              TopologyLevel::sibling, TopologyLevel::l3_group, TopologyLevel::die, TopologyLevel::node}) {
         add(::fixy::TextView{" "});
         add(::fixy::topology::level_name(level));
         add(::fixy::TextView{"="});
-        add(::fixy::topology::confidence_name(trust.confidence(level)));
+        add(::fixy::topology::confidence_name(measured.levels.confidence(level)));
     }
+    add(::fixy::TextView{" outside-sibling="});
+    add(::fixy::topology::confidence_name(trust.declared().confidence(TopologyLevel::sibling)));
     return text;
 }
 
@@ -2901,9 +2932,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        "\"spinning_threads\":{},\"parked_threads\":{},\"spin_paused_threads\":{}",
                        pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
                        pause.spinning_threads, pause.parked_threads, pause.spin_paused_threads);
+        // The text of the host profile needs no escape (detail::host_profile_text).
         const detail::HostProfileText host_profile = detail::host_profile_text();
-        const detail::JsonName json_profile = detail::json_name_of(host_profile.view());
-        ::fixy::report(Sink::Out, ",\"host_profile\":{}", json_profile.view());
+        ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\"", host_profile.view());
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         print_bpf_json_();
 #endif

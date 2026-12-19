@@ -361,19 +361,19 @@ public:
                    [&before_the_load]() noexcept { return ::foundation::linear::call_lent(before_the_load); });
     }
 
-    // The trust in each level of the topology of the host: the trust of the
-    // profile that a load keeps, with the SMT declaration of the host for a
-    // level that the profile did not measure, or the declaration alone before
-    // the end of the load.  The trust changes the placement of the threads
-    // and never a result, so the read takes no tag, as count_threads does.
-    // One acquire load.
-    [[nodiscard]] static ::fixy::topology::LevelTrust host_trust() noexcept {
+    // The trust of the host: the trust of the profile that a load keeps on
+    // the CPUs that it covered, with the SMT declaration of the host for each
+    // other CPU and each level that the profile did not measure, or the
+    // declaration alone before the end of the load.  The trust changes the
+    // placement of the threads and never a result, so the read takes no tag,
+    // as count_threads does.  One acquire load.
+    [[nodiscard]] static ::fixy::topology::HostTrust host_trust() noexcept {
         return with_host_profile(
             [](::fixy::topology::HostProfile const& profile) noexcept {
                 return ::fixy::topology::trust_of(profile, parallelism_rule_detail::host_smt_declaration);
             },
             []() noexcept {
-                return ::fixy::topology::LevelTrust::of_declaration(parallelism_rule_detail::host_smt_declaration);
+                return ::fixy::topology::HostTrust::of_declaration(parallelism_rule_detail::host_smt_declaration);
             });
     }
 

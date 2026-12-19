@@ -47,6 +47,8 @@ constexpr FixedArray<TextView, wait_arm_count> kArmNames{"pause", "mwaitx", "umw
 
 // The names of the levels and of the confidences of a trust in the text, in
 // the order of their enumerators.
+constexpr FixedArray<TopologyLevel, topology_level_count> kLevels{TopologyLevel::sibling, TopologyLevel::l3_group,
+                                                                  TopologyLevel::die, TopologyLevel::node};
 constexpr FixedArray<TextView, topology_level_count> kLevelNames{
     level_name(TopologyLevel::sibling), level_name(TopologyLevel::l3_group), level_name(TopologyLevel::die),
     level_name(TopologyLevel::node)};
@@ -215,6 +217,9 @@ struct ParseState {
     std::size_t group_count = 0;
     std::size_t groups_read = 0;
     std::size_t rows_read = 0;
+    // The trust lines read, and the CPUs of the line covered.
+    Option<LevelTrust> levels{};
+    Option<AffinityMask> covered{};
 };
 
 }  // namespace
@@ -424,17 +429,14 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
         out.add(TextView{"\nclock "});
         out.add_number(clock.raw());
     }
-    for (LevelTrust const trust : profile.trust()) {
-        std::size_t level = 0;
-        for (TextView const name : kLevelNames) {
-            LevelConfidence const confidence = trust.confidence(static_cast<TopologyLevel>(level));
+    for (MeasuredTrust const& trust : profile.trust()) {
+        out.add(TextView{"\ncovered "});
+        out.add_cpus(trust.covered);
+        for (TopologyLevel const level : kLevels) {
             out.add(TextView{"\ntrust "});
-            out.add(name);
+            out.add(level_name(level));
             out.add(TextView{" "});
-            out.add(*kConfidenceNames.view()
-                         .get(static_cast<std::size_t>(confidence))
-                         .expect("a name for each confidence"));
-            ++level;
+            out.add(confidence_name(trust.levels.confidence(level)));
         }
     }
     out.add(TextView{"\nend\n"});
@@ -540,6 +542,13 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
             return;
         }
         profile.set_clock_under_load(Megahertz{Option<std::uint32_t>{clock}.value_or(1)});
+    } else if (split.head == TextView{"covered"}) {
+        Option<AffinityMask> const cpus = parse_cpu_list(split.tail).ok();
+        if (state.covered.is_some() || cpus.is_none() || cpus == Option<AffinityMask>::some(AffinityMask{})) {
+            state.is_malformed = true;
+            return;
+        }
+        state.covered = cpus;
     } else if (split.head == TextView{"trust"}) {
         Split const level = split_word(split.tail);
         Option<std::size_t> const at = position_of(kLevelNames, level.head);
@@ -548,9 +557,11 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
             state.is_malformed = true;
             return;
         }
-        LevelTrust const before = profile.trust().value_or(LevelTrust::of_declaration(SmtDeclaration::trusted));
-        profile.set_trust(before.with(static_cast<TopologyLevel>(Option<std::size_t>{at}.value_or(0)),
-                                      static_cast<LevelConfidence>(Option<std::size_t>{confidence}.value_or(0))));
+        LevelTrust const before =
+            Option<LevelTrust>{state.levels}.value_or(LevelTrust::of_declaration(SmtDeclaration::trusted));
+        state.levels = Option<LevelTrust>::some(
+            before.with(static_cast<TopologyLevel>(Option<std::size_t>{at}.value_or(0)),
+                        static_cast<LevelConfidence>(Option<std::size_t>{confidence}.value_or(0))));
     } else if (split.head == TextView{"end"}) {
         state.is_end = true;
     } else {
@@ -606,7 +617,13 @@ Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity 
     }
     bool const is_whole = state.is_end && !state.is_malformed && state.rows_read == state.group_count
                        && (line.is_none() || Option<TextView>{line}.value_or(TextView{}).size() == 0);
-    if (!is_whole) return none;
+    // A trust speaks only for the CPUs that it names, so a trust with no
+    // covered CPUs, and covered CPUs with no trust, refuse the text.
+    if (!is_whole || state.levels.is_some() != state.covered.is_some()) return none;
+    for (LevelTrust const levels : state.levels) {
+        profile.set_trust(
+            MeasuredTrust{.levels = levels, .covered = Option<AffinityMask>{state.covered}.value_or(AffinityMask{})});
+    }
     return Option<HostProfile>::some(std::move(profile));
 }
 

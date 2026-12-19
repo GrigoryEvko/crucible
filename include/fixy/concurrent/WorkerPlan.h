@@ -11,12 +11,12 @@
 //
 // Choice of the CPUs
 //   The plan takes the CPUs of the allowed mask that the probe saw online, one
-//   CPU of each core when the trust holds the SMT level of the host
+//   CPU of each core whose trust holds the SMT level of the host
 //   (one_cpu_of_each_trusted_core of fixy/os/MachineModel.h).  So two workers
-//   that spin never share the two SMT siblings of one core.  A trust that
-//   holds no SMT level, such as a measure of the pairs of a guest that share
-//   no core, gives each CPU.  ParallelismRule::host_trust gives the trust of
-//   the host.  The cores take the order of the steal order of fixy/os/Topology.h: package,
+//   that spin never share the two SMT siblings of one core.  A core whose
+//   trust holds no SMT level, such as a core of a guest whose measured pairs
+//   share no core, gives each of its CPUs.  ParallelismRule::host_trust gives
+//   the trust of the host.  The cores take the order of the steal order of fixy/os/Topology.h: package,
 //   then the coarse and the fine middle level, then the core.  The plan takes
 //   the first count cores of that order, so a pool of few workers fills one
 //   L3 group before the next.  A host with fewer such cores than count gives a
@@ -117,7 +117,8 @@ public:
     // body names, because the class is complete only there.  Complexity:
     // n log n in the CPUs of the mask, one time.
     [[nodiscard]] static auto of_host(::foundation::effects::cap::Alloc alloc,
-                                      ::fixy::topology::Topology const& topology, ::fixy::topology::LevelTrust trust,
+                                      ::fixy::topology::Topology const& topology,
+                                      ::fixy::topology::HostTrust const& trust,
                                       ::fixy::topology::AffinityMask const& allowed, WorkerCount count,
                                       CallerPlace caller) noexcept {
         using ::fixy::topology::Topology;
@@ -280,15 +281,15 @@ private:
 // CPUs (the claims), and gives the owner of those CPUs.  The pool takes no
 // core that holds a claimed CPU, such as the CPU of a stage or of a thread
 // that spins, and no core that holds an isolated or a nohz_full CPU of the
-// topology, which the deployment keeps for the threads that spin.  A trust
-// that holds no SMT level counts a CPU as its own core, as of_host does.  The
+// topology, which the deployment keeps for the threads that spin.  A core
+// whose trust holds no SMT level counts each CPU as a core, as of_host does.  The
 // cores take the order of WorkerPlan::of_host, so the plan of the CPUs of the claim
 // has the same workers in the same order.  A host with fewer free cores than
 // count gives a claim of fewer CPUs.  Complexity: n log n in the CPUs of the
 // mask, one time.
 [[nodiscard]] inline CpuSetClaim claim_pool_cores(::foundation::effects::cap::Alloc alloc, CpuClaims& claims,
                                                   ::fixy::topology::Topology const& topology,
-                                                  ::fixy::topology::LevelTrust trust,
+                                                  ::fixy::topology::HostTrust const& trust,
                                                   ::fixy::topology::AffinityMask const& allowed,
                                                   WorkerCount count) noexcept {
     using ::foundation::algebra::lattices::AffinityLattice;

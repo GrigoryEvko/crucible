@@ -49,15 +49,23 @@ void test_trust_of_each_declaration() {
     ::fixy::check::pass(kTest, "  a declaration gives the default of each level, and with changes one level\n");
 }
 
+// The trust of a host whose calibration measured the levels on the covered
+// CPUs, with the trusted declaration on each other CPU.
+[[nodiscard]] HostTrust measured_on(LevelTrust levels, AffinityMask const& covered) {
+    return HostTrust::of_measure(MeasuredTrust{.levels = levels, .covered = covered}, SmtDeclaration::trusted);
+}
+
 // A trusted SMT level keeps one CPU of each core, and a level that is not
 // trusted keeps each CPU.
 void test_trusted_cores_follow_the_sibling_level() {
     ShapeTree const tree{};
     Topology const topo = probe_smt_host(tree);
-    LevelTrust const declared = LevelTrust::of_declaration(SmtDeclaration::trusted);
-    LevelTrust const unconfirmed = LevelTrust::of_declaration(SmtDeclaration::unconfirmed);
-    LevelTrust const contradicted = declared.with(TopologyLevel::sibling, LevelConfidence::contradicted);
+    HostTrust const declared = HostTrust::of_declaration(SmtDeclaration::trusted);
+    HostTrust const unconfirmed = HostTrust::of_declaration(SmtDeclaration::unconfirmed);
     AffinityMask const all = topo.online_cpus();
+    LevelTrust const no_pairs =
+        LevelTrust::of_declaration(SmtDeclaration::trusted).with(TopologyLevel::sibling, LevelConfidence::contradicted);
+    HostTrust const contradicted = measured_on(no_pairs, all);
     CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, declared, all, AffinityMask{}) == mask("0-3"));
     CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, unconfirmed, all, AffinityMask{}) == mask("0-7"));
     CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, contradicted, all, AffinityMask{}) == mask("0-7"));
@@ -70,6 +78,27 @@ void test_trusted_cores_follow_the_sibling_level() {
     ::fixy::check::pass(kTest, "  a trusted SMT level gives one CPU of each core, and else each CPU\n");
 }
 
+// A measure speaks only for the cores that its covered CPUs hold whole: the
+// two CPUs of a pair of the covered set count as two cores, and each other
+// core keeps the declaration, also a core with only one CPU in the set.
+void test_measure_covers_only_its_cores() {
+    ShapeTree const tree{};
+    Topology const topo = probe_smt_host(tree);
+    AffinityMask const all = topo.online_cpus();
+    LevelTrust const no_pairs =
+        LevelTrust::of_declaration(SmtDeclaration::trusted).with(TopologyLevel::sibling, LevelConfidence::contradicted);
+    HostTrust const two_cores = measured_on(no_pairs, mask("0-1,4-5"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, two_cores, all, AffinityMask{}) == mask("0-5"));
+    CRUCIBLE_TEST_ASSERT(kTest, trusted_siblings_of(topo, two_cores, CpuIndex{4}).is_empty());
+    CRUCIBLE_TEST_ASSERT(kTest, trusted_siblings_of(topo, two_cores, CpuIndex{2}) == mask("6"));
+    HostTrust const halves = measured_on(no_pairs, mask("0-2,4"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, halves, all, AffinityMask{}) == mask("0-4"));
+    CRUCIBLE_TEST_ASSERT(kTest, halves.trust_of_core(topo, CpuIndex{1})
+                                    == LevelTrust::of_declaration(SmtDeclaration::trusted));
+    CRUCIBLE_TEST_ASSERT(kTest, halves.trust_of_core(topo, CpuIndex{4}) == no_pairs);
+    ::fixy::check::pass(kTest, "  a measure speaks only for the cores that it covered whole\n");
+}
+
 // The drift of the SMT level of a guest over four calibrations: the pairs
 // share no core, then share one, then hold, and a probe that cannot tell
 // keeps the level.  The placement follows each step.
@@ -80,10 +109,12 @@ void test_drift_of_the_sibling_level() {
     LevelTrust const first = LevelTrust::of_declaration(SmtDeclaration::unconfirmed)
                                  .observe(TopologyLevel::sibling, LevelConfidence::contradicted);
     CRUCIBLE_TEST_ASSERT(kTest, first.confidence(TopologyLevel::sibling) == LevelConfidence::contradicted);
-    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, first, all, AffinityMask{}) == mask("0-7"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, measured_on(first, all), all, AffinityMask{})
+                                    == mask("0-7"));
     LevelTrust const moved = first.observe(TopologyLevel::sibling, LevelConfidence::measured);
     CRUCIBLE_TEST_ASSERT(kTest, moved.confidence(TopologyLevel::sibling) == LevelConfidence::measured);
-    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, moved, all, AffinityMask{}) == mask("0-3"));
+    CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, measured_on(moved, all), all, AffinityMask{})
+                                    == mask("0-3"));
     LevelTrust const held = moved.observe(TopologyLevel::sibling, LevelConfidence::measured);
     CRUCIBLE_TEST_ASSERT(kTest, held.confidence(TopologyLevel::sibling) == LevelConfidence::stable);
     CRUCIBLE_TEST_ASSERT(kTest, held.observe(TopologyLevel::sibling, LevelConfidence::declared) == held);
@@ -97,6 +128,7 @@ int main() {
     ::fixy::check::pass(kTest, "test_machine_model:\n");
     test_trust_of_each_declaration();
     test_trusted_cores_follow_the_sibling_level();
+    test_measure_covers_only_its_cores();
     test_drift_of_the_sibling_level();
     ::fixy::check::pass(kTest, "test_machine_model: ALL PASSED\n");
     return 0;

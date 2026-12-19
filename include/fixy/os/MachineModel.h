@@ -7,11 +7,23 @@
 //   trust.confidence(level)          the confidence of one level
 //   trust.with(level, confidence)    the same trust with one level changed
 //   trust.observe(level, observed)   the trust after a new measure of a level
-//   trusted_siblings_of(topology, trust, cpu)
+//   HostTrust::of_measure(measured, smt)
+//                                    the measured trust on the covered CPUs,
+//                                    and the declaration on each other CPU
+//   host.trust_of_core(topology, cpu)
+//                                    the trust of the core of one CPU
+//   trusted_siblings_of(topology, host, cpu)
 //                                    the SMT siblings of the CPU that a
 //                                    placement may treat as one core
-//   one_cpu_of_each_trusted_core(topology, trust, allowed, busy)
+//   one_cpu_of_each_trusted_core(topology, host, allowed, busy)
 //                                    one CPU of each core that the trust holds
+//
+// Coverage
+//   A calibration measures the CPUs that it can run on, such as the cores of
+//   a claim.  Its trust (MeasuredTrust) names those CPUs, and it speaks only
+//   for them: a core takes the measured trust when the covered CPUs hold
+//   each CPU of the core, and the trust of the declaration else.  So a
+//   measure of one group of a host never stands for the other groups.
 //
 // Levels
 //   sibling   the SMT threads of one core
@@ -160,25 +172,87 @@ private:
                                                               LevelConfidence::declared, LevelConfidence::declared};
 };
 
+// A trust that a calibration measured, and the CPUs that it covered (the
+// coverage).
+struct MeasuredTrust {
+    LevelTrust levels{};
+    AffinityMask covered{};
+
+    [[nodiscard]] friend constexpr bool operator==(MeasuredTrust const&, MeasuredTrust const&) noexcept = default;
+};
+
+// The trust of the host for each core (the coverage): the measured trust on
+// each core that the covered CPUs hold whole, and the trust of the SMT
+// declaration on each other core.  A host with no measure covers no CPU.
+class HostTrust {
+public:
+    // The measured trust on the covered cores, and the declared trust on
+    // each other core.  Each pair is a trust, so the constructor holds no
+    // claim, and the type is a plain value and no proof.
+    constexpr HostTrust(MeasuredTrust const& measured, LevelTrust declared) noexcept
+        : measured_{measured}, declared_{declared} {}
+
+    // The trust of a host with no measure: the declaration on each core.
+    [[nodiscard]] static constexpr HostTrust of_declaration(SmtDeclaration smt) noexcept {
+        return HostTrust{MeasuredTrust{}, LevelTrust::of_declaration(smt)};
+    }
+
+    // The measured trust on the covered cores, and the declaration on each
+    // other core.
+    [[nodiscard]] static constexpr HostTrust of_measure(MeasuredTrust const& measured, SmtDeclaration smt) noexcept {
+        return HostTrust{measured, LevelTrust::of_declaration(smt)};
+    }
+
+    // The trust of the core of the CPU: the measured trust when the covered
+    // CPUs hold the CPU and each of its SMT siblings, and the declared trust
+    // else.  So the two CPUs of a pair always take one trust.  Complexity:
+    // the siblings of the topology.
+    [[nodiscard]] LevelTrust trust_of_core(Topology const& topology, CpuIndex cpu) const noexcept {
+        using ::foundation::algebra::lattices::AffinityLattice;
+        return ::foundation::algebra::lattices::mask_of_cpu(cpu).match(
+            [this, &topology, cpu](AffinityMask own) noexcept {
+                AffinityMask const core = AffinityLattice::join(own, topology.siblings_of(cpu));
+                return AffinityLattice::difference(core, measured_.covered).is_empty() ? measured_.levels : declared_;
+            },
+            [this]() noexcept { return declared_; });
+    }
+
+    [[nodiscard]] constexpr MeasuredTrust measured() const noexcept { return measured_; }
+    [[nodiscard]] constexpr LevelTrust declared() const noexcept { return declared_; }
+
+    [[nodiscard]] friend constexpr bool operator==(HostTrust const&, HostTrust const&) noexcept = default;
+
+private:
+    MeasuredTrust measured_{};
+    LevelTrust declared_{};
+};
+
 // The SMT siblings of the CPU that a placement may treat as one core with it:
-// its siblings when the trust holds the SMT level, and none else.
+// its siblings when the trust of its core holds the SMT level, and none else.
 // Complexity: the siblings of the topology.
-[[nodiscard]] inline AffinityMask trusted_siblings_of(Topology const& topology, LevelTrust trust,
+[[nodiscard]] inline AffinityMask trusted_siblings_of(Topology const& topology, HostTrust const& trust,
                                                       CpuIndex cpu) noexcept {
-    if (!trust.is_trusted(TopologyLevel::sibling)) return AffinityMask{};
+    if (!trust.trust_of_core(topology, cpu).is_trusted(TopologyLevel::sibling)) return AffinityMask{};
     return topology.siblings_of(cpu);
 }
 
-// One CPU of each free core of the allowed CPUs, as one_cpu_of_each_free_core
-// gives, when the trust holds the SMT level.  When it does not, each allowed
-// online CPU that busy does not hold is a core of its own.  Complexity:
-// linear in the CPUs of the mask.
-[[nodiscard]] inline AffinityMask one_cpu_of_each_trusted_core(Topology const& topology, LevelTrust trust,
+// One CPU of each free core of the allowed CPUs: one_cpu_of_each_free_core
+// on the cores whose trust holds the SMT level, and each allowed online CPU
+// that busy does not hold on each other core, as a core of its own.
+// Complexity: linear in the CPUs of the mask, times the siblings of a CPU.
+[[nodiscard]] inline AffinityMask one_cpu_of_each_trusted_core(Topology const& topology, HostTrust const& trust,
                                                                AffinityMask const& allowed,
                                                                AffinityMask const& busy) noexcept {
     using ::foundation::algebra::lattices::AffinityLattice;
-    if (trust.is_trusted(TopologyLevel::sibling)) return one_cpu_of_each_free_core(topology, allowed, busy);
-    return AffinityLattice::difference(AffinityLattice::meet(allowed, topology.online_cpus()), busy);
+    AffinityMask untrusted{};
+    for (CpuIndex const cpu : AffinityLattice::meet(allowed, topology.online_cpus())) {
+        if (trust.trust_of_core(topology, cpu).is_trusted(TopologyLevel::sibling)) continue;
+        untrusted = AffinityLattice::join(untrusted,
+                                          ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
+    }
+    AffinityMask const trusted = AffinityLattice::difference(allowed, untrusted);
+    return AffinityLattice::join(one_cpu_of_each_free_core(topology, trusted, busy),
+                                 AffinityLattice::difference(untrusted, busy));
 }
 
 }  // namespace fixy::topology

@@ -87,9 +87,10 @@ void test_defaults_follow_the_facts() {
     profile.set_futex_wake(Nanoseconds{4200});
     profile.set_interference_bytes(64);
     profile.set_clock_under_load(Megahertz{2250});
-    profile.set_trust(LevelTrust::of_declaration(SmtDeclaration::trusted)
-                          .with(TopologyLevel::sibling, LevelConfidence::contradicted)
-                          .with(TopologyLevel::node, LevelConfidence::measured));
+    profile.set_trust(MeasuredTrust{.levels = LevelTrust::of_declaration(SmtDeclaration::trusted)
+                                                  .with(TopologyLevel::sibling, LevelConfidence::contradicted)
+                                                  .with(TopologyLevel::node, LevelConfidence::measured),
+                                    .covered = mask("0-3")});
     return profile;
 }
 
@@ -125,8 +126,26 @@ void test_defaults_follow_the_facts() {
     return identity;
 }
 
+// The text of a small profile.
+using ProfileText = ::fixy::FixedText<4096>;
+
+// The text with no line that starts with the prefix.  Complexity: linear in
+// the text.
+[[nodiscard]] ProfileText without_lines(::fixy::TextView text, ::fixy::TextView prefix) {
+    ProfileText kept{};
+    ::fixy::TextView rest = text;
+    while (rest.size() != 0) {
+        std::size_t const end = ::fixy::find(rest, '\n').value_or(rest.size() - 1) + 1;
+        ::fixy::TextView const line = rest.prefix_up_to(end);
+        if (!::fixy::starts_with(line, prefix)) kept.append(line).expect("a small profile fits 4096 characters");
+        rest = rest.suffix_after(end);
+    }
+    return kept;
+}
+
 // A profile goes through its text with each measure, and a text of another
-// identity, of another version or with a cut end reads as no profile.
+// identity, of another version, with a cut end or with an uncovered trust
+// reads as no profile.
 void test_round_trip_and_refusals() {
     HostIdentity const identity = fixed_identity("6.17.9-300.fc44.x86_64");
     HostProfile const profile = measured_profile(identity);
@@ -148,26 +167,37 @@ void test_round_trip_and_refusals() {
         .expect("a profile of two groups fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
-    ::fixy::check::pass(kTest, "  a profile goes through its text, and a stale, old or cut text reads as none\n");
+    // A trust with no covered CPUs, and covered CPUs with no trust, read as
+    // no profile, because a trust speaks only for the CPUs that it names.
+    ProfileText const uncovered = without_lines(text.view(), "covered ");
+    ProfileText const untrusted = without_lines(text.view(), "trust ");
+    CRUCIBLE_TEST_ASSERT(kTest, uncovered.size() < text.view().size() && untrusted.size() < text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, uncovered.view(), identity).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, untrusted.view(), identity).is_none());
+    ::fixy::check::pass(kTest, "  a profile goes through its text, and a stale, old, cut or uncovered text is none\n");
 }
 
-// The trust of a measured profile comes from its measure, and the trust of a
-// profile with no measure comes from the SMT declaration of the host.
+// The trust of a measured profile comes from its measure on the CPUs that it
+// covered, and from the SMT declaration of the host on each other CPU and on
+// each CPU of a profile with no measure.
 void test_trust_of_a_profile() {
     HostProfile const measured = measured_profile(fixed_identity("6.17.9"));
-    LevelTrust const kept = trust_of(measured, SmtDeclaration::unconfirmed);
-    CRUCIBLE_TEST_ASSERT(kTest, kept.confidence(TopologyLevel::sibling) == LevelConfidence::contradicted);
-    CRUCIBLE_TEST_ASSERT(kTest, kept.confidence(TopologyLevel::node) == LevelConfidence::measured);
+    HostTrust const kept = trust_of(measured, SmtDeclaration::unconfirmed);
     ShapeTree const tree{};
     plant_two_nodes(tree, "32768K");
     Topology const topo = probe(tree);
+    LevelTrust const inside = kept.trust_of_core(topo, CpuIndex{2});
+    CRUCIBLE_TEST_ASSERT(kTest, inside.confidence(TopologyLevel::sibling) == LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, inside.confidence(TopologyLevel::node) == LevelConfidence::measured);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.trust_of_core(topo, CpuIndex{5})
+                                    == LevelTrust::of_declaration(SmtDeclaration::unconfirmed));
     HostProfile const defaults = HostProfile::defaults_of(kTest.cap().alloc, topo, host_identity_of(topo, "6.17.9"));
     CRUCIBLE_TEST_ASSERT(kTest, defaults.trust().is_none());
     CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::unconfirmed)
-                                    == LevelTrust::of_declaration(SmtDeclaration::unconfirmed));
-    CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::trusted)
+                                    == HostTrust::of_declaration(SmtDeclaration::unconfirmed));
+    CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::trusted).trust_of_core(topo, CpuIndex{2})
                                     == LevelTrust::of_declaration(SmtDeclaration::trusted));
-    ::fixy::check::pass(kTest, "  the trust of a profile is its measure, or the default of the declaration\n");
+    ::fixy::check::pass(kTest, "  the trust of a profile is its measure on its CPUs, and else the declaration\n");
 }
 
 // The load of a kept file gives the measures for its own identity, and the
@@ -279,8 +309,10 @@ void test_load_of_the_user_profile() {
     HostProfile const loaded =
         load_user_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, topo, switches);
     CRUCIBLE_TEST_ASSERT(kTest, loaded.origin() == ProfileOrigin::Measured && is_same_profile(loaded, profile));
-    CRUCIBLE_TEST_ASSERT(kTest, trust_of(loaded, SmtDeclaration::trusted).confidence(TopologyLevel::sibling)
-                                    == LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        trust_of(loaded, SmtDeclaration::trusted).trust_of_core(topo, CpuIndex{0}).confidence(TopologyLevel::sibling)
+            == LevelConfidence::contradicted);
 
     ::fixy::env::Switches const no_directory{};
     HostProfile const bare =

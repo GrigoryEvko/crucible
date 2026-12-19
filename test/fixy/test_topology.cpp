@@ -940,8 +940,12 @@ namespace cc = ::fixy::concurrent;
 // The trust of a host that keeps the SMT pairs of its declaration, which the
 // plans of the planted hosts take, and the trust of a host whose measure
 // finds that its declared pairs share no core.
-constexpr LevelTrust kDeclared = LevelTrust::of_declaration(SmtDeclaration::trusted);
-constexpr LevelTrust kNoPairs = kDeclared.with(TopologyLevel::sibling, LevelConfidence::contradicted);
+constexpr HostTrust kDeclared = HostTrust::of_declaration(SmtDeclaration::trusted);
+constexpr HostTrust kNoPairs =
+    HostTrust::of_measure(MeasuredTrust{.levels = LevelTrust::of_declaration(SmtDeclaration::trusted)
+                                                      .with(TopologyLevel::sibling, LevelConfidence::contradicted),
+                                        .covered = AffinityMask::range(0, 47)},
+                          SmtDeclaration::trusted);
 
 // One CPU of each core of the scaled host: the lowest CPU of each core of the
 // mask, no sibling of a taken CPU, and no core with a busy CPU.

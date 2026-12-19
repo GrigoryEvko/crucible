@@ -15,6 +15,11 @@ static_assert(!LevelTrust::of_declaration(SmtDeclaration::unconfirmed).is_truste
 static_assert(LevelTrust::of_declaration(SmtDeclaration::unconfirmed).is_trusted(TopologyLevel::l3_group));
 static_assert(LevelTrust::of_declaration(SmtDeclaration::trusted).is_trusted(TopologyLevel::sibling));
 
+// A host with no measure covers no CPU, and keeps the declaration.
+static_assert(HostTrust::of_declaration(SmtDeclaration::trusted).measured().covered.is_empty());
+static_assert(HostTrust::of_declaration(SmtDeclaration::unconfirmed).declared()
+              == LevelTrust::of_declaration(SmtDeclaration::unconfirmed));
+
 // Each level and each confidence has a slot and a name.
 static_assert(static_cast<std::size_t>(TopologyLevel::node) + 1 == topology_level_count);
 static_assert(static_cast<std::size_t>(LevelConfidence::contradicted) + 1 == level_confidence_count);

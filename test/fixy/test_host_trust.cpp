@@ -55,23 +55,27 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 void test_trust_comes_from_the_kept_profile() {
     namespace cc = ::fixy::concurrent;
     CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::host_trust()
-                                    == ft::LevelTrust::of_declaration(ft::SmtDeclaration::trusted));
+                                    == ft::HostTrust::of_declaration(ft::SmtDeclaration::trusted));
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     ft::Topology const topology = ft::Topology::load(startup);
     ::fixy::FixedText<64> const kernel = ft::read_kernel_release(kTest.cap().io, kTest.cap().block);
     ft::HostIdentity const identity = ft::host_identity_of(topology, kernel.view());
     ::fixy::FixedArray<ft::AffinityMask, 1> const groups{topology.online_cpus()};
     ft::HostProfile profile = ft::HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
-    profile.set_trust(ft::LevelTrust::of_declaration(ft::SmtDeclaration::trusted)
-                          .with(ft::TopologyLevel::sibling, ft::LevelConfidence::contradicted));
+    ft::MeasuredTrust const measured{.levels = ft::LevelTrust::of_declaration(ft::SmtDeclaration::trusted)
+                                                   .with(ft::TopologyLevel::sibling, ft::LevelConfidence::contradicted),
+                                     .covered = topology.online_cpus()};
+    profile.set_trust(measured);
     ::foundation::core::HeapText const text =
         ft::format_host_profile(kTest.cap().alloc, profile).expect("a profile of one group fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, write_user_profile(identity, text.view()));
 
     static_cast<void>(cc::ParallelismRule::load_host_topology(startup));
-    ft::LevelTrust const trust = cc::ParallelismRule::host_trust();
-    CRUCIBLE_TEST_ASSERT(kTest, trust.confidence(ft::TopologyLevel::sibling) == ft::LevelConfidence::contradicted);
-    CRUCIBLE_TEST_ASSERT(kTest, trust.is_trusted(ft::TopologyLevel::l3_group));
+    ft::HostTrust const trust = cc::ParallelismRule::host_trust();
+    CRUCIBLE_TEST_ASSERT(kTest, trust.measured() == measured);
+    ft::LevelTrust const core = trust.trust_of_core(topology, topology.online_cpus().first().expect("an online CPU"));
+    CRUCIBLE_TEST_ASSERT(kTest, core.confidence(ft::TopologyLevel::sibling) == ft::LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, core.is_trusted(ft::TopologyLevel::l3_group));
     ::fixy::check::pass(kTest, "  the trust of the host is the declaration, then the measure of the kept profile\n");
 }
 
