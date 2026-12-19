@@ -2066,7 +2066,8 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
     int const listed = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
     SweepReport report{};
-    auto visit = [&ctx, &host, &report, listed, caller](::foundation::core::CText name) noexcept {
+    auto visit = [&ctx, &host, &report, listed, caller](::foundation::os::DirectoryEntry const& entry) noexcept {
+        ::foundation::core::CText const name = entry.name().c_text();
         if (!detail::is_stale_tree_(ctx, listed, name, caller)) return ::foundation::os::Visit::proceed;
         remove_tree_at(ctx, host.ref(), name)
             .match([&report](::foundation::core::Unit) noexcept { report.removed += 1; },
@@ -2076,8 +2077,9 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
         return ::foundation::os::Visit::proceed;
     };
     CRUCIBLE_TRY(number, ::foundation::os::OpenNumber::admit(listed));
-    CRUCIBLE_TRY(
-        _, ::foundation::os::detail::list_open_directory_(number, ::foundation::os::detail::erase_visitor_(visit)));
+    CRUCIBLE_TRY(_,
+                 ::foundation::os::detail::list_open_directory_(number, ::foundation::os::detail::erase_visitor_(visit))
+                     .map_err([](::foundation::os::ListingError error) noexcept { return error.error; }));
     return report;
 }
 

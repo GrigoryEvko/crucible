@@ -1418,8 +1418,9 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 // Complexity: one listing of /proc/self/task and one read for each thread.
 inline void read_thread_delays(::fixy::FixedList<ThreadDelay, kPauseThreads>& delays) noexcept {
     static_cast<void>(::foundation::os::for_each_entry(
-        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/self/task",
-        [&delays](::fixy::CText name) noexcept {
+        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, ::bench::detail::file_reads.nondet,
+        "/proc/self/task", [&delays](::foundation::os::DirectoryEntry const& entry) noexcept {
+            ::fixy::CText const name = entry.name().c_text();
             ::fixy::Option<std::uint64_t> tid = leading_number(name.view());
             ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
             const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok();
@@ -1638,8 +1639,9 @@ lost_between(::fixy::Side<side::ReadingBefore, WindowClock> const& before,
     using ::fixy::Sink;
     ::fixy::report(Sink::Out, "     └─ threads of {} (cpu, involuntary switches):", label);
     static_cast<void>(::foundation::os::for_each_entry(
-        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/self/task",
-        [](::fixy::CText name) noexcept {
+        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, ::bench::detail::file_reads.nondet,
+        "/proc/self/task", [](::foundation::os::DirectoryEntry const& entry) noexcept {
+            ::fixy::CText const name = entry.name().c_text();
             const auto read = [&name](::fixy::CText leaf, auto& text) noexcept {
                 ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
                 const bool is_built = path.append(name).is_ok() && path.append(leaf).is_ok();

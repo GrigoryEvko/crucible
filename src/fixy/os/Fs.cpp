@@ -390,13 +390,14 @@ struct WalkStep {
 // or a removed step when it reads to the end.
 [[nodiscard]] WalkStep clear_pass(UnlinkKeys keys, int level) noexcept {
     WalkStep step{};
-    auto visit = [keys, level, &step](core::CText name) noexcept -> os::Visit {
-        step = remove_or_open(keys, level, core::detail::c_text_first_(name));
+    auto visit = [keys, level, &step](os::DirectoryEntry const& entry) noexcept -> os::Visit {
+        step = remove_or_open(keys, level, core::detail::c_text_first_(entry.name().c_text()));
         return step.end == WalkEnd::removed ? os::Visit::proceed : os::Visit::stop;
     };
     os::Errno const listed = os::OpenNumber::admit(level)
                                  .and_then([&visit](os::OpenNumber number) noexcept {
-                                     return os::detail::list_open_directory_(number, os::detail::erase_visitor_(visit));
+                                     return os::detail::list_open_directory_(number, os::detail::erase_visitor_(visit))
+                                         .map_err([](os::ListingError error) noexcept { return error.error; });
                                  })
                                  .err()
                                  .value_or(os::Errno{});

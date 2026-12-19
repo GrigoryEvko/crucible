@@ -28,10 +28,12 @@
 // Reads
 //   The probe reads each file of sysfs and of /proc through the file door
 //   foundation::os::read_file, and it lists each directory through the
-//   directory door foundation::os::for_each_entry.  The two doors take the
-//   tags IO and Block of the context of the load, and each path of the probe
-//   holds the two tags, so each read gives them.  It reads the affinity of
-//   the process with the raw system call primitive.  Each read gives a Result,
+//   sorted listing foundation::os::list_entries, so no fact depends on the
+//   order of the file system.  The doors take the tags IO and Block of the
+//   context of the load, and the listing takes its tag Alloc too.  Each path
+//   of the probe holds the three tags, so each read gives them.  It reads the
+//   affinity of the process with the raw system call primitive.  Each read
+//   gives a Result,
 //   and an error keeps the fallback of the fact that the read gives.  The
 //   probe reads each file one time: the table of the packages keeps the id
 //   of each CPU after its read (package_of_cpu_), the table of the caches
@@ -327,6 +329,12 @@ using IO = ::foundation::effects::cap::IO;
 using Block = ::foundation::effects::cap::Block;
 using Alloc = ::foundation::effects::cap::Alloc;
 
+// The most entries of a directory that the probe lists.  A directory of
+// sysfs that the probe lists holds at most an entry for each CPU id of a mask
+// and some more entries, so a listing past the bound reads as a listing that
+// failed.
+inline constexpr os_door::EntryBound kListingBound = os_door::EntryBound::constant<cpu_capacity + 1024>();
+
 // A path that the probe builds piece by piece, with the tags of the context
 // of the load that a read of the path gives to the doors.  A copy keeps the
 // tags, so each path under a root reads with the tags of the root.  A piece
@@ -337,7 +345,8 @@ public:
     // The path starts as "/", so the first character of root must be that
     // slash.  A relative root reads the current directory, so the path of
     // such a root is not whole.
-    PathBuilder(IO io, Block block, base_core::TextView root) noexcept : io_{io}, block_{block} {
+    PathBuilder(Alloc alloc, IO io, Block block, base_core::TextView root) noexcept
+        : alloc_{alloc}, io_{io}, block_{block} {
         bool is_first = true;
         for (char const character : root) {
             if (is_first) {
@@ -364,15 +373,34 @@ public:
 
     [[nodiscard]] bool is_whole() const noexcept { return is_whole_; }
     [[nodiscard]] Path const& path() const noexcept { return path_; }
+    [[nodiscard]] Alloc alloc() const noexcept { return alloc_; }
     [[nodiscard]] IO io() const noexcept { return io_; }
     [[nodiscard]] Block block() const noexcept { return block_; }
 
 private:
+    [[no_unique_address]] Alloc alloc_;
     [[no_unique_address]] IO io_;
     [[no_unique_address]] Block block_;
     Path path_{};
     bool is_whole_ = true;
 };
+
+// Gives each entry of the directory to visit in the byte order of the names
+// (list_entries of foundation/os/Directory.h), so the facts of the probe do
+// not depend on the order of the file system.  False when the listing fails
+// or passes kListingBound.  Complexity: the listing and its sort, and one
+// call of visit for each entry.
+template <class Visitor>
+[[nodiscard]] bool visit_sorted_entries(PathBuilder const& directory, Visitor& visit) noexcept {
+    base_core::Result<os_door::EntryList, os_door::ListingError> const listed = os_door::list_entries(
+        directory.alloc(), directory.io(), directory.block(), directory.path().c_text(), kListingBound);
+    return listed.match(
+        [&visit](os_door::EntryList const& list) noexcept {
+            list.for_each(visit);
+            return true;
+        },
+        [](os_door::ListingError) noexcept { return false; });
+}
 
 // The text of one value file of sysfs, as the probe read it before the
 // doors: each line joined to the line before it with one space, as a loop
@@ -455,8 +483,8 @@ enum class CpuListingRefusal : std::uint8_t {
     if (!directory.is_whole()) return base_core::err(CpuListingRefusal::Unlisted);
     AffinityMask ids{};
     bool is_past_the_mask = false;
-    auto visit_entry = [&ids, &is_past_the_mask](base_core::CText name) noexcept {
-        for (int const id : id_of_entry(name, "cpu")) {
+    auto visit_entry = [&ids, &is_past_the_mask](os_door::DirectoryEntry const& entry) noexcept {
+        for (int const id : id_of_entry(entry.name().c_text(), "cpu")) {
             base_core::Option<std::uint16_t> const core = core_of(id);
             is_past_the_mask = core.is_none();
             for (std::uint16_t const in_mask : core) {
@@ -465,8 +493,7 @@ enum class CpuListingRefusal : std::uint8_t {
         }
         return is_past_the_mask ? os_door::Visit::stop : os_door::Visit::proceed;
     };
-    bool const is_listed =
-        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
+    bool const is_listed = visit_sorted_entries(directory, visit_entry);
     if (is_past_the_mask) return base_core::err(CpuListingRefusal::CpuPastCapacity);
     if (!is_listed) return base_core::err(CpuListingRefusal::Unlisted);
     return ids;
@@ -490,8 +517,8 @@ enum class NodeListingRefusal : std::uint8_t {
     if (!directory.is_whole()) return base_core::err(NodeListingRefusal::Unlisted);
     NodeNumbers numbers{};
     bool is_past_capacity = false;
-    auto visit_entry = [&numbers, &is_past_capacity](base_core::CText name) noexcept {
-        for (int const id : id_of_entry(name, "node")) {
+    auto visit_entry = [&numbers, &is_past_capacity](os_door::DirectoryEntry const& entry) noexcept {
+        for (int const id : id_of_entry(entry.name().c_text(), "node")) {
             base_core::Option<std::uint8_t> number = base_core::narrow<std::uint8_t>(id);
             is_past_capacity = number.is_none() || id >= int{kMaxNumaNodes};
             if (is_past_capacity) break;
@@ -512,8 +539,7 @@ enum class NodeListingRefusal : std::uint8_t {
         }
         return is_past_capacity ? os_door::Visit::stop : os_door::Visit::proceed;
     };
-    bool const is_listed =
-        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
+    bool const is_listed = visit_sorted_entries(directory, visit_entry);
     if (is_past_capacity) return base_core::err(NodeListingRefusal::NodePastCapacity);
     if (!is_listed) return base_core::err(NodeListingRefusal::Unlisted);
     return numbers;
@@ -615,8 +641,8 @@ constinit std::size_t process_cpu_count_at_load = 0;
 // the tree of a test, as the count of the standard library that the probe
 // read before.  Zero when the list cannot be read, or when it names a CPU
 // past the last core of a mask.
-[[nodiscard]] std::size_t probe_online_cpu_count_(IO io, Block block) noexcept {
-    Value const online = read_value(PathBuilder{io, block, "/sys/devices/system/cpu/online"});
+[[nodiscard]] std::size_t probe_online_cpu_count_(Alloc alloc, IO io, Block block) noexcept {
+    Value const online = read_value(PathBuilder{alloc, io, block, "/sys/devices/system/cpu/online"});
     return cpus_of_list(online.text()).value_or(AffinityMask{}).popcount();
 }
 
@@ -726,13 +752,13 @@ struct CacheScratch {
     PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
     if (!cache_dir.is_whole()) return;
     AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
-    auto visit_index = [&](base_core::CText name) noexcept {
-        base_core::TextView const entry = name.view();
+    auto visit_index = [&](os_door::DirectoryEntry const& listed) noexcept {
+        base_core::TextView const entry = listed.name().view();
         if (entry.size() < 6 || !base_core::starts_with(entry, base_core::TextView{"index"})) {
             return os_door::Visit::proceed;
         }
         PathBuilder index_dir = cache_dir;
-        index_dir.add("/").add(name);
+        index_dir.add("/").add(listed.name().c_text());
         Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
         Value const type_text = read_value(PathBuilder{index_dir}.add("/type"));
         ParsedInt const level = parse_leading_int(level_text.text());
@@ -767,8 +793,7 @@ struct CacheScratch {
         ++caches.count;
         return os_door::Visit::proceed;
     };
-    static_cast<void>(
-        os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
+    static_cast<void>(visit_sorted_entries(cache_dir, visit_index));
 }
 
 // The caches of the online CPUs, in the order of the level, then of the kind,
@@ -1258,8 +1283,8 @@ probe_huge_page_sizes_(PathBuilder const& root) noexcept {
     base_core::FixedList<std::size_t, Topology::huge_page_size_capacity> sizes{};
     PathBuilder const directory = PathBuilder{root}.add("/kernel/mm/hugepages");
     if (!directory.is_whole()) return sizes;
-    auto visit_entry = [&sizes](base_core::CText name) noexcept {
-        base_core::TextView const entry = name.view();
+    auto visit_entry = [&sizes](os_door::DirectoryEntry const& listed) noexcept {
+        base_core::TextView const entry = listed.name().view();
         base_core::TextView const head{"hugepages-"};
         base_core::TextView const tail{"kB"};
         bool const is_named = entry.size() > head.size() + tail.size() && base_core::starts_with(entry, head)
@@ -1287,8 +1312,7 @@ probe_huge_page_sizes_(PathBuilder const& root) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_inserted);
         return os_door::Visit::proceed;
     };
-    static_cast<void>(
-        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry));
+    static_cast<void>(visit_sorted_entries(directory, visit_entry));
     return sizes;
 }
 
@@ -1406,7 +1430,7 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
                    ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
     // The online CPUs of the host, then the CPUs of the process, then one
     // CPU, as the count of the standard library falls back.
-    std::size_t const online = topology_detail::probe_online_cpu_count_(io, block);
+    std::size_t const online = topology_detail::probe_online_cpu_count_(alloc, io, block);
     std::size_t const allowed = topology_detail::process_cpu_count_at_load;
     cores_ = online != 0 ? online : allowed != 0 ? allowed : 1;
     threads_ = cores_;
@@ -1415,7 +1439,7 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
 
     page_size_ = topology_detail::probe_page_size_();
 
-    topology_detail::PathBuilder const root{io, block, sysfs_root};
+    topology_detail::PathBuilder const root{alloc, io, block, sysfs_root};
     thp_mode_ = topology_detail::probe_thp_mode_(root);
     hugepage_2mb_ = thp_mode_ == ThpMode::Always || thp_mode_ == ThpMode::Madvise;
     huge_page_sizes_ = topology_detail::probe_huge_page_sizes_(root);
@@ -1608,7 +1632,7 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
                             ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
     using namespace topology_detail;
 
-    PathBuilder const root{io, block, sysfs_root};
+    PathBuilder const root{alloc, io, block, sysfs_root};
     base_core::Option<AffinityMask> enumerated = enumerate_cpus_(root);
     if (enumerated.is_none()) {
         // A CPU past the capacity of a mask refuses the tree, and the

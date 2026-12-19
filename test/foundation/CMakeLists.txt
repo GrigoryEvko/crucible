@@ -7743,8 +7743,21 @@ foundation_neg_compile_test(neg_core_for_each_base_keeps_a_view
   "use of deleted function .void foundation::core::for_each_base\\(const T&, Visit&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
-  "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, AbsoluteCText, Visitor&&\\)"
+  "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, foundation::core::Nondet, AbsoluteCText, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
+# The streaming listing gives the order of the file system, so it takes the
+# tag Nondet, and a call with only IO and Block finds no door.  The name of an
+# entry joins only into a path whose capacity holds its bound.  The visit of a
+# temporary sorted list gives no entry that borrows a list that ends.
+foundation_neg_compile_test(neg_os_for_each_entry_without_nondet
+  "no matching function for call to .for_each_entry\\("
+  "neg_os_for_each_entry_without_nondet\\.cpp:16:")
+foundation_neg_compile_test(neg_os_entry_name_join_too_small
+  "no matching function for call to .join_absolute_path<64>\\(foundation::core::TextLiteral<5>, const foundation::os::EntryName&\\)."
+  "neg_os_entry_name_join_too_small\\.cpp:19:")
+foundation_neg_compile_test(neg_os_entry_list_of_a_temporary
+  "use of deleted function .void foundation::os::EntryList::for_each\\(Visitor&&\\) const &&"
+  "the entries borrow the list, and the full expression ends a temporary list")
 # The file door takes the tags IO and Block, and only a context gives them.  A
 # call with no tag finds no door, and a context whose row has no IO gives no
 # tag IO.
@@ -8743,11 +8756,17 @@ foundation_neg_compile_test(neg_core_fixed_array_enumerate_of_temporary
 # ── The door directory of the base floor: foundation/os ───────────────
 #
 # The file door reads a file of /proc into a FixedText, gives the error of
-# the open and of the read, and closes each descriptor.  The directory door
-# lists /proc/self, stops when the visitor asks, and closes each descriptor.
-# A PathText refuses an append that does not fit and a zero byte.  The
-# kernel floor judges each kind of release text.
+# the open and of the read, and closes each descriptor.  A PathText refuses
+# an append that does not fit and a zero byte.  The kernel floor judges each
+# kind of release text.
 foundation_test(test_os_floor)
+
+# The doors of a directory listing: the walk of crafted records of
+# getdents64 and each check of a record, the listing of /proc/self with the
+# types of its entries, its stop, its errors and the close of each
+# descriptor, the sorted listing with its order, its bound and its errors,
+# and the join of the name of an entry into a path.
+foundation_test(test_os_directory)
 
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of

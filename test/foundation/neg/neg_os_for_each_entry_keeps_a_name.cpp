@@ -12,11 +12,11 @@
 int main() {
     ::foundation::effects::Test const test = ::foundation::effects::testing::test();
     ::foundation::core::Option<::foundation::core::TextView> kept{::foundation::core::none};
-    auto visit = [&kept](::foundation::core::CText name) noexcept {
-        static_cast<void>(name);
+    auto visit = [&kept](::foundation::os::DirectoryEntry const& entry) noexcept {
+        static_cast<void>(entry);
         static_cast<void>(kept.is_some());
         return ::foundation::os::Visit::proceed;
     };
-    auto const listed = ::foundation::os::for_each_entry(test.io, test.block, "/proc/self", visit);
+    auto const listed = ::foundation::os::for_each_entry(test.io, test.block, test.nondet, "/proc/self", visit);
     return static_cast<int>(listed.is_ok());
 }

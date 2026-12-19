@@ -20,6 +20,10 @@ constexpr AbsoluteCText kSnmpPath{"/proc/net/snmp"};
 constexpr AbsoluteCText kProcNetTcpPath{"/proc/net/tcp"};
 constexpr AbsoluteCText kSysBlockPath{"/sys/block"};
 
+// The most entries of /sys/block that the init lists: an entry for each block
+// device of the host.
+constexpr ::foundation::os::EntryBound kBlockDeviceBound = ::foundation::os::EntryBound::constant<4096>();
+
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
 constexpr AbsoluteCText kVmstatPath{"/proc/vmstat"};
 constexpr AbsoluteCText kLoadavgPath{"/proc/loadavg"};
@@ -143,21 +147,23 @@ ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
     gauges.is_snmp_readable_ = is_readable(io, block, kSnmpPath);
     gauges.is_proc_net_tcp_readable_ = is_readable(io, block, kProcNetTcpPath);
 
-    // Every block device present now gets one path.  A device hot-plugged
-    // afterwards is picked up only by a fresh init.  A host with no
-    // /sys/block has no block device gauge.
-    static_cast<void>(::foundation::os::for_each_entry(
-        io, block, kSysBlockPath, [&gauges, io, block](::fixy::CText name) noexcept -> ::foundation::os::Visit {
-            BlockStatPath path{"/sys/block/"};
-            if (path.append(name).is_err() || path.append(::fixy::TextView{"/stat"}).is_err()) {
-                return ::foundation::os::Visit::proceed;
-            }
-            if (!is_readable(io, block, path.c_text())) return ::foundation::os::Visit::proceed;
-            // A full list keeps the paths of the first devices, and the walk
-            // stops.
-            return gauges.block_stat_paths_.append(path).is_ok() ? ::foundation::os::Visit::proceed
-                                                                 : ::foundation::os::Visit::stop;
-        }));
+    // Every block device present now gets one path, in the byte order of the
+    // names of the devices.  A device hot-plugged afterwards is picked up only
+    // by a fresh init.  A host with no /sys/block, or with more devices than
+    // the bound of the listing, has no block device gauge.
+    auto keep_device = [&gauges, io, block](::foundation::os::DirectoryEntry const& entry) noexcept {
+        BlockStatPath const path = ::foundation::os::join_absolute_path<BlockStatPath::capacity>(
+            ::fixy::TextLiteral{"sys/block/"}, entry.name(), ::fixy::TextLiteral{"/stat"});
+        if (!is_readable(io, block, path.c_text())) return ::foundation::os::Visit::proceed;
+        // A full list keeps the paths of the first devices in that order, and
+        // the walk stops.
+        return gauges.block_stat_paths_.append(path).is_ok() ? ::foundation::os::Visit::proceed
+                                                             : ::foundation::os::Visit::stop;
+    };
+    ::fixy::Result<::foundation::os::EntryList, ::foundation::os::ListingError> const devices =
+        ::foundation::os::list_entries(init.cap().alloc, io, block, kSysBlockPath, kBlockDeviceBound);
+    devices.match([&keep_device](::foundation::os::EntryList const& list) noexcept { list.for_each(keep_device); },
+                  [](::foundation::os::ListingError) noexcept {});
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
     gauges.is_vmstat_readable_ = is_readable(io, block, kVmstatPath);

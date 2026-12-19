@@ -306,22 +306,34 @@ using SanitizedPath = ::fixy::AbsolutePath;
     return read;
 }
 
+// The most entries of a directory of seeds: the bound of the sorted listing.
+inline constexpr ::foundation::os::EntryBound kCorpusBound =
+    ::foundation::os::EntryBound::constant<::foundation::os::kMaxListedEntries>();
+
 // Adds the bytes of each entry of the directory dir at path to seeds, in the
-// order of the kernel.  An entry that does not open or read as a file, such as
-// a directory or a symbolic link, gives no seed.
+// byte order of the names, so each run on one corpus takes the seeds in one
+// order.  An entry that does not open or read as a file, such as a directory
+// or a symbolic link, gives no seed.  A directory that does not list gives no
+// seed, and the runner reports it.
 inline void add_directory_seeds(SanitizedPath const& path, fs::DirectoryHandle const& dir, SeedList& seeds) noexcept {
-    static_cast<void>(::foundation::os::for_each_entry(
-        kCtx.cap().io, kCtx.cap().block, path.value().c_text(), [&dir, &seeds](::fixy::CText name) noexcept {
-            fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), name)
-                .match(
-                    [&seeds](::fixy::Linear<fs::FileOf<fs::read_only>> opened) noexcept {
-                        fs::FileOf<fs::read_only> const file = std::move(opened).consume();
-                        read_seed(file).match([&seeds](SeedBytes seed) noexcept { add_seed(seeds, std::move(seed)); },
-                                              [] noexcept {});
-                    },
-                    [](Errno) noexcept {});
-            return ::foundation::os::Visit::proceed;
-        }));
+    auto add_entry = [&dir, &seeds](::foundation::os::DirectoryEntry const& entry) noexcept {
+        fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), entry.name().c_text())
+            .match(
+                [&seeds](::fixy::Linear<fs::FileOf<fs::read_only>> opened) noexcept {
+                    fs::FileOf<fs::read_only> const file = std::move(opened).consume();
+                    read_seed(file).match([&seeds](SeedBytes seed) noexcept { add_seed(seeds, std::move(seed)); },
+                                          [] noexcept {});
+                },
+                [](Errno) noexcept {});
+        return ::foundation::os::Visit::proceed;
+    };
+    ::fixy::Result<::foundation::os::EntryList, ::foundation::os::ListingError> const listed =
+        ::foundation::os::list_entries(kCtx.cap().alloc, kCtx.cap().io, kCtx.cap().block, path.value().c_text(),
+                                       kCorpusBound);
+    listed.match([&add_entry](::foundation::os::EntryList const& list) noexcept { list.for_each(add_entry); },
+                 [](::foundation::os::ListingError) noexcept {
+                     ::fixy::report(::fixy::Sink::Err, "the directory of seeds does not list, so it gives no seed\n");
+                 });
 }
 
 // target is a file, a directory, or no value for the generated seeds only.

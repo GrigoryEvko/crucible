@@ -61,7 +61,7 @@ private:
     using ScratchText = ::fixy::FixedText<SCRATCH_BYTES>;
 
     // "/sys/block/" + the longest name of a directory entry + "/stat".
-    static constexpr std::size_t BLOCK_STAT_PATH_BYTES = 11 + 255 + 5;
+    static constexpr std::size_t BLOCK_STAT_PATH_BYTES = 11 + ::foundation::os::kMaxEntryNameBytes + 5;
     using BlockStatPath = ::foundation::os::AbsolutePathText<BLOCK_STAT_PATH_BYTES>;
 
     explicit ProcGauges(::fixy::Box<ScratchText> scratch) noexcept;

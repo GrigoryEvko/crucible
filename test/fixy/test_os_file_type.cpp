@@ -193,10 +193,12 @@ template <class Owned>
 // The count of the descriptors of the process.
 [[nodiscard]] std::size_t count_descriptors() {
     std::size_t count = 0;
-    foundation::os::for_each_entry(kTest.cap().io, kTest.cap().block, "/proc/self/fd", [&count](fixy::CText) noexcept {
-        ++count;
-        return foundation::os::Visit::proceed;
-    }).expect("the list of the descriptors opens");
+    foundation::os::for_each_entry(kTest.cap().io, kTest.cap().block, kTest.cap().nondet, "/proc/self/fd",
+                                   [&count](foundation::os::DirectoryEntry const&) noexcept {
+                                       ++count;
+                                       return foundation::os::Visit::proceed;
+                                   })
+        .expect("the list of the descriptors opens");
     return count;
 }
 
