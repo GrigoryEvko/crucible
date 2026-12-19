@@ -38,18 +38,26 @@
 //   host empty, host walk, host start
 //              the empty loop and the walk, each in one host.run of the
 //              caller on a host of count - 1 seats
-//   Each line gives the p50, the p99 and the most time of the samples in
-//   nanoseconds.  A walk line also gives raw p50 / walk p50: 1.0 or more is a
-//   walk at least as fast as one core.
+//
+// Reports
+//   Each row other than a start row is a report of the harness (bench::Run):
+//   one call of its body in each sample, after a warmup.  So a report has
+//   the percentiles, the pause check and the steal of the cores of the claim,
+//   and the JSON tail gives it to loop bench, whose A/B judges it.  A start
+//   row is a text row with the p50, the p99 and the most time of its own
+//   walks in nanoseconds.  The harness does not judge it, and the line says
+//   so.  A walk also gives a text line of raw p50 / walk p50: 1.0 or more is
+//   a walk at least as fast as one core.
 //
 // Cores
-//   The main thread is worker 0 on the CPU of slot 0 of the spread of the run.
-//   The other workers start with the placement OneCpuEach over the CPUs of
-//   slots 1 to N - 1, so each worker has a core of its own.  The pools and the
-//   hosts take flat plans, whose workers have no CPU, so a seat of a host
-//   takes the CPU of its index in that mask (seat_options of PoolHost.h), and
-//   seat k runs on slot k + 1.  With no claim, the workers keep the affinity
-//   of the process, and the bench marks its rows as noisy.
+//   The main thread is worker 0 on the CPU of slot 0 of the spread of the run,
+//   and each Run pins it there too.  The other workers start with the
+//   placement OneCpuEach over the CPUs of slots 1 to N - 1, so each worker has
+//   a core of its own.  The pools and the hosts take flat plans, whose workers
+//   have no CPU, so a seat of a host takes the CPU of its index in that mask
+//   (seat_options of PoolHost.h), and seat k runs on slot k + 1.  With no
+//   claim, the workers keep the affinity of the process, no Run pins, and the
+//   bench marks its rows as noisy.
 //
 // Command
 //       python3 utils/bin/loop bench --cores 9 bench_worker_pool
@@ -65,6 +73,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -90,10 +99,16 @@ constexpr std::size_t kGrain = 16384;
 constexpr std::size_t kWalkGrains = kUnits / kGrain;
 constexpr std::size_t kEmptyGrains = 1024;
 constexpr std::size_t kEmptySamples = 2000;
+constexpr std::size_t kEmptyWarmup = 100;
 constexpr std::size_t kWalkSamples = 200;
+constexpr std::size_t kWalkWarmup = 10;
 constexpr std::size_t kLanes = 8;
+// The reports of a run: raw and grain, the empty and the walk of 4 pool
+// counts, and the empty and the walk of 3 host counts.
+constexpr std::size_t kReports = 2 + 2 * 4 + 2 * 3;
 
-using Samples = ::fixy::FixedList<std::uint64_t, kEmptySamples>;
+using StartSamples = ::fixy::FixedList<std::uint64_t, kWalkSamples>;
+using RowName = ::fixy::FixedText<64>;
 
 // The value of rank in the samples (as in bench_sleep_roster).  Complexity:
 // O(n^2) for the n samples.
@@ -110,21 +125,57 @@ using Samples = ::fixy::FixedList<std::uint64_t, kEmptySamples>;
     return 0;
 }
 
-[[nodiscard]] std::uint64_t median_of(Samples const& samples) noexcept {
-    return value_of_rank(samples.view(), samples.size() / 2);
+// The name of a row of a count of workers, such as "pool 8 workers walk".
+[[nodiscard]] RowName row_name(std::size_t count, ::fixy::TextView kind) noexcept {
+    RowName name{};
+    static_cast<void>(
+        ::fixy::format(name, "pool {} workers {}", count, kind).expect("the name of a row fits in 64 characters"));
+    return name;
 }
 
-void print_row(::fixy::TextView name, std::uint64_t workers, Samples const& samples) noexcept {
+// The core of slot 0 of the claim, which each Run pins, or no value with no
+// claim (the cores).
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> measuring_core_of(bench::Spread const& spread) noexcept {
+    if (spread.source() != bench::SpreadSource::Claim) return ::fixy::none;
+    return ::fixy::some(spread.of_slot(bench::ThreadSlot{0}).expect("a claim has slot 0"));
+}
+
+// The report of one row: warmup calls of body, then one call of body in each
+// of the samples, on the measuring core, or with no pin and no claim.
+template <class Body>
+[[nodiscard]] bench::Report measure_row(RowName const& name, ::fixy::Option<::fixy::CpuIndex> core, std::size_t warmup,
+                                        std::size_t samples, Body&& body) {
+    bench::Run run{name};
+    static_cast<void>(run.batch(1).warmup(warmup).samples(samples));
+    for (::fixy::CpuIndex const cpu : core) {
+        static_cast<void>(run.core(cpu));
+    }
+    if (core.is_none()) static_cast<void>(run.no_pin());
+    return run.measure(static_cast<Body&&>(body));
+}
+
+// Prints a start row, which is a text row of the bench and no report.
+void print_start_row(std::size_t count, ::fixy::TextView kind, StartSamples const& samples) noexcept {
     ::fixy::View<std::uint64_t const> const view = samples.view();
     std::size_t const size = view.size();
-    bench::print("pool {} workers {}  p50={} ns  p99={} ns  max={} ns\n", workers, name, value_of_rank(view, size / 2),
-                 value_of_rank(view, size * 99 / 100), value_of_rank(view, size - 1));
+    bench::print("pool {} workers {}  p50={} ns  p99={} ns  max={} ns  (a text row: the harness does not judge it)\n",
+                 count, kind, value_of_rank(view, size / 2), value_of_rank(view, size * 99 / 100),
+                 value_of_rank(view, size - 1));
+}
+
+// Prints raw p50 / walk p50 of a walk report, with the p50 of the raw row in
+// nanoseconds.
+void print_ratio(std::size_t count, ::fixy::TextView kind, double raw_p50, bench::Report const& walk) noexcept {
+    double const ratio = walk.pct.p50 > 0 ? raw_p50 / walk.pct.p50 : 0.0;
+    bench::print("pool {} workers {} ratio to raw={}\n", count, kind, ::fixy::Fixed<3>{ratio});
 }
 
 // The sum of left + right over [first, first + count), in kLanes lanes and
-// then in lane order.
-[[nodiscard]] float sum_run(::fixy::View<float const> left, ::fixy::View<float const> right, std::size_t first,
-                            std::size_t count) noexcept {
+// then in lane order.  It is out of line and has no clone for a constant
+// count (noipa), so the raw row, the grain row and each walk run one machine
+// code of the kernel, whatever the body that calls it.
+[[nodiscard, gnu::noipa]] float sum_run(::fixy::View<float const> left, ::fixy::View<float const> right,
+                                        std::size_t first, std::size_t count) noexcept {
     ::fixy::View<float const> const lefts = left.window(first, count).expect("a run of the plane");
     ::fixy::View<float const> const rights = right.window(first, count).expect("a run of the plane");
     ::fixy::FixedArray<float, kLanes> lanes{};
@@ -173,12 +224,11 @@ void print_row(::fixy::TextView name, std::uint64_t workers, Samples const& samp
         cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most kMostWorkers")});
 }
 
-// The rows of one count of workers.
-struct PoolRows {
-    Samples empty{};
-    Samples walk{};
-    Samples start{};
-    float sum = 0.0F;
+// The reports of one count of workers, and the samples of its start row.
+struct CountRows {
+    bench::Report empty{};
+    bench::Report walk{};
+    StartSamples start{};
 };
 
 // The start of each grain of one walk.  Each grain stores its own element
@@ -202,42 +252,52 @@ void mark_start(GrainStarts& starts, ::foundation::core::GrainId grain) noexcept
     return first;
 }
 
-[[nodiscard]] PoolRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
-                                ::fixy::View<float const> right) noexcept {
+// The samples of the start row: kWalkSamples walks, each timed from its start
+// to the start of its first grain.
+template <class Walk>
+[[nodiscard]] StartSamples sample_starts(Walk const& walk, GrainStarts const& starts) noexcept {
+    StartSamples samples{};
+    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        walk();
+        static_cast<void>(samples.append(first_start_of(starts) - started_ns).expect("a row of samples"));
+    }
+    return samples;
+}
+
+[[nodiscard]] CountRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
+                                 ::fixy::View<float const> right) noexcept {
+    ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
     return cc::run_worker_pool<kMostWorkers>(
                PoolCtx{eff::testing::bg()}, options_of(spread, count), flat_plan(count),
-               [left, right](Worker& caller) noexcept {
-                   PoolRows rows{};
+               [count, core, left, right](Worker& caller) noexcept {
+                   CountRows rows{};
                    cc::TaskScope scope{};
                    auto const empty = [](Worker& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {};
-                   for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
-                       std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-                       static_cast<void>(caller.for_each_grain(
-                           scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty));
-                       std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-                       static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
-                   }
+                   rows.empty = measure_row(
+                       row_name(count, "empty"), core, kEmptyWarmup, kEmptySamples,
+                       [&caller, &scope, &empty]() noexcept {
+                           static_cast<void>(caller.for_each_grain(
+                               scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty));
+                       });
                    GrainStarts starts{};
                    auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
                        mark_start(starts, grain);
                        return sum_run(left, right, grain.raw() * kGrain, kGrain);
                    };
                    auto const combine = [](float first, float second) noexcept { return first + second; };
-                   for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
-                       std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-                       float const sum =
-                           caller
-                               .reduce_grains<kWalkGrains>(
-                                   scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}}, map,
-                                   combine)
-                               .expect("a walk with no cancel ends")
-                               .expect("a walk has grains");
-                       std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-                       rows.sum = sum;
-                       static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
-                       static_cast<void>(
-                           rows.start.append(first_start_of(starts) - started_ns).expect("a row of samples"));
-                   }
+                   float sum = 0.0F;
+                   auto const walk = [&caller, &scope, &map, &combine, &sum]() noexcept {
+                       sum = caller
+                                 .reduce_grains<kWalkGrains>(
+                                     scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}}, map,
+                                     combine)
+                                 .expect("a walk with no cancel ends")
+                                 .expect("a walk has grains");
+                   };
+                   rows.walk = measure_row(row_name(count, "walk"), core, kWalkWarmup, kWalkSamples, walk);
+                   rows.start = sample_starts(walk, starts);
+                   bench::do_not_optimize(sum);
                    return rows;
                })
         .expect("the bench starts the workers of the pool");
@@ -245,37 +305,36 @@ void mark_start(GrainStarts& starts, ::foundation::core::GrainId grain) noexcept
 
 // The rows of a host of count - 1 seats and the caller (one host for each
 // count): each sample is one run of the caller.
-[[nodiscard]] PoolRows run_host_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
-                                     ::fixy::View<float const> right) noexcept {
+[[nodiscard]] CountRows run_host_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
+                                      ::fixy::View<float const> right) noexcept {
     PoolCtx const ctx{eff::testing::bg()};
+    ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
     ::fixy::Box<Host> const host =
         cc::mint_pool_host<kHostSeats, 1>(
             ctx, options_of(spread, count),
             cc::WorkerPlan<kHostSeats>::flat(
                 cc::WorkerCount{::fixy::narrow<std::uint32_t>(count - 1).expect("a count of at most kHostSeats")}))
             .expect("the bench starts each seat of the host");
-    PoolRows rows{};
+    CountRows rows{};
     auto const empty = [](Visitor& /*worker*/, ::foundation::core::GrainId /*grain*/) noexcept {};
-    for (std::size_t sample = 0; sample < kEmptySamples; ++sample) {
-        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        bool const has_ended = host->run(ctx, [&empty](Visitor& caller) noexcept {
-            cc::TaskScope scope{};
-            return caller
-                .for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty)
-                .is_ok();
+    rows.empty =
+        measure_row(row_name(count, "host empty"), core, kEmptyWarmup, kEmptySamples, [&host, &ctx, &empty]() noexcept {
+            bool const has_ended = host->run(ctx, [&empty](Visitor& caller) noexcept {
+                cc::TaskScope scope{};
+                return caller
+                    .for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty)
+                    .is_ok();
+            });
+            bench::do_not_optimize(has_ended);
         });
-        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-        bench::do_not_optimize(has_ended);
-        static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
-    }
     GrainStarts starts{};
     auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
         mark_start(starts, grain);
         return sum_run(left, right, grain.raw() * kGrain, kGrain);
     };
-    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
-        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        float const sum = host->run(ctx, [&map](Visitor& caller) noexcept {
+    float sum = 0.0F;
+    auto const walk = [&host, &ctx, &map, &sum]() noexcept {
+        sum = host->run(ctx, [&map](Visitor& caller) noexcept {
             cc::TaskScope scope{};
             return caller
                 .reduce_grains<kWalkGrains>(scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}},
@@ -283,17 +342,17 @@ void mark_start(GrainStarts& starts, ::foundation::core::GrainId grain) noexcept
                 .expect("a walk with no cancel ends")
                 .expect("a walk has grains");
         });
-        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-        rows.sum = sum;
-        static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
-        static_cast<void>(rows.start.append(first_start_of(starts) - started_ns).expect("a row of samples"));
-    }
+    };
+    rows.walk = measure_row(row_name(count, "host walk"), core, kWalkWarmup, kWalkSamples, walk);
+    rows.start = sample_starts(walk, starts);
+    bench::do_not_optimize(sum);
     return rows;
 }
 
 }  // namespace
 
 int main() {
+    bench::JsonTail const json = bench::env_json();
     bench::Spread const spread = bench::Spread::of_calling_thread();
     if (spread.source() != bench::SpreadSource::Claim) {
         bench::print("  no claimed core: other work can use the CPUs of the workers, so each row is noisy\n");
@@ -301,53 +360,44 @@ int main() {
         bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{0}).expect("a claim has slot 0"))
             .expect("the pin of the main thread to slot 0");
     }
+    ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
     ::fixy::HeapArray<float> const left = plane_of(11);
     ::fixy::HeapArray<float> const right = plane_of(13);
-    Samples raw{};
+    ::fixy::FixedList<bench::Report, kReports> reports{};
     float raw_sum = 0.0F;
-    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
-        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        raw_sum = sum_run(left.view(), right.view(), 0, kUnits);
-        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-        static_cast<void>(raw.append(ended_ns - started_ns).expect("a row of samples"));
-    }
+    bench::Report raw =
+        measure_row(row_name(1, "raw"), core, kWalkWarmup, kWalkSamples,
+                    [&left, &right, &raw_sum]() noexcept { raw_sum = sum_run(left.view(), right.view(), 0, kUnits); });
     bench::do_not_optimize(raw_sum);
-    print_row("raw  ", 1, raw);
-    Samples grains{};
-    for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
-        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        float sum = 0.0F;
-        for (std::size_t grain = 0; grain < kWalkGrains; ++grain) {
-            sum += sum_run(left.view(), right.view(), grain * kGrain, kGrain);
-        }
-        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
-        bench::do_not_optimize(sum);
-        static_cast<void>(grains.append(ended_ns - started_ns).expect("a row of samples"));
-    }
-    print_row("grain", 1, grains);
-    std::uint64_t const raw_median = median_of(raw);
+    double const raw_p50 = raw.pct.p50;
+    bench::add_report(reports, std::move(raw));
+    float grain_sum = 0.0F;
+    bench::add_report(reports, measure_row(row_name(1, "grain"), core, kWalkWarmup, kWalkSamples,
+                                           [&left, &right, &grain_sum]() noexcept {
+                                               float sum = 0.0F;
+                                               for (std::size_t grain = 0; grain < kWalkGrains; ++grain) {
+                                                   sum += sum_run(left.view(), right.view(), grain * kGrain, kGrain);
+                                               }
+                                               grain_sum = sum;
+                                           }));
+    bench::do_not_optimize(grain_sum);
     std::size_t const slots = spread.count();
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 4>{1u, 2u, 4u, 8u}) {
         if (count > slots) break;
-        PoolRows const rows = run_rows(count, spread, left.view(), right.view());
-        bench::do_not_optimize(rows.sum);
-        print_row("empty", count, rows.empty);
-        print_row("walk ", count, rows.walk);
-        print_row("start", count, rows.start);
-        std::uint64_t const walk_median = median_of(rows.walk);
-        bench::print("pool {} workers walk ratio to raw={} permille\n", std::uint64_t{count},
-                     walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
+        CountRows rows = run_rows(count, spread, left.view(), right.view());
+        print_start_row(count, "start", rows.start);
+        print_ratio(count, "walk", raw_p50, rows.walk);
+        bench::add_report(reports, std::move(rows.empty));
+        bench::add_report(reports, std::move(rows.walk));
     }
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 3>{2u, 4u, 8u}) {
         if (count > slots || count - 1 > kHostSeats) break;
-        PoolRows const rows = run_host_rows(count, spread, left.view(), right.view());
-        bench::do_not_optimize(rows.sum);
-        print_row("host empty", count, rows.empty);
-        print_row("host walk ", count, rows.walk);
-        print_row("host start", count, rows.start);
-        std::uint64_t const walk_median = median_of(rows.walk);
-        bench::print("pool {} workers host walk ratio to raw={} permille\n", std::uint64_t{count},
-                     walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
+        CountRows rows = run_host_rows(count, spread, left.view(), right.view());
+        print_start_row(count, "host start", rows.start);
+        print_ratio(count, "host walk", raw_p50, rows.walk);
+        bench::add_report(reports, std::move(rows.empty));
+        bench::add_report(reports, std::move(rows.walk));
     }
+    bench::emit_reports(reports.view(), json);
     return 0;
 }
