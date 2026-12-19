@@ -28,12 +28,14 @@
 //              the result.  The pool of this bench has no door that splits a
 //              region to write, so the walk reads its two planes and writes
 //              no third one
+//   start      the time from the start of a walk to the start of its first
+//              grain: the posts and the wakes before the first member runs
 //   raw        the same sum as one loop on the measuring core, the reference
 //              of the walk
 //   grain      the sum of each grain in a plain loop on the measuring core,
 //              so a gap between raw and walk at 1 worker shows in the kernel
 //              of a grain or in the pool
-//   host empty, host walk
+//   host empty, host walk, host start
 //              the empty loop and the walk, each in one host.run of the
 //              caller on a host of count - 1 seats
 //   Each line gives the p50, the p99 and the most time of the samples in
@@ -175,8 +177,30 @@ void print_row(::fixy::TextView name, std::uint64_t workers, Samples const& samp
 struct PoolRows {
     Samples empty{};
     Samples walk{};
+    Samples start{};
     float sum = 0.0F;
 };
+
+// The start of each grain of one walk.  Each grain stores its own element
+// with release order, on the thread that runs it, and the caller loads them
+// after the end of the call.
+using GrainStarts = ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kWalkGrains>;
+
+// Stores the start of the grain.
+void mark_start(GrainStarts& starts, ::foundation::core::GrainId grain) noexcept {
+    std::uint64_t const now = bench::detail::read_monotonic_ns();
+    starts.with_element(::fixy::Index<kWalkGrains>::check(grain.raw()).expect("a grain of the walk"),
+                        [now](::fixy::Atomic<std::uint64_t>& start) noexcept { start.store_release(now); });
+}
+
+// The start of the first grain of a walk.
+[[nodiscard]] std::uint64_t first_start_of(GrainStarts const& starts) noexcept {
+    std::uint64_t first = ~std::uint64_t{0};
+    for (::fixy::Atomic<std::uint64_t> const& start : starts.view()) {
+        first = ::fixy::min(first, start.load_acquire());
+    }
+    return first;
+}
 
 [[nodiscard]] PoolRows run_rows(std::size_t count, bench::Spread const& spread, ::fixy::View<float const> left,
                                 ::fixy::View<float const> right) noexcept {
@@ -193,7 +217,9 @@ struct PoolRows {
                        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
                        static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
                    }
-                   auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+                   GrainStarts starts{};
+                   auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
+                       mark_start(starts, grain);
                        return sum_run(left, right, grain.raw() * kGrain, kGrain);
                    };
                    auto const combine = [](float first, float second) noexcept { return first + second; };
@@ -209,6 +235,8 @@ struct PoolRows {
                        std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
                        rows.sum = sum;
                        static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
+                       static_cast<void>(
+                           rows.start.append(first_start_of(starts) - started_ns).expect("a row of samples"));
                    }
                    return rows;
                })
@@ -240,7 +268,9 @@ struct PoolRows {
         bench::do_not_optimize(has_ended);
         static_cast<void>(rows.empty.append(ended_ns - started_ns).expect("a row of samples"));
     }
-    auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+    GrainStarts starts{};
+    auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
+        mark_start(starts, grain);
         return sum_run(left, right, grain.raw() * kGrain, kGrain);
     };
     for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
@@ -256,6 +286,7 @@ struct PoolRows {
         std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
         rows.sum = sum;
         static_cast<void>(rows.walk.append(ended_ns - started_ns).expect("a row of samples"));
+        static_cast<void>(rows.start.append(first_start_of(starts) - started_ns).expect("a row of samples"));
     }
     return rows;
 }
@@ -302,6 +333,7 @@ int main() {
         bench::do_not_optimize(rows.sum);
         print_row("empty", count, rows.empty);
         print_row("walk ", count, rows.walk);
+        print_row("start", count, rows.start);
         std::uint64_t const walk_median = median_of(rows.walk);
         bench::print("pool {} workers walk ratio to raw={} permille\n", std::uint64_t{count},
                      walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
@@ -312,6 +344,7 @@ int main() {
         bench::do_not_optimize(rows.sum);
         print_row("host empty", count, rows.empty);
         print_row("host walk ", count, rows.walk);
+        print_row("host start", count, rows.start);
         std::uint64_t const walk_median = median_of(rows.walk);
         bench::print("pool {} workers host walk ratio to raw={} permille\n", std::uint64_t{count},
                      walk_median == 0 ? std::uint64_t{0} : raw_median * 1000 / walk_median);
