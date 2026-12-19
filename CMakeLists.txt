@@ -529,6 +529,7 @@ add_library(fixy STATIC
   src/fixy/os/ThreadTasks.cpp
   src/fixy/os/Time.cpp
   src/fixy/os/HostProfile.cpp
+  src/fixy/os/HostReads.cpp
   src/fixy/os/Topology.cpp
   src/fixy/session/Watch.cpp
 )

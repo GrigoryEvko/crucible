@@ -8199,6 +8199,10 @@ fixy_test(test_os_stdio)
 # stop, and the open step of a missing file.
 fixy_test(test_os_file_lines)
 
+# The readers of the facts of a host: each parse on crafted text, and each
+# live read on this host, whose facts agree with each other.
+fixy_test(test_os_host_reads)
+
 # A visitor of the lines of a file stores no borrow outside the call, so no
 # line outlives the buffer of its reader.
 fixy_neg_compile_test(neg_os_file_lines_keeps_a_line
