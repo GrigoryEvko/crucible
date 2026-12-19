@@ -338,13 +338,19 @@ public:
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
         static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
             ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology); }));
-        static_cast<void>(parallelism_rule_detail::host_profile_cell.get_or_init(ctx, [&ctx, &topology]() noexcept {
-            return ::fixy::topology::load_user_host_profile(
+        // The read of the file comes before the gate of the cell, so a second
+        // load that races the first spins only for the move of the profile
+        // and not for a read of a file.  Two racing loads read the file two
+        // times, and the cell keeps the profile of the first.
+        if (!parallelism_rule_detail::host_profile_cell.initialized()) {
+            ::fixy::topology::HostProfile profile = ::fixy::topology::load_user_host_profile(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
                 *::fixy::env::switches());
-        }));
+            static_cast<void>(parallelism_rule_detail::host_profile_cell.get_or_init(
+                ctx, [&profile]() noexcept { return std::move(profile); }));
+        }
         return topology;
     }
 
