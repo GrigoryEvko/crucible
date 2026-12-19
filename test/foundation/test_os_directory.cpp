@@ -81,10 +81,13 @@ std::size_t put_record(Records& records, std::size_t at, std::uint64_t inode, st
     return records.view().window(0, count).expect("the records hold count bytes");
 }
 
-// One entry that a visitor of a test kept.
+// One entry that a visitor of a test kept.  A FixedList holds its elements in
+// a union, so the entry holds no Option: has_type tells if type holds the
+// type of the entry.
 struct KeptEntry {
     core::FixedText<os::kMaxEntryNameBytes> name{};
-    core::Option<os::FileType> type{};
+    bool has_type = false;
+    os::FileType type = os::FileType::regular;
     std::uint64_t inode = 0;
 };
 using KeptEntries = core::FixedList<KeptEntry, 16>;
@@ -92,7 +95,13 @@ using KeptEntries = core::FixedList<KeptEntry, 16>;
 // A visitor that keeps each entry, at most 16.
 [[nodiscard]] auto keep_into(KeptEntries& kept) noexcept {
     return [&kept](os::DirectoryEntry const& entry) noexcept {
-        KeptEntry copy{.type = entry.type(), .inode = entry.inode().raw()};
+        KeptEntry copy{.inode = entry.inode().raw()};
+        entry.type().match(
+            [&copy](os::FileType type) noexcept {
+                copy.has_type = true;
+                copy.type = type;
+            },
+            []() noexcept {});
         bool const is_copied = copy.name.append(entry.name().view()).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_copied);
         bool const is_kept = kept.append(copy).is_ok();
@@ -122,11 +131,10 @@ void test_walks_each_record() {
     KeptEntry const& exe = *kept.view().get(1).expect("the second entry");
     KeptEntry const& mist = *kept.view().get(2).expect("the third entry");
     CRUCIBLE_FATAL_INVARIANT(status.name.view() == core::TextView{"status"} && status.inode == 7);
-    CRUCIBLE_FATAL_INVARIANT(status.type.is_some_and([](os::FileType type) { return type == os::FileType::regular; }));
+    CRUCIBLE_FATAL_INVARIANT(status.has_type && status.type == os::FileType::regular);
     CRUCIBLE_FATAL_INVARIANT(exe.name.view() == core::TextView{"exe"} && exe.inode == 9);
-    CRUCIBLE_FATAL_INVARIANT(
-        exe.type.is_some_and([](os::FileType type) { return type == os::FileType::symbolic_link; }));
-    CRUCIBLE_FATAL_INVARIANT(mist.name.view() == core::TextView{"mist"} && mist.inode == 11 && mist.type.is_none());
+    CRUCIBLE_FATAL_INVARIANT(exe.has_type && exe.type == os::FileType::symbolic_link);
+    CRUCIBLE_FATAL_INVARIANT(mist.name.view() == core::TextView{"mist"} && mist.inode == 11 && !mist.has_type);
 }
 
 // A visitor that answers stop ends the walk.
