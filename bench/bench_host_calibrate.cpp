@@ -67,7 +67,9 @@
 //   With no argument, the run writes the profile into the directory of the
 //   host profiles of the user (host_profile_directory_of), which the load of
 //   the host facts of each process reads.  An argument names another
-//   directory.  The run makes each missing directory of the path first.
+//   directory.  The run makes each missing directory of the path first.  It
+//   prints the load of the host at its start and at its end, so a reader can
+//   judge the measures of a busy host.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -623,6 +625,21 @@ void make_directories(::fixy::TextView directory) noexcept {
         [](os::Errno) noexcept {});
 }
 
+// Prints the load of the host at a moment of the run, as /proc/loadavg gives
+// it, so a reader can judge the measures of a busy host.
+void print_host_load(::fixy::TextView moment) noexcept {
+    ::fixy::FixedText<128> text{};
+    if (os::read_file(kTest.cap().io, kTest.cap().block, "/proc/loadavg", text).is_err()) {
+        bench::print("  the load of the host at the {} does not read\n", moment);
+        return;
+    }
+    ::fixy::TextView line = text.view();
+    while (line.size() > 0 && ::fixy::ends_with(line, "\n")) {
+        line = line.prefix_up_to(line.size() - 1);
+    }
+    bench::print("  the load of the host at the {}: {}\n", moment, line);
+}
+
 // The directory of the profile of the run: the first argument, else the
 // directory of the host profiles of the user, else no directory.
 [[nodiscard]] ::fixy::Option<ProfileDirectory> profile_directory_of_run() noexcept {
@@ -676,6 +693,7 @@ int main() {
     HostProfile profile = HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
     std::size_t const count = groups.size();
     bench::print("host profile: {} groups, kernel {}\n", count, kernel.view());
+    print_host_load(::fixy::TextView{"start"});
 
     os::OfferedSpinArm const plain_word = os::spin_choice_of_process().word;
     for (std::uint16_t from = 0; from < count; ++from) {
@@ -736,6 +754,7 @@ int main() {
 
     ::foundation::core::HeapText const text =
         format_host_profile(kTest.cap().alloc, profile).expect("the profile of the host fits its capacity");
+    print_host_load(::fixy::TextView{"end"});
     bench::print("{}", text.view());
     directory.match(
         [&identity, &text](ProfileDirectory const& kept) noexcept {
