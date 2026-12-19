@@ -28,8 +28,9 @@
 //     tick of its slow paths, and the tick posts each one.
 //   - A bin whose class had no refill and no flush in a period loses the
 //     older half of its blocks at the tick, and an active bin keeps them.
-//   - A wait of an event count, a park of a park word and a park of a seat
-//     of a sleep roster post each open envelope before they can park.
+//   - A wait of an event count in each of its three forms, a park of a park
+//     word and a park of a seat of a sleep roster post each open envelope
+//     before they can park.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
@@ -46,7 +47,9 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
@@ -627,10 +630,14 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
         .expect("the host starts the waker");
 }
 
-// A wait of an event count and a park of a park word flush the outbox of the
-// thread before they can park.  The condition of each one reads the count of
-// the open envelopes of its thread at its call after the flush, and holds, so
-// no thread sleeps in the test.
+// The deadline of the wait with a deadline: 10 s, which the wait never
+// reaches, because its condition holds at its second call.
+constexpr std::uint64_t kDeadlineNanos = 10000000000ULL;
+
+// A wait of an event count, in each of its three forms, and a park of a park
+// word flush the outbox of the thread before they can park.  The condition
+// of each one reads the count of the open envelopes of its thread at its call
+// after the flush, and holds, so no thread sleeps in the test.
 void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
@@ -662,6 +669,59 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
             }
             heap.flush_bins();
+            // The form with a lent object, which a channel push takes.
+            bool const is_flushed_by_lent_wait = on_other_thread([&blocks] noexcept {
+                free_open(blocks);
+                ParkCtx const ctx{::foundation::effects::testing::bg()};
+                ::fixy::concurrent::EventCount events{};
+                std::size_t calls = 0;
+                std::size_t open_after = kClasses;
+                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                    ctx, events, calls, [&open_after](std::size_t& lent_calls) noexcept {
+                        ++lent_calls;
+                        if (lent_calls == 1) return false;
+                        open_after = open_envelopes_of_thread();
+                        return true;
+                    });
+                return calls == 2 && open_after == 0;
+            });
+            bool const is_home_after_lent_wait = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
+            // The form with a deadline, which a channel receive takes.  The
+            // condition holds at the call after the flush, so the deadline
+            // never passes.
+            bool const is_flushed_by_deadline_wait = on_other_thread([&blocks] noexcept {
+                free_open(blocks);
+                ParkCtx const ctx{::foundation::effects::testing::bg()};
+                ::fixy::concurrent::EventCount events{};
+                auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
+                ::fixy::futex::Deadline const deadline =
+                    ::fixy::futex::Deadline::after(
+                        clock, ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                        kDeadlineNanos)
+                        .expect("the monotonic clock gives a reading");
+                std::size_t calls = 0;
+                std::size_t open_after = kClasses;
+                ::fixy::concurrent::EventWaitEnd const end =
+                    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                        ctx, events,
+                        [&calls, &open_after]() noexcept {
+                            ++calls;
+                            if (calls == 1) return false;
+                            open_after = open_envelopes_of_thread();
+                            return true;
+                        },
+                        deadline);
+                return end == ::fixy::concurrent::EventWaitEnd::notified && calls == 2 && open_after == 0;
+            });
+            bool const is_home_after_deadline_wait = holds_each_block(heap);
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
             bool const is_flushed_by_park = on_other_thread([&blocks] noexcept {
                 free_open(blocks);
                 ParkCtx const ctx{::foundation::effects::testing::bg()};
@@ -683,8 +743,9 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 free_open(blocks);
                 return search_until_the_outbox_is_empty();
             });
-            return is_flushed_by_wait && is_home_after_wait && is_flushed_by_park && is_home_after_park
-                && is_flushed_by_roster && holds_each_block(heap);
+            return is_flushed_by_wait && is_home_after_wait && is_flushed_by_lent_wait && is_home_after_lent_wait
+                && is_flushed_by_deadline_wait && is_home_after_deadline_wait && is_flushed_by_park
+                && is_home_after_park && is_flushed_by_roster && holds_each_block(heap);
         });
         return is_posted;
     });

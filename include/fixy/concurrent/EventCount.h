@@ -408,6 +408,11 @@ void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condit
                                      lent)) {
             return;
         }
+        // The thread posts its open envelopes before it parks, as the form
+        // above does (foundation/alloc/Outbox.h).
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        static_cast<void>(flushed);
         for (;;) {
             EventWait const entry = events.prepare_wait();
             if (::foundation::linear::call_lent(condition, lent)) return;
@@ -437,6 +442,11 @@ template <class Policy, class Ctx, class Condition>
     if (::fixy::time::spin_until(nondet, ::fixy::time::SpinDeadline::after(nondet, Policy::budget), condition)) {
         return EventWaitEnd::notified;
     }
+    // The thread posts its open envelopes before it parks, as the first form
+    // does (foundation/alloc/Outbox.h).
+    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+    static_cast<void>(flushed);
     for (;;) {
         EventWait const entry = events.prepare_wait();
         if (::foundation::linear::call_lent(condition)) return EventWaitEnd::notified;
