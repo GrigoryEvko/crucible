@@ -19,6 +19,17 @@
 //   its spinners over the words of its groups and of its leaders, and the
 //   phaser over its shards.
 //
+// Spinners and cores
+//   A spin-only wait with more spinners than free cores ends only at the
+//   edges of a slice of the scheduler, so its count of instructions follows
+//   the load of the host.  So each Spin run takes at most 4 participants,
+//   and the shapes of 8, 16 and 24 participants run under SpinThenPark,
+//   which parks.  Each shape and each plant keeps a run.  The same hazard in
+//   product code, a spinner that waits for a thread that lost its core, is
+//   the work of the preemption sign and the back-off of the spin-only waits
+//   of the wait budget, so the smaller Spin runs hide nothing that the base
+//   leaves open.
+//
 // Planted defects
 //   Each stress test also runs against a planted defect, and it must see the
 //   defect: a barrier and a phaser that let one participant through early,
@@ -344,41 +355,48 @@ template <class Policy>
 }  // namespace
 
 int main() {
+    Sizes const spin_group = sizes_of(4U);
+    Sizes const small_uneven = sizes_of(1U, 1U, 2U);
     Sizes const one_group = sizes_of(8U);
     Sizes const uneven = sizes_of(5U, 1U, 7U, 3U);
     Sizes const many_groups = sizes_of(2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U);
 
     walk_barrier_alone<c::TreeBarrier>();
     walk_barrier_alone<c::CentralBarrier>();
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(one_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(many_groups, Plant::none));
+    // A Spin run takes at most 4 participants (spinners and cores), and the
+    // larger shapes run under the policy that parks.
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(small_uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(one_group, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::none));
-    // The central barrier spins with at most 8 participants, as the words of
+    // The central barrier spins with at most 4 participants, as the words of
     // the tree do, and parks with more (spinners on one word).
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, c::Spin>(one_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, c::Spin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(one_group, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(many_groups, Plant::none));
 
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
-        CRUCIBLE_TEST_ASSERT(kTest, !run_latch<c::Spin>(uneven, Plant::none, seed));
+        CRUCIBLE_TEST_ASSERT(kTest, !run_latch<c::Spin>(small_uneven, Plant::none, seed));
+        CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(uneven, Plant::none, seed));
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(many_groups, Plant::none, seed));
     }
 
     walk_phaser_split();
-    CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<c::Spin>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<c::Spin>(small_uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<ParkAtOnce>(many_groups, Plant::none));
-    run_phaser_children<c::Spin>(uneven);
+    run_phaser_children<c::Spin>(small_uneven);
     run_phaser_children<ParkAtOnce>(uneven);
     ::fixy::check::pass(kTest, "  the barrier, the latch and the phaser pass each stress run\n");
 
     // The planted defects (planted defects): each stress test sees its plant.
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, c::Spin>(uneven, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, c::Spin>(small_uneven, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::one_short));
-    CRUCIBLE_TEST_ASSERT(kTest, run_phaser<c::Spin>(uneven, Plant::one_short));
-    std::uint64_t const latch_seed = seed_that_sees_the_short_latch<c::Spin>(uneven);
+    CRUCIBLE_TEST_ASSERT(kTest, run_phaser<c::Spin>(small_uneven, Plant::one_short));
+    std::uint64_t const latch_seed = seed_that_sees_the_short_latch<c::Spin>(small_uneven);
     CRUCIBLE_TEST_ASSERT(kTest, latch_seed != 0);
     ::fixy::check::pass(kTest, "  each stress run sees its planted defect, the short latch by seed {}\n", latch_seed);
     return 0;
