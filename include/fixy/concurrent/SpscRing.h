@@ -21,9 +21,21 @@
 //   it copies, because each index only grows, so a stale cache can only
 //   report less room or fewer items than the ring holds.  A side reports a
 //   full ring or an empty ring only after a fresh acquire load of the index
-//   of the other side.  That load and its update of the cache are in a cold
-//   function out of line, so the path of a push with room and a pop with an
-//   item holds no call.
+//   of the other side.
+//
+// Reloads
+//   The two reloads of a cache sit in different places, because their
+//   common cases differ.  A producer finds the ring full only when the
+//   consumer falls behind by Capacity items, which is rare.  So the reload
+//   of the tail is a cold function out of line, and a push with room holds
+//   no call.  A consumer that waits for an item spins on a pop that finds
+//   the ring empty, so for that consumer the empty pop is the common case.
+//   The reload of the head is thus in line, with no branch hint, and the
+//   empty pop of a spin holds no call.  A cold call there puts a far jump,
+//   a call and two spills on each empty pop.  In a probe of paced items on
+//   one L3 cache, that call raises the one-way latency of an item from 30 to
+//   40 ns to 60 to 70 ns, at the same rate of items.
+//   test/shape/check_spsc_pop.py refuses a call on the empty pop of a spin.
 //
 // Own index
 //   Each side also keeps its own index on the same private line, and it
@@ -172,10 +184,12 @@ public:
     // and the compare is ordered, so a cache at or behind the tail reads the
     // head again.  The acquire load that gave the cached head synchronizes
     // with the release of the producer that published the cell, so the cell
-    // read below sees the item.
+    // read below sees the item.  The reload of the head is in line and the
+    // test has no branch hint: for a consumer that spins, the empty pop is the
+    // common case (the reloads).
     [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_proven(consumer_proof const& /*proof*/) noexcept {
         const std::uint64_t t = own_tail_.get();
-        if (cached_head_.get() <= t) [[unlikely]] {
+        if (cached_head_.get() <= t) {
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
         const T result = cells_.load(cell_of_(t));
@@ -190,7 +204,8 @@ public:
     // took.  A count passes Interval only after pops with a larger Interval.
     // An Interval of 1 publishes at each pop, as try_pop_proven does.  Each
     // publish stores the tail from the copy and the count, and it loads
-    // nothing from the published tail.
+    // nothing from the published tail.  The reload of the head is in line,
+    // with no branch hint, as in try_pop_proven (the reloads).
     template <std::size_t Interval>
     [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T>
     try_pop_deferred_proven(consumer_proof const& /*proof*/) noexcept {
@@ -199,7 +214,7 @@ public:
                       "one pop and at most the capacity.  A larger interval would hold free cells of a full ring "
                       "until the ring is empty.");
         const std::uint64_t t = own_tail_.get();
-        if (cached_head_.get() <= t) [[unlikely]] {
+        if (cached_head_.get() <= t) {
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
         const T result = cells_.load(cell_of_(t));
@@ -325,16 +340,17 @@ private:
 
     // The body of the batch pop (try_pop_batch_proven).  The door of each
     // brand calls this one body, and out is the run of the frame of the door.
+    // The reload of the head and the test of an empty ring are in line, with
+    // no branch hint, as in try_pop_proven (the reloads).
     [[nodiscard, gnu::hot]] std::size_t try_pop_batch_(::foundation::core::View<T> out) noexcept {
         if (out.size() == 0) [[unlikely]]
             return 0;
         const std::uint64_t t = own_tail_.get();
         std::uint64_t available = cached_head_.get() - t;
-        if (available < out.size()) [[unlikely]] {
+        if (available < out.size()) {
             available = items_after_head_load_();
         }
-        if (available == 0) [[unlikely]]
-            return 0;
+        if (available == 0) return 0;
         const std::size_t count = available < out.size() ? available : out.size();
         // The check of the step comes before the copy, as in the batch push.
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
@@ -347,7 +363,8 @@ private:
     // the cached tail: the path of a push whose cache says that the ring has
     // too little room.  Only the producer calls it.  It is cold and out of
     // line, so the path of a push with room keeps the code of a push with no
-    // cache.
+    // cache.  A full ring is rare, so the cold call costs nearly no push (the
+    // reloads).
     [[nodiscard]] CRUCIBLE_COLD std::uint64_t free_after_tail_load_() noexcept {
         cached_tail_.advance(tail_.get());
         return Capacity - (own_head_.get() - cached_tail_.get());
@@ -355,8 +372,11 @@ private:
 
     // The items of the ring after a fresh acquire load of the head into the
     // cached head: the path of a pop whose cache says that the ring has too
-    // few items.  Only the consumer calls it, for the reason of the push.
-    [[nodiscard]] CRUCIBLE_COLD std::uint64_t items_after_head_load_() noexcept {
+    // few items.  Only the consumer calls it.  It always inlines, and it is
+    // not cold: a consumer that spins runs it on each empty pop, so a cold
+    // call there would sit on the path that waits for the next item (the
+    // reloads).
+    [[nodiscard, gnu::always_inline]] std::uint64_t items_after_head_load_() noexcept {
         cached_head_.advance(head_.get());
         return cached_head_.get() - own_tail_.get();
     }

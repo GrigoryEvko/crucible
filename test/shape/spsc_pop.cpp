@@ -1,0 +1,65 @@
+// The probes of the empty pop and of the full push of the SPSC ring.
+//
+// test/shape/check_spsc_pop.py compiles this unit with its own command of
+// the compile database, and it reads the loops of the two probes below.
+// wait_for_item spins on try_pop_proven until the ring gives an item, as a
+// consumer that waits does.  Its empty pop reloads the head in line (the
+// reloads of fixy/concurrent/SpscRing.h), so its loop stays in the hot part
+// and holds no call.  wait_for_room spins on try_push_proven until the ring
+// has room.  Its full push reloads the tail in a cold call, so it is the
+// control: the check must see that call.
+//
+// Each probe takes the ring by reference, so the optimizer cannot fold the
+// loads of the ring into the code.  Each probe is [[gnu::used]] and
+// [[gnu::noinline]], so the compiler emits it, and it is static, so its name
+// stays in this unit.
+
+#include <fixy/concurrent/SpscRing.h>
+
+#include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
+
+#include <cstdint>
+
+namespace crucible::shape {
+
+// The one maker of the proofs of the ring of the probes.
+struct SpinOwner final {
+    [[nodiscard]] static constexpr ::fixy::SoleWriterProof<SpinOwner, ::fixy::concurrent::SpscProducerRole>
+    producer() noexcept {
+        return {};
+    }
+    [[nodiscard]] static constexpr ::fixy::SoleWriterProof<SpinOwner, ::fixy::concurrent::SpscConsumerRole>
+    consumer() noexcept {
+        return {};
+    }
+};
+
+using SpinRing = ::fixy::concurrent::SpscRing<std::uint64_t, 64, SpinOwner>;
+
+// A consumer that waits for an item: each empty pop runs the reload of the
+// head, and the loop goes on after a spin hint.
+[[gnu::used, gnu::noinline]] static std::uint64_t wait_for_item(SpinRing& ring) noexcept {
+    for (;;) {
+        std::uint64_t found = 0;
+        bool const is_found = ring.try_pop_proven(SpinOwner::consumer())
+                                  .match(
+                                      [&found](std::uint64_t item) noexcept {
+                                          found = item;
+                                          return true;
+                                      },
+                                      []() noexcept { return false; });
+        if (is_found) return found;
+        CRUCIBLE_SPIN_PAUSE;
+    }
+}
+
+// A producer that waits for room: each full push runs the cold reload of the
+// tail, and the loop goes on after a spin hint.
+[[gnu::used, gnu::noinline]] static void wait_for_room(SpinRing& ring, std::uint64_t item) noexcept {
+    while (!ring.try_push_proven(SpinOwner::producer(), item)) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+}
+
+}  // namespace crucible::shape

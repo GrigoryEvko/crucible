@@ -49,6 +49,20 @@ crucible_script_test(NAME alloc_block_loops
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_alloc_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 set_tests_properties(alloc_block_loops PROPERTIES SKIP_RETURN_CODE 77)
 
+# The empty pop of the SPSC ring.  spsc_pop.cpp holds a consumer that spins on
+# a pop and a producer that spins on a push.  The check compiles it with its
+# own command, and it refuses a call in the steady loop of the empty pop: the
+# reload of the head stays in line (the reloads of
+# fixy/concurrent/SpscRing.h).  The push keeps its cold reload of the tail,
+# so the control must call it (test/shape/check_spsc_pop.py).  A build below
+# -O2 gives a skip.
+add_library(spsc_pop_probes OBJECT spsc_pop.cpp)
+target_include_directories(spsc_pop_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(spsc_pop_probes PRIVATE crucible_dialect)
+crucible_script_test(NAME spsc_empty_pop_loop
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+set_tests_properties(spsc_empty_pop_loop PROPERTIES SKIP_RETURN_CODE 77)
+
 # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
 # path, and the check compiles it with its own command and reads the entry
 # block of each listed function: a call of Vigil::dispatch_op saves no
