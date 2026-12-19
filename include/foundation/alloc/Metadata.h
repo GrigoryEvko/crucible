@@ -188,10 +188,39 @@ using FreeUnits = ::foundation::core::BitSet<kUnitsPerChunk, UnitIndex>;
 }
 
 // The epoch of the dirty generations of the chunk source at the last release
-// of the chunk (the dirty chunks of foundation/alloc/Window.h).  A census
-// reads it, and no edge reads it.
+// of the chunk, or at the last refused decommit of the chunk (the dirty
+// chunks and the purge of foundation/alloc/Window.h).  The purge and a census
+// read it, and no edge reads it.
 enum class DecayStamp : std::uint64_t {
 };
+
+// The most refused decommits that the count of a chunk holds (the back-off of
+// the purge).
+inline constexpr std::uint8_t kMostPurgeRefusals = 6;
+
+// The refused decommits of a dirty chunk since its last take or its last
+// purge (the back-off of the purge of foundation/alloc/Window.h).  A purge
+// skips a chunk with r refusals until 2^(r - 1) flips passed since its
+// stamp, so the wait doubles with each refusal.  The count saturates at
+// kMostPurgeRefusals, so the wait stops at 2^(kMostPurgeRefusals - 1) = 32
+// periods.  The zero image is no refusal.
+enum class PurgeRefusals : std::uint8_t {
+};
+
+// The count after one more refused decommit, which stays at
+// kMostPurgeRefusals once it is there.
+[[nodiscard]] constexpr PurgeRefusals refused_once_more(PurgeRefusals refusals) noexcept {
+    std::uint8_t count = static_cast<std::uint8_t>(refusals);
+    if (count < kMostPurgeRefusals) ++count;
+    return PurgeRefusals{count};
+}
+
+// The flips that a chunk with the refusals waits from its stamp before the
+// next try of its decommit: 0 with no refusal, else 2^(refusals - 1).
+[[nodiscard]] constexpr std::uint32_t backoff_flips(PurgeRefusals refusals) noexcept {
+    std::uint8_t const count = static_cast<std::uint8_t>(refusals);
+    return count == 0 ? std::uint32_t{0} : std::uint32_t{1} << (count - 1);
+}
 
 // The word of the page source of the chunk, such as the grant index of a
 // device.  The host source leaves it zero.
@@ -346,6 +375,7 @@ public:
     [[nodiscard]] constexpr UnitMap free_units() const noexcept { return free_units_; }
     [[nodiscard]] constexpr BuiltUnits built_units() const noexcept { return built_units_; }
     [[nodiscard]] constexpr DecayStamp decay_stamp() const noexcept { return decay_stamp_; }
+    [[nodiscard]] constexpr PurgeRefusals purge_refusals() const noexcept { return purge_refusals_; }
     [[nodiscard]] constexpr SourceWord source_word() const noexcept { return source_word_; }
     [[nodiscard]] constexpr MarkStamp mark_stamp() const noexcept { return mark_stamp_; }
 
@@ -365,6 +395,7 @@ public:
     constexpr void set_role(ChunkRole role) noexcept { role_ = role; }
     constexpr void set_free_units(UnitMap free_units) noexcept { free_units_ = free_units; }
     constexpr void set_decay_stamp(DecayStamp decay_stamp) noexcept { decay_stamp_ = decay_stamp; }
+    constexpr void set_purge_refusals(PurgeRefusals purge_refusals) noexcept { purge_refusals_ = purge_refusals; }
     constexpr void set_source_word(SourceWord source_word) noexcept { source_word_ = source_word; }
     constexpr void set_mark_stamp(MarkStamp mark_stamp) noexcept { mark_stamp_ = mark_stamp; }
 
@@ -387,7 +418,10 @@ private:
     // The link of the record on a dirty stack of the chunk source, which
     // only the stack writes.
     ::foundation::core::Atomic<RecordLink<ChunkMeta, ChunkRecordTag>> dirty_link_{};
-    std::uint8_t spare_[12]{};
+    // The refused decommits of the chunk while it is dirty, which only the
+    // purger and the take write (the back-off of the purge).
+    PurgeRefusals purge_refusals_{};
+    std::uint8_t spare_[11]{};
 };
 
 constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept {

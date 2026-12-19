@@ -494,7 +494,15 @@ public:
     // Each chunk of a run that the kernel took goes from dirty to purged with
     // the proof of the decommit, onto the purged stack of its node.  A
     // refused run, or a run whose extent holds no range yet, keeps each chunk
-    // dirty on the current generation, and the census counts it.
+    // dirty on the current generation, and the census counts it.  Each chunk
+    // of a refused run takes the epoch as its stamp and one more refusal
+    // (PurgeRefusals of foundation/alloc/Metadata.h), and the source counts
+    // the run in refused_decommits.  A later step skips a chunk with r
+    // refusals onto the current generation, with no call, until 2^(r - 1)
+    // flips passed since its stamp, and the census counts it as deferred.  So
+    // a kernel that refuses each decommit, such as under mlockall, costs one
+    // call for each chunk in a doubling period, up to 32 periods.  A take and
+    // a purged chunk start with no refusal.
     //   The step gives back at most kPurgeRunsPerStep runs.  When it spends
     // that bound, it puts the rest of its batch back onto the older
     // generation and gives carried, and the epoch stays.  When the older
@@ -512,6 +520,12 @@ public:
     template <class Owner>
     [[nodiscard]] PurgeStep purge_step(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
         return purge_step_();
+    }
+
+    // The decommits of runs that the kernel refused in the life of the source
+    // (the back-off of the purge).  One acquire load.
+    [[nodiscard]] ::foundation::core::ElementCount refused_decommits() const noexcept {
+        return ::foundation::core::ElementCount{std::size_t{refused_decommits_.load_acquire()}};
     }
 
 private:
@@ -551,11 +565,11 @@ private:
     // The dirty generation of the parity of the epoch (the purge).
     [[nodiscard]] NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& dirty_generation_(std::uint32_t epoch) noexcept;
 
-    // One batch of the older generation of the node, with at most runs_left
-    // runs, each of which it takes from runs_left (the purge).
+    // One batch of the older generation of the node at the epoch, with at
+    // most runs_left runs, each of which it takes from runs_left (the purge).
     [[nodiscard]] BatchEnd purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
                                         NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
-                                        ::foundation::os::NumaNodeId node, PurgeCensus& census,
+                                        ::foundation::os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
                                         std::size_t& runs_left) noexcept;
 
     // The pages of the run of count chunks from first given back: one
@@ -616,6 +630,9 @@ private:
     ::foundation::core::Atomic<std::uint32_t> dirty_epoch_{0};
     // One while a purge runs (the purge).
     ::foundation::core::Atomic<std::uint32_t> purging_{0};
+    // The decommits of runs that the kernel refused in the life of the
+    // source.  The purger is the one writer.
+    ::foundation::core::Atomic<std::uint64_t> refused_decommits_{0};
 };
 
 namespace detail {

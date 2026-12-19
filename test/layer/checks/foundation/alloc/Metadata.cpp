@@ -18,9 +18,17 @@ namespace foundation::alloc {
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
 // placement, partition, page kind, role, one spare byte, the unit map, the
 // built units, the decay stamp, the source word, the mark stamp, the lease
-// cell of 8 bytes and 16 spare bytes.
+// cell of 8 bytes, the dirty link, the count of refused decommits and 11
+// spare bytes.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
+
+// The back-off of the purge: the count of refusals saturates, and the wait
+// doubles from one flip up to 32.
+static_assert(refused_once_more(PurgeRefusals{}) == PurgeRefusals{1});
+static_assert(refused_once_more(PurgeRefusals{kMostPurgeRefusals}) == PurgeRefusals{kMostPurgeRefusals});
+static_assert(backoff_flips(PurgeRefusals{}) == 0 && backoff_flips(PurgeRefusals{1}) == 1);
+static_assert(backoff_flips(PurgeRefusals{2}) == 2 && backoff_flips(PurgeRefusals{kMostPurgeRefusals}) == 32);
 
 // A SlabMeta is a header of one cache line and a bitmap of 512 bytes, and
 // each byte of the header is a named member: the class, its padding, the free

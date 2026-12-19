@@ -367,6 +367,7 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOw
     clear_built_(*meta);
     meta->set_role(ChunkRole::slabs);
     meta->set_free_units(UnitMap{});
+    meta->set_purge_refusals(PurgeRefusals{});
     meta->set_owner(owner);
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
     ChunkIndex const index{chunk.index().raw()};
@@ -435,7 +436,7 @@ bool ChunkSource::decommit_run_(ChunkIndex first, std::size_t count) noexcept {
 
 ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
                                                 NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
-                                                os::NumaNodeId node, PurgeCensus& census,
+                                                os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
                                                 std::size_t& runs_left) noexcept {
     ChunkView const view = chunk_records_.view();
     // The batch keeps its chunks in the order of their index as it fills.
@@ -444,6 +445,17 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
         core::Option<ChunkBuilt> popped = older.pop(view, node);
         if (popped.is_none()) break;
         ChunkBuilt const chunk = std::move(popped).expect("the test above found a chunk");
+        // A chunk whose decommit the kernel refused waits out its back-off
+        // on the current generation, with no call.  The flips since its stamp
+        // wrap with the epoch.
+        auto const meta = view.at(chunk);
+        std::uint32_t const stamp =
+            core::wrapping_narrow<std::uint32_t>(static_cast<std::uint64_t>(meta->decay_stamp()));
+        if (epoch - stamp < backoff_flips(meta->purge_refusals())) {
+            census.deferred_chunks = core::ElementCount{census.deferred_chunks.raw() + 1};
+            current.push(view, node, chunk);
+            continue;
+        }
         std::size_t position = 0;
         while (position < batch.size()
                && batch.get(position).expect("a position below the size holds a chunk")->index().raw()
@@ -471,15 +483,22 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
         } else {
             census.refused_runs = core::ElementCount{census.refused_runs.raw() + 1};
             census.refused_chunks = core::ElementCount{census.refused_chunks.raw() + length};
+            static_cast<void>(refused_decommits_.fetch_add_acq_rel(1));
         }
         for (std::size_t index = start; index < start + length; ++index) {
             ChunkBuilt const chunk = *batch.get(index).expect("a position below the count holds a chunk");
+            auto const meta = view.at(chunk);
             if (is_returned) {
+                meta->set_purge_refusals(PurgeRefusals{});
                 resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk)
                     .to<ChunkPurged>(pages_proof_(ChunkIndex{chunk.index().raw()}))
                     .park(detail::RecordLeaseKey{});
                 purged_chunks_.push(view, node, chunk);
             } else {
+                // The refusal stamps the epoch, so the back-off counts its
+                // flips from now.
+                meta->set_decay_stamp(DecayStamp{std::uint64_t{epoch}});
+                meta->set_purge_refusals(refused_once_more(meta->purge_refusals()));
                 current.push(view, node, chunk);
             }
         }
@@ -512,7 +531,8 @@ PurgeStep ChunkSource::purge_step_() noexcept {
         while (end == BatchEnd::full) {
             // A spent bound before the next batch carries the rest, also when
             // the generation of the node happens to be empty.
-            end = runs_left == 0 ? BatchEnd::bound_spent : purge_batch_(older, current, node, step.census, runs_left);
+            end = runs_left == 0 ? BatchEnd::bound_spent
+                                 : purge_batch_(older, current, node, epoch, step.census, runs_left);
         }
         if (end == BatchEnd::bound_spent) {
             is_carried = true;

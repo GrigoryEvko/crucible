@@ -14,6 +14,9 @@
 //     rest, and the step that empties the older generation flips.
 //   - A refused decommit keeps each chunk of its run dirty, the census counts
 //     it, and the next purge gives the chunks back once the kernel takes them.
+//   - Each refusal doubles the flips that a chunk waits before the next try,
+//     the purges between skip it with no call, and the purge that the kernel
+//     takes clears its count.
 //   - Four threads send chunks through the stacks while a fifth purges.  Each
 //     take ends one life, so the generations of the chunks sum to the takes.
 //     The tsan preset runs it with no suppression.
@@ -251,7 +254,42 @@ void refused_decommit_keeps_the_chunks_dirty(TestRunnerCtx const& test) {
     alloc::PurgeCensus const admitted = TestPurger::purge(source);
     CRUCIBLE_TEST_ASSERT(test, admitted.purged_chunks.raw() == 2 && admitted.refused_runs.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, first) && is_in_state_purged(source, second));
+    CRUCIBLE_TEST_ASSERT(test, source.refused_decommits().raw() == 1);
     pass(test, "  refused_decommit_keeps_the_chunks_dirty: PASSED\n");
+}
+
+// The refusals of the chunk.
+[[nodiscard]] alloc::PurgeRefusals refusals_of(alloc::ChunkSource const& source, alloc::OwnedChunk chunk) noexcept {
+    return source.chunk_view().at(alloc::ChunkVoucher::chunk_of(chunk))->purge_refusals();
+}
+
+void refused_decommit_backs_off(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const chunk = start_next_chunk(source, alloc::HeapId{3});
+    source.release_chunk(chunk, kNodeZero).expect("a new chunk holds no slab");
+    static_cast<void>(TestPurger::purge(source));
+    ::fixy::pages::refuse_decommits(test, source);
+    // The first refusal waits one flip, so the next purge tries again.
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).refused_chunks.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, refusals_of(source, chunk) == alloc::PurgeRefusals{1});
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).refused_chunks.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, refusals_of(source, chunk) == alloc::PurgeRefusals{2});
+    // The second refusal waits two flips: the next purge skips the chunk.
+    alloc::PurgeCensus const skipped = TestPurger::purge(source);
+    CRUCIBLE_TEST_ASSERT(test, skipped.deferred_chunks.raw() == 1 && skipped.refused_runs.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).refused_chunks.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, refusals_of(source, chunk) == alloc::PurgeRefusals{3});
+    // The third refusal waits four flips, and the kernel takes the decommit
+    // at the end of them.
+    ::fixy::pages::admit_decommits(test, source);
+    for (std::uint32_t flip = 1; flip < 4; ++flip) {
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).deferred_chunks.raw() == 1);
+    }
+    alloc::PurgeCensus const returned = TestPurger::purge(source);
+    CRUCIBLE_TEST_ASSERT(test, returned.purged_chunks.raw() == 1 && is_in_state_purged(source, chunk));
+    CRUCIBLE_TEST_ASSERT(test, refusals_of(source, chunk) == alloc::PurgeRefusals{});
+    CRUCIBLE_TEST_ASSERT(test, source.refused_decommits().raw() == 3);
+    pass(test, "  refused_decommit_backs_off: PASSED\n");
 }
 
 // The takes of the cyclers.
@@ -335,6 +373,7 @@ int main() {
     node_with_many_chunks_purges_each(test);
     step_bounds_its_runs(test);
     refused_decommit_keeps_the_chunks_dirty(test);
+    refused_decommit_backs_off(test);
     threads_cycle_chunks_beside_a_purger(test);
     pass(test, "test_alloc_chunk_purge: PASSED\n");
     return 0;

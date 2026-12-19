@@ -32,13 +32,15 @@
 namespace foundation::alloc {
 
 // The counts of one step of a purge (the purge): the chunks that went
-// purged, the decommits that gave their pages back, and the decommits that
-// the kernel refused with the chunks that they kept dirty.
+// purged, the decommits that gave their pages back, the decommits that the
+// kernel refused with the chunks that they kept dirty, and the chunks that
+// the back-off of an earlier refusal kept dirty with no call.
 struct PurgeCensus final {
     ::foundation::core::ElementCount purged_chunks{std::size_t{0}};
     ::foundation::core::ElementCount runs{std::size_t{0}};
     ::foundation::core::ElementCount refused_runs{std::size_t{0}};
     ::foundation::core::ElementCount refused_chunks{std::size_t{0}};
+    ::foundation::core::ElementCount deferred_chunks{std::size_t{0}};
 };
 
 // The sum of two censuses, such as of the steps of one generation.  The
@@ -49,6 +51,7 @@ struct PurgeCensus final {
         .runs = ::foundation::core::ElementCount{total.runs.raw() + more.runs.raw()},
         .refused_runs = ::foundation::core::ElementCount{total.refused_runs.raw() + more.refused_runs.raw()},
         .refused_chunks = ::foundation::core::ElementCount{total.refused_chunks.raw() + more.refused_chunks.raw()},
+        .deferred_chunks = ::foundation::core::ElementCount{total.deferred_chunks.raw() + more.deferred_chunks.raw()},
     };
 }
 
