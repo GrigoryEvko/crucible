@@ -38,7 +38,8 @@
 //               of the run: one CPU with a sibling, the handoff of the pair
 //               against the handoff to a CPU of another core of the group,
 //               and the speed of two loops on the multiplier of the pair at
-//               once against one alone (sibling_confidence_of).  The level
+//               once against one alone, each timed by the CPU clock of its
+//               thread, the least of three runs (sibling_confidence_of).  The level
 //               takes the one answer of the groups, and two answers keep it
 //               as it was.  The L3 group level is measured when the handoff
 //               in each group is below three quarters of each handoff out of
@@ -82,6 +83,7 @@
 #include <fixy/os/MachineModel.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <fixy/os/Topology.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
@@ -495,17 +497,31 @@ struct alignas(256) InterferenceBlock {
     return near * 100 > far * 115 ? 128 : 64;
 }
 
-// The rounds of the loop of one thread of a co-run on the multiplier.
+// The rounds of the loop of one thread of a co-run on the multiplier, and the
+// repeats of each side of a co-run.
 constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
+constexpr std::size_t kCoRunRepeats = 3;
 
-// The time of a loop bound on the multiplier of the core of the CPU: eight
-// chains of multiplies with no dependence between them, so the loop fills the
-// multiplier and a second thread on the same core halves it.
+// The CPU time of the calling thread in nanoseconds (CLOCK_THREAD_CPUTIME_ID),
+// or 0 when the clock does not read.  The clock counts only the time that the
+// thread ran, so a preemption of the thread moves no sample.
+[[nodiscard]] std::uint64_t read_thread_cpu_ns() noexcept {
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
+    return clock.read(eff::testing::test().nondet)
+        .match([](auto reading) noexcept { return reading.peek(); },
+               [](os::Errno) noexcept { return std::uint64_t{0}; });
+}
+
+// The CPU time of a loop bound on the multiplier of the core of the CPU:
+// eight chains of multiplies with no dependence between them, so the loop
+// fills the multiplier, and a second thread on the same core makes the loop
+// take about twice the CPU time.
 [[nodiscard]] std::uint64_t run_multiplier(::fixy::CpuIndex cpu, ::fixy::Atomic<std::uint64_t>& arrivals,
                                            std::uint64_t target) noexcept {
     pin_to(cpu);
     arrive(arrivals, target);
-    std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    std::uint64_t const started_ns = read_thread_cpu_ns();
     ::fixy::FixedArray<std::uint64_t, 8> chains{1, 2, 3, 4, 5, 6, 7, 8};
     for (std::size_t round = 0; round < kMultiplierRounds; ++round) {
         for (::fixy::Index<8> const chain : ::foundation::core::IndexRange<8>{}) {
@@ -513,27 +529,37 @@ constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
         }
     }
     bench::do_not_optimize(chains);
-    return bench::detail::read_monotonic_ns() - started_ns;
+    return read_thread_cpu_ns() - started_ns;
 }
 
-// The time of one loop on the multiplier alone, over the time of the slower
-// of two loops on the two CPUs at once (CoRunSpeed of fixy/os/HostProfile.h).
+// The CPU time of one loop on the multiplier alone, over the CPU time of the
+// slower of two loops on the two CPUs at once (CoRunSpeed of
+// fixy/os/HostProfile.h).  Each side takes the least of kCoRunRepeats runs,
+// so one slow run, such as a run beside an interrupt, moves no answer.
+// Complexity: 3 * kCoRunRepeats loops of kMultiplierRounds rounds.
 [[nodiscard]] CoRunSpeed measure_co_run(::fixy::CpuIndex first, ::fixy::CpuIndex second) noexcept {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    ::fixy::Atomic<std::uint64_t> alone_arrivals{0};
-    auto const alone = ::fixy::thread::run_joined_raw_probe(
-                           ctx, kTest, "one loop on the multiplier alone", ::fixy::thread::ThreadOptions{},
-                           [first, &alone_arrivals]() noexcept { return run_multiplier(first, alone_arrivals, 1); })
-                           .expect("the loop starts and joins");
-    ::fixy::Atomic<std::uint64_t> pair_arrivals{0};
-    auto const pair = ::fixy::thread::run_joined_raw_probe(
-                          ctx, kTest, "two loops on the multiplier at once", ::fixy::thread::ThreadOptions{},
-                          [first, &pair_arrivals]() noexcept { return run_multiplier(first, pair_arrivals, 2); },
-                          [second, &pair_arrivals]() noexcept { return run_multiplier(second, pair_arrivals, 2); })
-                          .expect("the two loops start and join");
-    std::uint64_t const slower =
-        ::fixy::max(pair.at(::foundation::core::index<0>()), pair.at(::foundation::core::index<1>()));
-    std::uint64_t const permille = slower == 0 ? 0 : alone.at(::foundation::core::index<0>()) * 1000 / slower;
+    std::uint64_t alone_ns = 0;
+    std::uint64_t pair_ns = 0;
+    for (std::size_t repeat = 0; repeat < kCoRunRepeats; ++repeat) {
+        ::fixy::Atomic<std::uint64_t> alone_arrivals{0};
+        auto const alone = ::fixy::thread::run_joined_raw_probe(
+                               ctx, kTest, "one loop on the multiplier alone", ::fixy::thread::ThreadOptions{},
+                               [first, &alone_arrivals]() noexcept { return run_multiplier(first, alone_arrivals, 1); })
+                               .expect("the loop starts and joins");
+        ::fixy::Atomic<std::uint64_t> pair_arrivals{0};
+        auto const pair = ::fixy::thread::run_joined_raw_probe(
+                              ctx, kTest, "two loops on the multiplier at once", ::fixy::thread::ThreadOptions{},
+                              [first, &pair_arrivals]() noexcept { return run_multiplier(first, pair_arrivals, 2); },
+                              [second, &pair_arrivals]() noexcept { return run_multiplier(second, pair_arrivals, 2); })
+                              .expect("the two loops start and join");
+        std::uint64_t const slower =
+            ::fixy::max(pair.at(::foundation::core::index<0>()), pair.at(::foundation::core::index<1>()));
+        std::uint64_t const once = alone.at(::foundation::core::index<0>());
+        alone_ns = repeat == 0 ? once : ::fixy::min(alone_ns, once);
+        pair_ns = repeat == 0 ? slower : ::fixy::min(pair_ns, slower);
+    }
+    std::uint64_t const permille = pair_ns == 0 ? 0 : alone_ns * 1000 / pair_ns;
     return CoRunSpeed{::fixy::narrow<std::uint32_t>(permille).value_or(0xFFFFFFFF)};
 }
 
