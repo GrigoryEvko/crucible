@@ -203,7 +203,7 @@ def run_once(path: Path, where: bench.Placement, cwd: Path, limit_s: float) -> R
     wall_s = time.monotonic() - started
     steal_after = bench.read_steals(where.cores)
     stolen = bench.stolen_ms_of(steal_before, steal_after)
-    bench.note_steal(where, steal_before, steal_after)
+    bench.note_runs(where, steal_before, steal_after, wall_s)
     return Ran(
         words,
         completed,

@@ -25,8 +25,7 @@ The A/B
     change of each pair.  It decides only when each pair changes in one
     direction.  It also gives the range of the shares of the other processes
     of the host over the runs of the valid pairs.  `loop bench --ab` of
-    assay.loop.bench holds the claim, and
-    it takes only a group of cores with no steal in the record.
+    assay.loop.bench holds one claim for each run of the A/B.
 
 Usage
     loop bench --compare RUN_A RUN_B
