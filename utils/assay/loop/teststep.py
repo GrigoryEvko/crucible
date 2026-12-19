@@ -147,6 +147,22 @@ The scratch of a test
     ENVIRONMENT_MODIFICATION names TMPDIR (cmake/TestLauncher.cmake), and to
     no other test.
 
+The host profiles of a test
+    The load of the host facts of a C++ process reads the profile of its
+    host from the directory of host profiles of include/fixy/os/HostProfile.h,
+    which is in the cache of the user.  A profile changes the count of the
+    threads of a pool, so it changes the instructions and the timing of a
+    test, but no result bit.  So the launcher sets CRUCIBLE_HOST_PROFILE_DIR,
+    which comes before the cache of the user, to an empty directory of the
+    test: BUILD/test-host-profiles/NAME, which it removes and makes again
+    before each run (host_profiles_of()).  A test thus reads the profile that
+    it writes itself, or none, and never the profile of the user.  The
+    variable of the shell does not reach the test and is in no key.  A test
+    with no build directory gets a new directory in the temporary directory
+    of the launcher, which the launcher removes after the test.  The
+    launcher does not move XDG_CACHE_HOME: the root of the caches of the
+    tools, the pinned tools and the cache of ccache stay where they are.
+
 Core dumps
     A death test forks a child that aborts, and the parent waits for the
     child.  The kernel writes the core dump of the child before the wait
@@ -328,6 +344,11 @@ TRACED_ENV = "CRUCIBLE_TEST_TRACED"
 # The variable of the temporary directory of a test (the scratch of a test).  The label of that directory is
 # TEST_LABEL of assay.core.scratch.
 TMPDIR_ENV = "TMPDIR"
+# The variable of the directory of the host profiles of a test (CRUCIBLE_HOST_PROFILE_DIR of
+# include/fixy/os/Environment.h), and the directory of the build directory that holds the directory of each test (the
+# host profiles of a test).
+HOST_PROFILES_ENV = "CRUCIBLE_HOST_PROFILE_DIR"
+HOST_PROFILES_DIR = "test-host-profiles"
 # The variables that the test gets from the environment of the launcher (the environment).  The sanitizer options and
 # GITHUB_ACTIONS change a result.  HOME, TMPDIR and XDG_CACHE_HOME give the caches and the scratch directories.
 KEPT_NAMES = frozenset(
@@ -366,7 +387,7 @@ HEAP_PAD_ENV = "CRUCIBLE_TEST_HEAP_PAD"
 # the heap pad to the test with no change (the environment).
 PROFILE_NAMES = (cost_meter.CALL_PROFILE_ENV, cost_meter.LINES_ENV)
 HANDED_NAMES = (*PROFILE_NAMES, HEAP_PAD_ENV)
-PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, *HANDED_NAMES})
+PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, HOST_PROFILES_ENV, *HANDED_NAMES})
 SEARCH_PATH = "PATH"
 # The options before the command, each with one value, the one value of --trace (the read set), and the one value of
 # --tmpdir (the scratch of a test).
@@ -1023,6 +1044,28 @@ def level_verdict(level_text: str, build_dir: str | None, name: str) -> int | No
     return x86level.SKIP_CODE
 
 
+def host_profiles_of(build_dir: str | None, name: str, stack: contextlib.ExitStack) -> str:
+    """Return the empty directory of the host profiles of one run of a test (the host profiles of a test).
+
+    Args:
+        build_dir: The absolute build directory of the test, or None
+        name: The name of the test, a word with no separator of a path
+        stack: The stack of the run, which removes a directory of a test with no build directory at the end of the run
+
+    Returns:
+        BUILD/test-host-profiles/NAME, which the function removes and makes again, or a new owned directory in the
+        temporary directory of the launcher for a test with no build directory
+    """
+    if build_dir is None:
+        return str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))
+    import shutil
+
+    directory = os.path.join(build_dir, HOST_PROFILES_DIR, name)
+    shutil.rmtree(directory, ignore_errors=True)
+    os.makedirs(directory, exist_ok=True)
+    return directory
+
+
 def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
@@ -1107,10 +1150,12 @@ def main(argv: list[str]) -> int:
     # test that a signal or the timeout ended leaves nothing.  A launcher that a signal ended leaves its directory, and
     # the next launcher sweeps it (assay.core.scratch).  With --tmpdir keep, the TMPDIR of the property of the test stays
     # (the scratch of a test).
+    # The test also gets an empty directory of host profiles of its own (the host profiles of a test).
     is_kept_tmpdir = options.tmpdir == TMPDIR_KEEP
-    with contextlib.nullcontext() if is_kept_tmpdir else scratch.owned_directory(scratch.TEST_LABEL) as test_scratch:
-        if test_scratch is not None:
-            os.environ[TMPDIR_ENV] = str(test_scratch)
+    with contextlib.ExitStack() as stack:
+        if not is_kept_tmpdir:
+            os.environ[TMPDIR_ENV] = str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))
+        os.environ[HOST_PROFILES_ENV] = host_profiles_of(build_dir, name, stack)
         try:
             run = cost_meter.measure(
                 command,

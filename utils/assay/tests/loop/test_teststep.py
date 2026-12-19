@@ -570,6 +570,39 @@ class Planted:
             status == 2 and "--tmpdir takes the value keep, and it got 'other'" in err,
         )
 
+    def host_profile_cases(self, expect: testing.Expect) -> None:
+        """Check that each test gets an empty directory of host profiles in the build, and never the one of the user."""
+        self.budget(2000)
+        user_cache = self.root / "user-cache"
+        user_profiles = user_cache / "crucible" / "host-profiles"
+        user_profiles.mkdir(parents=True)
+        (user_profiles / "host-0000000000000000.profile").write_text("crucible-host-profile 2\n", encoding="utf-8")
+        shell_profiles = self.root / "shell-profiles"
+        shell_profiles.mkdir()
+        own = self.build / test_launcher.HOST_PROFILES_DIR / "planted_profiles"
+        variable = test_launcher.HOST_PROFILES_ENV
+        check = f'test "${variable}" = "{own}" && test -d "${variable}" && test -z "$(ls -A "${variable}")"'
+        write = f'{check} && echo x > "${variable}/host-planted.profile"'
+        environment = {variable: str(shell_profiles), cache_root.HOME_VARIABLE: str(user_cache)}
+        status, _ = self.launch_script("planted_profiles", "sh", "-c", write, **environment)
+        expect(
+            "a test gets the empty directory BUILD/test-host-profiles/NAME in place of the directory of the shell, "
+            "while XDG_CACHE_HOME holds a profile of the user",
+            status == 0,
+        )
+        status, _ = self.launch_script("planted_profiles", "sh", "-c", check, **environment)
+        expect("the next run of the test gets the directory empty again", status == 0)
+        expect(
+            "the directory of the shell and the profiles of the user stay as they were",
+            list(shell_profiles.iterdir()) == [] and len(list(user_profiles.iterdir())) == 1,
+        )
+        status, _ = self.launch_script(
+            "planted_profile_cache", "sh", "-c", f'test "${cache_root.HOME_VARIABLE}" = "{user_cache}"', **environment
+        )
+        expect("the test keeps the XDG_CACHE_HOME of the launcher, so the caches of the tools stay", status == 0)
+        key = dict(test_launcher.canonical_environment({**environment, "PATH": "/usr/bin"}))
+        expect("the directory of host profiles of the shell is in no key", variable not in key)
+
     def limit_cases(self, expect: testing.Expect) -> None:
         """Check the limit of the kind test of step-memory, also on a CI runner."""
         program = self.program
@@ -1295,6 +1328,7 @@ def main(argv: list[str]) -> int:
             planted_group(Planted.emulated_count_cases),
             planted_group(Planted.environment_cases),
             planted_group(Planted.scratch_cases),
+            planted_group(Planted.host_profile_cases),
             planted_group(Planted.level_cases),
             level_unit_cases,
             tmpdir_unit_cases,
