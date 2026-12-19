@@ -347,6 +347,7 @@ door <unistd.h> src/foundation/os/Intercepted.cpp
 door <sys/mman.h> src/foundation/os/Intercepted.cpp
 door <sys/wait.h> src/foundation/os/Intercepted.cpp
 door <linux/auxvec.h> src/foundation/os/Auxiliary.cpp
+door <dirent.h> src/foundation/os/Directory.cpp
 door <linux/stat.h> src/fixy/os/Fd.cpp
 door <asm/stat.h> src/fixy/os/Fs.cpp
 door <linux/fs.h> src/fixy/os/Fs.cpp
