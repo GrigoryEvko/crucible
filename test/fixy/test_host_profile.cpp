@@ -1,7 +1,8 @@
 // The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
 // planted tree, the round trip of a measured profile through its text, the
-// refusal of a text of another identity or of a cut text, the load of a kept
-// file, and the identity of a host, which moves with each fact.
+// refusal of a text of another identity, of version 1 or of a cut text, the
+// load of a kept file, the identity of a host, which moves with each fact,
+// the trust of a profile, and the L3 group level of a matrix.
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
@@ -196,6 +197,32 @@ void test_load_ignores_a_stale_file() {
     ::fixy::check::pass(kTest, "  a kept profile loads for its identity, and a stale identity loads the defaults\n");
 }
 
+// The L3 group level of a matrix: measured when each group hands off faster
+// inside than out, contradicted when one pair does not, and declared for one
+// group or for groups with no handoff inside.
+void test_group_level_of_the_matrix() {
+    HostIdentity const identity = fixed_identity("6.17.9");
+    HostProfile const measured = measured_profile(identity);
+    CRUCIBLE_TEST_ASSERT(kTest, group_confidence_of(measured) == LevelConfidence::measured);
+
+    ::fixy::FixedArray<AffinityMask, 2> const groups{mask("0-7"), mask("8-15")};
+    HostProfile flat = HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
+    flat.set_handoff(group(0), group(0), Nanoseconds{60});
+    flat.set_handoff(group(0), group(1), Nanoseconds{70});
+    flat.set_handoff(group(1), group(0), Nanoseconds{180});
+    flat.set_handoff(group(1), group(1), Nanoseconds{60});
+    CRUCIBLE_TEST_ASSERT(kTest, group_confidence_of(flat) == LevelConfidence::contradicted);
+
+    HostProfile lone = HostProfile::measured_of(kTest.cap().alloc, identity, groups.view());
+    lone.set_handoff(group(0), group(1), Nanoseconds{180});
+    lone.set_handoff(group(1), group(0), Nanoseconds{180});
+    CRUCIBLE_TEST_ASSERT(kTest, group_confidence_of(lone) == LevelConfidence::declared);
+    ::fixy::FixedArray<AffinityMask, 1> const one{mask("0-15")};
+    HostProfile const single = HostProfile::measured_of(kTest.cap().alloc, identity, one.view());
+    CRUCIBLE_TEST_ASSERT(kTest, group_confidence_of(single) == LevelConfidence::declared);
+    ::fixy::check::pass(kTest, "  the L3 group level of a matrix is measured, contradicted or cannot tell\n");
+}
+
 // The identity moves with each fact and with the kernel, and the same facts
 // give the same identity.
 void test_identity_moves_with_the_facts() {
@@ -226,6 +253,7 @@ int main() {
     test_load_ignores_a_stale_file();
     test_identity_moves_with_the_facts();
     test_trust_of_a_profile();
+    test_group_level_of_the_matrix();
     ::fixy::check::pass(kTest, "test_host_profile: ALL PASSED\n");
     return 0;
 }

@@ -645,4 +645,24 @@ FixedText<32> profile_file_name(HostIdentity const& identity) noexcept {
     return name;
 }
 
+LevelConfidence group_confidence_of(HostProfile const& profile) noexcept {
+    std::size_t const count = profile.groups().size();
+    if (count < 2) return LevelConfidence::declared;
+    bool has_inside = false;
+    for (std::size_t from = 0; from < count; ++from) {
+        ProfileGroup const own{base_core::wrapping_narrow<std::uint16_t>(from)};
+        std::uint64_t const inside = profile.handoff(own, own).raw();
+        // A group of one core has no handoff inside, so it cannot tell.
+        if (inside == 0) continue;
+        has_inside = true;
+        for (std::size_t to = 0; to < count; ++to) {
+            ProfileGroup const other{base_core::wrapping_narrow<std::uint16_t>(to)};
+            if (to != from && inside * 4 >= std::uint64_t{profile.handoff(own, other).raw()} * 3) {
+                return LevelConfidence::contradicted;
+            }
+        }
+    }
+    return has_inside ? LevelConfidence::measured : LevelConfidence::declared;
+}
+
 }  // namespace fixy::topology

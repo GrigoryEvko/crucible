@@ -252,6 +252,46 @@ private:
     return profile.trust().value_or(LevelTrust::of_declaration(smt));
 }
 
+// The speed of a loop on the multiplier of a core while a second such loop
+// runs on another CPU, in thousandths of its speed alone: about 1000 when
+// the two CPUs share no core, and about 500 when they share one.
+struct CoRunSpeedTag final {};
+using CoRunSpeed = ::foundation::core::Id<CoRunSpeedTag, std::uint32_t>;
+
+// The measure of one SMT pair of a group: the handoff of a line between the
+// pair, the handoff between the first CPU of the pair and a CPU of another
+// core of the group, and the speed of the pair when both run a loop.
+struct SiblingMeasure {
+    Nanoseconds pair_handoff{0};
+    Nanoseconds core_handoff{0};
+    CoRunSpeed co_run{0};
+
+    [[nodiscard]] friend constexpr bool operator==(SiblingMeasure const&, SiblingMeasure const&) noexcept = default;
+};
+
+// The confidence of the SMT level from the measure of one pair.  A pair that
+// hands off a line in 80 % or more of the time of two cores, and keeps 90 %
+// or more of its speed beside its sibling, shares no core: contradicted.  A
+// pair that hands off in half the time of two cores or less, and keeps 80 %
+// or less of its speed, shares one: measured.  Each other measure cannot tell,
+// and gives declared, which keeps the kept confidence (observe_confidence).
+[[nodiscard]] constexpr LevelConfidence sibling_confidence_of(SiblingMeasure measure) noexcept {
+    std::uint64_t const pair = measure.pair_handoff.raw();
+    std::uint64_t const core = measure.core_handoff.raw();
+    bool const is_core_handoff = pair * 10 >= core * 8;
+    bool const is_shared_handoff = pair * 2 <= core;
+    if (is_core_handoff && measure.co_run.raw() >= 900) return LevelConfidence::contradicted;
+    if (is_shared_handoff && measure.co_run.raw() <= 800) return LevelConfidence::measured;
+    return LevelConfidence::declared;
+}
+
+// The confidence of the L3 group level from the handoff matrix of a profile:
+// measured when the handoff in each group is below three quarters of each
+// handoff out of it, contradicted when a pair of groups breaks that, and
+// declared when the profile cannot tell: one group, or no group with a
+// handoff inside it.  Complexity: quadratic in the groups.
+[[nodiscard]] LevelConfidence group_confidence_of(HostProfile const& profile) noexcept;
+
 // The largest file of a profile in bytes: a matrix of more than 150 groups.
 inline constexpr std::size_t host_profile_capacity = std::size_t{1} << 18;
 
