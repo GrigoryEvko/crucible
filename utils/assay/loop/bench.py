@@ -179,6 +179,19 @@ Steal time
     host, such as the partition bench.slice, stays as the host sets it.  An
     A/B takes its cores in the same order.
 
+    The rounds of one bench hold one claim, so the record of a round puts a
+    core out only of the next claim.  Between two rounds the command reads
+    the steal time of the round on each core of the claim.  When the core of
+    slot 0, the measuring thread, lost more than SHARE_OUT_PCT % of the wall
+    time of the round, slot 0 moves to another core of the same L3 group, so
+    each slot keeps its group, and a row whose consumer runs in another L3
+    group keeps its meaning (reranked()).  A free core of the group takes
+    slot 0 when one exists, and the core of the round leaves the claim.
+    Else the held core of the group that lost the least in the round takes
+    slot 0, and the two cores swap their slots.  The record of each round
+    holds the order of its cores, and the record of the rounds holds the
+    order of each round.
+
 Environment
     CRUCIBLE_BENCH_BUILD   The build directory of the bench preset, relative to the tree.  The default is build-bench
     CRUCIBLE_BENCH_PRESET  The preset that configures it.  The default is bench
@@ -371,6 +384,69 @@ class Reserved:
     slice_name: str = ""
 
 
+class HeldClaim:
+    """The locks of the cores of one claim, and what a change of its cores between two rounds reads (reranked()).
+
+    The claim owns the descriptor of the lock of each of its cores, and close() frees each lock at the end of the
+    claim.  take() locks a free core and runs its probe, and release() frees the lock of a core that leaves the claim.
+    reserved holds the reserved cores of the host, record the record of the steal time, and clock the time of now in
+    seconds since the epoch.
+    """
+
+    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "taskset")
+
+    def __init__(
+        self,
+        directory: Path,
+        record: Path,
+        cpu_root: Path,
+        probed: Probed,
+        clock: Callable[[], float],
+        reserved: tuple[int, ...],
+        taskset: str,
+    ) -> None:
+        """Hold a claim with no lock yet."""
+        self.directory = directory
+        self.record = record
+        self.cpu_root = cpu_root
+        self.probed = probed
+        self.clock = clock
+        self.reserved = reserved
+        self.taskset = taskset
+        self.locks: dict[int, int] = {}
+
+    def hold(self, core: int, descriptor: int) -> None:
+        """Keep the descriptor of the lock of a core that the claim took."""
+        self.locks[core] = descriptor
+
+    def take(self, core: int) -> bool:
+        """Lock a free core with no wait and run its probe, and tell whether the claim now holds it (the cores of a
+        run).
+
+        A core that another holder locks, or whose probe lost more than probe_bound_ns(), is not taken, and the claim
+        frees the lock that it took for the probe.
+        """
+        descriptor = try_lock(self.directory, core)
+        if descriptor is None:
+            return False
+        if self.probed.has_lost(core):
+            os.close(descriptor)
+            return False
+        self.hold(core, descriptor)
+        return True
+
+    def release(self, core: int) -> None:
+        """Free the lock of a core that leaves the claim."""
+        descriptor = self.locks.pop(core, None)
+        if descriptor is not None:
+            os.close(descriptor)
+
+    def close(self) -> None:
+        """Free the lock of each core that the claim holds."""
+        for core in tuple(self.locks):
+            self.release(core)
+
+
 @dataclass(frozen=True, slots=True)
 class Placement:
     """Where a bench runs: the cores of the claim, the reservation that holds them, and the words before the program.
@@ -378,7 +454,8 @@ class Placement:
     cores is empty when the bench runs with no pin, and else sorted.  prefix holds the words that start the program on
     the cores.  record is the record of the runs with steal time of the claim, or None for a placement of no claim (the
     steal time).  order holds the cores in the order of the claim, the quietest core first, and prefix gives it to the
-    program in ORDER_VARIABLE (the cores of a run).
+    program in ORDER_VARIABLE (the cores of a run).  claim holds the locks of the cores of a claim, which a change of
+    the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).
     """
 
     cores: tuple[int, ...]
@@ -386,6 +463,7 @@ class Placement:
     prefix: tuple[str, ...]
     record: Path | None = None
     order: tuple[int, ...] = ()
+    claim: HeldClaim | None = dataclasses.field(default=None, compare=False)
 
     def command(self, words: tuple[str, ...]) -> tuple[str, ...]:
         """Return the words that run a program and its arguments on the cores of the placement."""
@@ -1069,6 +1147,7 @@ def claimed(
     directory = roots.lock_dir if roots.lock_dir is not None else lock_dir_of()
     directory.mkdir(parents=True, exist_ok=True)
     record = directory / STEAL_RECORD
+    reserved_cores = cores
     load = read_steal_load(record, hooks.clock())
     if reserved.source:
         excluded = excluded_cores({core: load[core] for core in cores if core in load})
@@ -1105,11 +1184,14 @@ def claimed(
             held = take_cores(pool, count, directory, probed)
             if held is None:
                 continue
-            with contextlib.ExitStack() as stack:
-                for _, descriptor in held:
-                    stack.callback(os.close, descriptor)
+            claim = HeldClaim(directory, record, roots.cpu_root, probed, hooks.clock, reserved_cores, taskset)
+            for core, descriptor in held:
+                claim.hold(core, descriptor)
+            try:
                 placed = placement_on(tuple(core for core, _ in held), reserved, taskset)
-                yield dataclasses.replace(placed, record=record)
+                yield dataclasses.replace(placed, record=record, claim=claim)
+            finally:
+                claim.close()
             return
         if len(probed.lost) > lost_before:
             # A probe lost too much, so the pools change: try them again at once, or refuse when none fits.
@@ -1118,6 +1200,80 @@ def claimed(
             log(f"other benches hold the free cores of {format_cpu_list(cores)}: wait for {count.value} of them")
             has_waited = True
         hooks.pause(WAIT_S)
+
+
+def round_share_pct(stolen_ms: float, wall_s: float) -> float:
+    """Return the steal time of a core in one round as a share of the wall time of the round, in percent, or 0 for no
+    wall time (the steal time)."""
+    return 100.0 * stolen_ms / (wall_s * 1000.0) if wall_s > 0 else 0.0
+
+
+def reranked(
+    where: Placement, stolen_ms: dict[int, float], wall_s: float, say: Callable[[str], None] = warn
+) -> Placement:
+    """Return the placement of the next round of a claim, with slot 0 off a core that the last round showed stolen (the
+    steal time).
+
+    When the core of slot 0 lost more than SHARE_OUT_PCT % of the wall time of the last round to steal, slot 0 moves to
+    another core of its L3 group, so each slot keeps its group:
+      - A free core of the group takes slot 0 when one exists: a reserved core that the claim does not hold, that the
+        record of the steal time does not put out, whose lock takes with no wait and whose probe passes, in the order
+        of rank_of().  The core of the round leaves the claim, and its lock is freed.
+      - Else the held core of the group that lost the least in the round takes slot 0, and the two cores swap their
+        slots, when that core lost less than the core of slot 0.
+    Each other placement, and a placement of no claim, stays as it is, and a change says one line.
+
+    Args:
+        where: The placement of the last round
+        stolen_ms: The steal time of each core of the claim in the last round, in milliseconds
+        wall_s: The wall time of the last round, in seconds
+        say: The printer of the line of a change
+
+    Complexity: linear in the reserved cores, plus one lock and one probe of each free core that it tries.
+    """
+    claim = where.claim
+    if claim is None or not where.order or wall_s <= 0:
+        return where
+    first = where.order[0]
+    share = round_share_pct(stolen_ms.get(first, 0.0), wall_s)
+    if share <= SHARE_OUT_PCT:
+        return where
+    shared = shared_cache_of(first, claim.cpu_root)
+    group = (set(shared) & set(claim.reserved) if shared else set(claim.reserved)) | {first}
+    load = read_steal_load(claim.record, claim.clock())
+    excluded = excluded_cores(load)
+    free = sorted(
+        (core for core in group if core not in where.order and core not in excluded),
+        key=lambda core: rank_of(core, load),
+    )
+    lost = f"cpu{first} lost {share:.3f} % of the last round to steal, more than {SHARE_OUT_PCT:g} %"
+    for core in free:
+        if not claim.take(core):
+            continue
+        claim.release(first)
+        say(f"{lost}: slot 0 takes cpu{core}, a free core of its L3 group, and cpu{first} leaves the claim")
+        return moved(where, (core, *where.order[1:]))
+    held = [
+        (round_share_pct(stolen_ms.get(core, 0.0), wall_s), slot)
+        for slot, core in enumerate(where.order)
+        if slot > 0 and core in group
+    ]
+    if not held or min(held)[0] >= share:
+        say(f"{lost}, and its L3 group in the claim has no free core and no core that lost less, so slot 0 stays")
+        return where
+    _, slot = min(held)
+    order = list(where.order)
+    order[0], order[slot] = order[slot], order[0]
+    say(f"{lost}: slot 0 takes cpu{order[0]} of its L3 group, which lost the least, and cpu{first} takes slot {slot}")
+    return moved(where, tuple(order))
+
+
+def moved(where: Placement, order: tuple[int, ...]) -> Placement:
+    """Return the placement of a claim on the cores of a new order, with the record and the locks of the claim."""
+    claim = where.claim
+    taskset = claim.taskset if claim is not None else "taskset"
+    placed = placement_on(order, where.reserved, taskset)
+    return dataclasses.replace(placed, record=where.record, claim=claim)
 
 
 def steal_verdict(
@@ -1237,13 +1393,13 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         placed = tuple(caps.wrapped(words)) if is_launched else words
         with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
             announce(where)
+            rounds = Rounds(where)
 
             def run_round(
-                where: Placement = where, target: str = target, binary: Path = binary, placed: tuple[str, ...] = placed
+                rounds: Rounds = rounds, target: str = target, binary: Path = binary, placed: tuple[str, ...] = placed
             ) -> bench_record.RunRecord:
                 """Run the bench one time on the claim, as one round, and give the record of the round."""
-                log(f"run  {target}   (cpu {where.listed()})")
-                return run_placed(placed, where, target, binary, root)
+                return rounds.run(placed, target, binary, root)
 
             records = bench_record.run_rounds(run_round, request.rounds, warn)
         status = rounds_status(records, target, request.rounds)
@@ -1479,6 +1635,7 @@ def run_placed(
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
         judgment.notes,
         judgment.drops,
+        where.order,
     )
     try:
         bench_record.written(record, records)
@@ -1494,6 +1651,35 @@ def run_placed(
     else:
         warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)}{noted})")
     return record
+
+
+def stolen_by_core(names: dict[str, float]) -> dict[int, float]:
+    """Return the steal time of each core of a record by its number, from the names of a record, such as cpu224."""
+    return {int(name[3:]): ms for name, ms in names.items() if name.startswith("cpu") and name[3:].isdigit()}
+
+
+class Rounds:
+    """The placement of the rounds of one bench on one claim, which reranked() changes after each round (the steal
+    time)."""
+
+    __slots__ = ("placement",)
+
+    def __init__(self, placement: Placement) -> None:
+        """Hold the placement of the first round."""
+        self.placement = placement
+
+    def run(self, words: tuple[str, ...], target: str, program: Path, root: Path) -> bench_record.RunRecord:
+        """Run the program one time on the placement of the round, and give the record of the round.
+
+        The placement of the next round comes from the steal time of this round (reranked()).
+        """
+        where = self.placement
+        order = f", order {','.join(str(core) for core in where.order)}" if where.order else ""
+        log(f"run  {target}   (cpu {where.listed()}{order})")
+        started = time.monotonic()
+        record = run_placed(words, where, target, program, root)
+        self.placement = reranked(where, stolen_by_core(record.stolen_ms), time.monotonic() - started)
+        return record
 
 
 def head_of(root: Path) -> str:
@@ -1612,10 +1798,72 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         and whole.prefix.index(ENV_PROGRAM) < whole.prefix.index("-c"),
     )
     exclusion_cases(expect, claim, work, now, group_a, group_b)
+    rerank_cases(expect, claim, work / "reranked", group_a)
     plant(cpu_root / "cpu256" / "topology" / "thread_siblings_list", "256\n")
     expect(
         "a core with no L3 cache in sysfs is a group of its own when other cores have one",
         cache_groups((224, 226, 256), cpu_root) == ((224, 226), (256,)),
+    )
+
+
+def rerank_cases(
+    expect: Callable[[str, bool], None],
+    claim: Callable[..., contextlib.AbstractContextManager[Placement]],
+    locks: Path,
+    group_a: tuple[int, ...],
+) -> None:
+    """Check the move of slot 0 between two rounds of a claim on the planted host of l3_cases() (the steal time).
+
+    A round of 10 s in which a core lost 2200 ms lost 22 % of it, and a round in which it lost 5 ms lost 0.05 %.
+    """
+    said: list[str] = []
+    with claim(2, locks) as pair:
+        free = reranked(pair, {224: 2200.0, 226: 0.0}, 10.0, said.append)
+        second = try_lock(locks, 224)
+        is_224_free = second is not None
+        if second is not None:
+            os.close(second)
+        taken = try_lock(locks, 228)
+        is_228_held = taken is None
+        if taken is not None:
+            os.close(taken)
+        expect(
+            f"a stolen slot 0 takes a free core of its L3 group, and the stolen core leaves the claim: {free.order} "
+            f"{said}",
+            free.order == (228, 226)
+            and free.cores == (226, 228)
+            and f"{ORDER_VARIABLE}=228,226" in free.prefix
+            and free.claim is pair.claim
+            and is_224_free
+            and is_228_held
+            and "slot 0 takes cpu228, a free core of its L3 group, and cpu224 leaves the claim" in said[-1],
+        )
+        quiet = reranked(free, {228: 5.0, 226: 0.0}, 10.0, said.append)
+        expect("a slot 0 that lost at most 0.1 % of the round keeps its core", quiet is free and len(said) == 1)
+    after = try_lock(locks, 228)
+    expect("the end of the claim frees the lock of the core that joined it", after is not None)
+    if after is not None:
+        os.close(after)
+    with claim(9, locks) as spanned:
+        losses = {core: 0.0 for core in spanned.order}
+        losses.update({224: 2200.0, 226: 50.0})
+        swapped = reranked(spanned, losses, 10.0, said.append)
+        expect(
+            f"with no free core in its L3 group, a stolen slot 0 swaps with the core of its group that lost the least, "
+            f"and the slot of the other L3 group keeps its core: {swapped.order}",
+            swapped.order == (228, 226, 224, *group_a[3:], 240)
+            and swapped.cores == spanned.cores
+            and "slot 0 takes cpu228 of its L3 group, which lost the least, and cpu224 takes slot 2" in said[-1],
+        )
+        each = reranked(spanned, {core: 2200.0 for core in spanned.order}, 10.0, said.append)
+        expect(
+            "a stolen slot 0 stays when each core of its L3 group in the claim lost as much, and a line says so",
+            each is spanned and "so slot 0 stays" in said[-1],
+        )
+    unclaimed = Placement((), Reserved(), ())
+    expect(
+        "a placement of no claim stays as it is",
+        reranked(unclaimed, {224: 2200.0}, 10.0, said.append) is unclaimed,
     )
 
 

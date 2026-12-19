@@ -119,7 +119,8 @@ class RunRecord:
     share of the other processes of the host, or None when the host gave none.  `reports` holds the fields of each
     report of the JSON tail.  `reasons` holds each reason of judgment_of(), and a usable run has none.  `notes` holds
     each note of judgment_of(), such as a busy host outside the fenced cores of the run.  `drops` maps the name of each
-    report that judgment_of() drops to the kind of the drop, DROP_STEAL or DROP_PAUSE.
+    report that judgment_of() drops to the kind of the drop, DROP_STEAL or DROP_PAUSE.  `order` holds the cores of the
+    run in the order of the claim, slot 0 first, or nothing for a run of no claim.
     """
 
     run: str
@@ -137,6 +138,7 @@ class RunRecord:
     time: str = ""
     notes: tuple[str, ...] = ()
     drops: dict[str, str] = field(default_factory=dict)
+    order: tuple[int, ...] = ()
 
     @property
     def is_usable(self) -> bool:
@@ -381,6 +383,7 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["reasons"] = tuple(value["reasons"])
         value["notes"] = tuple(value.get("notes", ()))
         value["drops"] = dict(value.get("drops", {}))
+        value["order"] = tuple(value.get("order", ()))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None
@@ -418,7 +421,11 @@ class RowRecord:
 @dataclass(frozen=True, slots=True)
 class RoundsRecord:
     """The record of the rounds of one bench on one claim: the copies that each report needs, the most rounds, the
-    names of the records of the rounds, the record of each report, and the notes (the rounds)."""
+    names of the records of the rounds, the record of each report, and the notes (the rounds).
+
+    `cores` holds the cores of the first round.  `orders` holds the cores of each round in the order of the claim,
+    slot 0 first, in the order of `runs`: a claim can move slot 0 between two rounds (reranked() of assay.loop.bench).
+    """
 
     run: str
     target: str
@@ -430,6 +437,7 @@ class RoundsRecord:
     rows: tuple[RowRecord, ...]
     notes: tuple[str, ...]
     time: str = ""
+    orders: tuple[tuple[int, ...], ...] = ()
 
     @property
     def short(self) -> tuple[RowRecord, ...]:
@@ -588,6 +596,7 @@ def rounds_record(records: Sequence[RunRecord], needed: int, target: str, moment
         tuple(row_of(records, name, needed) for name in report_names(records)),
         tuple(notes),
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
+        tuple(record.order for record in records),
     )
 
 
@@ -675,6 +684,7 @@ def read_rounds(name: str, directory: Path | None = None) -> RoundsRecord:
         value["runs"] = tuple(value["runs"])
         value["notes"] = tuple(value["notes"])
         value["rows"] = tuple(RowRecord(**row) for row in value["rows"])
+        value["orders"] = tuple(tuple(order) for order in value.get("orders", ()))
         return RoundsRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the rounds {name} does not read from {path}: {problem}") from None

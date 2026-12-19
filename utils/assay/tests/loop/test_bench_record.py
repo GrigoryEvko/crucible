@@ -133,6 +133,17 @@ def record_cases(expect: testing.Expect) -> None:
             "a record written before the drops reads with no drop",
             bench_record.read_record(str(earlier)).drops == {},
         )
+        ordered = replace(record_of("20261211T140205-bench_a-3fac"), cores=(224, 226), order=(226, 224))
+        bench_record.written(ordered, folder)
+        old_order = {
+            key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items() if key != "order"
+        }
+        earlier.write_text(json.dumps(old_order), encoding="utf-8")
+        expect(
+            "a record holds the order of its cores, slot 0 first, and a record written before the order reads with none",
+            bench_record.read_record(ordered.run, folder) == ordered
+            and bench_record.read_record(str(earlier)).order == (),
+        )
         earlier.unlink()
         old = folder / "old.json"
         old.write_text("{}", encoding="utf-8")
@@ -277,11 +288,26 @@ def rounds_cases(expect: testing.Expect) -> None:
     )
     status, lines = bench_record.rounds_lines(bench_record.rounds_record((), 2, "bench_a", 1794835123.0))
     expect(f"rounds with no report give no report of record and no refusal: {lines}", status == 0 and len(lines) == 1)
+    moved = (replace(round_of("m1", 10.0), order=(224, 226)), replace(round_of("m2", 10.0), order=(228, 226)))
+    moved_record = bench_record.rounds_record(moved, 2, "bench_a", 1794835123.0)
+    expect(
+        f"a record of rounds holds the order of the cores of each round, in the order of its runs: "
+        f"{moved_record.orders}",
+        moved_record.runs == ("m1", "m2") and moved_record.orders == ((224, 226), (228, 226)),
+    )
     with tempfile.TemporaryDirectory(prefix="bench-rounds-") as work_text:
         path = bench_record.written_rounds(record, Path(work_text))
+        moved_path = bench_record.written_rounds(moved_record, Path(work_text))
+        before_orders = Path(work_text, "before-orders.json")
+        old_form = json.loads(moved_path.read_text(encoding="utf-8"))
+        del old_form["orders"]
+        before_orders.write_text(json.dumps(old_form), encoding="utf-8")
         expect(
-            "a record of rounds reads back from its path as it was written",
-            bench_record.read_rounds(str(path)) == record,
+            "a record of rounds reads back from its path as it was written, with the order of each round, and a "
+            "record written before the orders reads with none",
+            bench_record.read_rounds(str(path)) == record
+            and bench_record.read_rounds(str(moved_path)) == moved_record
+            and bench_record.read_rounds(str(before_orders)).orders == (),
         )
 
 
