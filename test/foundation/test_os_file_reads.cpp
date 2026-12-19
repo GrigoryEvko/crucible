@@ -35,16 +35,14 @@ using FileBytes = core::FixedText<4096>;
 [[nodiscard]] bool read_in_rooms(os::FileReads& reads, FileBytes& bytes) noexcept {
     core::FixedText<7> room{};
     while (true) {
-        core::View<char> const buffer = core::detail::buffer_of_text_(room);
+        room.clear();
         std::size_t count = 0;
         bool has_failed = false;
-        reads.read_into(buffer).match([&count](std::size_t taken) noexcept { count = taken; },
-                                      [&has_failed](os::Errno) noexcept { has_failed = true; });
+        reads.read_after(room).match([&count](std::size_t taken) noexcept { count = taken; },
+                                     [&has_failed](os::Errno) noexcept { has_failed = true; });
         if (has_failed) return false;
         if (count == 0) return true;
-        for (char const character : buffer.window(0, count).expect("the bytes of the read")) {
-            if (bytes.append(character).is_err()) return false;
-        }
+        if (count != room.size() || bytes.append(room.view()).is_err()) return false;
     }
 }
 
@@ -64,7 +62,8 @@ using FileBytes = core::FixedText<4096>;
 }
 
 // The reads in rooms of 7 bytes give the bytes of read_file.  The vector
-// holds pairs of words of 8 bytes, so each room cuts a word.
+// holds pairs of words of 8 bytes, so each room cuts a word.  A read after a
+// full room gives zero and leaves the room as it was.
 void test_reads_a_file_in_rooms() {
     FileBytes whole{};
     CRUCIBLE_FATAL_INVARIANT(os::read_file(kTest.io, kTest.block, "/proc/self/auxv", whole).is_ok());
@@ -73,6 +72,14 @@ void test_reads_a_file_in_rooms() {
     core::Result<bool, os::Errno> const reads = os::with_file_reads(kTest.io, kTest.block, "/proc/self/auxv", read);
     CRUCIBLE_FATAL_INVARIANT(reads.is_ok_and([](bool is_whole) { return is_whole; }) && whole.size() > 0);
     CRUCIBLE_FATAL_INVARIANT(in_rooms.view() == whole.view());
+    auto full_room = [](os::FileReads& file) noexcept {
+        core::FixedText<2> room{};
+        bool const is_filled = room.append(core::TextView{"ab"}).is_ok();
+        return is_filled && file.read_after(room).is_ok_and([](std::size_t count) { return count == 0; })
+            && room.view() == core::TextView{"ab"};
+    };
+    core::Result<bool, os::Errno> const full = os::with_file_reads(kTest.io, kTest.block, "/proc/self/auxv", full_room);
+    CRUCIBLE_FATAL_INVARIANT(full.is_ok_and([](bool is_kept) { return is_kept; }));
 }
 
 // The value of the body comes out of the door, and a body with no value

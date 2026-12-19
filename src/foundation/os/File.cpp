@@ -111,10 +111,10 @@ core::Result<std::size_t, Errno> detail::read_file_floor_(AbsoluteCText path, co
     return open_read_only(path).and_then([&buffer](OpenNumber file) noexcept { return read_and_close(file, buffer); });
 }
 
-core::Result<core::Unit, Errno> detail::with_file_reads_(AbsoluteCText path, ReadsCall call) noexcept {
-    return open_read_only(path).map([call](OpenNumber file) noexcept {
+core::Result<core::Unit, Errno> detail::with_file_reads_(AbsoluteCText path, ReadsCall const& call) noexcept {
+    return open_read_only(path).map([&call](OpenNumber file) noexcept {
         FileReads reads{file};
-        call.call(call.body, reads);
+        call(reads);
         return core::Unit{};
     });
 }

@@ -34,6 +34,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/IoTag.h>
@@ -50,16 +51,12 @@ class FileReads;
 
 namespace detail {
 
-// The body of a scoped read, with its type removed: the address of the body
-// of the caller, and the function that calls it.
-struct ReadsCall {
-    void* body = nullptr;
-    void (*call)(void* body, FileReads& reads) noexcept = nullptr;
-};
+// The body of a scoped read, with its type removed (foundation/core/CallRef.h).
+using ReadsCall = core::CallRef<void(FileReads&) noexcept>;
 
 // The open of path, the call of call on its reads, and the close
 // (src/foundation/os/File.cpp).  The error is the error of the open.
-[[nodiscard]] core::Result<core::Unit, Errno> with_file_reads_(AbsoluteCText path, ReadsCall call) noexcept;
+[[nodiscard]] core::Result<core::Unit, Errno> with_file_reads_(AbsoluteCText path, ReadsCall const& call) noexcept;
 
 }  // namespace detail
 
@@ -77,9 +74,23 @@ public:
     // interrupts is issued again.
     [[nodiscard]] core::Result<std::size_t, Errno> read_into(core::View<char> room) noexcept;
 
+    // One read at the offset of the file into the room after the characters
+    // of text, which then holds them and the bytes read: the count of the
+    // bytes, zero at the end of the file or for a full text, or the Errno.
+    template <std::size_t Capacity>
+    [[nodiscard]] core::Result<std::size_t, Errno> read_after(core::FixedText<Capacity>& text) noexcept {
+        std::size_t const held = text.size();
+        if (held == Capacity) return std::size_t{0};
+        core::View<char> const room =
+            core::detail::buffer_of_text_(text).window(held, Capacity - held).expect("the room after the text");
+        CRUCIBLE_TRY(count, read_into(room));
+        core::detail::text_resize_(text, held + count);
+        return count;
+    }
+
 private:
     friend core::Result<core::Unit, Errno> detail::with_file_reads_(AbsoluteCText path,
-                                                                    detail::ReadsCall call) noexcept;
+                                                                    detail::ReadsCall const& call) noexcept;
 
     explicit FileReads(OpenNumber file) noexcept : file_{file} {}
 
@@ -111,11 +122,7 @@ template <FileReadsBody Body>
             value = core::Option<Value>::some(::foundation::linear::call_lent(body, reads));
         }
     };
-    using Run = decltype(run);
-    detail::ReadsCall const call{
-        .body = static_cast<void*>(&run),
-        .call = [](void* erased, FileReads& reads) noexcept { (*static_cast<Run*>(erased))(reads); },
-    };
+    detail::ReadsCall const call{run};
     CRUCIBLE_TRY(opened, detail::with_file_reads_(path, call));
     static_cast<void>(opened);
     return static_cast<core::Option<Value>&&>(value).expect("the door called the body on the open file");
