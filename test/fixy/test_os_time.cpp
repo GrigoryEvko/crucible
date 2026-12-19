@@ -17,6 +17,7 @@
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
 #include <fixy/os/ClockSource.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
@@ -711,6 +712,91 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
     return 0;
 }
 
+// The reader of the thread CPU clock reads the clock of another thread of the
+// process by its id.  A thread beside the caller spins until the caller stops
+// it, and its CPU time grows by 1 ms.  The read of the calling thread by its
+// own id lies between two reads of read().  The id 0 and an id from 2^28 up
+// give einval.  The kernel releases a thread a little after its join, so the
+// case reads the clock of the joined spinner again until it gives einval.
+// Each wait is bounded, so a case that fails ends.
+[[nodiscard]] int thread_cpu_clock_of_another_thread() {
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+    constexpr std::uint32_t kTries = 2000;
+    constexpr std::uint64_t kGrowthNs = 1000000;
+    constexpr std::uint64_t kNapNs = 1000000;
+    ::fixy::Atomic<std::uint32_t> spinner_id{0};
+    ::fixy::Atomic<bool> is_stopped{false};
+    auto spin = [&spinner_id, &is_stopped]() noexcept {
+        const InitWitness startup{eff::testing::init()};
+        spinner_id.store_release(static_cast<std::uint32_t>(fixy::process::current_thread(startup)));
+        while (!is_stopped.load_acquire()) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    };
+    auto watch = [&spinner_id, &is_stopped]() noexcept -> std::uint32_t {
+        const InitWitness startup{eff::testing::init()};
+        const auto napper = fixy::time::mint_bounded_sleep<kNapNs>(startup);
+        const auto clock = fixy::time::mint_clock_reader<fixy::ClockSource_v::ThreadCpu>(startup);
+        std::uint32_t found = 0;
+        for (std::uint32_t tries = 0; found == 0 && tries < kTries; ++tries) {
+            found = spinner_id.load_acquire();
+            if (found == 0) static_cast<void>(napper.sleep_for(kNapNs));
+        }
+        const auto spinner = static_cast<fixy::process::ThreadId>(found);
+        const std::uint64_t first = peek_or_zero(clock.read_of(kTestNondet, spinner));
+        bool has_grown = false;
+        for (std::uint32_t tries = 0; first != 0 && !has_grown && tries < kTries; ++tries) {
+            static_cast<void>(napper.sleep_for(kNapNs));
+            has_grown = peek_or_zero(clock.read_of(kTestNondet, spinner)) >= first + kGrowthNs;
+        }
+        is_stopped.store_release(true);
+        return has_grown ? found : 0;
+    };
+    auto values = fixy::thread::run_beside(Starter{eff::testing::bg()}, fixy::thread::ThreadOptions{}, std::move(spin),
+                                           std::move(watch))
+                      .expect("the thread door starts the spinner");
+    auto [spin_end, spinner_number] = std::move(values);
+    static_cast<void>(spin_end);
+    if (spinner_number == 0) {
+        ::fixy::report(::fixy::Sink::Err, "the CPU time of a spinning thread did not grow by 1 ms through read_of\n");
+        return 1;
+    }
+
+    const InitWitness startup{eff::testing::init()};
+    const auto clock = fixy::time::mint_clock_reader<fixy::ClockSource_v::ThreadCpu>(startup);
+    const fixy::process::ThreadId self = fixy::process::current_thread(startup);
+    const std::uint64_t before = peek_or_zero(clock.read(kTestNondet));
+    const std::uint64_t own = peek_or_zero(clock.read_of(kTestNondet, self));
+    const std::uint64_t after = peek_or_zero(clock.read(kTestNondet));
+    if (before == 0 || own < before || after < own) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "the read of the calling thread by its id does not lie between two reads of read()\n");
+        return 1;
+    }
+    // The id 0, which the kernel reads as the calling thread, and 2^28, the
+    // first id that does not decode back.
+    ::fixy::FixedArray<std::uint32_t, 2> const refused_ids{0, std::uint32_t{1} << 28u};
+    for (std::uint32_t const refused : refused_ids.view()) {
+        if (clock.read_of(kTestNondet, static_cast<fixy::process::ThreadId>(refused)).err().value_or(Errno::eio)
+            != Errno::einval) {
+            ::fixy::report(::fixy::Sink::Err, "the read of the thread id {} was not refused with einval\n", refused);
+            return 1;
+        }
+    }
+    const auto napper = fixy::time::mint_bounded_sleep<kNapNs>(startup);
+    const auto spinner = static_cast<fixy::process::ThreadId>(spinner_number);
+    bool is_refused = false;
+    for (std::uint32_t tries = 0; !is_refused && tries < kTries; ++tries) {
+        is_refused = clock.read_of(kTestNondet, spinner).err().value_or(Errno::eio) == Errno::einval;
+        if (!is_refused) static_cast<void>(napper.sleep_for(kNapNs));
+    }
+    if (!is_refused) {
+        ::fixy::report(::fixy::Sink::Err, "the read of a thread that exited was not refused with einval\n");
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -724,5 +810,6 @@ int main() {
     if (const int rc = monotonic_reader_never_regresses(); rc != 0) return rc;
     if (const int rc = elapsed_since_gives_a_checked_span(); rc != 0) return rc;
     if (const int rc = ptp_reader_refuses_what_it_cannot_stamp(); rc != 0) return rc;
+    if (const int rc = thread_cpu_clock_of_another_thread(); rc != 0) return rc;
     return 0;
 }

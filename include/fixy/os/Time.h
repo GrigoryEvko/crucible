@@ -45,6 +45,12 @@
 #include <type_traits>
 #include <utility>
 
+// The id of a thread, which fixy/os/Process.h defines.  ClockReader::read_of
+// takes one, and this header does not include the process doors for it.
+namespace fixy::process {
+enum class ThreadId : std::uint32_t;
+}  // namespace fixy::process
+
 namespace fixy::time {
 
 // sf names ::fixy, where the clock-source wrapper and the pin proof live.
@@ -141,6 +147,23 @@ inline constexpr unsigned int ptp_clockfd_tag = 3u;
 [[nodiscard]] constexpr ClockId ptp_clockid_from_fd(int fd) noexcept {
     const unsigned int complemented = ~static_cast<unsigned int>(fd);
     return static_cast<ClockId>(static_cast<std::int32_t>((complemented << 3u) | ptp_clockfd_tag));
+}
+
+// The kernel names the CPU clock of one thread as (~tid << 3) | 6: the
+// complement of the thread id from bit 3 up, then CPUCLOCK_PERTHREAD_MASK (4)
+// and CPUCLOCK_SCHED (2).  The source is make_thread_cpuclock() of
+// include/linux/posix-timers_types.h, and pthread_getcpuclockid() of glibc
+// gives the same id.  The kernel decodes the thread id as ~(clock >> 3) with
+// a shift of a signed value, so each id below thread_cpuclock_ids decodes
+// back to itself.  The arithmetic is unsigned, and the id keeps the same 32
+// bits as a signed value (wrapping_narrow).
+inline constexpr std::uint32_t thread_cpuclock_tag = 6u;
+inline constexpr std::uint32_t thread_cpuclock_ids = std::uint32_t{1} << 28u;
+
+[[nodiscard]] constexpr ClockId thread_cpu_clockid_of(std::uint32_t thread) noexcept {
+    const std::uint32_t complemented = ~thread;
+    return static_cast<ClockId>(
+        ::foundation::core::wrapping_narrow<std::int32_t>((complemented << 3u) | thread_cpuclock_tag));
 }
 
 }  // namespace detail
@@ -337,6 +360,34 @@ struct[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::no
                     }
                 },
                 [](::foundation::os::Errno error) noexcept -> Reading { return ::foundation::core::err(error); });
+    }
+
+    // The CPU time of one thread of the calling process, in nanoseconds: the
+    // clock that pthread_getcpuclockid() names (detail::thread_cpu_clockid_of).
+    // The kernel reads it with task_sched_runtime(), which adds the current
+    // slice of a thread that runs.  So a thread that spins on a core with no
+    // tick reads its CPU time up to the read.  The first number of the
+    // schedstat file of a thread in procfs moves only at a tick or at a
+    // switch, so on a nohz_full core it can be late by up to 1 s.
+    //
+    // The kernel refuses with EINVAL the thread of another process and a
+    // thread that exited.  It reads the calling thread for the id 0, and an id
+    // from detail::thread_cpuclock_ids up does not decode back.  So the read
+    // refuses these two with EINVAL and reads no clock.  The read of the
+    // thread of the reader itself reads the same clock as read().  A thread
+    // CPU clock is not clamped, so a reading here moves no floor.
+    [[nodiscard]] ::foundation::core::Result<result_type, ::foundation::os::Errno>
+    read_of(eff::cap::Nondet, ::fixy::process::ThreadId thread) const noexcept
+        requires(Source == ClockSource_v::ThreadCpu)
+    {
+        using Reading = ::foundation::core::Result<result_type, ::foundation::os::Errno>;
+        const auto number = static_cast<std::uint32_t>(thread);
+        if (number == 0 || number >= detail::thread_cpuclock_ids) {
+            return ::foundation::core::err(::foundation::os::Errno::einval);
+        }
+        return detail::read_clock_nanos(key_, detail::thread_cpu_clockid_of(number))
+            .match([](std::uint64_t raw) noexcept -> Reading { return detail::clock_stamp_access::stamp<Source>(raw); },
+                   [](::foundation::os::Errno error) noexcept -> Reading { return ::foundation::core::err(error); });
     }
 
     // The reader stays in the frame that minted it.  The gate of the mint

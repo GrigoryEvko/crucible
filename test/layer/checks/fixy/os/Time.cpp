@@ -147,6 +147,25 @@ static_assert(!std::is_default_constructible_v<PtpDeviceDoor> && !std::is_copy_c
 static_assert(std::to_underlying(detail::ptp_clockid_from_fd(3)) == -29);
 static_assert((~static_cast<unsigned int>(std::to_underlying(detail::ptp_clockid_from_fd(3))) >> 3u) == 3u);
 
+// The CPU clock of thread 1234 is (~1234 << 3) | 6, which is -9874 as a
+// clockid_t, the id that pthread_getcpuclockid() gives.  The kernel's decode
+// gives the thread back, and so it does for the last id that read_of admits.
+// The id 0 gives -2, which the kernel reads as the calling thread.
+static_assert(std::to_underlying(detail::thread_cpu_clockid_of(1234)) == -9874);
+static_assert((std::to_underlying(detail::thread_cpu_clockid_of(1234)) & 7) == 6);
+static_assert(~(std::to_underlying(detail::thread_cpu_clockid_of(1234)) >> 3) == 1234);
+static_assert(~(std::to_underlying(detail::thread_cpu_clockid_of(detail::thread_cpuclock_ids - 1)) >> 3)
+              == static_cast<std::int32_t>(detail::thread_cpuclock_ids - 1));
+static_assert(std::to_underlying(detail::thread_cpu_clockid_of(0)) == -2);
+
+// Only the reader of the thread CPU clock reads the clock of another thread.
+template <ClockSource_v Source>
+concept ReadsAnotherThread = requires(ClockReader<Source> const& reader, eff::cap::Nondet nondet,
+                                      ::fixy::process::ThreadId thread) { reader.read_of(nondet, thread); };
+static_assert(ReadsAnotherThread<ClockSource_v::ThreadCpu>);
+static_assert(!ReadsAnotherThread<ClockSource_v::Monotonic>);
+static_assert(!ReadsAnotherThread<ClockSource_v::ProcessCpu>);
+
 // Each source that clock_gettime serves has the id of its clock, and each
 // other source has none.
 static_assert(clockid_for(ClockSource_v::Monotonic) == ClockId::monotonic);
