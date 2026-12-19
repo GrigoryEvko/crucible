@@ -9279,6 +9279,11 @@ fixy_neg_compile_test(neg_os_fs_rename_fault_scope_copy
   "use of deleted function"
   "a scope is the one rename fault of its thread")
 
+# The listings over the handle of a directory: the byte order of the sorted
+# list, two listings of one handle, the order of the kernel, the bound of the
+# sorted list, and a handle that holds no descriptor.
+fixy_test(test_os_directory_listing)
+
 # The temporary directory door, with no TMPDIR and with TMPDIR set to the
 # directory of the test.
 fixy_test(test_os_temporary_directory)
@@ -9425,6 +9430,21 @@ fixy_neg_compile_test(neg_os_fs_sync_parent_dir_of_a_file
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_read
   "no matching function for call to .read_full\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .\\(.*\\) == .* \\[with Held = .*Needed = fixy::os::RightSet::read\\]. evaluated to .false.")
+# The listings over the handle of a directory: the order of the kernel asks
+# for Nondet, the sorted list asks for Alloc, each listing asks for the right
+# list, and a visitor stores no name of an entry outside the listing.
+fixy_neg_compile_test(neg_os_fs_list_without_nondet
+  "no matching function for call to .for_each_entry\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>.")
+fixy_neg_compile_test(neg_os_fs_sorted_list_without_alloc
+  "no matching function for call to .list_entries\\(\\{anonymous\\}::ReadCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Alloc>.")
+fixy_neg_compile_test(neg_os_fs_list_without_list_right
+  "no matching function for call to .for_each_entry\\(\\{anonymous\\}::ReadCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
+  "the expression .* \\[with Held = .*Needed = fixy::os::RightSet::list\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_fs_list_keeps_a_name
+  "use of deleted function .void fixy::fs::for_each_entry\\(const Ctx&, DirectoryRef<Rights>, Visitor&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_file_fsync
   "no matching function for call to .sync<fixy::fs::sync_op::Fsync>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir> \\[with SyncOp = fixy::fs::sync_op::Fsync\\]. evaluated to .false.")

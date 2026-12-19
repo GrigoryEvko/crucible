@@ -236,6 +236,10 @@ enum class RightSet : std::uint64_t {
     transfer = std::uint64_t{1} << 9U,
     // io_uring_enter and io_uring_register on a ring of io_uring.
     ring_enter = std::uint64_t{1} << 10U,
+    // A listing of the entries of a directory.  A listing reads a new open
+    // of the directory and not the offset of the handle, so a duplicate of a
+    // directory can hold the right.
+    list = std::uint64_t{1} << 11U,
     ioctl_ptp = std::uint64_t{1} << 32U,
     ioctl_socket = std::uint64_t{1} << 33U,
     ioctl_perf = std::uint64_t{1} << 34U,

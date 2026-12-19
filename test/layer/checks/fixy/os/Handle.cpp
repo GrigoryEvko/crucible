@@ -157,7 +157,7 @@ using AnySocket = kind::Socket<NotAKind>;
 
 inline constexpr RightSet kEachCall = RightSet::read | RightSet::write | RightSet::seek | RightSet::map
                                     | RightSet::map_exec | RightSet::sync | RightSet::lookup | RightSet::create
-                                    | RightSet::remove | RightSet::ioctl_ptp | RightSet::ioctl_socket
+                                    | RightSet::remove | RightSet::list | RightSet::ioctl_ptp | RightSet::ioctl_socket
                                     | RightSet::ioctl_perf;
 
 // The rights that a duplicate of a kind can hold, when its borrow holds each
@@ -218,6 +218,7 @@ static_assert(!duplicates<kind::File, RightSet::map | RightSet::write>);
 static_assert(!duplicates<kind::CharacterDevice, RightSet::read>
               && !duplicates<kind::CharacterDevice, RightSet::write>);
 static_assert(duplicates<kind::Directory, RightSet::lookup | RightSet::create | RightSet::remove>);
+static_assert(duplicates<kind::Directory, RightSet::list>, "a listing reads a new open, not the offset of the handle");
 static_assert(duplicates<kind::SealedMemory, RightSet::map>
               && !duplicates<kind::SealedMemory, RightSet::read | RightSet::write | RightSet::map>);
 

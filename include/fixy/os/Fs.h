@@ -141,9 +141,11 @@ inline constexpr ::fixy::os::RightSet temporary_file_rights = ::fixy::os::RightS
                                                             | ::fixy::os::RightSet::map;
 
 // The rights of a directory: a lookup of a path beneath it, a create and a
-// remove of an entry, and the sync that flushes its entries.
+// remove of an entry, the sync that flushes its entries, and a listing of
+// its entries.
 inline constexpr ::fixy::os::RightSet directory_rights = ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
-                                                       | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::sync;
+                                                       | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::sync
+                                                       | ::fixy::os::RightSet::list;
 
 // The handle of a directory.
 using DirectoryHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, directory_rights>;
@@ -1637,6 +1639,98 @@ remove_entries_below(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
         ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::unlinkat>(
             ctx),
         directory);
+}
+
+// Listings
+//   for_each_entry and list_entries give the entries of the directory of a
+//   borrow, as the doors of foundation/os/Directory.h give the entries of the
+//   directory of a path.  for_each_entry gives them in the order of the
+//   kernel, which changes from host to host, so its context owns Nondet.
+//   list_entries gives at most a bound of them in the byte order of their
+//   names, in storage of the allocation door, so its context owns Alloc.  The
+//   read of the records can park the caller on the disk, so each context
+//   owns IO and Block, and each door asks for the right list.
+//
+//   Each listing opens "." relative to the directory one more time and reads
+//   the new descriptor, so the offset of the handle does not move, and two
+//   listings of one handle each give each entry.  The borrow of a handle that
+//   holds no descriptor gives the open step with ebadf, and the door makes no
+//   system call.  The other errors, and the rules of a visitor, are the ones
+//   of foundation/os/Directory.h.
+
+// A context that can list a directory in the order of the kernel.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsEntryListing =
+    eff::IsCtx<Ctx> && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::list>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::IO> && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::Nondet>;
+
+// A context that can list a directory in the byte order of the names.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsSortedListing =
+    eff::IsCtx<Ctx> && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::list>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::Alloc> && eff::CtxOwnsCapability<Ctx, eff::Effect::IO>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
+
+namespace detail {
+
+// The open number of the borrow dir of a listing, or the open step with the
+// error of the borrow, such as ebadf for a handle that holds no descriptor.
+template <::fixy::os::RightSet Rights>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::ListingError>
+listing_number_(DirectoryRef<Rights> dir) noexcept {
+    return ::fixy::os::detail::HandleDoor::number_of(dir).map_err([](::foundation::os::Errno error) noexcept {
+        return ::foundation::os::ListingError{.step = ::foundation::os::ListingStep::open, .error = error};
+    });
+}
+
+}  // namespace detail
+
+// Gives each entry of the directory of dir to visit, in the order of the
+// kernel (the listings).  The cost is one open, one getdents64 call for each
+// buffer of records, one call of visit for each entry, and one close.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, ::foundation::os::EntryVisitor Visitor>
+    requires CtxFitsEntryListing<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::ListingError>
+for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) noexcept {
+    ::foundation::linear::lend_kept(visit);
+    CRUCIBLE_TRY(directory, detail::listing_number_(dir));
+    return ::foundation::os::detail::list_directory_at_(eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                                        eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
+                                                        eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), directory,
+                                                        ::foundation::os::detail::erase_visitor_(visit));
+}
+
+// A visitor that holds a linear value by value binds to this overload, so the
+// refusal gives its reason.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visitor>
+    requires CtxFitsEntryListing<Ctx, Rights>
+              && std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::os::DirectoryEntry const&>
+              && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
+void for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A visitor that can store an entry outside the listing binds to this
+// overload, so the refusal gives its reason.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visitor>
+    requires CtxFitsEntryListing<Ctx, Rights>
+              && std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::os::DirectoryEntry const&>
+              && ::foundation::linear::HoldsNoLinearValue<Visitor>
+              && (!::foundation::core::StoresNoBorrowOutside<Visitor>)
+void for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// The entries of the directory of dir in the byte order of their names (the
+// listings), with at most bound entries.  A directory with more entries gives
+// the capacity step, and an error gives no list.  Complexity: one open, one
+// getdents64 call for each buffer of records, one append for each entry, a
+// sort of n log n compares of names, and one close.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsSortedListing<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<::foundation::os::EntryList, ::foundation::os::ListingError>
+list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBound bound) noexcept {
+    CRUCIBLE_TRY(directory, detail::listing_number_(dir));
+    return ::foundation::os::detail::list_entries_at_(
+        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx), eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+        eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), directory, bound);
 }
 
 // Temporary directory
