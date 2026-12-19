@@ -117,13 +117,15 @@ def ab_cases(expect: testing.Expect) -> None:
     result = bench_compare.ab_runs(run_dropped, 2, said.append)
     status, lines = bench_compare.ab_lines(result, 2)
     expect(
-        f"an A/B counts each report apart, and the refusal names the report that fell short: {lines[0]}",
-        len(result.pairs) == 2 * bench_compare.AB_RUN_FACTOR
+        f"an A/B counts each report apart, stops when a report cannot reach its clean pairs in the pairs that are "
+        f"left, and the refusal names that report: {lines[0]} {said[-1]}",
+        len(result.pairs) == 2 * bench_compare.AB_RUN_FACTOR - 2 + 1
         and len(result.clean_pairs("push")) == len(result.pairs)
         and status == 1
         and lines[0]
-        == "loop bench: REFUSED, 1 of 2 reports fell short after 6 pairs of at most 6: pop (0 of 2 clean pairs).  "
-        "Run the A/B again on a quiet host",
+        == "loop bench: REFUSED, 1 of 2 reports fell short after 5 pairs of at most 6: pop (0 of 2 clean pairs).  "
+        "Run the A/B again on a quiet host"
+        and said[-1] == "loop bench: the A/B stops: the reports pop cannot reach 2 clean pairs, with 1 pair left",
     )
     final_order: list[str] = []
 

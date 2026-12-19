@@ -35,7 +35,9 @@ The rounds
     again on its claim until each report has them, or until ROUNDS *
     ROUND_FACTOR rounds.  It stops at the first round with an exit other
     than 0, with no pin, or with no report, because a round more does not
-    change that.  rounds_record() gives the record of the rounds: for each
+    change that.  It also stops when a report cannot reach its copies in
+    the rounds that are left (hopeless_reports()).  rounds_record() gives
+    the record of the rounds: for each
     report its copies, the rounds that it needed, its drops by kind, the
     median of its p50 with the first and the third quartile, the median of
     its p99, its largest max, and the notes.  rounds_lines() refuses the
@@ -535,7 +537,28 @@ def run_rounds(
             say(f"{VOICE}: in the round {record.run}, {line}")
         if is_complete(records, needed):
             break
+        left = limit - len(records)
+        hopeless = hopeless_reports(records, needed, left)
+        if hopeless:
+            say(
+                f"{VOICE}: the rounds stop at {record.run}: the reports {', '.join(hopeless)} cannot reach {needed} "
+                f"clean copies, with {counted(left, 'round')} left"
+            )
+            break
     return tuple(records)
+
+
+def hopeless_reports(records: Sequence[RunRecord], needed: int, left: int) -> list[str]:
+    """Return each report that cannot reach `needed` clean copies in the `left` rounds that are left (the rounds).
+
+    A report has its copies so far, and at most one more copy in each round that is left.  Complexity: O(n * r) in
+    the reports and the rounds.
+    """
+    return [
+        name
+        for name in report_names(records)
+        if sum(record.clean_report(name) is not None for record in records) + left < needed
+    ]
 
 
 def tick_note() -> str:

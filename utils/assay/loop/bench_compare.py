@@ -21,8 +21,9 @@ The A/B
     report are clean: each run is usable, and neither drops the report (the
     judgment of assay.loop.bench_record).  A run that does not count and
     each drop of a report are said with their reasons.  The A/B stops when
-    each report has `pairs` clean pairs, or after pairs * AB_RUN_FACTOR
-    pairs.  ab_lines() refuses a report with fewer than `pairs` clean
+    each report has `pairs` clean pairs, after pairs * AB_RUN_FACTOR
+    pairs, or when a report cannot reach its clean pairs in the pairs that
+    are left.  ab_lines() refuses a report with fewer than `pairs` clean
     pairs, and it names each such report.  For each report it gives the
     median p50 of A and of B over its clean pairs, the change of the
     medians, and the range of the change of each pair.  It decides only
@@ -175,8 +176,8 @@ def ab_runs(
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
     assay.loop.bench_record).  A run that does not count and each drop of a report are said with their reasons.  The
-    runs stop at pairs * AB_RUN_FACTOR pairs, or at a run that is final (is_final of assay.loop.bench_record).
-    Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
+    runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final (is_final of assay.loop.bench_record), or when a
+    report cannot reach its clean pairs in the pairs that are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
     ran: list[Pair] = []
     while len(ran) < pairs * AB_RUN_FACTOR:
@@ -198,7 +199,16 @@ def ab_runs(
             for line in record.drop_lines():
                 say(f"{VOICE}: in the run {record.run}, {line}")
         ran.append((records["A"], records["B"]))
-        if AbResult(tuple(ran)).is_done(pairs):
+        result = AbResult(tuple(ran))
+        if result.is_done(pairs):
+            break
+        left = pairs * AB_RUN_FACTOR - len(ran)
+        hopeless = [name for name in result.names() if len(result.clean_pairs(name)) + left < pairs]
+        if hopeless:
+            say(
+                f"{VOICE}: the A/B stops: the reports {', '.join(hopeless)} cannot reach {pairs} clean pairs, with "
+                f"{bench_record.counted(left, 'pair')} left"
+            )
             break
     return AbResult(tuple(ran))
 

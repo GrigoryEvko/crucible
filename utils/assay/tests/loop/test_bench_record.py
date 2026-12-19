@@ -243,12 +243,31 @@ def rounds_cases(expect: testing.Expect) -> None:
     records = bench_record.run_rounds(lambda: next(short), 2, said.append)
     status, lines = bench_record.rounds_lines(bench_record.rounds_record(records, 2, "bench_a", 1794835123.0))
     expect(
-        f"rounds stop at their limit, and the refusal names the report that fell short: {len(records)} {lines[0]}",
-        len(records) == 2 * bench_record.ROUND_FACTOR
+        f"rounds stop when a report cannot reach its copies in the rounds that are left, one round before their "
+        f"limit here, and the refusal names that report: {len(records)} {lines[0]} {said[-1]}",
+        len(records) == 2 * bench_record.ROUND_FACTOR - 2 + 1
         and status == 1
         and lines[0]
-        == "loop bench: REFUSED, 1 of 2 reports fell short after 6 rounds of at most 6: pop (0 of 2 clean copies, "
-        "dropped: steal 6)",
+        == "loop bench: REFUSED, 1 of 2 reports fell short after 5 rounds of at most 6: pop (0 of 2 clean copies, "
+        "dropped: steal 5)"
+        and said[-1]
+        == "loop bench: the rounds stop at s5: the reports pop cannot reach 2 clean copies, with 1 round left",
+    )
+    late = iter(
+        [round_of(f"t{count}", 10.0, {"pop": bench_record.DROP_STEAL} if count <= 3 else None) for count in range(1, 9)]
+    )
+    records = bench_record.run_rounds(lambda: next(late), 2, said.append)
+    expect(
+        f"a report that can still reach its copies keeps the rounds going: {[item.run for item in records]}",
+        [item.run for item in records] == ["t1", "t2", "t3", "t4", "t5"],
+    )
+    stuck = iter([round_of(f"u{count}", 10.0, {"pop": bench_record.DROP_STEAL}) for count in range(1, 20)])
+    records = bench_record.run_rounds(lambda: next(stuck), bench_record.ROUNDS, said.append)
+    expect(
+        f"with the copies of record, a report dropped in each round stops the rounds after "
+        f"{bench_record.ROUNDS * bench_record.ROUND_FACTOR - bench_record.ROUNDS + 1} of at most "
+        f"{bench_record.ROUNDS * bench_record.ROUND_FACTOR}: {len(records)}",
+        len(records) == bench_record.ROUNDS * bench_record.ROUND_FACTOR - bench_record.ROUNDS + 1,
     )
     final = iter([round_of("f1", 10.0, exit_status=3), round_of("f2", 10.0)])
     records = bench_record.run_rounds(lambda: next(final), 2, said.append)
