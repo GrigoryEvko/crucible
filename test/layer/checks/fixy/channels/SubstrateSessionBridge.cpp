@@ -13,8 +13,8 @@ struct UserBrand {};
 
 using Spsc =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64, UserTag, UserBrand>;
-using Mpsc =
-    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag, UserBrand>;
+using Mpsc = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag,
+                                                     UserBrand, ::fixy::concurrent::LaneCount{2}>;
 
 static_assert(std::is_same_v<end_for_t<Spsc, Direction::Producer>, typename Spsc::ProducerEnd>);
 static_assert(std::is_same_v<end_for_t<Spsc, Direction::Consumer>, typename Spsc::ConsumerEnd>);

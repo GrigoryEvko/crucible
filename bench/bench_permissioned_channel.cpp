@@ -5,9 +5,10 @@
 //               thread, and try_pop of its consumer handle on one worker
 //   spsc pop    try_pop of the consumer handle on the main thread, and try_push
 //               of the producer handle on one worker
-//   mpsc push   try_push of a producer handle of an MPSC channel on the main
+//   mpsc push   try_push of a producer handle of a merge channel on the main
 //               thread and on each worker but the last, and try_pop of the
-//               consumer handle on the last worker
+//               consumer handle on the last worker.  The merge holds one lane
+//               of kCapacity cells for each producer.
 //   mpsc pop    try_pop of the consumer handle on the main thread, and try_push
 //               of a producer handle on each worker
 //   A push into a full ring and a pop of an empty ring wait with the spin hint.
@@ -348,10 +349,11 @@ template <std::uint32_t Threads, std::size_t... Producers>
 [[nodiscard]] RowResult mpsc_push_row(bench::Spread const& spread, bench::Run run,
                                       std::index_sequence<Producers...> /*producers*/) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscBenchTag>>();
-    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root)>;
+    // One lane for the main thread and one for each worker that pushes.
+    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root), cc::LaneCount{Threads - 1}>;
     RowControl control{};
     auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(std::move(root));
+        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
     Mpsc channel{std::move(producer_root)};
     eff::cap::Nondet const merge = eff::testing::test().nondet;
     RowResult result{};
@@ -392,10 +394,11 @@ template <std::uint32_t Threads, std::size_t... Producers>
 [[nodiscard]] RowResult mpsc_pop_row(bench::Spread const& spread, bench::Run run,
                                      std::index_sequence<Producers...> /*producers*/) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscBenchTag>>();
-    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root)>;
+    // One lane for each worker, and each worker pushes.
+    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root), cc::LaneCount{Threads - 1}>;
     RowControl control{};
     auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(std::move(root));
+        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
     Mpsc channel{std::move(producer_root)};
     eff::cap::Nondet const merge = eff::testing::test().nondet;
     RowResult result{};

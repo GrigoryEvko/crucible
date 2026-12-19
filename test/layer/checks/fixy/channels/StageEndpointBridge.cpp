@@ -84,7 +84,8 @@ static_assert(StageHandlesMatchEndpoints<&int_stage_body, ConsEp, ProdEp>);
 // by reference to const, which is the producer pole, so the body is a
 // stage and the endpoint mint takes the MPSC producer endpoint.
 struct UTagMpsc {};
-using ChMpsc = concurrent::PermissionedChannel<concurrent::ChannelForm::merge, int, 64, UTagMpsc, UBrand>;
+using ChMpsc = concurrent::PermissionedChannel<concurrent::ChannelForm::merge, int, 64, UTagMpsc, UBrand,
+                                               concurrent::LaneCount{2}>;
 using MpscProdEp = Endpoint<ChMpsc, Direction::Producer, FgCtx, OutOf<ChMpsc>>;
 
 inline void feed_mpsc_body(InOf<Ch1>&&, OutOf<ChMpsc>&&) noexcept {}

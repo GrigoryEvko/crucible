@@ -80,14 +80,17 @@ template <class Value>
     return std::move(lent).expect("the channel lends a producer while no exclusive is out");
 }
 
-// Two producers push into one ring, and the pop gives a Box of each object.
-// A full ring gives the Box of the push back, with its object.  The consumer
-// frame is the outer frame, and the two producer frames take the consumer
-// handle by move.
+// Two producers push into a merge of two lanes of two cells, and the pop
+// gives a Box of each object.  A full lane gives the Box of the push back,
+// with its object.  The consumer frame is the outer frame, and the two
+// producer frames take the consumer handle by move.  One thread runs the
+// frames, so the first producer claims the first lane and the second producer
+// the second lane, and the consumer takes the lane of its cursor until it is
+// empty, the first lane first (fixy/concurrent/MergeRing.h).
 void push_pop_and_full_ring(fixy::TestRunnerCtx const& test) noexcept {
     {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, ParcelTag>>();
-        using Channel = c::box_channel_t<Parcel, 2, decltype(root)>;
+        using Channel = c::box_channel_t<Parcel, 2, decltype(root), c::LaneCount{2}>;
         // The two ends have the shapes that a stage reads, with a Box as the
         // payload, and they name one channel.  The handles of the frames read
         // the same in the body below.
@@ -96,8 +99,9 @@ void push_pop_and_full_ring(fixy::TestRunnerCtx const& test) noexcept {
         static_assert(std::is_same_v<c::producer_handle_value_t<Channel::ProducerEnd>, fixy::Box<Parcel>>);
         static_assert(std::is_same_v<c::consumer_handle_value_t<Channel::ConsumerEnd>, fixy::Box<Parcel>>);
         static_assert(c::HandlesShareChannel<Channel::ProducerEnd, Channel::ConsumerEnd>);
-        // Each end states the capacity of the channel.
-        static_assert(Channel::ProducerEnd::channel_capacity == 2 && Channel::ConsumerEnd::channel_capacity == 2);
+        // Each end states the capacity of the channel: the cells of each lane
+        // times the count of the lanes.
+        static_assert(Channel::ProducerEnd::channel_capacity == 4 && Channel::ConsumerEnd::channel_capacity == 4);
         static_assert(!std::is_copy_constructible_v<Channel::ProducerEnd>);
         static_assert(!std::is_move_assignable_v<Channel::ConsumerEnd>);
         static_assert(!std::is_move_constructible_v<Channel>);
@@ -119,22 +123,26 @@ void push_pop_and_full_ring(fixy::TestRunnerCtx const& test) noexcept {
                             static_assert(std::is_same_v<c::producer_handle_value_t<Producer>, fixy::Box<Parcel>>);
                             static_assert(std::is_same_v<c::consumer_handle_value_t<Consumer>, fixy::Box<Parcel>>);
                             static_assert(c::HandlesShareChannel<Producer, Consumer>);
-                            static_assert(Producer::channel_capacity == 2 && Consumer::channel_capacity == 2);
+                            static_assert(Producer::channel_capacity == 4 && Consumer::channel_capacity == 4);
                             static_assert(!std::is_copy_constructible_v<Producer>);
                             static_assert(!std::is_move_assignable_v<Consumer>);
                             static_assert(c::is_merge_consumer_handle_v<Consumer>);
                             CRUCIBLE_TEST_ASSERT(test, channel.outstanding_producers() == 2);
+                            CRUCIBLE_TEST_ASSERT(test, first.lane() != second.lane());
                             CRUCIBLE_TEST_ASSERT(test, consumer.try_pop(kMerge).is_none());
                             CRUCIBLE_TEST_ASSERT(test, first.try_push(make_parcel(1)).is_none());
                             CRUCIBLE_TEST_ASSERT(test, second.try_push(make_parcel(2)).is_none());
-                            fixy::Option<fixy::Box<Parcel>> const refused = first.try_push(make_parcel(3));
-                            CRUCIBLE_TEST_ASSERT(test, label_of(refused) == 3);
-                            CRUCIBLE_TEST_ASSERT(test, live_parcels.load_acquire() == 3);
+                            CRUCIBLE_TEST_ASSERT(test, first.try_push(make_parcel(3)).is_none());
+                            fixy::Option<fixy::Box<Parcel>> const refused = first.try_push(make_parcel(4));
+                            CRUCIBLE_TEST_ASSERT(test, label_of(refused) == 4);
+                            CRUCIBLE_TEST_ASSERT(test, live_parcels.load_acquire() == 4);
 
                             fixy::Option<fixy::Box<Parcel>> const one = consumer.try_pop(kMerge);
                             fixy::Option<fixy::Box<Parcel>> const two = consumer.try_pop(kMerge);
+                            fixy::Option<fixy::Box<Parcel>> const three = consumer.try_pop(kMerge);
                             CRUCIBLE_TEST_ASSERT(test, label_of(one) == 1);
-                            CRUCIBLE_TEST_ASSERT(test, label_of(two) == 2);
+                            CRUCIBLE_TEST_ASSERT(test, label_of(two) == 3);
+                            CRUCIBLE_TEST_ASSERT(test, label_of(three) == 2);
                             CRUCIBLE_TEST_ASSERT(test, consumer.try_pop(kMerge).is_none());
                             ::foundation::linear::drop(std::move(consumer));
                         })));
@@ -146,11 +154,12 @@ void push_pop_and_full_ring(fixy::TestRunnerCtx const& test) noexcept {
 
 // The end of the last producer handle closes the channel, and the end of a
 // different producer does not.  try_receive gives each Box that the ring still
-// holds, and then Closed.
+// holds, and then Closed.  The two producers push into two lanes, so the test
+// takes their Boxes in either order.
 void receive_to_the_end_of_the_stream(fixy::TestRunnerCtx const& test) noexcept {
     {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, ParcelTag>>();
-        using Channel = c::box_channel_t<Parcel, 4, decltype(root)>;
+        using Channel = c::box_channel_t<Parcel, 4, decltype(root), c::LaneCount{2}>;
         auto [producer_root, consumer_perm] =
             perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
         Channel channel{std::move(producer_root)};
@@ -164,10 +173,11 @@ void receive_to_the_end_of_the_stream(fixy::TestRunnerCtx const& test) noexcept 
                 CRUCIBLE_TEST_ASSERT(test, second.try_push(make_parcel(6)).is_none());
             })));
             CRUCIBLE_TEST_ASSERT(test, channel.is_closed());
-            fixy::Option<fixy::Box<Parcel>> const fifth = consumer.try_receive(kMerge).ok();
-            fixy::Option<fixy::Box<Parcel>> const sixth = consumer.try_receive(kMerge).ok();
-            CRUCIBLE_TEST_ASSERT(test, label_of(fifth) == 5);
-            CRUCIBLE_TEST_ASSERT(test, label_of(sixth) == 6);
+            fixy::Option<fixy::Box<Parcel>> const one = consumer.try_receive(kMerge).ok();
+            fixy::Option<fixy::Box<Parcel>> const other = consumer.try_receive(kMerge).ok();
+            bool const is_each_box_once =
+                (label_of(one) == 5 && label_of(other) == 6) || (label_of(one) == 6 && label_of(other) == 5);
+            CRUCIBLE_TEST_ASSERT(test, is_each_box_once);
             CRUCIBLE_TEST_ASSERT(test, consumer.try_receive(kMerge).err() == fixy::some(c::NoItem::Closed));
             ::foundation::linear::drop(std::move(consumer));
         });
@@ -180,7 +190,7 @@ void receive_to_the_end_of_the_stream(fixy::TestRunnerCtx const& test) noexcept 
 void end_of_channel_ends_each_object(fixy::TestRunnerCtx const& test) noexcept {
     {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, ParcelTag>>();
-        using Channel = c::box_channel_t<Parcel, 4, decltype(root)>;
+        using Channel = c::box_channel_t<Parcel, 4, decltype(root), c::LaneCount{2}>;
         auto [producer_root, consumer_perm] =
             perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
         Channel channel{std::move(producer_root)};
@@ -224,14 +234,16 @@ private:
     return fixy::mint_box<Entry>(eff::testing::test().alloc, label);
 }
 
-// The end of the channel drains the ring of the words under it, and the drain
-// gives each word the oldest first, so the entries end in the order of their
-// pushes, across two producers.
+// The end of the channel drains the ring of the words under it.  The drain
+// gives the words lane by lane, in the order of the lane indexes, and the words
+// of each lane in the order of their pushes.  The first producer claims the
+// first lane, so its two entries end first, and then the entry of the second
+// producer.
 void drain_gives_each_item_in_order(fixy::TestRunnerCtx const& test) noexcept {
     end_count = 0;
     {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, WordTag>>();
-        using Channel = c::box_channel_t<Entry, 4, decltype(root)>;
+        using Channel = c::box_channel_t<Entry, 4, decltype(root), c::LaneCount{2}>;
         auto [producer_root, consumer_perm] =
             perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
         Channel channel{std::move(producer_root)};
@@ -248,13 +260,9 @@ void drain_gives_each_item_in_order(fixy::TestRunnerCtx const& test) noexcept {
         CRUCIBLE_TEST_ASSERT(test, end_count == 0);
     }
     CRUCIBLE_TEST_ASSERT(test, end_count == 3);
-    std::uint64_t expected = 11;
-    bool is_in_order = true;
-    for (std::uint64_t const label : end_log) {
-        if (expected < 14) is_in_order = is_in_order && label == expected;
-        ++expected;
-    }
-    CRUCIBLE_TEST_ASSERT(test, is_in_order);
+    CRUCIBLE_TEST_ASSERT(test, end_log.at(fixy::index<0>()) == 11);
+    CRUCIBLE_TEST_ASSERT(test, end_log.at(fixy::index<1>()) == 13);
+    CRUCIBLE_TEST_ASSERT(test, end_log.at(fixy::index<2>()) == 12);
 }
 
 // A drain while a handle of one role lives ends the process, so no handle can
@@ -268,7 +276,7 @@ void drain_refuses_a_live_handle(fixy::TestRunnerCtx const& test) noexcept {
         test,
         []() noexcept {
             auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, WordTag>>();
-            using Channel = c::box_channel_t<Parcel, 4, decltype(root)>;
+            using Channel = c::box_channel_t<Parcel, 4, decltype(root), c::LaneCount{2}>;
             auto [producer_root, consumer_perm] =
                 perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
             fixy::Box<Channel> channel = fixy::mint_box<Channel>(eff::testing::test().alloc, std::move(producer_root));
@@ -287,7 +295,7 @@ void drain_refuses_a_live_handle(fixy::TestRunnerCtx const& test) noexcept {
         test,
         []() noexcept {
             auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, WordTag>>();
-            using Channel = c::channel_t<std::uint64_t, 4, decltype(root)>;
+            using Channel = c::channel_t<std::uint64_t, 4, decltype(root), c::LaneCount{2}>;
             auto [producer_root, consumer_perm] =
                 perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
             Channel channel{std::move(producer_root)};
@@ -409,7 +417,7 @@ void three_threads_move_many_boxes(fixy::TestRunnerCtx const& test) noexcept {
     ParcelCount count{};
     {
         auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, BulkTag>>();
-        using BulkChannel = c::box_channel_t<Parcel, 64, decltype(root)>;
+        using BulkChannel = c::box_channel_t<Parcel, 64, decltype(root), c::LaneCount{kProducers}>;
         auto [producer_root, consumer_perm] =
             perm::mint_permission_split<BulkChannel::producer_tag, BulkChannel::consumer_tag>(std::move(root));
         BulkChannel channel{std::move(producer_root)};

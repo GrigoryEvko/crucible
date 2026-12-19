@@ -235,8 +235,12 @@ public:
     // move empties the source, and a push of an empty lease ends the process.
     // release() gives the lane back, and the end of a lease that still holds
     // its lane gives it back too, so no lane stays claimed with no lease.
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::authority{}]]
-                       [[= ::foundation::transfer::not_shareable{}]] LaneLease final {
+    // The lease guards its claim as the share of a pool of foundation/
+    // permissions guards a lend: its end is the release.  So the lease is not
+    // linear, and a holder that ends at the end of its scope, such as the
+    // producer handle of a merge channel, stays not linear.
+    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+        LaneLease final {
         // The ring, with the brand of the leases of its type (LeaseBrand).
         using ring_ref = ::foundation::core::Ref<MergeRing, LeaseBrand<MergeRing>>;
 

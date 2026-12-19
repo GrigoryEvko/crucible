@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease{forge::rvalue<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, foundation::core::BoxCell<int, fixy::concurrent::BoxWordCarrier<int>>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease{forge::rvalue<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, foundation::core::BoxCell<int, fixy::concurrent::BoxWordCarrier<int>>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease>()};
     return 0;
 }

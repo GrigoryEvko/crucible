@@ -158,9 +158,11 @@ void report_wire() noexcept {
                   });
 }
 
+// The merge holds the lanes of the lanes row, and its one producer claims the
+// first lane.
 void report_merge() noexcept {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeBenchTag>>();
-    using Merge = cc::channel_t<Item, kCapacity, decltype(root)>;
+    using Merge = cc::channel_t<Item, kCapacity, decltype(root), kLanes>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(producer_root)};

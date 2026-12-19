@@ -24,7 +24,7 @@ auto keep_the_named_lease() noexcept {
     namespace cc = ::fixy::concurrent;
     auto root =
         ::foundation::permissions::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<int, 8, decltype(root)>;
+    using Merge = cc::channel_t<int, 8, decltype(root), cc::LaneCount{2}>;
     auto tokens =
         ::foundation::permissions::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(tokens.at(::foundation::core::index<0>()))};

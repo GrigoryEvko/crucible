@@ -79,6 +79,19 @@ template <class Received>
     return 1;
 }
 
+// Zero when the two codes are the two items in either order.  The items of
+// two lanes of a merge come in an order of Nondet.  Else it reports the step
+// and gives one.
+[[nodiscard]] int expect_codes_in_either_order(::fixy::TextView what, int first_got, int second_got, int one_item,
+                                               int other_item) noexcept {
+    bool const is_in_order = first_got == one_item && second_got == other_item;
+    bool const is_swapped = first_got == other_item && second_got == one_item;
+    if (is_in_order || is_swapped) return 0;
+    ::fixy::report(::fixy::Sink::Err, "{}: the receives gave {} and {}, want {} and {} in either order\n", what,
+                   first_got, second_got, one_item, other_item);
+    return 1;
+}
+
 // The value of the producer door of a merge.  The pool lends unless a
 // drained access runs, and no test lends then, so an empty lend ends the
 // process.
@@ -166,10 +179,10 @@ void end_producer(Producer /*ended*/) noexcept {}
 // again, and a withdrawal and a deposit of the producer root keep the state.
 // The consumer moves into the frame of the second producer and then into the
 // frame of the later one, and each of them ends its producer before the read
-// of the end.
+// of the end.  Each producer holds a lane of its own.
 [[nodiscard]] int mpsc_last_producer_closes() noexcept {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-    using Mpsc = cc::channel_t<int, 8, decltype(root)>;
+    using Mpsc = cc::channel_t<int, 8, decltype(root), cc::LaneCount{2}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(std::move(root));
     Mpsc channel{std::move(producer_root)};
@@ -182,8 +195,10 @@ void end_producer(Producer /*ended*/) noexcept {}
                 static_cast<void>(expect_lent(
                     cc::with_producer(channel, merge, [](auto first) noexcept { push_or_spin(first, 1); })));
                 push_or_spin(second, 2);
-                int steps = expect_code("the item of the first producer", code_of(consumer.try_receive(merge)), 1);
-                steps += expect_code("the item of the second producer", code_of(consumer.try_receive(merge)), 2);
+                int const one_received = code_of(consumer.try_receive(merge));
+                int const other_received = code_of(consumer.try_receive(merge));
+                int steps =
+                    expect_codes_in_either_order("the items of the two producers", one_received, other_received, 1, 2);
                 steps += expect_code("a channel with one live producer", code_of(consumer.try_receive(merge)), kEmpty);
                 end_producer(std::move(second));
                 steps +=
@@ -234,7 +249,7 @@ void push_one_item(In&&, Out&& out) noexcept {
 [[nodiscard]] int stage_run_ends_its_handles() noexcept {
     const ::fixy::HotFgCtx ctx = eff::testing::foreground();
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-    using OutChannel = cc::channel_t<int, 8, decltype(root)>;
+    using OutChannel = cc::channel_t<int, 8, decltype(root), cc::LaneCount{1}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<OutChannel::producer_tag, OutChannel::consumer_tag>(std::move(root));
     OutChannel out_channel{std::move(producer_root)};
@@ -483,10 +498,11 @@ struct ParkedRoundDrain {
 // One MPSC round: three producers push their items and end, and the
 // consumer receives each item, in the order of each producer, before Closed.
 // The frame of each producer opens in the frame of the one before it, and the
-// innermost body takes the consumer and the outer producers by move.
+// innermost body takes the consumer and the outer producers by move.  Each
+// producer holds a lane of its own.
 [[nodiscard]] int mpsc_round() noexcept {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-    using Mpsc = cc::channel_t<int, 8, decltype(root)>;
+    using Mpsc = cc::channel_t<int, 8, decltype(root), cc::LaneCount{kMpscProducers}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(std::move(root));
     Mpsc channel{std::move(producer_root)};
@@ -563,10 +579,11 @@ struct OpenGate {
 // One MPSC round on the parked form of the merge: three producers push their
 // items and close, and the consumer receives each item, in the order of each
 // producer, before Closed.  Each producer opens its frame on its own thread,
-// so its parked handle stays in the frame that opened it.
+// so its parked handle stays in the frame that opened it, and it holds a lane
+// of its own.
 [[nodiscard]] int parked_mpsc_round() noexcept {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-    using Mpsc = cc::ParkedChannel<cc::channel_t<int, 8, decltype(root)>>;
+    using Mpsc = cc::ParkedChannel<cc::channel_t<int, 8, decltype(root), cc::LaneCount{kMpscProducers}>>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
     Mpsc channel{std::move(producer_root)};
@@ -709,7 +726,7 @@ void threaded_sink(In&& in, Out&& out) noexcept {
     auto sink_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, SinkTag>>();
     using StartChannel = cc::channel_t<int, 8, decltype(start_root)>;
     using LinkChannel = cc::channel_t<int, 8, decltype(link_root)>;
-    using FanChannel = cc::channel_t<int, 8, decltype(fan_root)>;
+    using FanChannel = cc::channel_t<int, 8, decltype(fan_root), cc::LaneCount{1}>;
     using SinkChannel = cc::channel_t<int, 8, decltype(sink_root)>;
 
     StartChannel start{};
@@ -830,7 +847,7 @@ void threaded_sink(In&& in, Out&& out) noexcept {
     }
     {
         auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-        using Merge = cc::channel_t<int, 8, decltype(root)>;
+        using Merge = cc::channel_t<int, 8, decltype(root), cc::LaneCount{2}>;
         auto [producer_root, consumer_perm] =
             perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
         Merge channel{std::move(producer_root)};

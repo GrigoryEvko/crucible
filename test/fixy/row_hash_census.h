@@ -751,15 +751,16 @@ struct SwmrReaderBrand {};
 struct SwmrWriterBrand {};
 // The tags and the brand of the witnesses of the three forms of the ring
 // channel.  A channel names its form, its tag and the brand of its root, and
-// the lanes form names the count of its lanes.
+// the lanes form and the merge form name the count of their lanes.
 struct SpscWitnessTag {};
 struct MpscWitnessTag {};
 struct LanesWitnessTag {};
 struct ChannelWitnessBrand {};
 using SpscWitness = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 8,
                                                             SpscWitnessTag, ChannelWitnessBrand>;
-using MpscWitness = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 8,
-                                                            MpscWitnessTag, ChannelWitnessBrand>;
+using MpscWitness =
+    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 8, MpscWitnessTag,
+                                            ChannelWitnessBrand, ::fixy::concurrent::LaneCount{2}>;
 using LanesWitness =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::lanes, int, 8, LanesWitnessTag,
                                             ChannelWitnessBrand, ::fixy::concurrent::LaneCount{2}>;
@@ -767,8 +768,9 @@ struct SpscBoxWitnessTag {};
 using SpscBoxWitness = ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::wire, int, 8,
                                                                   SpscBoxWitnessTag, ChannelWitnessBrand>;
 struct MpscBoxWitnessTag {};
-using MpscBoxWitness = ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::merge, int, 8,
-                                                                  MpscBoxWitnessTag, ChannelWitnessBrand>;
+using MpscBoxWitness =
+    ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::merge, int, 8, MpscBoxWitnessTag,
+                                               ChannelWitnessBrand, ::fixy::concurrent::LaneCount{2}>;
 struct PureRegionBrand {};
 // The owner and the role of the one writer of the snapshot witness.  No code
 // makes its proof.

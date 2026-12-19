@@ -27,7 +27,7 @@ auto merge_root() noexcept {
 }
 }  // namespace
 
-using Channel = c::channel_t<int, 8, decltype(merge_root())>;
+using Channel = c::channel_t<int, 8, decltype(merge_root()), c::LaneCount{2}>;
 
 int main() {
     auto [producer_root, consumer] =

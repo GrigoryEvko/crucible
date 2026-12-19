@@ -1,9 +1,10 @@
 // The merge form of the parked channel (fixy/concurrent/ParkedChannel.h over a
 // merge of fixy/concurrent/PermissionedChannel.h).  Three producer threads
-// each open a frame of their own, which lends a share of the pool, and one
-// consumer pops.  Each pop that takes an item notifies room once and wakes one
-// parked producer, the close of the last producer ends the stream, and the
-// close of the consumer wakes each parked producer.
+// each open a frame of their own, which lends a share of the pool and claims a
+// lane, and one consumer pops.  A pop that publishes the tail of a lane
+// notifies the room of that lane and wakes its parked producer.  The close of the last
+// producer ends the stream, and the close of the consumer wakes each parked
+// producer.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -115,15 +116,16 @@ struct NextPlaces {
     }
 };
 
-// Three producers push into a merge of 4 cells with push_waiting, and a slow
-// consumer takes each item with receive_waiting.  The producers park on room,
-// and each pop wakes one of them.  Each producer opens its frame and waits for
+// Three producers push into a merge of three lanes of 4 cells with
+// push_waiting, and a slow consumer takes each item with receive_waiting.  The
+// producers park on the room of their lanes, and a pop that publishes the tail
+// of a lane wakes the producer of that lane.  Each producer opens its frame and waits for
 // the others before its first push, so no producer closes the stream before
 // each one opened.  The stream ends at the close of the last producer, and
 // the items of each producer come in its order.
 void expect_three_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<Item, 4, decltype(root)>>;
+    using Parked = cc::ParkedChannel<cc::channel_t<Item, 4, decltype(root), cc::LaneCount{kProducers}>>;
     static_assert(Parked::is_merge);
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
@@ -169,40 +171,43 @@ void expect_three_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(count.out_of_order == 0);
 }
 
-// Three producers park on a full merge of 2 cells.  The consumer closes after
-// each producer reports its wait and some more turns, and its close must wake
-// each of them: each ends with ConsumerGone.  A close that woke one producer
-// would leave two parked.
+// Three producers park on a full merge of three lanes of 2 cells, each on the
+// room of its own lane.  The consumer closes after the room of each lane counts
+// its producer as a waiter and some more turns, and its close must wake each
+// of them: each ends with ConsumerGone.  A close that woke the room of one
+// lane would leave two parked.  A producer that parked on the room of a lane
+// other than its own would leave the room of its own lane with no waiter, and
+// the consumer would not close.
 void expect_a_consumer_close_wakes_each_parked_producer(::fixy::BgLoadCtx const& ctx) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<Item, 2, decltype(root)>>;
+    using Parked = cc::ParkedChannel<cc::channel_t<Item, 2, decltype(root), cc::LaneCount{kProducers}>>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     Parked channel{std::move(producer_root)};
-    // The count of the producers that start their wait.
-    ::fixy::Atomic<std::uint64_t> waiting{0};
     std::uint64_t const gone =
-        cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &waiting](auto consumer) noexcept {
-            auto wait_to_push = [&channel, &waiting](std::uint64_t producer) noexcept {
-                return [&channel, &waiting, producer](auto const& bg) noexcept {
-                    return expect_lent(
-                        cc::with_producer(channel, nondet_of(bg), [&bg, &waiting, producer](auto handle) noexcept {
-                            std::uint64_t place = 0;
-                            while (handle.try_push(bg, item_of(producer, place)).is_ok()) {
-                                ++place;
-                            }
-                            static_cast<void>(waiting.fetch_add_acq_rel(1));
-                            bool const is_gone = handle.template push_waiting<ParkAtOnce>(bg, item_of(producer, place))
-                                                     .is_err_and([](cc::PushRefusal why) noexcept {
-                                                         return why == cc::PushRefusal::ConsumerGone;
-                                                     });
-                            std::move(handle).close(bg);
-                            return is_gone ? std::uint64_t{1} : std::uint64_t{0};
-                        }));
+        cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel](auto consumer) noexcept {
+            auto wait_to_push = [&channel](std::uint64_t producer) noexcept {
+                return [&channel, producer](auto const& bg) noexcept {
+                    return expect_lent(cc::with_producer(channel, nondet_of(bg), [&bg, producer](auto handle) noexcept {
+                        std::uint64_t place = 0;
+                        while (handle.try_push(bg, item_of(producer, place)).is_ok()) {
+                            ++place;
+                        }
+                        bool const is_gone = handle.template push_waiting<ParkAtOnce>(bg, item_of(producer, place))
+                                                 .is_err_and([](cc::PushRefusal why) noexcept {
+                                                     return why == cc::PushRefusal::ConsumerGone;
+                                                 });
+                        std::move(handle).close(bg);
+                        return is_gone ? std::uint64_t{1} : std::uint64_t{0};
+                    }));
                 };
             };
-            auto close_after_the_waits = [&waiting, owned = std::move(consumer)](auto const& bg) mutable noexcept {
-                wait_until(waiting, kProducers);
+            auto close_after_the_waits = [&channel, owned = std::move(consumer)](auto const& bg) mutable noexcept {
+                for (Parked::lane_index const lane : ::fixy::IndexRange<kProducers>{}) {
+                    while (!channel.has_parked_producer(nondet_of(bg), lane)) {
+                        CRUCIBLE_SPIN_PAUSE;
+                    }
+                }
                 for (std::uint64_t turn = 0; turn < kSettleTurns; ++turn) {
                     CRUCIBLE_SPIN_PAUSE;
                 }
@@ -217,12 +222,12 @@ void expect_a_consumer_close_wakes_each_parked_producer(::fixy::BgLoadCtx const&
     CRUCIBLE_FATAL_INVARIANT(gone == kProducers);
 }
 
-// Two producer threads push Boxes into a merge of 4 Box cells with
-// push_waiting, and a slow consumer takes each Box with receive_waiting.  Each
-// Box comes one time, in the order of its producer, and then the end.
+// Two producer threads push Boxes into a merge of two lanes of 4 Box cells
+// with push_waiting, and a slow consumer takes each Box with receive_waiting.
+// Each Box comes one time, in the order of its producer, and then the end.
 void expect_two_box_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::box_channel_t<Item, 4, decltype(root)>>;
+    using Parked = cc::ParkedChannel<cc::box_channel_t<Item, 4, decltype(root), cc::LaneCount{kBoxProducers}>>;
     static_assert(Parked::is_merge && Parked::moves_its_items);
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));

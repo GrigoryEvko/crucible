@@ -44,10 +44,11 @@
 //   mpsc packed push   the same calls on the ring with packed cells
 //                      (CellSpacing::packed), whose cache line holds the cells
 //                      of some adjacent tickets
-//   mpsc permissioned  try_push of a producer handle of the merge channel of
+//   merge permissioned try_push of a producer handle of the merge channel of
 //   push               fixy/concurrent/PermissionedChannel.h on each producer,
-//                      and try_pop of its consumer handle on the last thread
-//                      (the permissioned rows)
+//                      into the lane that its claim took, and try_pop of its
+//                      consumer handle on the last thread (the permissioned
+//                      rows)
 //   mpsc batch push    try_push_batch of kBatch items from each producer, and
 //                      try_pop_batch of up to kPopBatch items on the consumer
 //   mpsc reference     try_push and try_pop of the pinned MPMCQueue of Erik
@@ -372,7 +373,7 @@ enum class OpKind : std::uint8_t {
     MpscPackedPush,
     MpscBatchPush,
     MpscReferencePush,
-    MpscPermissionedPush,
+    MergePermissionedPush,
     LanesPush,
     LanesPermissionedPush,
     MpscSlowPush,
@@ -1034,7 +1035,7 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
     if constexpr (Kind == OpKind::MpscReferencePush) return ::fixy::TextView{"mpsc reference push"};
-    if constexpr (Kind == OpKind::MpscPermissionedPush) return ::fixy::TextView{"mpsc permissioned push"};
+    if constexpr (Kind == OpKind::MergePermissionedPush) return ::fixy::TextView{"merge permissioned push"};
     if constexpr (Kind == OpKind::LanesPush) return ::fixy::TextView{"lanes push"};
     if constexpr (Kind == OpKind::LanesPermissionedPush) return ::fixy::TextView{"lanes permissioned push"};
     if constexpr (Kind == OpKind::MpscSlowPush) return ::fixy::TextView{"mpsc slow push"};
@@ -1245,14 +1246,10 @@ inline constexpr ::fixy::concurrent::ChannelForm kRowForm =
                                           : ::fixy::concurrent::ChannelForm::merge;
 
 // The channel of a permissioned row of Threads threads and a root of type
-// Root: a merge channel of kRingCapacity cells, or a lanes channel of one lane
-// of kLaneCapacity cells for each producer.
+// Root: a merge channel or a lanes channel, each with one lane of
+// kLaneCapacity cells for each producer, so the two rows hold the same cells.
 template <OpKind Kind, std::uint32_t Threads, class Root>
 struct RowChannel {
-    using type = ::fixy::concurrent::channel_t<Item, kRingCapacity, Root>;
-};
-template <std::uint32_t Threads, class Root>
-struct RowChannel<OpKind::LanesPermissionedPush, Threads, Root> {
     using type = ::fixy::concurrent::channel_t<Item, kLaneCapacity, Root, ::fixy::concurrent::LaneCount{Threads - 1}>;
 };
 
@@ -1614,7 +1611,7 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
             static_cast<void>(rows.append(run_row<Kind>(spread, ThreadCount{2}, ConsumerPlace::OtherL3))
                                   .expect("an op has at most kMaxRows rows"));
         }
-    } else if constexpr (Kind == OpKind::MpscPermissionedPush || Kind == OpKind::LanesPermissionedPush) {
+    } else if constexpr (Kind == OpKind::MergePermissionedPush || Kind == OpKind::LanesPermissionedPush) {
         for (ThreadCount const threads : counts) {
             ::fixy::Option<RowResult> row = run_permissioned_row_of<Kind>(spread, threads);
             if (row.is_none()) continue;
@@ -1800,8 +1797,9 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         run_op_rows<OpKind::MpscPush>(spread, counts, "mpsc push: the last thread is the one consumer", reports);
         run_op_rows<OpKind::MpscPackedPush>(spread, counts,
                                             "mpsc packed push: the ring with packed cells, one consumer", reports);
-        run_op_rows<OpKind::MpscPermissionedPush>(
-            spread, counts, "mpsc permissioned push: the merge channel, each end in the body of its worker", reports);
+        run_op_rows<OpKind::MergePermissionedPush>(
+            spread, counts, "merge permissioned push: the merge channel, a lane and each end in the body of its worker",
+            reports);
         run_op_rows<OpKind::MpscBatchPush>(spread, counts, "mpsc batch push: batches of 16, and batch pops of up to 64",
                                            reports);
         if (kHasMpmcQueueReference) {

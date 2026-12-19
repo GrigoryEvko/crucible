@@ -25,7 +25,7 @@ template <class Value>
 }
 }  // namespace
 
-using Channel = c::channel_t<int, 8, decltype(log_root())>;
+using Channel = c::channel_t<int, 8, decltype(log_root()), c::LaneCount{2}>;
 
 int main() {
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(log_root());

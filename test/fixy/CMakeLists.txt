@@ -6005,13 +6005,13 @@ fixy_neg_compile_test(neg_spsc_ends_held_ends_body_holds_a_linear_value
 # The end of the channel ends each object that its ring holds, so the channel
 # holds no linear payload.
 fixy_neg_compile_test(neg_spsc_box_channel_of_linear_payload
-  "template constraint failure for .template<class T, long unsigned int Capacity, class Root>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
   "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
 # The MPSC channel of Box values, and the drain of the MPSC channel under it.
 # The tsan preset runs its producer threads and its consumer thread.
 fixy_test(test_mpsc_box_channel)
 fixy_neg_compile_test(neg_mpsc_box_channel_of_linear_payload
-  "template constraint failure for .template<class T, long unsigned int Capacity, class Root>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
+  "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
   "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
 # A value of a channel and the payload of a Box channel move to another
 # thread, so each is Sendable (foundation/Transfer.h).  A raw pointer is not,
@@ -6028,13 +6028,13 @@ fixy_neg_compile_test(neg_channel_of_a_message_with_a_borrow
   "required for the satisfaction of .ChannelValue<T>. \\[with T = .*Message\\]"
   "required for the satisfaction of .SendableOwned<T>. \\[with T = .*Message\\]")
 fixy_neg_compile_test(neg_box_channel_of_unsendable_payload
-  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand>"
+  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>"
   "required for the satisfaction of .Sendable<T>. \\[with T = .*Parcel\\]")
 fixy_neg_compile_test(neg_box_channel_of_parcel_with_unsendable_second_element
-  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand>"
+  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>"
   "required for the satisfaction of .Sendable<T>. \\[with T = foundation::core::ArenaParcel<.*ParcelFamily, unsigned int, .*Shared>\\]")
 fixy_neg_compile_test(neg_box_channel_of_outside_owner_mark
-  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand>"
+  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>"
   "required for the satisfaction of .Sendable<T>. \\[with T = .*OutsideOwner<int>\\]")
 fixy_neg_compile_test(neg_box_channel_of_owner_of_a_value_position
   "an_owned_position_names_no_type_argument"
@@ -6042,7 +6042,7 @@ fixy_neg_compile_test(neg_box_channel_of_owner_of_a_value_position
 # A tag that names a class that is only declared answers for the tag alone, and
 # a Box of that class beside the tag still refuses.
 fixy_neg_compile_test(neg_box_channel_of_a_declared_box_beside_its_tag
-  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand>"
+  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>"
   "required for the satisfaction of .Sendable<T>. \\[with T = .*Parcel\\]")
 # A stage can run on a thread of its own, so each handle of its body is
 # Sendable.  A handle that refers to a plain int is not, and neither is a
@@ -6189,12 +6189,16 @@ fixy_neg_compile_test(neg_channel_frame_result_holds_the_handle
 fixy_neg_compile_test(neg_channel_frame_result_holds_a_closure_of_the_handle
   "no matching function for call to"
   "required for the satisfaction of .FrameResult<")
+# GCC writes no note of the gate for the handle of a channel that names a
+# count of lanes, so the two fixtures of a merge name the lend door of a
+# merge, and the layer check of fixy/concurrent/PermissionedChannel.h holds
+# the reason: the door refuses the body by its result alone.
 fixy_neg_compile_test(neg_merge_frame_result_holds_the_handle
-  "no matching function for call to"
-  "required for the satisfaction of .FrameResult<")
+  "no matching function for call to .with_producer\\(Channel&, foundation::effects::cap::Nondet, main\\(\\)::<lambda"
+  "PooledProducerChannel<Channel>. && .HandleFrameLeaves<Body, Scope, typename Channel::producer_handle<Scope> >. && .LendDoorBody<Body>.")
 fixy_neg_compile_test(neg_merge_frame_result_holds_a_closure_of_the_handle
-  "no matching function for call to"
-  "required for the satisfaction of .FrameResult<")
+  "no matching function for call to .with_producer\\(Channel&, foundation::effects::cap::Nondet, main\\(\\)::<lambda"
+  "PooledProducerChannel<Channel>. && .HandleFrameLeaves<Body, Scope, typename Channel::producer_handle<Scope> >. && .LendDoorBody<Body>.")
 # An object of static storage duration holds no handle of a frame.  The slot
 # is the static local of an instance of a function template, and the static
 # kinds read each instance: the handle is a borrow, and the Option of the
@@ -7680,7 +7684,7 @@ fixy_neg_compile_test(neg_os_clock_reader_ctx_without_nondet
 # endpoint refuses a context with no Nondet.  A receive from a socket reads
 # a peer, so a context with IO and Block and no Nondet cannot receive.
 fixy_neg_compile_test(neg_mpsc_pop_without_nondet_tag
-  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, \\{anonymous\\}::UserTag, \\{anonymous\\}::UserBrand>, .*>::try_pop\\(\\)."
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, \\{anonymous\\}::UserTag, \\{anonymous\\}::UserBrand, \\(fixy::concurrent::LaneCount\\)2>, .*>::try_pop\\(\\)."
   "candidate expects 1 argument, 0 provided")
 fixy_neg_compile_test(neg_mpsc_pop_tag_from_ctx_without_nondet
   "no matching function for call to .mint_from_ctx<foundation::effects::Effect::Nondet>\\(const fixy::BgDrainCtx&\\)."
@@ -7748,19 +7752,19 @@ fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag
   "no matching function for call to .fixy::concurrent::MpscRing<int, 8, .anonymous.::Owner>::try_pop\\("
   "candidate expects 2 arguments, 1 provided")
 fixy_neg_compile_test(neg_mpsc_drain_with_state
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::DrainClaim::drain\\("
   "required for the satisfaction of .ChannelDrainDrop<Drop, T, Form>. .with Drop = .*. T = int. Form = fixy::concurrent::ChannelForm::merge.")
 # The claim of a drain of a merge channel is a door of the lease of the
 # producer root, so the claim door of the channel, which a wire has, finds no
 # merge.
 fixy_neg_compile_test(neg_mpsc_drain_claim_without_root
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::claim_drain\\(\\)."
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::claim_drain\\(\\)."
   "claim_drain\\(\\) requires  Form == fixy::concurrent::ChannelForm::wire")
 # The lease holds its channel, so the channel has no claim door that takes a
 # lease, and no claim of one channel takes the lease of another channel of
 # its type.
 fixy_neg_compile_test(neg_channel_drain_with_the_lease_of_another_channel
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::claim_drain\\(fixy::concurrent::PermissionedChannel<"
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::claim_drain\\(fixy::concurrent::PermissionedChannel<"
   "candidate expects 0 arguments, 1 provided")
 # A lease holds its channel, so a named Option of a lease and a name of a
 # binding of a Record that holds a lease are borrows of the channel.  No
@@ -7775,7 +7779,7 @@ fixy_neg_compile_test(neg_channel_lease_binding_of_a_record_returned
 # gets a cell of a word that it does not open.
 fixy_neg_compile_test(neg_box_channel_lease_reaches_the_inner_drain
   "neg_box_channel_lease_reaches_the_inner_drain\\.cpp:[0-9]+:[0-9]+: error: "
-  "class fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::ProducerLease. has no member named .claim_drain.")
+  "class fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ProducerLease. has no member named .claim_drain.")
 # A cell of the Box carrier is trivially copyable, so only a carrier channel
 # opens a cell, with its key.  An open with no key gives the reason.
 fixy_neg_compile_test(neg_box_word_carrier_open_outside_a_channel
@@ -7843,8 +7847,8 @@ fixy_neg_compile_test(neg_channel_recombined_access_keeps_a_view
 # mints, so a whole of a merge, which names no pool, opens no access, and no
 # code builds the proof.
 fixy_neg_compile_test(neg_channel_recombined_access_of_a_merge_with_a_whole
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)> >::with_recombined_access\\("
-  "aka .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)> >::UnmintedWhole&&.")
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)>, \\(fixy::concurrent::LaneCount\\)2>::with_recombined_access\\("
+  "aka .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, .anonymous.::MergeTag, foundation::permissions::<lambda\\(\\)>, \\(fixy::concurrent::LaneCount\\)2>::UnmintedWhole&&.")
 fixy_neg_compile_test(neg_channel_unminted_whole_built_outside
   "neg_channel_unminted_whole_built_outside\\.cpp:[0-9]+:[0-9]+: error: .constexpr fixy::concurrent::PermissionedChannel<Form, T, Capacity, UserTag, Brand, Lanes>::UnmintedWhole::UnmintedWhole\\(\\) "
   "is private within this context")
@@ -9915,7 +9919,7 @@ fixy_neg_compile_test(neg_thread_run_beside_writes_through_a_binding_of_a_plain_
 # A handle borrows its channel, so a message that carries one is no value of a
 # channel.
 fixy_neg_compile_test(neg_box_channel_of_a_message_with_a_channel_handle
-  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand>"
+  "template constraint failure for .template<fixy::concurrent::ChannelForm Form, class T, long unsigned int Capacity, class UserTag, class Brand, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>"
   "required for the satisfaction of .SendableOwned<T>. \\[with T = .*Parcel\\]")
 # A statement of shareable{} gives the read of two threads, and no write.  Two
 # bodies that write a plain field of such a class race.

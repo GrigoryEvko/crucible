@@ -11,6 +11,7 @@
 #include <foundation/permissions/Permission.h>
 
 namespace {
+namespace cc = ::fixy::concurrent;
 struct ParcelTag {};
 template <class T>
 struct[[= ::foundation::transfer::by_arguments{}]] OutsideOwner {
@@ -21,5 +22,5 @@ struct[[= ::foundation::transfer::by_arguments{}]] OutsideOwner {
 int main() {
     auto root = ::foundation::permissions::mint_permission_root<
         ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::merge, ParcelTag>>();
-    return ::fixy::concurrent::box_channel_t<OutsideOwner<int>, 2, decltype(root)>::capacity() == 2 ? 0 : 1;
+    return cc::box_channel_t<OutsideOwner<int>, 2, decltype(root), cc::LaneCount{1}>::capacity() == 2 ? 0 : 1;
 }

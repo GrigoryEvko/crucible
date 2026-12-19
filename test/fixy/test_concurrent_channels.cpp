@@ -2,13 +2,16 @@
 // fixy/concurrent/PermissionedChannel.h and
 // fixy/concurrent/WorkingSet.h claim, checked.
 //
-// The two channels put the same ring behind two different ownership
-// arguments.  SPSC splits one whole permission into two linear halves,
-// so single-producer-single-consumer is a fact about the token types.
-// MPSC keeps the consumer linear and makes the producer side a
-// refcounted pool, because the ring is structurally many-producer and
-// its membership is dynamic.  The refcount is the half that has runtime
-// behaviour, so it is the half with the most runtime checks here.
+// The two channels put SPSC rings behind two different ownership
+// arguments: the wire holds one ring, and the merge holds one for each
+// lane.  SPSC splits one whole permission into two linear halves, so
+// single-producer-single-consumer is a fact about the token types.  MPSC
+// keeps the consumer linear and makes the producer side a refcounted
+// pool, because the channel has many producers and its membership is
+// dynamic.  Each producer handle of a merge claims a lane, so the count
+// of the lanes bounds the live handles.  The refcount and the claims are
+// the parts that have runtime behaviour, so they have the most runtime
+// checks here.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/PermissionedChannel.h>
@@ -55,7 +58,7 @@ auto bulk_root() noexcept {
 }
 
 using Spsc = c::channel_t<int, 8, decltype(trace_root())>;
-using Mpsc = c::channel_t<int, 8, decltype(meta_root())>;
+using Mpsc = c::channel_t<int, 8, decltype(meta_root()), c::LaneCount{4}>;
 // The lend of a producer gives the Option of the base: the result of the
 // body, or Unit for a body that gives void.
 static_assert(
@@ -118,10 +121,10 @@ static_assert(c::cell_line_footprint(64) == 64);
 static_assert(c::cell_line_footprint(65) == 128);
 
 // Two control lines for the SPSC ring, its head and the line of the copies
-// of the producer, and one for the head of the MPSC ring, plus the cell,
-// which holds the turn word of the MPSC ring.
+// of the producer, plus the cell.  A merge pushes into the SPSC ring of the
+// lane of its producer, so it reads the same two lines and the cell.
 static_assert(Spsc::ProducerEnd::per_call_working_set == 2 * 64 + 64);
-static_assert(Mpsc::ProducerEnd::per_call_working_set == 1 * 64 + 64);
+static_assert(Mpsc::ProducerEnd::per_call_working_set == 2 * 64 + 64);
 
 // Unknown is the maximum, so a type that declares nothing reads as too
 // big to parallelize blindly rather than as free.
@@ -268,8 +271,9 @@ template <class Channel>
         perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(meta_root());
     Mpsc channel{std::move(producer_root)};
     auto root = channel.try_withdraw_producer_root(kSnapshot).expect("the root comes out with no producer out");
-    auto returned = root.with_recombined_access(
-        std::move(consumer_perm), [](Mpsc::RecombinedRing& ring) noexcept { static_cast<void>(ring.try_push(41)); });
+    auto returned = root.with_recombined_access(std::move(consumer_perm), [](Mpsc::RecombinedRing& ring) noexcept {
+        static_cast<void>(ring.try_push(kSnapshot, 41));
+    });
     std::move(root).deposit();
     int const popped = c::with_consumer(channel, std::move(returned), [](auto consumer) noexcept {
         const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
@@ -422,6 +426,77 @@ template <class Consumer>
     return 0;
 }
 
+// The checks while the two producer handles of a merge of two lanes live.  A
+// lend of a third handle gives no value, and it gives its share back to the
+// pool, so the pool still counts two shares and the root stays in it.
+template <class Channel, class First, class Second>
+[[nodiscard]] int check_each_lane_claimed(Channel& channel, First const& first, Second const& second) {
+    int failures = 0;
+    if (first.lane() == second.lane()) {
+        fixy::report(fixy::Sink::Err, "two producer handles of a merge hold one lane\n");
+        ++failures;
+    }
+    if (c::with_producer(channel, kSnapshot, [](auto) noexcept {}).is_some()) {
+        fixy::report(fixy::Sink::Err, "a merge of two lanes lent a third producer handle\n");
+        ++failures;
+    }
+    if (channel.outstanding_producers() != 2 || can_withdraw_root(channel)) {
+        fixy::report(fixy::Sink::Err, "the refused lend of a merge kept its share of the pool\n");
+        ++failures;
+    }
+    return failures;
+}
+
+// The bound of a merge: two producer handles of a merge of two lanes hold the
+// two lanes, and a third lend gives no value.  The end of a handle gives its
+// lane back, and the next lend takes it.  The items that the ended producer
+// left in the lane come before the items of the next producer of the lane.
+[[nodiscard]] int merge_lend_with_each_lane_claimed() {
+    using TwoLaneMerge = c::channel_t<int, 8, decltype(meta_root()), c::LaneCount{2}>;
+    auto [producer_root, consumer_perm] =
+        perm::mint_permission_split<TwoLaneMerge::producer_tag, TwoLaneMerge::consumer_tag>(meta_root());
+    TwoLaneMerge channel{std::move(producer_root)};
+    return c::with_consumer(channel, std::move(consumer_perm), [&channel](auto consumer) noexcept {
+        int const failures_of_two =
+            c::with_producer(channel, kSnapshot, [&channel](auto first) noexcept {
+                bool const is_pushed = first.try_push(1) && first.try_push(2);
+                int const checked =
+                    c::with_producer(channel, kSnapshot, [&channel, first = std::move(first)](auto second) noexcept {
+                        return check_each_lane_claimed(channel, first, second);
+                    }).value_or(kNoProducerLent);
+                if (!is_pushed || checked == kNoProducerLent) {
+                    fixy::report(fixy::Sink::Err, "a merge of two lanes refused a second producer or a push\n");
+                    return 1;
+                }
+                return checked;
+            }).value_or(kNoProducerLent);
+        int failures = 0;
+        if (failures_of_two != 0) {
+            if (failures_of_two == kNoProducerLent) {
+                fixy::report(fixy::Sink::Err, "a merge of two lanes refused its first producer\n");
+            }
+            ++failures;
+        }
+        bool const is_lent_again =
+            c::with_producer(channel, kSnapshot, [](auto next) noexcept { return next.try_push(3); }).value_or(false);
+        if (!is_lent_again) {
+            fixy::report(fixy::Sink::Err, "the end of a producer handle did not give its lane back\n");
+            ++failures;
+        }
+        // The first producer and the next one held the first lane, one after
+        // the other, so the three items come in the order of their pushes.
+        const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
+        for (int want = 1; want <= 3; ++want) {
+            if (consumer.try_pop(merge).value_or(-1) != want) {
+                fixy::report(fixy::Sink::Err, "the items of one lane came out of the order of their pushes\n");
+                ++failures;
+            }
+        }
+        ::foundation::linear::drop(std::move(consumer));
+        return failures;
+    });
+}
+
 [[nodiscard]] int mpsc_pool_accounting() {
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(meta_root());
@@ -438,7 +513,7 @@ template <class Consumer>
     constexpr int kProducers = 4;
     constexpr int kPerProducer = 500;
 
-    using BulkChannel = c::channel_t<int, 256, decltype(bulk_root())>;
+    using BulkChannel = c::channel_t<int, 256, decltype(bulk_root()), c::LaneCount{kProducers}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<BulkChannel::producer_tag, BulkChannel::consumer_tag>(bulk_root());
     BulkChannel channel{std::move(producer_root)};
@@ -499,6 +574,7 @@ template <class Consumer>
 int main() {
     if (const int rc = spsc_split_and_run(); rc != 0) return rc;
     if (const int rc = mpsc_pool_accounting(); rc != 0) return rc;
+    if (const int rc = merge_lend_with_each_lane_claimed(); rc != 0) return rc;
     if (const int rc = mpsc_recombined_access(); rc != 0) return rc;
     if (const int rc = mpsc_refused_lend_ends_its_body(); rc != 0) return rc;
     if (const int rc = mpsc_many_producer_threads(); rc != 0) return rc;

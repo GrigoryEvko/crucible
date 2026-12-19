@@ -3287,7 +3287,7 @@
       "header": "fixy/concurrent/PermissionedChannel.h"
     },
     {
-      "type": "fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease",
+      "type": "fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease",
       "header": "fixy/concurrent/PermissionedChannel.h"
     },
     {
@@ -3427,7 +3427,7 @@
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {
-      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease",
+      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease",
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {

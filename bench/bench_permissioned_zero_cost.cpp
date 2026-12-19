@@ -1,7 +1,7 @@
 // Permissioned channel zero-cost validation bench.
 //
-// Compares the permissioned MPSC channel of fixy/concurrent against its
-// bare MpscRing on the hot-path operations try_push and try_pop, with
+// Compares the merge channel of fixy/concurrent against its bare MergeRing
+// of one lane on the hot-path operations try_push and try_pop, with
 // the harness's bench::compare primitive (Mann-Whitney U test +
 // Δp50 / Δp99 / Δμ percentages, with [REGRESS] / [IMPROVE] /
 // [indistinguishable] flagging at the 1% significance level).
@@ -17,8 +17,10 @@
 // Whitney U) OR shows ≤ 5 % Δp99.  FAIL = any pair shows [REGRESS]
 // flag at > 5 % Δp99 with distinguishable z.
 //
-// The pairs are the permissioned MPSC channel and its bare ring.  The
-// permissioned SPSC channel has its own bench, bench_spsc_session.cpp.
+// The pairs are the merge channel and its bare ring.  The ring and the
+// channel hold one lane of kCap cells, so a push of each is the push of one
+// SPSC ring through the lease of the lane.  The permissioned SPSC channel has
+// its own bench, bench_spsc_session.cpp.
 //
 // Methodology:
 //   1. For each (bare, wrapped) pair, allocate fresh ring + handle.
@@ -47,7 +49,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/channels/Endpoint.h>
-#include <fixy/concurrent/MpscRing.h>
+#include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/Linear.h>
 #include <foundation/permissions/Permission.h>
@@ -68,7 +70,7 @@ auto bench_root() noexcept {
         ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::merge, MpscBenchTag>>();
 }
 
-using Channel = ::fixy::concurrent::channel_t<Item, kCap, decltype(bench_root())>;
+using Channel = ::fixy::concurrent::channel_t<Item, kCap, decltype(bench_root()), ::fixy::concurrent::LaneCount{1}>;
 
 // The two halves of the root: the producer token for the pool and the
 // consumer token for the consumer handle.
@@ -77,36 +79,40 @@ auto bench_halves() noexcept {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// MpscRing pair
+// MergeRing pair
 // ─────────────────────────────────────────────────────────────────────
 
 // The allocation capability of the rings and the channels of the rows.
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
-// The tag of Nondet, which the lend of a producer share takes.
+// The tag of Nondet, which the lend of a producer share and the claim of a
+// lane take.
 constexpr ::foundation::effects::cap::Nondet kNondet = ::foundation::effects::testing::test().nondet;
 
-// The owner of the bare ring.  It makes the proof of the one consumer
-// (the writers of fixy/concurrent/MpscRing.h), which pops on the thread of the
+// The owner of the bare ring.  It makes the proof of the one consumer (the
+// writers of fixy/concurrent/MergeRing.h), which pops on the thread of the
 // row.
 struct BareRingOwner final {
-    [[nodiscard]] static constexpr ::fixy::SoleWriterProof<BareRingOwner, ::fixy::concurrent::MpscConsumerRole>
-    consumer() noexcept {
-        return {};
+    template <class Ring>
+    [[nodiscard]] static typename Ring::ConsumerProof consumer() noexcept {
+        return typename Ring::ConsumerProof{};
     }
 };
 
-using BareRing = ::fixy::concurrent::MpscRing<Item, kCap, BareRingOwner>;
+using BareRing = ::fixy::concurrent::MergeRing<Item, ::fixy::concurrent::LaneCells{kCap},
+                                               ::fixy::concurrent::LaneCount{1}, BareRingOwner>;
 
 bench::Report bare_mpsc_push() {
     ::fixy::Box<BareRing> ring_box = ::fixy::mint_box<BareRing>(kAlloc);
     bench::Report report{};
     ring_box = ::fixy::with_mut(std::move(ring_box), [&report](BareRing& ring) noexcept {
         Item i = 0;
-        report = bench::run("bare MpscRing.try_push", [&] {
-            const bool ok = ring.try_push(++i);
+        BareRing::LaneLease lease = ring.claim_lane(kNondet).expect("a ring of one lane has a free lane");
+        report = bench::run("bare MergeRing lease try_push", [&] {
+            const bool ok = lease.try_push(++i);
             bench::do_not_optimize(ok);
         });
+        std::move(lease).release();
     });
     return report;
 }
@@ -119,7 +125,7 @@ bench::Report wrapped_mpsc_push() {
     ch = ::fixy::with_mut(std::move(ch), [&report](Channel& channel) noexcept {
         Item i = 0;
         auto const lent = ::fixy::concurrent::with_producer(channel, kNondet, [&i, &report](auto p) noexcept {
-            report = bench::run("wrapped Permissioned MPSC.ProducerHandle::try_push", [&] {
+            report = bench::run("wrapped merge ProducerHandle::try_push", [&] {
                 const bool ok = p.try_push(++i);
                 bench::do_not_optimize(ok);
             });
@@ -133,12 +139,16 @@ bench::Report bare_mpsc_pop() {
     ::fixy::Box<BareRing> ring_box = ::fixy::mint_box<BareRing>(kAlloc);
     bench::Report report{};
     ring_box = ::fixy::with_mut(std::move(ring_box), [&report](BareRing& ring) noexcept {
-        for (Item i = 0; i < kCap / 2; ++i)
-            (void)ring.try_push(i);
-        // A pop of an MPSC ring is a merge, so it takes the tag of Nondet.
+        {
+            BareRing::LaneLease lease = ring.claim_lane(kNondet).expect("a ring of one lane has a free lane");
+            for (Item i = 0; i < kCap / 2; ++i)
+                (void)lease.try_push(i);
+            std::move(lease).release();
+        }
+        // A pop of a merge ring is a merge, so it takes the tag of Nondet.
         const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
-        report = bench::run("bare MpscRing.try_pop", [&] {
-            auto v = ring.try_pop(BareRingOwner::consumer(), merge);
+        report = bench::run("bare MergeRing.try_pop", [&] {
+            auto v = ring.try_pop(BareRingOwner::consumer<BareRing>(), merge);
             bench::do_not_optimize(v);
         });
     });
@@ -163,7 +173,7 @@ bench::Report wrapped_mpsc_pop() {
         const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
         // The row reaches the linear consumer handle through a Ref.
         ::fixy::concurrent::with_consumer(channel, std::move(token), [&merge, &report](auto c) noexcept {
-            report = bench::run("wrapped Permissioned MPSC.ConsumerHandle::try_pop", [&merge, popper = ::fixy::to(c)] {
+            report = bench::run("wrapped merge ConsumerHandle::try_pop", [&merge, popper = ::fixy::to(c)] {
                 auto v = popper->try_pop(merge);
                 bench::do_not_optimize(v);
             });
@@ -210,7 +220,7 @@ bench::Report handle_mpsc_round_trip() {
                             bench::do_not_optimize(pushed);
                             bench::do_not_optimize(v);
                         };
-                        report = bench::run("MPSC push, then ConsumerHandle::try_pop", round);
+                        report = bench::run("merge push, then ConsumerHandle::try_pop", round);
                         end_round(std::move(round));
                     });
             });
@@ -242,7 +252,7 @@ bench::Report endpoint_mpsc_round_trip() {
                             bench::do_not_optimize(pushed);
                             bench::do_not_optimize(v);
                         };
-                    report = bench::run("MPSC push, then Endpoint::try_recv", round);
+                    report = bench::run("merge push, then Endpoint::try_recv", round);
                     end_round(std::move(round));
                 });
             });
@@ -303,7 +313,7 @@ int main() {
         }
     }
     if (regressions == 0) {
-        bench::print("  PASS — no permissioned MPSC pair is slower than\n");
+        bench::print("  PASS — no merge channel pair is slower than\n");
         bench::print("         its bare counterpart by more than {}% Δp99.\n",
                      Fixed<0>{bench::Compare::kFlagDeltaP99Pct});
     } else {

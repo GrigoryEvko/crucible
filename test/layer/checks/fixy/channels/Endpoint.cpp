@@ -12,8 +12,8 @@ using endpoint_witness::UserTag;
 using endpoint_witness::UserBrand;
 using SmallSpsc =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64, UserTag, UserBrand>;
-using SmallMpsc =
-    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag, UserBrand>;
+using SmallMpsc = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag,
+                                                          UserBrand, ::fixy::concurrent::LaneCount{2}>;
 using endpoint_witness::FgCtx;
 // A scope brand that the checks name.  An endpoint holds a frame handle of the
 // end of its direction, on the scope brand of its frame.

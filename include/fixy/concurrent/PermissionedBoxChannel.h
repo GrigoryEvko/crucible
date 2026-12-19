@@ -16,8 +16,8 @@
 //     Each producer handle belongs to its producer thread, and the consumer
 //     handle belongs to the consumer thread.  A push seals its payload into a
 //     cell.  The ring writes the cell and then publishes it with a release
-//     store: the head of the SPSC ring of a wire, or the turn word of the cell
-//     of the MPSC ring of a merge.  A pop reads that store with an acquire
+//     store: the head of the SPSC ring of a wire, or the head of the SPSC ring
+//     of the lane of a merge.  A pop reads that store with an acquire
 //     load before it reads the cell.  So the consumer sees each write to the
 //     payload that its producer made before the push, and the payload of the
 //     pop is the payload of the push.
@@ -180,7 +180,8 @@ concept PayloadCarrier =
        };
 
 template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
-          ::foundation::brand::IsFreshBrand Brand>
+          ::foundation::brand::IsFreshBrand Brand, LaneCount... Lanes>
+    requires LanesFitForm<Form, Lanes...>
 class CarrierChannel;
 
 // The key of the seal and the open of a payload carrier (key of a carrier).
@@ -197,7 +198,8 @@ class CarrierCellKey final {
     constexpr CarrierCellKey() noexcept {}
 
     template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
-              ::foundation::brand::IsFreshBrand Brand>
+              ::foundation::brand::IsFreshBrand Brand, LaneCount... Lanes>
+        requires LanesFitForm<Form, Lanes...>
     friend class CarrierChannel;
 
 public:
@@ -248,12 +250,15 @@ public:
 };
 
 // The channel of the payloads of a carrier, over the plain channel of its
-// cells, in one form.
+// cells, in one form.  A merge names the count of its lanes after the brand,
+// as the merge form of PermissionedChannel does, and Capacity is the capacity
+// of each lane.
 template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
-          ::foundation::brand::IsFreshBrand Brand>
-class CarrierChannel : public ::foundation::Pinned<CarrierChannel<Form, Carrier, Capacity, UserTag, Brand>> {
+          ::foundation::brand::IsFreshBrand Brand, LaneCount... Lanes>
+    requires LanesFitForm<Form, Lanes...>
+class CarrierChannel : public ::foundation::Pinned<CarrierChannel<Form, Carrier, Capacity, UserTag, Brand, Lanes...>> {
     using cell_type = typename Carrier::cell_type;
-    using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand>;
+    using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand, Lanes...>;
     using disciplines = typename Carrier::template row_disciplines<Form>;
 
 public:
@@ -265,7 +270,8 @@ public:
     using consumer_tag = typename cell_channel::consumer_tag;
 
     static constexpr ChannelForm channel_form = Form;
-    static constexpr std::size_t channel_capacity = Capacity;
+    static constexpr std::size_t channel_capacity = cell_channel::channel_capacity;
+    static constexpr LaneCount lane_count = cell_channel::lane_count;
     using row_discipline = typename disciplines::channel;
     using row_payload = value_type;
 
@@ -322,7 +328,7 @@ public:
         static constexpr ChannelForm channel_form = Form;
         // The capacity of the channel.  A check of the waits reads it from the
         // type of the handle, as from the type of the channel.
-        static constexpr std::size_t channel_capacity = Capacity;
+        static constexpr std::size_t channel_capacity = cell_channel::channel_capacity;
 
         ProducerEnd(ProducerEnd const&) =
             delete("ProducerEnd owns the producer token or one pool share — copy would duplicate it");
@@ -372,7 +378,15 @@ public:
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
             return cells_.size_approx(nondet);
         }
-        [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
+        [[nodiscard]] static constexpr std::size_t capacity() noexcept { return channel_capacity; }
+
+        // The lane that this producer of a merge claimed, the lane of the
+        // inner handle.
+        [[nodiscard]] constexpr typename cell_channel::lane_index lane() const noexcept
+            requires(Form == ChannelForm::merge)
+        {
+            return cells_.lane();
+        }
 
         [[nodiscard]] constexpr ::foundation::ChannelIdentity<cell_channel> channel_identity() const noexcept {
             return cells_.channel_identity();
@@ -423,7 +437,7 @@ public:
         using brand_type = Brand;
         using channel_type = cell_channel;
         static constexpr ChannelForm channel_form = Form;
-        static constexpr std::size_t channel_capacity = Capacity;
+        static constexpr std::size_t channel_capacity = cell_channel::channel_capacity;
 
         ConsumerEnd(ConsumerEnd const&) =
             delete("ConsumerEnd owns the Consumer Permission — copy would duplicate the linear token");
@@ -445,10 +459,29 @@ public:
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
             return cells_.size_approx(nondet);
         }
-        [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
+        [[nodiscard]] static constexpr std::size_t capacity() noexcept { return channel_capacity; }
 
         // The closed state of the channel of the cells, with acquire order.
         [[nodiscard]] bool is_closed() const noexcept { return cells_.is_closed(); }
+
+        // As the receive of a merge, and it calls freed with the index of each
+        // lane whose tail the receive of the cells published (the door of the
+        // merge form of PermissionedChannel).  The receive opens the cell of
+        // the item one time.
+        template <class Freed>
+            requires(Form == ChannelForm::merge)
+        [[nodiscard]] ::foundation::core::Result<value_type, NoItem>
+        try_receive_freeing(::foundation::effects::cap::Nondet nondet, Freed&& freed) noexcept {
+            ::foundation::core::Result<cell_type, NoItem> const received =
+                cells_.try_receive_freeing(nondet, static_cast<Freed&&>(freed));
+            return received.match(
+                [](cell_type cell) noexcept {
+                    return ::foundation::core::Result<value_type, NoItem>{open_(std::move(cell))};
+                },
+                [](NoItem why) noexcept {
+                    return ::foundation::core::Result<value_type, NoItem>{::foundation::core::err(why)};
+                });
+        }
 
         // The oldest payload, or NoItem::Closed after the last payload of a
         // closed channel, with the wait of receive_waiting of the channel of
@@ -493,10 +526,17 @@ public:
         return ProducerEnd{cells_.producer(key, std::move(perm))};
     }
 
-    // The producer door of a merge.  It lends a share of the producer pool, or
-    // gives no value while an exclusive transition is in flight.  A lent handle
-    // opens the channel.  The lend reads the schedule, so the door takes the
-    // tag of Nondet, as the door of the inner channel does.
+    // The producer door of a merge.  It lends a share of the producer pool and
+    // claims a lane, as the door of the inner channel does.  It gives no value
+    // for two reasons, which mean the same to a caller, no seat for one more
+    // producer:
+    //   - an exclusive transition holds the producer root, or
+    //   - each lane is claimed, so lane_count producer handles live.
+    // A lent handle opens the channel.  The lane of a producer comes from the
+    // race of the claims, so the order of the payloads across lanes is Nondet,
+    // and the payloads of one lane come in the order of their pushes.  The
+    // lend and the claim read the schedule, so the door takes the tag of
+    // Nondet, as the door of the inner channel does.
     [[nodiscard]] ::foundation::core::Option<ProducerEnd> producer(ChannelFrameKey const& key,
                                                                    ::foundation::effects::cap::Nondet nondet) noexcept
         requires(Form == ChannelForm::merge)
@@ -605,14 +645,15 @@ private:
 // The constraints of the Box carrier stand here too, so the refusal of a
 // payload names the Box channel.
 template <ChannelForm Form, ::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename UserTag,
-          ::foundation::brand::IsFreshBrand Brand>
+          ::foundation::brand::IsFreshBrand Brand, LaneCount... Lanes>
     requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
-using PermissionedBoxChannel = CarrierChannel<Form, BoxWordCarrier<T>, Capacity, UserTag, Brand>;
+using PermissionedBoxChannel = CarrierChannel<Form, BoxWordCarrier<T>, Capacity, UserTag, Brand, Lanes...>;
 
-// The Box channel of a whole root of type Root, as channel_t.
-template <::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename Root>
+// The Box channel of a whole root of type Root, as channel_t.  A root of the
+// merge form names the count of the lanes after it.
+template <::foundation::core::DroppableBoxPayload T, std::size_t Capacity, typename Root, LaneCount... Lanes>
 using box_channel_t = PermissionedBoxChannel<detail::channel_root_parts<Root>::form, T, Capacity,
                                              typename detail::channel_root_parts<Root>::user_tag,
-                                             typename detail::channel_root_parts<Root>::brand>;
+                                             typename detail::channel_root_parts<Root>::brand, Lanes...>;
 
 }  // namespace fixy::concurrent

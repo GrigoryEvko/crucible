@@ -20,8 +20,8 @@ namespace {
 struct UserTag {};
 struct UserBrand {};
 
-using Channel =
-    ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::merge, int, 8, UserTag, UserBrand>;
+using Channel = ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::merge, int, 8, UserTag,
+                                                           UserBrand, ::fixy::concurrent::LaneCount{2}>;
 
 [[maybe_unused]] void drain_the_cells(Channel& channel) noexcept {
     auto lease = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)

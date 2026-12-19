@@ -19,7 +19,7 @@ int main() {
     namespace cc = ::fixy::concurrent;
     auto root =
         ::foundation::permissions::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<std::uint64_t, 2, decltype(root)>>;
+    using Parked = cc::ParkedChannel<cc::channel_t<std::uint64_t, 2, decltype(root), cc::LaneCount{2}>>;
     auto tokens =
         ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     Parked channel{std::move(tokens.at(::foundation::core::index<0>()))};

@@ -74,7 +74,7 @@ auto threaded_root() noexcept {
 }
 
 using Spsc = c::channel_t<int, 8, decltype(spsc_root())>;
-using Mpsc = c::channel_t<int, 8, decltype(mpsc_root())>;
+using Mpsc = c::channel_t<int, 8, decltype(mpsc_root()), c::LaneCount{2}>;
 // A Box channel of the SPSC root: its tags are the tags of Spsc.
 using BoxChannel = c::box_channel_t<int, 2, decltype(spsc_root())>;
 

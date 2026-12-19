@@ -24,7 +24,7 @@ auto channel_root() noexcept {
     return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, UserTag>>();
 }
 
-using Channel = c::channel_t<int, 8, decltype(channel_root())>;
+using Channel = c::channel_t<int, 8, decltype(channel_root()), c::LaneCount{2}>;
 using FgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 }  // namespace

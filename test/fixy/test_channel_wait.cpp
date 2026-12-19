@@ -248,13 +248,13 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, std::uin
                   });
 }
 
-// A merge of 8 cells: two producers, one consumer, each item of each producer
-// in the order of that producer, then the end when both producers closed.
-// Both producers open the channel before their threads start, so the channel
-// closes only after the second close.
+// A merge of two lanes of 8 cells: two producers, one consumer, each item of
+// each producer in the order of that producer, then the end when both
+// producers closed.  Both producers open the channel before their threads
+// start, so the channel closes only after the second close.
 void expect_each_item_then_the_end_of_a_merge(::fixy::BgLoadCtx const& ctx, std::uint64_t seed) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<Item, 8, decltype(root)>;
+    using Merge = cc::channel_t<Item, 8, decltype(root), cc::LaneCount{2}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(producer_root)};

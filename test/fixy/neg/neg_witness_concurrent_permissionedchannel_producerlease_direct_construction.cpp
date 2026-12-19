@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>::ProducerLease{forge::lvalue<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand>>(), forge::rvalue<foundation::permissions::ExclusiveLease<fixy::concurrent::channel_tag::Producer<fixy::concurrent::ChannelForm::merge, fixy::concurrent::drain_claim_witness::WitnessTag>, fixy::concurrent::drain_claim_witness::WitnessBrand>>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease{forge::lvalue<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>>(), forge::rvalue<foundation::permissions::ExclusiveLease<fixy::concurrent::channel_tag::Producer<fixy::concurrent::ChannelForm::merge, fixy::concurrent::drain_claim_witness::WitnessTag>, fixy::concurrent::drain_claim_witness::WitnessBrand>>()};
     return 0;
 }

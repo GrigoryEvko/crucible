@@ -66,7 +66,7 @@ auto other_link_root() noexcept {
 
 using Link = c::channel_t<int, 8, decltype(link_root())>;
 using OtherLink = c::channel_t<int, 8, decltype(other_link_root())>;
-using Mpsc = c::channel_t<int, 8, decltype(mpsc_root())>;
+using Mpsc = c::channel_t<int, 8, decltype(mpsc_root()), c::LaneCount{2}>;
 using Swmr = ses::SwmrSession<int, WriterTag, ReaderTag, foundation::brand::brand_of_t<decltype(reader_root())>,
                               foundation::brand::brand_of_t<decltype(writer_root())>>;
 

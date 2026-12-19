@@ -14,7 +14,8 @@ namespace {
 struct UserTag {};
 struct UserBrand {};
 
-using Channel = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, UserTag, UserBrand>;
+using Channel = fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, int, 8, UserTag, UserBrand,
+                                                      fixy::concurrent::LaneCount{2}>;
 
 [[maybe_unused]] auto attempt(Channel& channel,
                               foundation::permissions::Permission<Channel::consumer_tag, UserBrand>&& token) noexcept {

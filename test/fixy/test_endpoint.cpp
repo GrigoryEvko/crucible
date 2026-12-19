@@ -127,7 +127,7 @@ struct MergeTag {};
 [[nodiscard]] int merge_pole_receives_in_a_nondet_context() {
     const SnapshotCtx ctx{::foundation::effects::testing::test()};
     auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MergeTag>>();
-    using BridgeMerge = c::channel_t<int, 8, decltype(root)>;
+    using BridgeMerge = c::channel_t<int, 8, decltype(root), c::LaneCount{2}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<BridgeMerge::producer_tag, BridgeMerge::consumer_tag>(std::move(root));
     BridgeMerge channel{std::move(producer_root)};
@@ -317,7 +317,7 @@ auto feed_out_root() noexcept {
     return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, FeedOutTag>>();
 }
 using FeedIn = c::channel_t<int, 8, decltype(feed_in_root())>;
-using FeedOut = c::channel_t<int, 8, decltype(feed_out_root())>;
+using FeedOut = c::channel_t<int, 8, decltype(feed_out_root()), c::LaneCount{2}>;
 
 template <class In, class Out>
 void forwarding_stage(In&& in, Out&& out) noexcept {
