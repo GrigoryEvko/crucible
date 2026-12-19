@@ -137,9 +137,10 @@ public:
     // no caller names the brand.
     //
     // In product code, one owner reads through this door: the root of the
-    // allocator, after the acquire load of its state word, at its init and at
-    // the claim of a heap.  The window doors of a claimed heap take the proof
-    // read.  Each other holder keeps the Ref of its fill.
+    // allocator, after the acquire load of its state word, at its init, at
+    // the claim of a heap and at the purge of its host source.  The window
+    // doors of a claimed heap take the proof read.  Each other holder keeps
+    // the Ref of its fill.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>> get() noexcept {

@@ -10,6 +10,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Orphans.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
@@ -461,6 +462,13 @@ struct RootDoor {
     // The span source of the process, after the init.
     [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
 
+    // The purge of the host source, after the init, for the one purger of
+    // the host (the purge of the host).
+    [[nodiscard]] static PurgeCensus purge_host(AllocRoot& root,
+                                                ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+        return root.host_source_.get()->purge_dirty_generation(writer);
+    }
+
 private:
     // The fresh slots of the heap table for a claim on the node (the
     // FreshRecords of foundation/alloc/Orphans.h).
@@ -623,6 +631,11 @@ void ThreadHeapDuty::end() && noexcept {
     CRUCIBLE_FATAL_INVARIANT(tls_heap_end_ == ThreadHeapEnd::duty);
     detail::RootDoor::detach(alloc_root_);
     tls_heap_end_ = ThreadHeapEnd::none;
+}
+
+PurgeCensus purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept {
+    ensure_root();
+    return detail::RootDoor::purge_host(alloc_root_, writer);
 }
 
 }  // namespace foundation::alloc

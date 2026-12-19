@@ -2401,6 +2401,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::pages::ThpModeOfText,
      "the validator of the text of the THP mode: it has a static check only, no object of it exists, and it is "
      "never a value"},
+    {^^::fixy::pages::HostChunkPurgerTag,
+     "the tag of the singleton claim of the purger of the host: it holds no value and makes no claim"},
+    {^^::fixy::pages::HostChunkPurger,
+     "the one purger of the host source of the process: a pinned owner of a claim in a Box, and it is never a "
+     "template argument of a kernel signature"},
     {^^::fixy::net::ForeignSocketRef, kDescriptor},
     {^^::fixy::net::SocketIdentityTag,
      "the tag of the identity of a socket: an incomplete class that an Id names, and never a value"},

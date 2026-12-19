@@ -6,10 +6,17 @@
 //   PurgeCensus              the counts of one purge of one generation
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
+//   HostChunkPurgeDoor       the owner of the proof of the one purger of the
+//                            host source of the root
+//   purge_host_chunks(writer)
+//                            purges the older dirty generation of the host
+//                            source, for the one purger of the host (the
+//                            purge of the host of foundation/alloc/Root.h)
 //
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
-// F0_primitives of utils/rule-table.txt.
+// F0_primitives of utils/rule-table.txt, and src/foundation/alloc/Root.cpp
+// holds the body of purge_host_chunks.
 
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/Quantity.h>
@@ -39,5 +46,20 @@ struct ChunkSourcePurge final {};
 // the owner made it for (foundation/SoleWriterProof.h).
 template <class Owner>
 using ChunkPurgeWriter = ::foundation::SoleWriterProof<Owner, ChunkSourcePurge>;
+
+// The owner of the proof of the one purger of the host source (the purge of
+// the host of foundation/alloc/Root.h).  Its one definition is in
+// fixy/os/ChunkPurger.h, which the home row of utils/rule-table.txt names.
+// It makes the proof only for the purger of that header, which holds the
+// singleton claim of the purger of the process.
+class HostChunkPurgeDoor;
+
+// Purges the older dirty generation of the host source of the root, and then
+// flips its epoch (the purge of foundation/alloc/Window.h).  The writer
+// proves the one purger of the host source, and only HostChunkPurgeDoor
+// makes it.  No other door purges the host source: the root gives the source
+// out to no caller.  The call initializes the root at its first use.
+// Complexity: the purge of one generation of the host source.
+[[nodiscard]] PurgeCensus purge_host_chunks(ChunkPurgeWriter<HostChunkPurgeDoor> const& writer) noexcept;
 
 }  // namespace foundation::alloc

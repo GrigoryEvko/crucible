@@ -522,6 +522,7 @@ home owner foundation::core::SurfaceVerdictTextDoor include/foundation/core/Verb
 home owner fixy::PageBackingKeyDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a band of huge pages: PageBackingKey befriends it, and its one definition makes the key only for admit_huge_span, which admits a span when the census of its own range holds each unit huge
 home owner foundation::os::BookingDoor include/fixy/concurrent/HugePageBroker.h | the door to the key of a booking: BookingKey befriends it, and its one definition makes the key only for the doors that book, the broker of huge pages and book_test_span, which takes a context that owns Test
 home owner foundation::alloc::ChunkSourceTestingDoor include/fixy/os/ChunkSourceTesting.h | the test door of a chunk source: ChunkSource befriends it, and its one definition lends the reservation of the window and the bytes of an owned chunk only to refuse_decommits, admit_decommits and bytes_of_chunk of a source, which take a context that owns Test
+home owner foundation::alloc::HostChunkPurgeDoor include/fixy/os/ChunkPurger.h | the owner of the proof of the one purger of the host source: purge_host_chunks takes its proof, and its one definition makes the proof only for the purger of the host, which holds the singleton claim of its tag
 home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack
@@ -749,6 +750,10 @@ witness <fixy/os/SpanCensus.h> deleted | foundation::os::StatedCensusDoor | foun
 witness <foundation/os/PageSource.h> private | foundation::os::DecommitRefusalKey | foundation::os::DecommitRefusalKey{}
 witness <fixy/os/DecommitRefusal.h> deleted | foundation::os::DecommitRefusalDoor | foundation::os::DecommitRefusalDoor{}
 witness <fixy/os/ChunkSourceTesting.h> deleted | foundation::alloc::ChunkSourceTestingDoor | foundation::alloc::ChunkSourceTestingDoor{}
+# The purger of the host comes only from its mint, which takes the singleton
+# claim of the purger, and only its door makes the proof of the one purger.
+witness <fixy/os/ChunkPurger.h> private | fixy::pages::HostChunkPurger | fixy::pages::HostChunkPurger{forge::rvalue<foundation::permissions::SingletonClaim<fixy::pages::HostChunkPurgerTag>>(), forge::rvalue<foundation::os::Nanoseconds>()}
+witness <fixy/os/ChunkPurger.h> deleted | foundation::alloc::HostChunkPurgeDoor | foundation::alloc::HostChunkPurgeDoor{}
 # The key of a booking comes only from the door of fixy/concurrent/HugePageBroker.h.
 witness <foundation/os/PageSource.h> private | foundation::os::BookingKey | foundation::os::BookingKey{}
 witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::os::BookingDoor | foundation::os::BookingDoor{}

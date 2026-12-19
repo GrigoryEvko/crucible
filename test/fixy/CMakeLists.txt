@@ -2571,6 +2571,14 @@ fixy_neg_compile_test(neg_os_refuse_decommits_context_not_test
 fixy_neg_compile_test(neg_os_refuse_decommits_without_key
   "no matching function for call to .foundation::os::Reservation::refuse_decommits\\(\\)."
   "candidate expects 1 argument, 0 provided")
+# The mint of the purger of the host takes a context that admits madvise and
+# owns Alloc, and a decay time of the type of nanoseconds.
+fixy_neg_compile_test(neg_os_chunk_purger_mint_on_foreground
+  "no matching function for call to .mint_host_chunk_purger\\("
+  "required for the satisfaction of .CtxMintsChunkPurger<Ctx>.")
+fixy_neg_compile_test(neg_os_chunk_purger_mint_with_raw_decay
+  "no matching function for call to .mint_host_chunk_purger\\("
+  "cannot convert .10000000000. .type .uint64_t. .aka .long unsigned int... to type .foundation::os::Nanoseconds.")
 
 # A RecipeSpec takes its two axes at mint_recipe_spec and nowhere else.
 # Braces meet no constructor, and the door refuses a reference payload and
@@ -7910,6 +7918,9 @@ fixy_test(test_os_pages)
 # The test door of a refused decommit: a refused decommit keeps the bytes of
 # its range, and the state lives in the one reservation and moves with it.
 fixy_test(test_os_decommit_refusal)
+# The purger of the host: one purger at a time, the start of the period at
+# the first purge, the decay, a kept reading, and a trim that keeps the period.
+fixy_test(test_os_chunk_purger)
 # The slot of a page range: a fill, a read and an empty, and readers that
 # race one writer and see only the range and the label of one fill.
 fixy_test(test_os_page_range_slot)
