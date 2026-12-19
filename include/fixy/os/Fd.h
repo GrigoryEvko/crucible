@@ -9,10 +9,12 @@
 // parse of Fs.h.  The owner of a descriptor is the Handle of
 // fixy/os/Handle.h.
 //
-// The door file src/fixy/os/Fd.cpp holds the open, the close and the query
-// of a descriptor, the read of the type of an opened file, and the generation
-// of each number of a descriptor.  It issues the calls with the raw primitive
-// of foundation/os/Syscall.h, so this header includes no system header.
+// The door file src/fixy/os/Fd.cpp holds the duplicate, the close and the
+// query of a descriptor, the read of the type of an opened file, and the
+// generation of each number of a descriptor.  It issues the calls with the
+// raw primitive of foundation/os/Syscall.h, so this header includes no system
+// header.  An open of a path goes through fixy/os/Fs.h and
+// foundation/os/ProcessPath.h.
 
 #include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
