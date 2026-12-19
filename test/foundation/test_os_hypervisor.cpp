@@ -63,7 +63,7 @@ void put_leaf(LeafTable& table, std::uint32_t leaf, os::CpuidWords words) noexce
 
 // A reader of the leaves of table that counts its reads.  A leaf that the
 // table does not hold gives zeros, as a hypervisor gives.
-[[nodiscard]] auto reader_of(LeafTable const& table, std::size_t& reads) noexcept {
+[[nodiscard]] auto reader_of(LeafTable const& table CRUCIBLE_LIFETIMEBOUND, std::size_t& reads) noexcept {
     return [&table, &reads](std::uint32_t leaf) noexcept -> os::CpuidWords {
         ++reads;
         for (LeafRow const& row : table.view()) {
@@ -72,6 +72,8 @@ void put_leaf(LeafTable& table, std::uint32_t leaf, os::CpuidWords words) noexce
         return os::CpuidWords{};
     };
 }
+void reader_of(LeafTable const&& table, std::size_t& reads) = delete("the reader borrows the table, and a temporary "
+                                                                     "ends with the full expression");
 
 // A position of the bytes of a signature.
 using SignaturePosition = core::Index<os::HypervisorSignature::capacity>;

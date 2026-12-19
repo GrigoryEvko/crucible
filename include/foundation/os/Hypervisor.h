@@ -42,6 +42,7 @@
 //   time at start and keeps the facts.  read_hypervisor_presence reads one
 //   leaf.
 
+#include <foundation/Linear.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -279,14 +280,21 @@ inline constexpr SignatureRow kSignatureRows[] = {
 
 // The facts of the hypervisor from read_leaf, which gives the words of a leaf
 // with the subleaf 0, or none when leaf 1 names no hypervisor (the header).
+// The decode calls read_leaf many times with no consume, so read_leaf holds no
+// linear value by value (HoldsNoLinearValue of foundation/Linear.h).
 // Complexity: at most 259 reads of a leaf.
 template <class ReadLeaf>
     requires std::is_nothrow_invocable_r_v<CpuidWords, ReadLeaf&, std::uint32_t>
+          && ::foundation::linear::HoldsNoLinearValue<ReadLeaf>
 [[nodiscard]] constexpr core::Option<HypervisorFacts> decode_hypervisor_facts(ReadLeaf&& read_leaf) noexcept {
-    if (presence_of_feature_leaf(read_leaf(kFeatureLeaf)) != HypervisorPresence::present) {
+    ::foundation::linear::lend_kept(read_leaf);
+    auto const read = [&read_leaf](std::uint32_t leaf) noexcept -> CpuidWords {
+        return ::foundation::linear::call_lent(read_leaf, leaf);
+    };
+    if (presence_of_feature_leaf(read(kFeatureLeaf)) != HypervisorPresence::present) {
         return core::Option<HypervisorFacts>{};
     }
-    CpuidWords const first = read_leaf(kHypervisorBaseLeaf);
+    CpuidWords const first = read(kHypervisorBaseLeaf);
     HypervisorFacts facts{};
     facts.signature = HypervisorSignature{first};
     facts.kind = detail::kind_of_signature(facts.signature);
@@ -295,9 +303,9 @@ template <class ReadLeaf>
     }
     std::uint32_t kvm_largest = 0;
     for (std::uint32_t base = kHypervisorBaseLeaf; base < kHypervisorSearchEnd; base += kHypervisorBaseStep) {
-        CpuidWords const words = base == kHypervisorBaseLeaf ? first : read_leaf(base);
+        CpuidWords const words = base == kHypervisorBaseLeaf ? first : read(base);
         if (HypervisorSignature{words} != detail::kKvmSignature) continue;
-        CpuidWords const features = read_leaf(base + kHypervisorFeatureOffset);
+        CpuidWords const features = read(base + kHypervisorFeatureOffset);
         facts.kvm = core::Option<KvmFacts>::some(KvmFacts{
             .base = CpuidLeaf{base},
             .features = known_bits_of<KvmFeature>(features.eax),
@@ -313,7 +321,7 @@ template <class ReadLeaf>
         timing = detail::timing_leaf_of(kHypervisorBaseLeaf, first.eax);
     }
     for (std::uint32_t const leaf : timing) {
-        CpuidWords const rates = read_leaf(leaf);
+        CpuidWords const rates = read(leaf);
         facts.tsc_rate = detail::rate_of_word(rates.eax);
         facts.apic_bus_rate = detail::rate_of_word(rates.ebx);
     }
