@@ -86,12 +86,10 @@ template <::fixy::os::RightSet Rights>
 // The count of the entries of the directory of owner.
 [[nodiscard]] std::size_t entry_count(fs::TemporaryDirectory const& owner) {
     std::size_t count = 0;
-    static_cast<void>(::foundation::os::for_each_entry(kCtx.cap().io, kCtx.cap().block, kCtx.cap().nondet, owner.path(),
-                                                       [&count](::foundation::os::DirectoryEntry const&) noexcept {
-                                                           ++count;
-                                                           return ::foundation::os::Visit::proceed;
-                                                       })
-                          .is_ok());
+    static_cast<void>(fs::for_each_entry(kCtx, owner.ref(), [&count](::foundation::os::DirectoryEntry const&) noexcept {
+                          ++count;
+                          return ::foundation::os::Visit::proceed;
+                      }).is_ok());
     return count;
 }
 
