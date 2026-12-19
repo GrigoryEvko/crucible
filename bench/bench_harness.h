@@ -68,6 +68,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Time.h>
@@ -898,16 +899,20 @@ public:
 
     // The spread of the calling thread: the claim when its affinity holds an
     // isolated CPU, else the topology of its affinity, with the SMT groups of
-    // the map of the topology of the host.  Complexity: one read of procfs.
+    // the map of the topology of the host that its trust holds
+    // (trusted_siblings_of of fixy/os/MachineModel.h).  A trust that holds no
+    // SMT level gives each CPU a group of its own.  Complexity: one read of
+    // procfs.
     [[nodiscard]] static Spread of_calling_thread() noexcept {
         Cores const cores = Cores::of_calling_thread();
         if (cores.count() > 0) return of_claim(cores);
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
         crucible::warden::TopologyRef const topology = detail::harness_topology();
+        ::fixy::topology::LevelTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
         return of_topology(cpus_of_bench_host(crucible::warden::allowed_cpus(startup)),
-                           [topology](::fixy::CpuIndex cpu) noexcept {
+                           [topology, trust](::fixy::CpuIndex cpu) noexcept {
                                return ::fixy::AffinityLattice::join(
-                                   (*topology).siblings_of(cpu),
+                                   ::fixy::topology::trusted_siblings_of(*topology, trust, cpu),
                                    ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(::fixy::AffinityMask{}));
                            });
     }

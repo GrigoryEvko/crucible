@@ -151,9 +151,11 @@ void test_a_reduce_gives_the_same_bits_for_each_worker_count() {
 [[nodiscard]] cc::WorkerPlan<kMostWorkers> plan_of_two_packages() noexcept {
     TreeCtx const ctx{eff::testing::test()};
     ::fixy::topology::Topology const topology = ::fixy::topology::Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
-    return cc::WorkerPlan<kMostWorkers>::of_host(eff::testing::test().alloc, topology,
-                                                 ::fixy::topology::AffinityMask::range(0, 7),
-                                                 cc::WorkerCount{kMostWorkers}, cc::CallerPlace::first_worker)
+    return cc::WorkerPlan<kMostWorkers>::of_host(
+               eff::testing::test().alloc, topology,
+               ::fixy::topology::LevelTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted),
+               ::fixy::topology::AffinityMask::range(0, 7), cc::WorkerCount{kMostWorkers},
+               cc::CallerPlace::first_worker)
         .expect("the planted host has four cores");
 }
 

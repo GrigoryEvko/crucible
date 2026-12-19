@@ -4,16 +4,19 @@
 // worker on each core, the workers of one L3 group next to each other, and
 // the order in which each worker steals, near first.
 //
-//   auto plan = WorkerPlan<Max>::of_host(alloc, topology, allowed, WorkerCount{n}, CallerPlace::none);
+//   auto plan = WorkerPlan<Max>::of_host(alloc, topology, trust, allowed, WorkerCount{n}, CallerPlace::none);
 //   plan.places()                    // the places that SleepRoster reads
 //   plan.cpu_of(worker)              // the CPU of the pin of a worker
 //   plan.visit_victims(thief, visit) // the steal order of a thief
 //
 // Choice of the CPUs
 //   The plan takes the CPUs of the allowed mask that the probe saw online, one
-//   CPU of each core (one_cpu_of_each_free_core of fixy/os/Topology.h).  So
-//   two workers that spin never share the two SMT siblings of one core.  The
-//   cores take the order of the steal order of fixy/os/Topology.h: package,
+//   CPU of each core when the trust holds the SMT level of the host
+//   (one_cpu_of_each_trusted_core of fixy/os/MachineModel.h).  So two workers
+//   that spin never share the two SMT siblings of one core.  A trust that
+//   holds no SMT level, such as a measure of the pairs of a guest that share
+//   no core, gives each CPU.  ParallelismRule::host_trust gives the trust of
+//   the host.  The cores take the order of the steal order of fixy/os/Topology.h: package,
 //   then the coarse and the fine middle level, then the core.  The plan takes
 //   the first count cores of that order, so a pool of few workers fills one
 //   L3 group before the next.  A host with fewer such cores than count gives a
@@ -56,12 +59,13 @@
 //   claim.  So the pool keeps off each core of a stage, of a thread that
 //   spins, and of the isolated CPUs, and two pools share no core.
 //
-//     auto cores = claim_pool_cores(alloc, *process_cpu_claims(), topology, allowed, WorkerCount{n});
-//     auto plan = WorkerPlan<Max>::of_host(alloc, topology, cores.cpus(), WorkerCount{n}, CallerPlace::none);
+//     auto cores = claim_pool_cores(alloc, *process_cpu_claims(), topology, trust, allowed, WorkerCount{n});
+//     auto plan = WorkerPlan<Max>::of_host(alloc, topology, trust, cores.cpus(), WorkerCount{n}, CallerPlace::none);
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/concurrent/StageCpus.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Topology.h>
 
 #include <foundation/ByteSeal.h>
@@ -113,7 +117,7 @@ public:
     // body names, because the class is complete only there.  Complexity:
     // n log n in the CPUs of the mask, one time.
     [[nodiscard]] static auto of_host(::foundation::effects::cap::Alloc alloc,
-                                      ::fixy::topology::Topology const& topology,
+                                      ::fixy::topology::Topology const& topology, ::fixy::topology::LevelTrust trust,
                                       ::fixy::topology::AffinityMask const& allowed, WorkerCount count,
                                       CallerPlace caller) noexcept {
         using ::fixy::topology::Topology;
@@ -122,7 +126,7 @@ public:
         if (topology.source() == Topology::Source::CpuPastCapacity) return Answer{err(PlanRefusal::CpuPastCapacity)};
         if (topology.source() == Topology::Source::NodePastCapacity) return Answer{err(PlanRefusal::NodePastCapacity)};
         ::fixy::topology::AffinityMask const cores =
-            ::fixy::topology::one_cpu_of_each_free_core(topology, allowed, ::fixy::topology::AffinityMask{});
+            ::fixy::topology::one_cpu_of_each_trusted_core(topology, trust, allowed, ::fixy::topology::AffinityMask{});
         if (cores.is_empty()) return Answer{err(PlanRefusal::NoCpu)};
         ::fixy::topology::AffinityMask const chosen = first_cores_(alloc, topology, cores, count);
         ::fixy::topology::StealOrder const order{alloc, topology, chosen};
@@ -276,19 +280,22 @@ private:
 // CPUs (the claims), and gives the owner of those CPUs.  The pool takes no
 // core that holds a claimed CPU, such as the CPU of a stage or of a thread
 // that spins, and no core that holds an isolated or a nohz_full CPU of the
-// topology, which the deployment keeps for the threads that spin.  The cores
-// take the order of WorkerPlan::of_host, so the plan of the CPUs of the claim
+// topology, which the deployment keeps for the threads that spin.  A trust
+// that holds no SMT level counts a CPU as its own core, as of_host does.  The
+// cores take the order of WorkerPlan::of_host, so the plan of the CPUs of the claim
 // has the same workers in the same order.  A host with fewer free cores than
 // count gives a claim of fewer CPUs.  Complexity: n log n in the CPUs of the
 // mask, one time.
 [[nodiscard]] inline CpuSetClaim claim_pool_cores(::foundation::effects::cap::Alloc alloc, CpuClaims& claims,
                                                   ::fixy::topology::Topology const& topology,
+                                                  ::fixy::topology::LevelTrust trust,
                                                   ::fixy::topology::AffinityMask const& allowed,
                                                   WorkerCount count) noexcept {
     using ::foundation::algebra::lattices::AffinityLattice;
     ::fixy::topology::AffinityMask const busy = AffinityLattice::join(
         claims.claimed(), AffinityLattice::join(topology.isolated_cpus(), topology.nohz_full_cpus()));
-    ::fixy::topology::AffinityMask const cores = ::fixy::topology::one_cpu_of_each_free_core(topology, allowed, busy);
+    ::fixy::topology::AffinityMask const cores =
+        ::fixy::topology::one_cpu_of_each_trusted_core(topology, trust, allowed, busy);
     ::fixy::topology::StealOrder const order{alloc, topology, cores};
     return claims.claim_each(order.workers(), count.raw());
 }

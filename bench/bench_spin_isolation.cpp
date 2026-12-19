@@ -25,6 +25,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/StageCpus.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Topology.h>
 #include <foundation/core/Atomic.h>
@@ -135,7 +136,8 @@ int main() {
     // takes one CPU of each other core of the run.  The cores of a bench run
     // are isolated CPUs, and claim_pool_cores keeps a pool off each isolated
     // CPU, so it gives no core here.  The row thus takes the rest of the rule
-    // of claim_pool_cores: one CPU of each core that holds no claimed CPU.
+    // of claim_pool_cores: one CPU of each core that holds no claimed CPU, by
+    // the trust of the host.
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     static_cast<void>(cc::ParallelismRule::load_host_facts(startup));
     cc::CpuClaims claims{};
@@ -143,8 +145,8 @@ int main() {
     cc::CpuSetClaim const spin = claims.claim_each(spin_cpu.view(), 1);
     CpuList const claimed_pool = cc::ParallelismRule::with_host_topology(
         [&claims, &all](::fixy::topology::Topology const& host) noexcept {
-            CpuList const free_cores =
-                cpus_of(::fixy::topology::one_cpu_of_each_free_core(host, mask_of(all), claims.claimed()));
+            CpuList const free_cores = cpus_of(::fixy::topology::one_cpu_of_each_trusted_core(
+                host, cc::ParallelismRule::host_trust(), mask_of(all), claims.claimed()));
             cc::CpuSetClaim const pool = claims.claim_each(free_cores.view(), kMostThreads);
             return cpus_of(pool.cpus());
         },

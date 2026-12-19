@@ -339,8 +339,10 @@ using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
             .expect("the kernel gives the mask of the thread");
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     ::fixy::topology::Topology const& topology = *::fixy::concurrent::ParallelismRule::load_host_topology(startup);
-    return cc::WorkerPlan<kMostWorkers>::of_host(eff::testing::test().alloc, topology, allowed, cc::WorkerCount{8},
-                                                 cc::CallerPlace::none)
+    return cc::WorkerPlan<kMostWorkers>::of_host(
+               eff::testing::test().alloc, topology,
+               ::fixy::topology::LevelTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted), allowed,
+               cc::WorkerCount{8}, cc::CallerPlace::none)
         .expect("the process has a CPU that the probe saw online");
 }
 
