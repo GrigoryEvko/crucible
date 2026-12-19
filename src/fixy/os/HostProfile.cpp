@@ -22,7 +22,7 @@ namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
 // The version of the text of a profile.
-constexpr TextView kHeader{"crucible-host-profile 1"};
+constexpr TextView kHeader{"crucible-host-profile 2"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -44,6 +44,11 @@ constexpr StreamBandwidth kNodeBandwidth{MegabytesPerSecond{60000}, MegabytesPer
 // their enumerators.
 constexpr FixedArray<TextView, bandwidth_scope_count> kScopeNames{"core", "die", "node"};
 constexpr FixedArray<TextView, wait_arm_count> kArmNames{"pause", "mwaitx", "umwait", "wfe"};
+
+// The names of the levels and of the confidences of a trust in the text, in
+// the order of their enumerators.
+constexpr FixedArray<TextView, topology_level_count> kLevelNames{"sibling", "l3-group", "die", "node"};
+constexpr FixedArray<TextView, 5> kConfidenceNames{"declared", "unconfirmed", "measured", "stable", "contradicted"};
 
 // One step of the fold of an identity.
 [[nodiscard]] std::uint64_t fold(std::uint64_t state, std::uint64_t value) noexcept {
@@ -426,6 +431,19 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
         out.add(TextView{"\nclock "});
         out.add_number(clock.raw());
     }
+    for (LevelTrust const trust : profile.trust()) {
+        std::size_t level = 0;
+        for (TextView const name : kLevelNames) {
+            LevelConfidence const confidence = trust.confidence(static_cast<TopologyLevel>(level));
+            out.add(TextView{"\ntrust "});
+            out.add(name);
+            out.add(TextView{" "});
+            out.add(*kConfidenceNames.view()
+                         .get(static_cast<std::size_t>(confidence))
+                         .expect("a name for each confidence"));
+            ++level;
+        }
+    }
     out.add(TextView{"\nend\n"});
     if (out.is_full) return err(Full<char>{});
     return base_core::freeze(std::move(out.text));
@@ -529,6 +547,17 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
             return;
         }
         profile.set_clock_under_load(Megahertz{Option<std::uint32_t>{clock}.value_or(1)});
+    } else if (split.head == TextView{"trust"}) {
+        Split const level = split_word(split.tail);
+        Option<std::size_t> const at = position_of(kLevelNames, level.head);
+        Option<std::size_t> const confidence = position_of(kConfidenceNames, level.tail);
+        if (at.is_none() || confidence.is_none()) {
+            state.is_malformed = true;
+            return;
+        }
+        LevelTrust const before = profile.trust().value_or(LevelTrust::of_declaration(SmtDeclaration::trusted));
+        profile.set_trust(before.with(static_cast<TopologyLevel>(Option<std::size_t>{at}.value_or(0)),
+                                      static_cast<LevelConfidence>(Option<std::size_t>{confidence}.value_or(0))));
     } else if (split.head == TextView{"end"}) {
         state.is_end = true;
     } else {

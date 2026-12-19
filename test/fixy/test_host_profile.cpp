@@ -83,6 +83,9 @@ void test_defaults_follow_the_facts() {
     profile.set_futex_wake(Nanoseconds{4200});
     profile.set_interference_bytes(64);
     profile.set_clock_under_load(Megahertz{2250});
+    profile.set_trust(LevelTrust::of_declaration(SmtDeclaration::trusted)
+                          .with(TopologyLevel::sibling, LevelConfidence::contradicted)
+                          .with(TopologyLevel::node, LevelConfidence::measured));
     return profile;
 }
 
@@ -107,7 +110,7 @@ void test_defaults_follow_the_facts() {
         if (left.wait_turn(arm) != right.wait_turn(arm)) return false;
     }
     return left.futex_wake() == right.futex_wake() && left.interference_bytes() == right.interference_bytes()
-        && left.clock_under_load() == right.clock_under_load();
+        && left.clock_under_load() == right.clock_under_load() && left.trust() == right.trust();
 }
 
 // The identity of the round trip: a fixed fold, a kernel and a model.
@@ -133,7 +136,34 @@ void test_round_trip_and_refusals() {
     CRUCIBLE_TEST_ASSERT(
         kTest, parse_host_profile(kTest.cap().alloc, text.view().prefix_up_to(without_end), identity).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, text.view().suffix_after(1), identity).is_none());
-    ::fixy::check::pass(kTest, "  a profile goes through its text, and a stale or cut text reads as none\n");
+    // A file of version 1 reads as no profile, so the load gives the defaults.
+    ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
+        ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
+    old->append(::fixy::TextView{"crucible-host-profile 1"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 2"}.size()))
+        .expect("a profile of two groups fits its capacity");
+    CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
+    ::fixy::check::pass(kTest, "  a profile goes through its text, and a stale, old or cut text reads as none\n");
+}
+
+// The trust of a measured profile comes from its measure, and the trust of a
+// profile with no measure comes from the SMT declaration of the host.
+void test_trust_of_a_profile() {
+    HostProfile const measured = measured_profile(fixed_identity("6.17.9"));
+    LevelTrust const kept = trust_of(measured, SmtDeclaration::unconfirmed);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.confidence(TopologyLevel::sibling) == LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, kept.confidence(TopologyLevel::node) == LevelConfidence::measured);
+    ShapeTree const tree{};
+    plant_two_nodes(tree, "32768K");
+    Topology const topo = probe(tree);
+    HostProfile const defaults = HostProfile::defaults_of(kTest.cap().alloc, topo, host_identity_of(topo, "6.17.9"));
+    CRUCIBLE_TEST_ASSERT(kTest, defaults.trust().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::unconfirmed)
+                                    == LevelTrust::of_declaration(SmtDeclaration::unconfirmed));
+    CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::trusted)
+                                    == LevelTrust::of_declaration(SmtDeclaration::trusted));
+    ::fixy::check::pass(kTest, "  the trust of a profile is its measure, or the default of the declaration\n");
 }
 
 // The load of a kept file gives the measures for its own identity, and the
@@ -195,6 +225,7 @@ int main() {
     test_round_trip_and_refusals();
     test_load_ignores_a_stale_file();
     test_identity_moves_with_the_facts();
+    test_trust_of_a_profile();
     ::fixy::check::pass(kTest, "test_host_profile: ALL PASSED\n");
     return 0;
 }

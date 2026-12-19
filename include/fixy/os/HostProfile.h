@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 1
+//       crucible-host-profile 2
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -61,12 +61,24 @@
 //       futex-wake 4200
 //       interference 128
 //       clock 2250
+//       trust sibling contradicted
+//       trust l3-group measured
+//       trust die declared
+//       trust node measured
 //       end
 //
 //   The units are nanoseconds, megabytes per second, bytes and megahertz.  A
-//   wait arm, the futex wake and the clock are optional lines.
+//   wait arm, the futex wake, the clock and the trust lines are optional
+//   lines, and a trust line that a file omits keeps the level declared (the
+//   trust of fixy/os/MachineModel.h).
+//
+// Version
+//   The first line names the version of the format.  A file of another
+//   version, such as a file of version 1 with no trust lines, reads as no
+//   profile, so the load gives the defaults and never misreads a file.
 
 #include <fixy/Core.h>
+#include <fixy/os/MachineModel.h>
 #include <fixy/os/Topology.h>
 #include <foundation/core/Grow.h>
 #include <foundation/effects/Effect.h>
@@ -209,6 +221,11 @@ public:
     [[nodiscard]] Option<Megahertz> clock_under_load() const noexcept;
     void set_clock_under_load(Megahertz clock) noexcept;
 
+    // The trust in each level of the topology that a calibration measured,
+    // or no value for a profile with no such measure (fixy/os/MachineModel.h).
+    [[nodiscard]] Option<LevelTrust> trust() const noexcept { return trust_; }
+    void set_trust(LevelTrust trust) noexcept { trust_ = Option<LevelTrust>::some(trust); }
+
 private:
     HostProfile(ProfileOrigin origin, HostIdentity const& identity, HeapArray<AffinityMask>&& groups,
                 HeapArray<std::uint32_t>&& handoffs) noexcept;
@@ -224,8 +241,16 @@ private:
     std::uint32_t futex_wake_ns_ = 0;
     std::uint32_t interference_ = kDefaultInterference;
     std::uint32_t clock_mhz_ = 0;
+    Option<LevelTrust> trust_{};
     ProfileOrigin origin_ = ProfileOrigin::Defaults;
 };
+
+// The trust of the levels of the host: the trust that the profile measured,
+// or the default of the SMT declaration of the host when it measured none
+// (the default of fixy/os/MachineModel.h).
+[[nodiscard]] inline LevelTrust trust_of(HostProfile const& profile, SmtDeclaration smt) noexcept {
+    return profile.trust().value_or(LevelTrust::of_declaration(smt));
+}
 
 // The largest file of a profile in bytes: a matrix of more than 150 groups.
 inline constexpr std::size_t host_profile_capacity = std::size_t{1} << 18;
