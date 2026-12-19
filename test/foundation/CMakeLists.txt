@@ -8799,6 +8799,12 @@ foundation_test(test_os_floor)
 # and the join of the name of an entry into a path.
 foundation_test(test_os_directory)
 
+# The hypervisor door: the decode of crafted leaves of CPUID for a core with
+# no hypervisor, a KVM guest, KVM under the leaves of Hyper-V, VMware, an
+# unknown signature, unnamed bits and out-of-range largest leaves, and the
+# live read, whose facts agree with its presence.
+foundation_test(test_os_hypervisor)
+
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of
 # a child for a number out of the range, so the test links fixy.

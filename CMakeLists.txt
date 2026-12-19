@@ -456,6 +456,7 @@ add_library(foundation STATIC
   src/foundation/os/Fork.cpp
   src/foundation/os/GuardedRegion.cpp
   src/foundation/os/Heap.cpp
+  src/foundation/os/Hypervisor.cpp
   src/foundation/os/Intercepted.cpp
   src/foundation/os/KernelFallbacks.cpp
   src/foundation/os/PageSource.cpp
