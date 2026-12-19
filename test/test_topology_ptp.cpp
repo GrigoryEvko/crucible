@@ -143,7 +143,8 @@ static void test_handle_status_and_timestamp() {
     };
     auto handle = topology::mint_ptp_handle(eff::ColdInitCtx{::foundation::effects::testing::init()}, nic(3),
                                             empty_clock(), status);
-    CRUCIBLE_TEST_ASSERT(kTest, handle.status().synchronized());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, handle.status().is_some_and([](topology::PtpStatus const& read) { return read.synchronized(); }));
     CRUCIBLE_TEST_ASSERT(kTest, error_of(handle.latest_timestamp()) == topology::PtpError::NoTimestamp);
 
     handle.record_timestamp(eff::BgDrainCtx{::foundation::effects::testing::bg()},
@@ -161,8 +162,9 @@ static void test_handle_status_and_timestamp() {
         .sequence = 6,
     });
     handle.record_status(eff::BgDrainCtx{::foundation::effects::testing::bg()}, degraded);
-    CRUCIBLE_TEST_ASSERT(kTest, handle.status().servo == topology::PtpServoState::Degraded);
-    CRUCIBLE_TEST_ASSERT(kTest, handle.status().sequence == 6);
+    CRUCIBLE_TEST_ASSERT(kTest, handle.status().is_some_and([](topology::PtpStatus const& read) {
+        return read.servo == topology::PtpServoState::Degraded && read.sequence == 6;
+    }));
     ::fixy::check::pass(kTest, "  test_handle_status_and_timestamp: PASSED\n");
 }
 
@@ -214,9 +216,10 @@ static void test_status_seqlock_never_tears() {
             std::uint64_t local_torn = 0;
             std::uint64_t local_reads = 0;
             while (!writer_done.load(std::memory_order_acquire)) {
-                auto const observed = handle.status();
+                bool const is_whole = handle.status().is_none_or(
+                    [](topology::PtpStatus const& observed) { return status_is_self_consistent(observed); });
                 ++local_reads;
-                if (!status_is_self_consistent(observed)) {
+                if (!is_whole) {
                     ++local_torn;
                 }
             }
@@ -226,9 +229,28 @@ static void test_status_seqlock_never_tears() {
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, torn.load(std::memory_order_acquire) == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, handle.status().sequence == ticks);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, handle.status().is_some_and([](topology::PtpStatus const& read) { return read.sequence == ticks; }));
     ::fixy::report(::fixy::Sink::Out, "  test_status_seqlock_never_tears: PASSED ({} reads, 0 torn)\n",
                    static_cast<unsigned long long>(reads.load(std::memory_order_acquire)));
+}
+
+// A writer that loses its CPU inside a write holds the epoch odd.  A read in
+// that write waits one PAUSE for each try and gives none after its bound,
+// and the read after the write gives the status that the write left.
+static void test_status_read_gives_none_past_a_held_write() {
+    auto handle = topology::mint_ptp_handle(eff::ColdInitCtx{::foundation::effects::testing::init()}, nic(6),
+                                            empty_clock(), status_at_tick(3));
+    bool is_none_in_the_write = false;
+    auto read_in_the_write = [&handle, &is_none_in_the_write]() noexcept {
+        is_none_in_the_write = handle.status().is_none();
+    };
+    handle.hold_status_write(kTest, read_in_the_write);
+    CRUCIBLE_TEST_ASSERT(kTest, is_none_in_the_write);
+    CRUCIBLE_TEST_ASSERT(kTest, handle.status().is_some_and([](topology::PtpStatus const& read) {
+        return read.sequence == 3 && read.servo == topology::PtpServoState::Slave;
+    }));
+    ::fixy::check::pass(kTest, "  test_status_read_gives_none_past_a_held_write: PASSED\n");
 }
 
 static void test_daemon_report_boundary() {
@@ -467,12 +489,13 @@ int main() {
     static_assert(!::fixy::time::CtxFitsPtpClockReaderMint<eff::BgDrainCtx>,
                   "opening /dev/ptpN blocks on the file system, so a context without Block is refused");
 
-    ::fixy::report(::fixy::Sink::Out, "test_topology_ptp: 10 groups\n");
+    ::fixy::report(::fixy::Sink::Out, "test_topology_ptp: 11 groups\n");
     test_name_accessors();
     test_nic_and_device_admission();
     test_handle_owns_its_clock();
     test_handle_status_and_timestamp();
     test_status_seqlock_never_tears();
+    test_status_read_gives_none_past_a_held_write();
     test_daemon_report_boundary();
     test_timestamped_packet_view();
     test_linux_boundaries_if_available();

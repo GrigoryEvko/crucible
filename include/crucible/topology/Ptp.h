@@ -18,7 +18,9 @@
 #include <fixy/Tags.h>
 #include <fixy/os/Socket.h>
 #include <fixy/os/Time.h>
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
+#include <foundation/Platform.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
@@ -303,10 +305,16 @@ public:
     // writer, so the closing epoch load reads a different epoch, and the loop
     // tries again.  No payload load moves before the opening epoch load or
     // after the closing one.
-    [[nodiscard]] PtpStatus status() const noexcept {
-        for (;;) {
+    //
+    // A try that meets a write in flight or a torn read waits one PAUSE.  A
+    // writer that loses its CPU inside a write holds the epoch odd, so the
+    // read gives none after kStatusReadTries tries, and the caller reads
+    // again at its next cold point.
+    [[nodiscard]] ::fixy::Option<PtpStatus> status() const noexcept {
+        for (std::uint32_t attempt = 0; attempt < kStatusReadTries; ++attempt) {
             std::uint64_t const before = status_epoch_.load_acquire();
             if ((before & 1u) != 0u) {
+                CRUCIBLE_SPIN_PAUSE;
                 continue;
             }
 
@@ -321,9 +329,24 @@ public:
 
             std::uint64_t const after = status_epoch_.load_acquire();
             if (before == after) {
-                return out;
+                return ::fixy::some(out);
             }
+            CRUCIBLE_SPIN_PAUSE;
         }
+        return ::fixy::none;
+    }
+
+    // The write of a test that holds the epoch odd: body runs between the two
+    // increments of the epoch of a write, as when a writer loses its CPU
+    // inside store_status.  The status stays as it was.
+    template <::foundation::effects::IsCtx Ctx, class Body>
+        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+              && std::is_nothrow_invocable_v<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    void hold_status_write(Ctx const&, Body&& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        static_cast<void>(status_epoch_.fetch_add_acq_rel(1));
+        ::foundation::linear::call_lent(body);
+        static_cast<void>(status_epoch_.fetch_add_acq_rel(1));
     }
 
     template <::foundation::effects::IsCtx Ctx>
@@ -365,6 +388,10 @@ private:
     // The epoch is odd while a store is in progress.  Each payload store is a
     // release store, so a reader that sees it also sees the odd epoch before
     // it (status()).
+    // The tries of a read of the status.  Each try waits at most one PAUSE,
+    // about 30 ns on a guest of this project, so the bound is about 0.5 ms.
+    static constexpr std::uint32_t kStatusReadTries = std::uint32_t{1} << 14U;
+
     void store_status(PtpStatus const& status) noexcept {
         static_cast<void>(status_epoch_.fetch_add_acq_rel(1));
         servo_.store_release(status.servo);
