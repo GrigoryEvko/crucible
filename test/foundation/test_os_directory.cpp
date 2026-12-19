@@ -5,7 +5,8 @@
 // and each record that breaks the layout ends the walk with the check that
 // failed.  The streaming door lists /proc/self with the types of its entries,
 // stops when the visitor asks, gives the open step for a missing directory
-// and for a file, and closes each descriptor.  The sorted door gives the
+// and for a file, and holds one descriptor during its visits and none after
+// them, counted in /proc/self/fd.  The sorted door gives the
 // entries in the byte order of their names, stops at its bound with the
 // capacity step, and gives the open step.  The name of an entry is a part of
 // a path with no check.
@@ -315,15 +316,40 @@ void test_gives_the_error_of_a_listing() {
                    os::ListingError{.step = os::ListingStep::open, .error = os::Errno::enotdir}));
 }
 
-// Each listing closes its descriptor, so many listings leave no descriptor
-// open.
+// The count of the open descriptors of the process: the entries of
+// /proc/self/fd.  The listing holds one descriptor of its own, so the count
+// includes it each time.
+[[nodiscard]] std::size_t count_open_descriptors() noexcept {
+    std::size_t count = 0;
+    auto count_entry = [&count](os::DirectoryEntry const&) noexcept {
+        ++count;
+        return os::Visit::proceed;
+    };
+    bool const is_listed =
+        os::for_each_entry(kTest.io, kTest.block, kTest.nondet, "/proc/self/fd", count_entry).is_ok();
+    CRUCIBLE_FATAL_INVARIANT(is_listed);
+    return count;
+}
+
+// A listing holds one open descriptor during its visits and closes it after
+// them, so many listings leave the count of the open descriptors as it was.
+// The host admits many more open descriptors than the loop opens, so the test
+// counts them in place of a limit.
 void test_closes_each_listing_descriptor() {
-    for (int listing = 0; listing < 70000; ++listing) {
-        bool const is_listed = os::for_each_entry(kTest.io, kTest.block, kTest.nondet, "/proc/sys",
-                                                  [](os::DirectoryEntry const&) noexcept { return os::Visit::stop; })
-                                   .is_ok();
+    std::size_t const before = count_open_descriptors();
+    std::size_t during = 0;
+    auto count_during = [&during](os::DirectoryEntry const&) noexcept {
+        during = count_open_descriptors();
+        return os::Visit::stop;
+    };
+    bool const is_counted = os::for_each_entry(kTest.io, kTest.block, kTest.nondet, "/proc/sys", count_during).is_ok();
+    CRUCIBLE_FATAL_INVARIANT(is_counted && during == before + 1);
+    auto stop = [](os::DirectoryEntry const&) noexcept { return os::Visit::stop; };
+    for (int listing = 0; listing < 1000; ++listing) {
+        bool const is_listed = os::for_each_entry(kTest.io, kTest.block, kTest.nondet, "/proc/sys", stop).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_listed);
     }
+    CRUCIBLE_FATAL_INVARIANT(count_open_descriptors() == before);
 }
 
 // The first byte of a text that holds one, read as unsigned.
