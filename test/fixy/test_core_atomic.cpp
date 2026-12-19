@@ -11,6 +11,7 @@
 
 #include <foundation/core/Atomic.h>
 
+#include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
@@ -173,6 +174,14 @@ enum class Phase : std::uint8_t {
 };
 
 constexpr std::uint64_t steps_per_worker = 20000;
+
+// A thread of a case with many waits for its peers spins for kWaitSpinNanos,
+// and then parks on the event count that a peer notifies after its step.
+// The spin is longer than a step when each thread has a core, so the threads
+// race with no park.  A thread whose peer has no core parks, and its core
+// runs the peer.
+constexpr std::uint32_t kWaitSpinNanos = 20000;
+using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
 
 // The value that a compare-and-swap read: the value of its refusal, or the
 // expected value of a swap that stored.
@@ -510,29 +519,39 @@ void test_filler_cell_single_thread() {
 
 // One filler fills a slot with the seats 1 to steps_per_worker, and three
 // takers race to take them.  Each seat is taken once: the count of the takes
-// and the sum of the seats agree with the seats of the filler.
+// and the sum of the seats agree with the seats of the filler.  The filler
+// waits on room until its fill goes in, and then notifies seats.  Each taker
+// waits on seats until its take gives a seat or each seat is taken, and then
+// notifies room.  The taker of the last seat notifies each other taker, so
+// each one reads the end.
 void test_filler_cell_under_contention() {
     CacheLine<StashOwner::Slot> slot{};
     CacheLine<Tally> taken{};
     CacheLine<Tally> taken_sum{};
-    auto fill = [&slot]() noexcept {
+    ::fixy::concurrent::EventCount seats{};
+    ::fixy::concurrent::EventCount room{};
+    auto fill = [&slot, &seats, &room](auto const& thread_ctx) noexcept {
         for (std::uint32_t number = 1; number <= steps_per_worker; ++number) {
-            while (StashOwner::fill(*slot, number).is_some())
-                CRUCIBLE_SPIN_PAUSE;
+            ::fixy::concurrent::wait_for<WaitPolicy>(
+                thread_ctx, room, [&slot, number]() noexcept { return StashOwner::fill(*slot, number).is_none(); });
+            seats.notify_one(thread_ctx);
         }
     };
-    auto take = [&slot, &taken, &taken_sum]() noexcept {
-        while (taken->read() < steps_per_worker) {
-            std::uint32_t const number = number_or_zero(slot->take());
-            if (number == 0) {
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
+    auto take = [&slot, &taken, &taken_sum, &seats, &room](auto const& thread_ctx) noexcept {
+        for (;;) {
+            std::uint32_t number = 0;
+            ::fixy::concurrent::wait_for<WaitPolicy>(thread_ctx, seats, [&slot, &taken, &number]() noexcept {
+                number = number_or_zero(slot->take());
+                return number != 0 || taken->read() >= steps_per_worker;
+            });
+            if (number == 0) return;
+            room.notify_one(thread_ctx);
             taken_sum->add(number);
             taken->add(1);
+            if (taken->read() >= steps_per_worker) seats.notify_all(thread_ctx);
         }
     };
-    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     auto take_on_three_threads = [&ctx, &take]() noexcept {
         ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, auto{take}, auto{take}, auto{take})
             .expect("the door starts the three takers with the default options");
@@ -1028,37 +1047,43 @@ void test_release_publishes_to_acquire() {
 // then give two old values.  The two threads meet at a barrier before and
 // after each round, so their stores come at almost the same time.  On the
 // dev host, 3 to 4 rounds of each 100 give two old values with no fence, so
-// 4000 rounds find a missing fence.
+// 4000 rounds find a missing fence.  A thread at the barrier waits by
+// WaitPolicy on the event count that the last thread to arrive notifies.
+// The fence of a notify or of a wait comes before the store of a round or
+// after its load, so it hides no missing fence.
 void test_fence_orders_a_store_before_a_load() {
     constexpr std::uint64_t kRounds = 4000;
     CacheLine<Atomic<std::uint64_t>> first_cell{std::uint64_t{0}};
     CacheLine<Atomic<std::uint64_t>> second_cell{std::uint64_t{0}};
     CacheLine<Atomic<std::uint64_t>> second_read{std::uint64_t{0}};
     CacheLine<Atomic<std::uint64_t>> arrivals{std::uint64_t{0}};
-    CacheLine<Atomic<std::uint64_t>> role{std::uint64_t{0}};
     CacheLine<Tally> old_rounds{};
-    auto meet = [&arrivals](std::uint64_t barrier) noexcept {
+    ::fixy::concurrent::EventCount met{};
+    auto meet = [&arrivals, &met](auto const& thread_ctx, std::uint64_t barrier) noexcept {
         static_cast<void>(arrivals->fetch_add_acq_rel(1));
-        while (arrivals->load_acquire() < 2 * (barrier + 1)) {
-            CRUCIBLE_SPIN_PAUSE;
-        }
+        met.notify_all(thread_ctx);
+        ::fixy::concurrent::wait_for<WaitPolicy>(
+            thread_ctx, met, [&arrivals, barrier]() noexcept { return arrivals->load_acquire() >= 2 * (barrier + 1); });
     };
-    probe_on_four_threads([&] {
-        std::uint64_t const own_role = role->fetch_add_acq_rel(1);
-        if (own_role > 1) return;
-        bool const is_first = own_role == 0;
+    auto run_rounds = [&first_cell, &second_cell, &second_read, &old_rounds, meet](auto const& thread_ctx,
+                                                                                   bool is_first) noexcept {
         Atomic<std::uint64_t>& own_cell = is_first ? *first_cell : *second_cell;
         Atomic<std::uint64_t> const& other_cell = is_first ? *second_cell : *first_cell;
         for (std::uint64_t round = 0; round < kRounds; ++round) {
-            meet(2 * round);
+            meet(thread_ctx, 2 * round);
             own_cell.store_release(round + 1);
             ::foundation::core::fence_seq_cst();
             std::uint64_t const seen = other_cell.load_acquire();
             if (!is_first) second_read->store_release(seen);
-            meet(2 * round + 1);
+            meet(thread_ctx, 2 * round + 1);
             if (is_first && seen <= round && second_read->load_acquire() <= round) old_rounds->add(1);
         }
-    });
+    };
+    ::fixy::thread::run_joined(
+        ::fixy::BgLoadCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+        [run_rounds](auto const& thread_ctx) noexcept { run_rounds(thread_ctx, true); },
+        [run_rounds](auto const& thread_ctx) noexcept { run_rounds(thread_ctx, false); })
+        .expect("the door starts the two threads of the race with the default options");
     CRUCIBLE_FATAL_INVARIANT(old_rounds->read() == 0);
 }
 
