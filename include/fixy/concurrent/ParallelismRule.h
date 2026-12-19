@@ -348,6 +348,19 @@ public:
         return topology;
     }
 
+    // Gives the value of visit on the host profile that a load keeps, or the
+    // value of before_the_load before the end of the load, as
+    // with_host_topology does.  The read probes nothing.  One acquire load.
+    template <class Visit, class BeforeTheLoad>
+        requires ::foundation::linear::HoldsNoLinearValue<Visit>
+              && ::foundation::linear::HoldsNoLinearValue<BeforeTheLoad>
+    [[nodiscard]] static auto with_host_profile(Visit&& visit, BeforeTheLoad&& before_the_load) noexcept {
+        return std::as_const(parallelism_rule_detail::host_profile_cell)
+            .get()
+            .match([&visit](auto profile) noexcept { return ::foundation::linear::call_lent(visit, *profile); },
+                   [&before_the_load]() noexcept { return ::foundation::linear::call_lent(before_the_load); });
+    }
+
     // The trust in each level of the topology of the host: the trust of the
     // profile that a load keeps, with the SMT declaration of the host for a
     // level that the profile did not measure, or the declaration alone before
@@ -355,9 +368,9 @@ public:
     // and never a result, so the read takes no tag, as count_threads does.
     // One acquire load.
     [[nodiscard]] static ::fixy::topology::LevelTrust host_trust() noexcept {
-        return parallelism_rule_detail::host_profile_cell.get().match(
-            [](auto profile) noexcept {
-                return ::fixy::topology::trust_of(*profile, parallelism_rule_detail::host_smt_declaration);
+        return with_host_profile(
+            [](::fixy::topology::HostProfile const& profile) noexcept {
+                return ::fixy::topology::trust_of(profile, parallelism_rule_detail::host_smt_declaration);
             },
             []() noexcept {
                 return ::fixy::topology::LevelTrust::of_declaration(parallelism_rule_detail::host_smt_declaration);

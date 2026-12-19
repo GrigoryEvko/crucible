@@ -47,8 +47,13 @@ constexpr FixedArray<TextView, wait_arm_count> kArmNames{"pause", "mwaitx", "umw
 
 // The names of the levels and of the confidences of a trust in the text, in
 // the order of their enumerators.
-constexpr FixedArray<TextView, topology_level_count> kLevelNames{"sibling", "l3-group", "die", "node"};
-constexpr FixedArray<TextView, 5> kConfidenceNames{"declared", "unconfirmed", "measured", "stable", "contradicted"};
+constexpr FixedArray<TextView, topology_level_count> kLevelNames{
+    level_name(TopologyLevel::sibling), level_name(TopologyLevel::l3_group), level_name(TopologyLevel::die),
+    level_name(TopologyLevel::node)};
+constexpr FixedArray<TextView, level_confidence_count> kConfidenceNames{
+    confidence_name(LevelConfidence::declared), confidence_name(LevelConfidence::unconfirmed),
+    confidence_name(LevelConfidence::measured), confidence_name(LevelConfidence::stable),
+    confidence_name(LevelConfidence::contradicted)};
 
 // One step of the fold of an identity.
 [[nodiscard]] std::uint64_t fold(std::uint64_t state, std::uint64_t value) noexcept {

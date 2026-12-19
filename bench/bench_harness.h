@@ -68,6 +68,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
@@ -947,6 +948,44 @@ namespace detail {
 [[nodiscard]] inline crucible::warden::TopologyRef harness_topology() noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     return ::fixy::concurrent::ParallelismRule::load_host_topology(startup);
+}
+
+// The text of the host profile of the run, which the JSON of each report
+// gives as its field host_profile: the name of the file of the identity of
+// the host and the origin of the profile, or "none" before the load of the
+// host facts, then the confidence of each level of the trust that the
+// placement of the run reads (ParallelismRule::host_trust), such as
+// "host-0123456789abcdef.profile measured sibling=contradicted l3-group=measured
+// die=declared node=declared".  Two runs under two profiles or two trusts
+// then give two texts, and no compare takes their rows as equal.  The
+// longest text has 116 characters, so it fits the 128 characters of a name
+// of a report, which the JSON text of a name holds (kNameBytes).
+using HostProfileText = ::fixy::FixedText<128>;
+
+[[nodiscard]] inline HostProfileText host_profile_text() noexcept {
+    using ::fixy::topology::HostProfile;
+    using ::fixy::topology::TopologyLevel;
+    HostProfileText text{};
+    auto const add = [&text](::fixy::TextView part) noexcept {
+        if (text.append(part).is_err()) ::fixy::fatal("the text of a host profile fits 128 characters");
+    };
+    ::fixy::concurrent::ParallelismRule::with_host_profile(
+        [&add](HostProfile const& profile) noexcept {
+            ::fixy::FixedText<32> const name = ::fixy::topology::profile_file_name(profile.identity());
+            add(name.view());
+            add(profile.origin() == ::fixy::topology::ProfileOrigin::Measured ? ::fixy::TextView{" measured"}
+                                                                              : ::fixy::TextView{" defaults"});
+        },
+        [&add]() noexcept { add(::fixy::TextView{"none"}); });
+    ::fixy::topology::LevelTrust const trust = ::fixy::concurrent::ParallelismRule::host_trust();
+    for (TopologyLevel const level : ::fixy::FixedArray<TopologyLevel, ::fixy::topology::topology_level_count>{
+             TopologyLevel::sibling, TopologyLevel::l3_group, TopologyLevel::die, TopologyLevel::node}) {
+        add(::fixy::TextView{" "});
+        add(::fixy::topology::level_name(level));
+        add(::fixy::TextView{"="});
+        add(::fixy::topology::confidence_name(trust.confidence(level)));
+    }
+    return text;
 }
 
 // The core of a run in the affinity allowed of the process: the asked core
@@ -2829,7 +2868,8 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     // Writes the JSON object of the report to standard output: the name as
     // a JSON string (detail::json_name_of), each percentile and time with
     // three decimals, the variation and the spread with five, the wall time
-    // with none, each count and each flag as an integer, and the BPF counters
+    // with none, each count and each flag as an integer, the host profile of
+    // the run as a string (detail::host_profile_text), and the BPF counters
     // when BPF is attached.  It is noipa, as print_text() is.
     [[gnu::noipa]] void print_json() const noexcept {
         using ::fixy::Fixed;
@@ -2861,6 +2901,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        "\"spinning_threads\":{},\"parked_threads\":{},\"spin_paused_threads\":{}",
                        pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
                        pause.spinning_threads, pause.parked_threads, pause.spin_paused_threads);
+        const detail::HostProfileText host_profile = detail::host_profile_text();
+        const detail::JsonName json_profile = detail::json_name_of(host_profile.view());
+        ::fixy::report(Sink::Out, ",\"host_profile\":{}", json_profile.view());
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         print_bpf_json_();
 #endif

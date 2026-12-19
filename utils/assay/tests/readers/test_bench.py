@@ -74,6 +74,13 @@ def read_cases(expect: testing.Expect) -> None:
         and second.steal_cores == 0
         and second.spin_paused_threads == 0,
     )
+    text = "host-0123456789abcdef.profile measured sibling=contradicted l3-group=measured die=declared node=declared"
+    profiled = json.dumps([dict(REPORT, host_profile=text), REPORT])
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{profiled}\n") or (None, None)
+    expect(
+        "a report gives the text of its host profile, and a report of an older build gives an empty text",
+        first is not None and second is not None and first.host_profile == text and second.host_profile == "",
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:
@@ -86,6 +93,10 @@ def refusal_cases(expect: testing.Expect) -> None:
         (
             "a report with a pause that is no number",
             f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, paused=True)])}\n",
+        ),
+        (
+            "a report with a host profile that is no text",
+            f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, host_profile=3)])}\n",
         ),
     ):
         try:

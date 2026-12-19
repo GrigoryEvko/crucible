@@ -26,6 +26,11 @@ def record_of(name: str, p50: float, cv: float = 0.01) -> bench_record.RunRecord
     )
 
 
+def profiled(record: bench_record.RunRecord, text: str) -> bench_record.RunRecord:
+    """Return the record with the text of a host profile in each of its reports."""
+    return replace(record, reports=tuple({**report, "host_profile": text} for report in record.reports))
+
+
 def refusal_cases(expect: testing.Expect) -> None:
     """Hold the refusals: a run that is not valid, and two runs of different kinds."""
     first = record_of("a", 10.0)
@@ -42,6 +47,7 @@ def refusal_cases(expect: testing.Expect) -> None:
         "two hosts": replace(record_of("b", 9.0), host="other"),
         "two counts of cores": replace(record_of("b", 9.0), cores=(224, 226)),
         "two sets of report names": replace(record_of("b", 9.0), reports=({"name": "pop", "p50": 9.0},)),
+        "two host profiles": profiled(record_of("b", 9.0), "host-1.profile measured sibling=contradicted"),
     }
     for label, other in kinds.items():
         status, lines = bench_compare.compared(first, other)
@@ -55,6 +61,14 @@ def refusal_cases(expect: testing.Expect) -> None:
     expect(f"a pair with no known share of a run is refused: {lines[0]}", status == 1 and "not known" in lines[0])
     status, _lines = bench_compare.compared(first, replace(record_of("b", 9.0), others_pct=26.0))
     expect("a pair whose shares are 25 points apart compares", status == 0)
+    text = "host-1.profile measured sibling=declared"
+    status, lines = bench_compare.compared(profiled(first, text), profiled(record_of("b", 9.0), text))
+    expect(f"a pair under one host profile compares: {lines[0]}", status == 0)
+    status, lines = bench_compare.compared(profiled(first, text), record_of("b", 9.0))
+    expect(
+        f"a pair with a run of a build that gives no host profile is refused with both: {lines[0]}",
+        status == 1 and "two host profiles or trusts, 'host-1.profile measured sibling=declared' and ''" in lines[0],
+    )
 
 
 def change_cases(expect: testing.Expect) -> None:
@@ -72,7 +86,8 @@ def change_cases(expect: testing.Expect) -> None:
 
 
 def ab_cases(expect: testing.Expect) -> None:
-    """Hold the A/B: the order A B, B A, a dropped run with its pair run again, the refusal and the verdict."""
+    """Hold the A/B: the order A B, B A, a run that does not count, a pair of two host profiles, the refusal and the
+    verdict."""
     order: list[str] = []
     stolen_at = {3}
 
@@ -146,6 +161,26 @@ def ab_cases(expect: testing.Expect) -> None:
     expect(
         f"pairs that change in both directions give no decision: {lines[1]}",
         status == 0 and "no decision" in lines[1],
+    )
+    order.clear()
+    stolen_at.clear()
+    said.clear()
+
+    def run_profiled(label: str) -> bench_record.RunRecord:
+        """Give a record of a planted run: the B of the first pair ran under another host profile."""
+        record = run_one(label)
+        return profiled(record, "host-2.profile measured") if len(order) == 2 else record
+
+    result = bench_compare.ab_runs(run_profiled, 2, said.append)
+    expect(
+        f"an A/B counts a pair whose two runs give two host profiles for no report, and runs one pair more: {said}",
+        len(result.pairs) == 3
+        and len(result.clean_pairs("push")) == 2
+        and [first.run for first, _second in result.pairs][1:] == ["run4", "run5"]
+        and len(said) == 1
+        and said[0].startswith(
+            "loop bench: the pair run1 and run2 counts for no report: the runs placed their threads"
+        ),
     )
 
 

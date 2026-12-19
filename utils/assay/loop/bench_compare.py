@@ -4,8 +4,11 @@ The compare
     compared() gives the exit and the lines of the compare of two records of
     assay.loop.bench_record.  It refuses a pair with a run that is not
     valid, with each reason of the run and its steal time in ms.  It also
-    refuses a pair of two targets, two hosts, two counts of cores or two
-    sets of report names.  A busy host is only a note of a run on fenced
+    refuses a pair of two targets, two hosts, two host profiles or trusts,
+    two counts of cores or two sets of report names.  The host profile of a
+    report is the text of the trust that the placement of its run read
+    (assay.readers.bench), so the rows of two placements never compare as
+    equal.  A busy host is only a note of a run on fenced
     cores (the judgment of assay.loop.bench_record), so the compare also
     refuses a pair whose shares of the other processes of the host are more
     than OTHERS_GAP_PCT points apart, or not known.  For a valid pair it gives one line for each
@@ -19,8 +22,10 @@ The A/B
     A, A B, B A, one pair at a time, so a drift of the host goes to the two
     sides alike.  A pair counts for a report when the two copies of the
     report are clean: each run is usable, and neither drops the report (the
-    judgment of assay.loop.bench_record).  A run that does not count and
-    each drop of a report are said with their reasons.  The A/B stops when
+    judgment of assay.loop.bench_record).  A pair whose two runs give two
+    host profiles counts for no report.  A run that does not count, a pair
+    of two host profiles and each drop of a report are said with their
+    reasons.  The A/B stops when
     each report has `pairs` clean pairs, after pairs * AB_RUN_FACTOR
     pairs, or when a report cannot reach its clean pairs in the pairs that
     are left.  ab_lines() refuses a report with fewer than `pairs` clean
@@ -50,6 +55,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from assay.loop import bench_record
+from assay.readers import bench as bench_reader
 
 VOICE = "loop bench"
 PERCENT = 100.0
@@ -74,6 +80,20 @@ def change_pct(before: float, after: float) -> float:
     return (after - before) / before * PERCENT if before else 0.0
 
 
+def host_profiles(record: bench_record.RunRecord) -> tuple[str, ...]:
+    """Return each text of the host profile of the reports of a record, sorted, with "" for a report with none."""
+    return tuple(sorted({str(report.get(bench_reader.HOST_PROFILE, "")) for report in record.reports}))
+
+
+def profile_refusal(first: bench_record.RunRecord, second: bench_record.RunRecord) -> str | None:
+    """Return the reason why two records ran under two host profiles, or None when the profiles are the same."""
+    profiles = (host_profiles(first), host_profiles(second))
+    if profiles[0] == profiles[1]:
+        return None
+    shown = " and ".join(", ".join(repr(text) for text in found) or "none" for found in profiles)
+    return f"the runs placed their threads under two host profiles or trusts, {shown}"
+
+
 def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
     """Return each reason why two records do not compare: a run that is not valid, or two runs of different kinds."""
     found: list[str] = []
@@ -86,6 +106,9 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
         found.append(f"the runs are of two targets, {first.target} and {second.target}")
     if first.host != second.host:
         found.append(f"the runs are on two hosts, {first.host} and {second.host}")
+    profiled = profile_refusal(first, second)
+    if profiled is not None:
+        found.append(profiled)
     if len(first.cores) != len(second.cores):
         found.append(f"the runs have {len(first.cores)} and {len(second.cores)} cores")
     if sorted(first.report_map()) != sorted(second.report_map()):
@@ -154,9 +177,11 @@ class AbResult:
         return bench_record.report_names([record for pair in self.pairs for record in pair])
 
     def clean_pairs(self, name: str) -> list[ReportPair]:
-        """Return the reports of a name of each pair whose two copies are clean (the A/B)."""
+        """Return the reports of a name of each pair whose two copies are clean, under one host profile (the A/B)."""
         kept: list[ReportPair] = []
         for first, second in self.pairs:
+            if profile_refusal(first, second) is not None:
+                continue
             before, after = first.clean_report(name), second.clean_report(name)
             if before is not None and after is not None:
                 kept.append((before, after))
@@ -175,7 +200,8 @@ def ab_runs(
 
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
-    assay.loop.bench_record).  A run that does not count and each drop of a report are said with their reasons.  The
+    assay.loop.bench_record), and a pair of two host profiles counts for no report (profile_refusal).  A run that does
+    not count, a pair of two host profiles and each drop of a report are said with their reasons.  The
     runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final (is_final of assay.loop.bench_record), or when a
     report cannot reach its clean pairs in the pairs that are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
@@ -198,6 +224,9 @@ def ab_runs(
                 say(f"{VOICE}: the run {record.run} does not count: {'; '.join(record.reasons)}")
             for line in record.drop_lines():
                 say(f"{VOICE}: in the run {record.run}, {line}")
+        profiled = profile_refusal(records["A"], records["B"])
+        if profiled is not None and all(record.is_usable for record in records.values()):
+            say(f"{VOICE}: the pair {records['A'].run} and {records['B'].run} counts for no report: {profiled}")
         ran.append((records["A"], records["B"]))
         result = AbResult(tuple(ran))
         if result.is_done(pairs):

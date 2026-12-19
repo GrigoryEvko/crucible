@@ -15,8 +15,11 @@ static_assert(!LevelTrust::of_declaration(SmtDeclaration::unconfirmed).is_truste
 static_assert(LevelTrust::of_declaration(SmtDeclaration::unconfirmed).is_trusted(TopologyLevel::l3_group));
 static_assert(LevelTrust::of_declaration(SmtDeclaration::trusted).is_trusted(TopologyLevel::sibling));
 
-// Each level has a slot.
+// Each level and each confidence has a slot and a name.
 static_assert(static_cast<std::size_t>(TopologyLevel::node) + 1 == topology_level_count);
+static_assert(static_cast<std::size_t>(LevelConfidence::contradicted) + 1 == level_confidence_count);
+static_assert(level_name(TopologyLevel::l3_group) == TextView{"l3-group"});
+static_assert(confidence_name(LevelConfidence::contradicted) == TextView{"contradicted"});
 
 // A measure that holds makes a level measured, and stable after a hold.  A
 // measure that fails makes it contradicted.  A measure that cannot tell

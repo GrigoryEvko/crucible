@@ -76,6 +76,24 @@ enum class LevelConfidence : std::uint8_t {
     contradicted,
 };
 
+// The name of a level in the text of a profile and in the tail of a bench.
+[[nodiscard]] constexpr TextView level_name(TopologyLevel level) noexcept {
+    constexpr FixedArray<TextView, topology_level_count> names{"sibling", "l3-group", "die", "node"};
+    return names.at(Index<topology_level_count>::check(static_cast<std::size_t>(level)).expect("a level of the four"));
+}
+
+// The count of the confidences of a level.
+inline constexpr std::size_t level_confidence_count = 5;
+
+// The name of a confidence in the text of a profile and in the tail of a
+// bench.
+[[nodiscard]] constexpr TextView confidence_name(LevelConfidence confidence) noexcept {
+    constexpr FixedArray<TextView, level_confidence_count> names{"declared", "unconfirmed", "measured", "stable",
+                                                                 "contradicted"};
+    return names.at(
+        Index<level_confidence_count>::check(static_cast<std::size_t>(confidence)).expect("a confidence of the five"));
+}
+
 // True for a confidence that a placement reads: declared, measured or stable.
 [[nodiscard]] constexpr bool is_trusted(LevelConfidence confidence) noexcept {
     return confidence == LevelConfidence::declared || confidence == LevelConfidence::measured

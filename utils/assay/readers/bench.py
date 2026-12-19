@@ -39,11 +39,17 @@ Report
     A report with no such field reads as a report with no steal and no other
     thread.
 
+    The field host_profile is an optional text: the host profile and the
+    trust of each level of the topology that the placement of the run read
+    (host_profile_text() of bench/bench_harness.h).  A report of a program
+    built before that field reads with an empty text.  A compare takes two
+    runs with two texts as two kinds of run (assay.loop.bench_compare).
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 
 # The variable of the JSON tail, and the line before the tail (the output).
 JSON_VARIABLE = "CRUCIBLE_BENCH_JSON"
@@ -63,6 +69,8 @@ OPTIONAL_NUMBERS = (
     "parked_threads",
     "spin_paused_threads",
 )
+# The optional text field of the host profile of a run, and empty when the report does not give it (the report).
+HOST_PROFILE = "host_profile"
 
 
 class BenchError(ValueError):
@@ -72,7 +80,8 @@ class BenchError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
-    pause, the spread of its windows, the steal of the cores of its claim and the kinds of its other threads."""
+    pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads and the
+    host profile of its run."""
 
     name: str
     n: float
@@ -92,6 +101,9 @@ class Report:
     spinning_threads: float = 0.0
     parked_threads: float = 0.0
     spin_paused_threads: float = 0.0
+    # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
+    _: KW_ONLY
+    host_profile: str = ""
 
     @property
     def is_paused(self) -> bool:
@@ -120,13 +132,17 @@ def report_of(value: object) -> Report:
     """Return the report of one JSON object of the array (the report).
 
     Raises:
-        BenchError: If the object has no name, or a field of NUMBERS or a given field of OPTIONAL_NUMBERS is no number
+        BenchError: If the object has no name, a field of NUMBERS or a given field of OPTIONAL_NUMBERS is no number, or
+            a given field HOST_PROFILE is no text
     """
     if not isinstance(value, dict) or not isinstance(value.get("name"), str):
         raise BenchError(f"a report of the JSON tail has no name: {str(value)[:200]}")
     numbers = [number_of(value, field) for field in NUMBERS]
     optional = [number_of(value, field) if field in value else 0.0 for field in OPTIONAL_NUMBERS]
-    return Report(str(value["name"]), *numbers, *optional)
+    profile = value.get(HOST_PROFILE, "")
+    if not isinstance(profile, str):
+        raise BenchError(f"the field {HOST_PROFILE} of the report {value['name']!r} is no text")
+    return Report(str(value["name"]), *numbers, *optional, host_profile=profile)
 
 
 def reports(output: str) -> tuple[Report, ...] | None:
