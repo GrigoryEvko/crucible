@@ -17,7 +17,9 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 
@@ -51,25 +53,31 @@ constexpr std::size_t kNameOffset = 19;
     return (kNameOffset + size + 1 + 7) / 8 * 8;
 }
 
-// Writes byte at the offset at of records.
+// Writes the character at the offset at of records.
+void put_character(Records& records, std::size_t at, char character) noexcept {
+    records.set(core::Index<kCraftedBytes>::check(at).expect("a byte of the crafted records"), character);
+}
+
+// Writes byte at the offset at of records, with its bits.
 void put_byte(Records& records, std::size_t at, std::uint8_t byte) noexcept {
-    records.set(core::Index<kCraftedBytes>::check(at).expect("a byte of the crafted records"), static_cast<char>(byte));
+    put_character(records, at, core::bit_cast<char>(byte));
 }
 
 // Writes a record at the offset at: the inode number, the length, the type
-// byte, and the name with a zero after it.  It gives the offset after the
-// record.
+// byte, and the name with a zero after it.  The numbers go in the order of a
+// little-endian host, each byte the low bits of its shift.  It gives the
+// offset after the record.
 std::size_t put_record(Records& records, std::size_t at, std::uint64_t inode, std::size_t length, std::uint8_t type,
                        core::TextView name) noexcept {
     for (std::size_t index = 0; index < 8; ++index) {
-        put_byte(records, at + index, static_cast<std::uint8_t>(inode >> (8 * index)));
+        put_byte(records, at + index, core::wrapping_narrow<std::uint8_t>(inode >> (8 * index)));
     }
-    put_byte(records, at + 16, static_cast<std::uint8_t>(length));
-    put_byte(records, at + 17, static_cast<std::uint8_t>(length >> 8));
+    put_byte(records, at + 16, core::wrapping_narrow<std::uint8_t>(length));
+    put_byte(records, at + 17, core::wrapping_narrow<std::uint8_t>(length >> 8));
     put_byte(records, at + 18, type);
     std::size_t index = 0;
     for (char const character : name) {
-        put_byte(records, at + kNameOffset + index, static_cast<std::uint8_t>(character));
+        put_character(records, at + kNameOffset + index, character);
         ++index;
     }
     put_byte(records, at + kNameOffset + index, 0);
@@ -77,9 +85,12 @@ std::size_t put_record(Records& records, std::size_t at, std::uint64_t inode, st
 }
 
 // The first count bytes of records.
-[[nodiscard]] core::View<char const> first_bytes(Records const& records, std::size_t count) noexcept {
+[[nodiscard]] core::View<char const> first_bytes(Records const& records CRUCIBLE_LIFETIMEBOUND,
+                                                 std::size_t count) noexcept {
     return records.view().window(0, count).expect("the records hold count bytes");
 }
+void first_bytes(Records const&&, std::size_t) = delete("the View borrows the records, and a temporary ends with "
+                                                        "the full expression");
 
 // One entry that a visitor of a test kept.  A FixedList holds its elements in
 // a union, so the entry holds no Option: has_type tells if type holds the
@@ -318,7 +329,7 @@ void test_closes_each_listing_descriptor() {
 // The first byte of a text that holds one, read as unsigned.
 [[nodiscard]] unsigned char first_byte(core::TextView text) noexcept {
     for (char const character : text)
-        return static_cast<unsigned char>(character);
+        return core::bit_cast<unsigned char>(character);
     return 0;
 }
 
@@ -337,7 +348,7 @@ void test_closes_each_listing_descriptor() {
 // gives, in the byte order of the names, and a visitor that answers stop
 // gets no more entries.
 void test_sorts_a_listing() {
-    int streamed = 0;
+    std::size_t streamed = 0;
     bool const is_streamed = os::for_each_entry(kTest.io, kTest.block, kTest.nondet, "/proc/self",
                                                 [&streamed](os::DirectoryEntry const&) noexcept {
                                                     ++streamed;
@@ -352,7 +363,7 @@ void test_sorts_a_listing() {
             core::FixedText<os::kMaxEntryNameBytes> previous{};
             bool is_first = true;
             bool is_ascending = true;
-            int visited = 0;
+            std::size_t visited = 0;
             list.for_each([&](os::DirectoryEntry const& entry) noexcept {
                 core::TextView const name = entry.name().view();
                 is_ascending = is_ascending && (is_first || is_before(previous.view(), name));
@@ -368,8 +379,7 @@ void test_sorts_a_listing() {
                 ++stops;
                 return os::Visit::stop;
             });
-            return is_ascending && visited == streamed && list.count() == static_cast<std::size_t>(streamed)
-                && stops == 1;
+            return is_ascending && visited == streamed && list.count() == streamed && stops == 1;
         },
         [](os::ListingError) noexcept { return false; });
     CRUCIBLE_FATAL_INVARIANT(is_sorted);
