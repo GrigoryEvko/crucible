@@ -25,8 +25,8 @@ template <class T> T&& rvalue() noexcept;
 // The owner of the one arena of the member tag that the expression names.
 struct owner {
     struct [[= ::foundation::brand::arena_member_brand{}]] arena final {};
-    ::foundation::core::EpochArena<arena> member =
-        ::foundation::core::mint_epoch_arena<arena>(::foundation::core::ByteCount{64});
+    ::foundation::core::BumpArena<arena> member =
+        ::foundation::core::mint_bump_arena<arena>(::foundation::core::ByteCount{64});
 };
 }  // namespace forge
 

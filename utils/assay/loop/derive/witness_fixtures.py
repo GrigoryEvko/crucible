@@ -87,7 +87,8 @@ struct brand {};
 """
 # The tags of arenas that an expression can name (foundation/core/BumpArena.h).  forge::arena is a family tag, which
 # no rule counts.  forge::owner::arena is a member tag: the rule brand-escape asks for one member of an arena of the
-# tag in its owner, so the owner holds that member.  The rule also refuses a local arena of a member tag, so a row of
+# tag in its owner, so the owner holds that member, a BumpArena.  An arena of each kind takes a member tag, so a row
+# of an epoch arena of the tag names the same owner.  The rule also refuses a local arena of a member tag, so a row of
 # such an arena puts its construction in an operand of sizeof.  Only a fixture with an expression that names a tag
 # holds its declaration.
 ARENA_DECLARATION = """
@@ -98,8 +99,8 @@ OWNER_DECLARATION = """
 // The owner of the one arena of the member tag that the expression names.
 struct owner {
     struct [[= ::foundation::brand::arena_member_brand{}]] arena final {};
-    ::foundation::core::EpochArena<arena> member =
-        ::foundation::core::mint_epoch_arena<arena>(::foundation::core::ByteCount{64});
+    ::foundation::core::BumpArena<arena> member =
+        ::foundation::core::mint_bump_arena<arena>(::foundation::core::ByteCount{64});
 };
 """
 # The declarations of the namespace forge, each with the name that an expression spells to need it, in the order of

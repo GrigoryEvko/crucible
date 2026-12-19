@@ -83,7 +83,7 @@ def text_cases(expect: testing.Expect) -> None:
     expect(
         "a fixture whose expression names the member tag declares its owner with one member arena, and no family tag",
         "struct owner {" in member_text
-        and "::foundation::core::EpochArena<arena> member" in member_text
+        and "::foundation::core::BumpArena<arena> member" in member_text
         and "arena_family_brand" not in member_text,
     )
     manifest = writer.manifest_text((witness,))
