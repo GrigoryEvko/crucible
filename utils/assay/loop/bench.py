@@ -196,7 +196,9 @@ Steal time
     Else the held core of the group that lost the least in the round takes
     slot 0, and the two cores swap their slots.  The record of each round
     holds the order of its cores, and the record of the rounds holds the
-    order of each round.
+    order of each round.  An A/B moves slot 0 in the same way between two
+    pairs, from the steal time of the two runs of the last pair, and never
+    between the two runs of one pair, so A and B of a pair share their cores.
 
 Environment
     CRUCIBLE_BENCH_BUILD   The build directory of the bench preset, relative to the tree.  The default is build-bench
@@ -1515,8 +1517,10 @@ def program_of(path: Path, target: str) -> Path:
 def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     """Run an A/B of two programs of one bench on one claim of cores, and print its verdict (the A/B).
 
-    The claim holds its cores for each run of the A/B, so the two programs run on the same cores.  Each run writes its
-    record (the record).
+    The claim holds its cores for each run of the A/B, and the two runs of a pair share one placement, so the two
+    programs of a pair run on the same cores in the same order.  Between two pairs, slot 0 moves off a core that the
+    last pair showed stolen, as between two rounds (reranked()).  Each run writes its record, with the order of its
+    cores (the record).
 
     Returns:
         0 for a verdict, 1 for a refusal of too few valid pairs
@@ -1535,13 +1539,14 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
     launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
     with claimed(settings, count or ONE_CORE, Roots(lock_dir_of(root))) as where:
         announce(where)
+        # The two runs of a pair share one placement, and slot 0 moves off a stolen core only between two pairs.
+        pairs = Rounds(where, span=len(bench_compare.AB_ORDER) // 2)
 
         def run_one(label: str) -> bench_record.RunRecord:
-            """Run the program of one side of the A/B one time on the claim, and give its record."""
+            """Run the program of one side of the A/B one time on the placement of its pair, and give its record."""
             words = (str(programs[label]),)
-            log(f"run  {label}: {request.target}   (cpu {where.listed()})")
             placed = tuple(caps.wrapped(words)) if launched[label] else words
-            return run_placed(placed, where, request.target, programs[label], root)
+            return pairs.run(placed, request.target, programs[label], root, label)
 
         result = bench_compare.ab_runs(run_one, request.pairs, warn)
     status, lines = bench_compare.ab_lines(result, request.pairs)
@@ -1669,26 +1674,52 @@ def stolen_by_core(names: dict[str, float]) -> dict[int, float]:
 
 
 class Rounds:
-    """The placement of the rounds of one bench on one claim, which reranked() changes after each round (the steal
-    time)."""
+    """The placement of the runs of one bench on one claim, which reranked() changes after each step (the steal time).
 
-    __slots__ = ("placement",)
+    A step is `span` runs on one placement: one round of the rounds, or one pair of an A/B, whose two runs must share
+    their cores.  After each step, the steal time and the wall time of its runs give the placement of the next step.
+    """
 
-    def __init__(self, placement: Placement) -> None:
-        """Hold the placement of the first round."""
+    __slots__ = ("placement", "runs", "span", "stolen_ms", "wall_s")
+
+    def __init__(self, placement: Placement, span: int = 1) -> None:
+        """Hold the placement of the first step, of `span` runs, at least one."""
+        if span < 1:
+            raise BenchError(f"a step of the rounds holds at least one run, and {span} is fewer")
         self.placement = placement
+        self.span = span
+        self.runs = 0
+        self.stolen_ms: dict[int, float] = {}
+        self.wall_s = 0.0
 
-    def run(self, words: tuple[str, ...], target: str, program: Path, root: Path) -> bench_record.RunRecord:
-        """Run the program one time on the placement of the round, and give the record of the round.
+    def note(self, stolen_ms: dict[int, float], wall_s: float) -> None:
+        """Add the steal time and the wall time of one run to its step, and rerank at the end of the step."""
+        for core, lost in stolen_ms.items():
+            self.stolen_ms[core] = self.stolen_ms.get(core, 0.0) + lost
+        self.wall_s += wall_s
+        self.runs += 1
+        if self.runs < self.span:
+            return
+        self.placement = reranked(self.placement, self.stolen_ms, self.wall_s)
+        self.runs = 0
+        self.stolen_ms = {}
+        self.wall_s = 0.0
 
-        The placement of the next round comes from the steal time of this round (reranked()).
+    def run(
+        self, words: tuple[str, ...], target: str, program: Path, root: Path, label: str = ""
+    ) -> bench_record.RunRecord:
+        """Run the program one time on the placement of the step, and give the record of the run.
+
+        `label` names the side of an A/B in the line of the run.  The placement of the next step comes from the steal
+        time of this step (reranked()), and the record of each run holds the order of its cores.
         """
         where = self.placement
         order = f", order {','.join(str(core) for core in where.order)}" if where.order else ""
-        log(f"run  {target}   (cpu {where.listed()}{order})")
+        side = f"{label}: " if label else ""
+        log(f"run  {side}{target}   (cpu {where.listed()}{order})")
         started = time.monotonic()
         record = run_placed(words, where, target, program, root)
-        self.placement = reranked(where, stolen_by_core(record.stolen_ms), time.monotonic() - started)
+        self.note(stolen_by_core(record.stolen_ms), time.monotonic() - started)
         return record
 
 
@@ -1854,6 +1885,26 @@ def rerank_cases(
     expect("the end of the claim frees the lock of the core that joined it", after is not None)
     if after is not None:
         os.close(after)
+    with claim(2, locks) as start:
+        pairs = Rounds(start, span=2)
+        pairs.note({224: 1100.0, 226: 0.0}, 5.0)
+        is_kept_in_pair = pairs.placement is start
+        pairs.note({224: 1100.0, 226: 0.0}, 5.0)
+        expect(
+            f"the two runs of an A/B pair share one placement, and the steal of the pair moves slot 0 after the pair: "
+            f"{pairs.placement.order}",
+            is_kept_in_pair and start.order == (224, 226) and pairs.placement.order == (228, 226),
+        )
+        pairs.note({228: 0.0, 226: 0.0}, 5.0)
+        moved_once = pairs.placement
+        pairs.note({228: 0.0, 226: 0.0}, 5.0)
+        expect("a quiet pair keeps the placement of the pair before it", pairs.placement is moved_once)
+    try:
+        Rounds(Placement((), Reserved(), ()), span=0)
+        is_empty_step_refused = False
+    except BenchError:
+        is_empty_step_refused = True
+    expect("a step of the rounds of no run is refused", is_empty_step_refused)
     with claim(9, locks) as spanned:
         losses = {core: 0.0 for core in spanned.order}
         losses.update({224: 2200.0, 226: 50.0})
