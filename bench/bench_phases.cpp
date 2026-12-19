@@ -408,10 +408,13 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
 
         const ::fixy::View<const TensorSlot> saved_slots = ref_region.slots();
 
-        // build_trace_graph, with fresh blocks in each iteration.  The time
-        // holds the bump of the graph in the epoch and the counting sort.
+        // build_trace_graph, in one scratch for each iteration.  The mint of a
+        // scratch reserves its budget, and the end of an epoch keeps the pages
+        // that it touched, so each iteration after the first reads warm pages
+        // and makes no call of the kernel.  The time holds the bumps of the
+        // graph in the epoch and the counting sort.
+        TraceScratch csr_scratch{Bytes{size_t{1} << 18}};
         for (uint32_t iter = 0; iter < iters; iter++) {
-            TraceScratch csr_scratch{Bytes{size_t{1} << 18}};
             ns_csr += csr_scratch.arena.with_epoch<TraceGraphPlan>([&](TraceScratch::Epoch& epoch,
                                                                        TraceGraphSlot graph_slot) noexcept {
                 const uint64_t t0 = bench::rdtsc_start();

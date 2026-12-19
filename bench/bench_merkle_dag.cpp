@@ -322,8 +322,11 @@ int run_bench(::fixy::os::Args const& arguments) {
                             .kind = EdgeKind::DATA_FLOW,
                             .pad = 0};
             }
+            // One scratch serves each sample.  Its mint reserves the budget and
+            // its unmap gives it back, so a scratch in the sample would time
+            // two calls of the kernel and the first touch of each page.
+            TraceScratch csr_scratch{Bytes{size_t{1} << 16}};
             report = ::fixy::Option<bench::Report>::some(bench::run("build_csr (481 ops, 900 edges)", [&] {
-                TraceScratch csr_scratch{Bytes{size_t{1} << 16}};
                 csr_scratch.arena.with_epoch<TraceGraphPlan>(
                     [&](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                         const TraceGraphRef graph = build_trace_graph(test.alloc, epoch, std::move(graph_slot),
