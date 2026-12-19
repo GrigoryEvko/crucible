@@ -7789,6 +7789,11 @@ foundation_neg_compile_test(neg_os_entry_name_join_too_small
 foundation_neg_compile_test(neg_os_entry_list_of_a_temporary
   "use of deleted function .void foundation::os::EntryList::for_each\\(Visitor&&\\) const &&"
   "the entries borrow the list, and the full expression ends a temporary list")
+# The body of a scoped read can store no borrow outside the call, so no
+# reference to the reads outlives the close of the file.
+foundation_neg_compile_test(neg_os_file_reads_keeps_the_reads
+  "use of deleted function .void foundation::os::with_file_reads\\(foundation::core::IO, foundation::core::Block, AbsoluteCText, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 # The file door takes the tags IO and Block, and only a context gives them.  A
 # call with no tag finds no door, and a context whose row has no IO gives no
 # tag IO.
@@ -8798,6 +8803,11 @@ foundation_test(test_os_floor)
 # descriptor, the sorted listing with its order, its bound and its errors,
 # and the join of the name of an entry into a path.
 foundation_test(test_os_directory)
+
+# The scoped read of a file: the reads in small rooms give the bytes of
+# read_file, the value of a body and the unit, the error of the open with no
+# call of the body, and the close after the body, counted in /proc/self/fd.
+foundation_test(test_os_file_reads)
 
 # The hypervisor door: the decode of crafted leaves of CPUID for a core with
 # no hypervisor, a KVM guest, KVM under the leaves of Hyper-V, VMware, an

@@ -737,6 +737,9 @@ witness <foundation/os/Directory.h> deleted | foundation::os::DirectoryRecordDoo
 # A sorted list comes only from list_entries, which sorts the names that a
 # listing checked.
 witness <foundation/os/Directory.h> private | foundation::os::EntryList | foundation::os::EntryList{forge::rvalue<foundation::core::SegmentList<foundation::os::EntryList::Stored>>(), forge::rvalue<foundation::core::HeapArray<std::uint32_t>>()}
+# The reads of an open file come only from with_file_reads, which owns the
+# open and the close, so no caller closes a descriptor that it did not open.
+witness <foundation/os/FileReads.h> private | foundation::os::FileReads | foundation::os::FileReads{forge::rvalue<foundation::os::OpenNumber>()}
 # The key of a stated census comes only from the test door of
 # fixy/os/SpanCensus.h.
 witness <foundation/os/PageSource.h> private | foundation::os::StatedCensusKey | foundation::os::StatedCensusKey{}

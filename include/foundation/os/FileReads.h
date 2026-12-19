@@ -1,0 +1,133 @@
+#pragma once
+
+// The scoped read of one file: the door opens a file, lends its reads to a
+// body, and closes the file after the body.
+//
+//   with_file_reads(io, block, path, body)
+//                  opens the file at path for a read, as read_file of
+//                  foundation/os/File.h opens it, gives body a FileReads of
+//                  the open file, closes the file, and gives the value of body
+//   FileReads::read_into(room)
+//                  one read at the offset of the file into the View room: the
+//                  count of the bytes, zero at the end of the file, or the
+//                  Errno
+//
+// Owner
+//   FileReads holds the descriptor of the open file.  It does not copy and
+//   does not move, and its destructor closes the descriptor, so no descriptor
+//   leaves the door and no caller closes one twice.  The body takes the reads
+//   by reference.  It holds no linear value by value and stores no borrow
+//   outside the call (FrameGates of foundation/core/DoorGates.h), and its
+//   value holds no borrow (HoldsNoBorrow of foundation/core/Choice.h).  So no
+//   reference to the reads outlives the call.
+//
+// Use
+//   read_file reads a file into one buffer and stops when the buffer is full.
+//   This door is for a file of procfs or sysfs that can be larger than a
+//   buffer of the caller, such as /proc/interrupts on a host with many CPUs.
+//   A reader of lines takes each read through the line reader of
+//   fixy/os/Stdio.h.  A read that a signal interrupts is issued again, so
+//   eintr never comes out.
+//
+// The door takes the tags IO and Block of foundation/core/IoTag.h, as the
+// file door does.  The calls of the kernel are in src/foundation/os/File.cpp.
+
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/IoTag.h>
+#include <foundation/core/Region.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
+
+#include <cstddef>
+#include <type_traits>
+
+namespace foundation::os {
+
+class FileReads;
+
+namespace detail {
+
+// The body of a scoped read, with its type removed: the address of the body
+// of the caller, and the function that calls it.
+struct ReadsCall {
+    void* body = nullptr;
+    void (*call)(void* body, FileReads& reads) noexcept = nullptr;
+};
+
+// The open of path, the call of call on its reads, and the close
+// (src/foundation/os/File.cpp).  The error is the error of the open.
+[[nodiscard]] core::Result<core::Unit, Errno> with_file_reads_(AbsoluteCText path, ReadsCall call) noexcept;
+
+}  // namespace detail
+
+// The reads of one open file (the owner).  Only the door makes one.
+class FileReads final {
+public:
+    FileReads(FileReads const&) = delete("the reads own the descriptor of the open file, and one owner closes it");
+    FileReads& operator=(FileReads const&) = delete("the reads own the descriptor of the open file");
+    FileReads(FileReads&&) = delete("a body borrows the reads, so they stay in the frame of the door");
+    FileReads& operator=(FileReads&&) = delete("a body borrows the reads, so they stay in the frame of the door");
+    ~FileReads();
+
+    // One read at the offset of the file into room: the count of the bytes,
+    // zero at the end of the file, or the Errno.  A read that a signal
+    // interrupts is issued again.
+    [[nodiscard]] core::Result<std::size_t, Errno> read_into(core::View<char> room) noexcept;
+
+private:
+    friend core::Result<core::Unit, Errno> detail::with_file_reads_(AbsoluteCText path,
+                                                                    detail::ReadsCall call) noexcept;
+
+    explicit FileReads(OpenNumber file) noexcept : file_{file} {}
+
+    // OpenNumber has no default value, so only the constructor gives it.
+    OpenNumber file_;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// A body of a scoped read: it takes the reads with no throw, its value holds
+// no borrow, and it holds no linear value and stores no borrow outside the
+// call (the owner).
+template <class Body>
+concept FileReadsBody = std::is_nothrow_invocable_v<Body&, FileReads&>
+                     && core::HoldsNoBorrow<std::invoke_result_t<Body&, FileReads&>> && core::FrameGates<Body>;
+
+// The value of body on the reads of the file at path, or the error of the
+// open (the header).  Complexity: one open, the reads of body, and one close.
+template <FileReadsBody Body>
+[[nodiscard]] auto with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) noexcept
+    -> core::Result<core::body_value_t<std::invoke_result_t<Body&, FileReads&>>, Errno> {
+    using Given = std::invoke_result_t<Body&, FileReads&>;
+    using Value = core::body_value_t<Given>;
+    core::Option<Value> value{};
+    auto run = [&body, &value](FileReads& reads) noexcept {
+        if constexpr (std::is_void_v<Given>) {
+            ::foundation::linear::call_lent(body, reads);
+            value = core::Option<Value>::some(core::Unit{});
+        } else {
+            value = core::Option<Value>::some(::foundation::linear::call_lent(body, reads));
+        }
+    };
+    using Run = decltype(run);
+    detail::ReadsCall const call{
+        .body = static_cast<void*>(&run),
+        .call = [](void* erased, FileReads& reads) noexcept { (*static_cast<Run*>(erased))(reads); },
+    };
+    CRUCIBLE_TRY(opened, detail::with_file_reads_(path, call));
+    static_cast<void>(opened);
+    return static_cast<core::Option<Value>&&>(value).expect("the door called the body on the open file");
+}
+
+// A body that holds a linear value by value, and a body that stores a borrow
+// outside the call, bind to these overloads, so each refusal gives its reason.
+template <class Body>
+    requires std::is_nothrow_invocable_v<Body&, FileReads&> && core::LinearBody<Body>
+void with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class Body>
+    requires std::is_nothrow_invocable_v<Body&, FileReads&> && core::StoringBody<Body>
+void with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+}  // namespace foundation::os
