@@ -6,6 +6,7 @@
 // ends the spin once the spin ticks pass, and a step above the gap ends it
 // at that read.  A budget with no sign reads no gap.  A park that gave up
 // ends the wait with gave_up only when the predicate still does not hold.
+// The back-off doubles its turns after each read that fails, up to its cap.
 // The counter of the test fakes each time, so no test reads a clock.
 
 #include <foundation/os/WaitEngine.h>
@@ -151,6 +152,32 @@ void test_a_park_that_gives_up(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, held == os::WaitOutcome::held && counter.reads() == 0);
 }
 
+// The back-off reads a predicate that holds one time and keeps its turns.  A
+// predicate that holds at its fifth call doubles the turns four times, from
+// 1 to 16.  A predicate that holds at its tenth call brings the turns to the
+// cap of 128, and the cap holds.  The state carries over to the next spin.
+void test_the_back_off_doubles_to_its_cap(TestRunnerCtx const& test) {
+    std::uint64_t calls = 0;
+    std::uint64_t holds_at = 1;
+    auto const holds_at_its_call = [&calls, &holds_at]() noexcept {
+        ++calls;
+        return calls == holds_at;
+    };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 1 && backoff.count().raw() == 1);
+
+    calls = 0;
+    holds_at = 5;
+    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 5 && backoff.count().raw() == 16);
+
+    calls = 0;
+    holds_at = 10;
+    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 10 && backoff.count().raw() == os::kMostBackOffTurns);
+}
+
 // The wait with the counter of the core ends with held at a predicate that
 // holds, and parks at the zero budget.
 void test_the_core_counter_wait(TestRunnerCtx const& test) {
@@ -185,6 +212,7 @@ int main() {
     test_no_sign_reads_no_gap(test);
     test_a_predicate_ends_the_spin_between_two_reads(test);
     test_a_park_that_gives_up(test);
+    test_the_back_off_doubles_to_its_cap(test);
     test_the_core_counter_wait(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");
     return 0;

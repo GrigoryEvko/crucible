@@ -41,14 +41,15 @@
 //   the claim only when a read finds the claim free.  So the cache line stays
 //   shared while the holder runs, and the holder pays no miss for its
 //   release.  The spin never yields, because sched_yield is a system call.
-//   In the spin with no bound of with and hold_for_fork, the pauses between
-//   two reads of the claim double after each read that finds it held, from
-//   one pause up to kMostSpinPauses.  So a waiter on a holder that lost its
-//   core, or on a long queue of holders, reads the claim at a falling rate,
-//   and its spin costs few instructions and little traffic on the line.  A
-//   waiter of a short section reads the claim again after a few pauses, and
-//   a waiter finds a free claim at most kMostSpinPauses pauses after the
-//   release.  with_turns reads the claim after each pause of its turns.
+//   The spin with no bound of with and hold_for_fork is the back-off of
+//   foundation/os/WaitEngine.h: the turns between two reads of the claim
+//   double after each read that finds it held, from one turn up to
+//   kMostBackOffTurns.  So a waiter on a holder that lost its core, or on a
+//   long queue of holders, reads the claim at a falling rate, and its spin
+//   costs few instructions and little traffic on the line.  A waiter of a
+//   short section reads the claim again after a few turns, and a waiter
+//   finds a free claim at most kMostBackOffTurns turns after the release.
+//   with_turns reads the claim after each pause of its turns.
 //
 // Body
 //   A body takes T& with no throw, its result leaves the lock (void, or a
@@ -85,7 +86,6 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/Backoff.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
@@ -93,6 +93,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -105,16 +106,6 @@ struct SpinTurnDomain final {};
 // A count of the turns of a spin.  One turn is one read of the claim and one
 // CRUCIBLE_SPIN_PAUSE.
 using SpinTurns = core::CountOf<SpinTurnDomain, std::uint32_t>;
-
-// The most pauses between two reads of the claim in a spin with no bound
-// (the spin).  A pause takes some tens of nanoseconds, so the step of a
-// waiter past a release is at most some microseconds.
-inline constexpr std::int64_t kMostSpinPauses = 128;
-
-// The pauses between two reads of the claim in a spin with no bound: one at
-// the first read, and twice as many after each read that finds the claim
-// held, up to kMostSpinPauses (the spin).
-using SpinBackoff = core::Backoff<core::unit::Count<SpinTurnDomain>, 1, kMostSpinPauses>;
 
 // A context that may wait in the spin of with: it owns Div, because the wait
 // has no exit until the release, and it owns neither IO nor Block.  A context
@@ -190,22 +181,18 @@ class Locked final : Pinned<Locked<T>> {
         return true;
     }
 
-    // Claims the lock after a spin with no bound, whose pauses between two
+    // Claims the lock after a spin with no bound, whose turns between two
     // reads of the claim back off (the spin).  The back-off is a delay after
     // a release: a waiter at the cap reads the claim again only after
-    // kMostSpinPauses pauses.  One PAUSE took about 33 ns on the development
-    // host, so a waiter can see the lock free for about 4 us before its next
-    // read.  A caller with a bound on the latency of a handoff takes the lock
-    // through with_turns, which reads the claim after each pause.
+    // kMostBackOffTurns turns, so a waiter can see the lock free for about
+    // 4 us before its next read (back-off of foundation/os/WaitEngine.h).  A
+    // caller with a bound on the latency of a handoff takes the lock through
+    // with_turns, which reads the claim after each pause.
     void claim_with_no_bound_() noexcept {
-        SpinBackoff backoff = SpinBackoff::first();
+        os::BackOffTurns backoff = os::BackOffTurns::first();
+        auto const is_free = [this]() noexcept { return holder_.load_acquire() == core::ThreadIdentity::no_thread; };
         while (!holder_.try_claim_by_caller()) {
-            while (holder_.load_acquire() != core::ThreadIdentity::no_thread) {
-                for (std::int64_t pause = 0; pause < backoff.count().raw(); ++pause) {
-                    CRUCIBLE_SPIN_PAUSE;
-                }
-                backoff = backoff.doubled();
-            }
+            os::WaitEngine::back_off_until(backoff, is_free);
         }
     }
 

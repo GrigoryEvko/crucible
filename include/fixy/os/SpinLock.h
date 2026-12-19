@@ -38,12 +38,14 @@
 //     only after an acquisition.  So each acquisition has one release, by its
 //     holder.  A hold neither copies nor moves.
 //
-//  4. The spin wait reads the flag and pauses while the flag is set, and
+//  4. The spin wait reads the flag and spins while the flag is set, and
 //     tries the exchange only when a read finds the flag clear.  A wait
 //     that does the exchange at each turn takes the cache line in
-//     exclusive state at each turn, away from the holder.  The spin never
-//     yields, because sched_yield is a system call, and the context rule
-//     of design note 2 keeps the holder out of the kernel as well.
+//     exclusive state at each turn, away from the holder.  The turns
+//     between two reads back off, as the strategy BoundedSpin states, with
+//     the back-off of foundation/os/WaitEngine.h.  The spin never yields,
+//     because sched_yield is a system call, and the context rule of design
+//     note 2 keeps the holder out of the kernel as well.
 //
 //  5. There is no unwitnessed door, and no accessor hands the bare lock out
 //     of the witnessed one.  Either one locks the gate with no context that
@@ -112,6 +114,7 @@
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Members.h>
 
@@ -200,20 +203,23 @@ private:
     template <class>
     friend class LockHold;
 
-    // The waiter reads the flag and pauses while it is set, so the cache
+    // The waiter reads the flag and spins while it is set, so the cache
     // line stays shared while the holder runs.  Only a read that finds
     // the flag clear is followed by the exchange, which takes the line
     // in exclusive state.  An exchange at each turn takes the line away
     // from the holder at each turn, and the holder then pays a miss to
-    // release.  The wait does not yield, because sched_yield is a system
-    // call and a spin gate is a hot-path gate.  A holder that loses its
-    // core keeps its waiters spinning until it runs again.  Work that can
-    // lose its core in the section takes the blocking lock.
+    // release.  The turns between two reads double from one up to
+    // kMostBackOffTurns, the back-off of foundation/os/WaitEngine.h that
+    // the strategy BoundedSpin names.  The wait does not yield, because
+    // sched_yield is a system call and a spin gate is a hot-path gate.  A
+    // holder that loses its core keeps its waiters spinning until it runs
+    // again.  Work that can lose its core in the section takes the
+    // blocking lock.
     void lock(key_type /*key*/) noexcept {
+        ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
+        auto const is_free = [this]() noexcept { return !is_held_.load_acquire(); };
         while (is_held_.exchange_acq_rel(true)) {
-            while (is_held_.load_acquire()) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
+            ::foundation::os::WaitEngine::back_off_until(backoff, is_free);
         }
     }
 

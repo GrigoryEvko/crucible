@@ -11,6 +11,10 @@
 //   WaitEngine::spin_then_park_with_counter(counter, budget, predicate, park)
 //                                  the same wait with a counter of a test:
 //                                  the test door that fakes each gap
+//   BackOffTurns                   the turns between two reads of a spin with
+//                                  no park, from 1 up to kMostBackOffTurns
+//   WaitEngine::back_off_until(backoff, predicate)
+//                                  the spin with no park of a Div context
 //
 // Spin
 //   The spin reads the predicate after each turn of the plain arm of the
@@ -30,6 +34,21 @@
 //   deadline of the caller passed.  The wait ends with held at the first
 //   predicate that holds, and with gave_up after a park that gave up and a
 //   last read of the predicate that does not hold.
+//
+// Back-off
+//   A wait of a context with no Block cannot park, so it spins until its
+//   predicate holds.  The turns between two reads of the predicate double
+//   after each read that finds it false, from one turn up to
+//   kMostBackOffTurns.  So a waiter on a holder that lost its core, or on a
+//   long queue of holders, reads the predicate at a falling rate, and its
+//   spin costs few instructions and little traffic on the line of the
+//   predicate.  A waiter of a short wait reads the predicate again after a
+//   few turns.  The back-off is a delay after the event: a waiter at the cap
+//   reads the predicate again only after kMostBackOffTurns turns.  One PAUSE
+//   took about 33 ns on the development host, so a waiter can miss the event
+//   for about 4 us.  The state of the back-off is a value of the caller, so
+//   a caller that loses a race after a read that holds, such as the claim of
+//   a lock, keeps its rate for the next spin.
 //
 // Counter with no tag
 //   Each other read of the counter of the base takes the bare tag of Nondet
@@ -53,6 +72,8 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
 #include <foundation/NoObject.h>
+#include <foundation/core/Backoff.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
 
@@ -104,6 +125,18 @@ concept WaitPredicate = std::is_nothrow_invocable_r_v<bool, Predicate&>;
 template <class Park>
 concept WaitPark = std::is_nothrow_invocable_r_v<ParkOutcome, Park&>;
 
+// The most turns between two reads of a spin with no park (back-off).
+inline constexpr std::int64_t kMostBackOffTurns = 128;
+
+// The domain of a count of the turns of a back-off.
+struct BackOffTurnDomain final {};
+
+// The turns between two reads of a spin with no park: one at the first read,
+// and twice as many after each read that finds the predicate false, up to
+// kMostBackOffTurns (back-off).
+using BackOffTurns =
+    ::foundation::core::Backoff<::foundation::core::unit::Count<BackOffTurnDomain>, 1, kMostBackOffTurns>;
+
 // The engine of a budgeted wait (spin, park).
 class WaitEngine final : ::foundation::NoObject<WaitEngine> {
 public:
@@ -128,6 +161,23 @@ public:
         auto read = [&counter]() noexcept { return counter.read(); };
         if (spin_(read, budget, predicate)) return WaitOutcome::held;
         return park_(predicate, park);
+    }
+
+    // Spins with the plain arm of the process until predicate holds, with
+    // the turns of backoff between two reads, and doubles backoff after each
+    // read that finds the predicate false (back-off).  Complexity: one read
+    // of the predicate for each kMostBackOffTurns turns at the cap.
+    template <class Predicate>
+        requires WaitPredicate<Predicate>
+    static void back_off_until(BackOffTurns& backoff, Predicate& predicate) noexcept {
+        if (predicate()) return;
+        SpinArm const arm = spin_choice_of_process().plain;
+        do {
+            for (std::int64_t turn = 0; turn < backoff.count().raw(); ++turn) {
+                spin_turn(arm);
+            }
+            backoff = backoff.doubled();
+        } while (!predicate());
     }
 
 private:
