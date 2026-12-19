@@ -148,6 +148,27 @@ static_assert(idempotence_witness());
 }
 static_assert(distributive_witness());
 
+// The difference keeps the CPUs of a that b does not hold, in each word of the
+// mask: it misses b, and with the meet of a and b it makes a again.
+[[nodiscard]] consteval bool difference_witness() noexcept {
+    AffinityMask const a = AffinityMask::range(0, 191);
+    AffinityMask const b = AffinityMask::range(60, 130);
+    AffinityMask const rest = AffinityLattice::difference(a, b);
+    return rest.popcount() == 192 - 71 && rest.contains(59) && !rest.contains(60) && !rest.contains(130)
+        && rest.contains(131) && AffinityLattice::meet(rest, b) == AffinityLattice::bottom()
+        && AffinityLattice::join(rest, AffinityLattice::meet(a, b)) == a;
+}
+static_assert(difference_witness());
+
+[[nodiscard]] consteval bool difference_bounds() noexcept {
+    AffinityMask const m = AffinityMask::range(5, 900);
+    return AffinityLattice::difference(m, AffinityLattice::bottom()) == m
+        && AffinityLattice::difference(m, m) == AffinityLattice::bottom()
+        && AffinityLattice::difference(m, AffinityLattice::top()) == AffinityLattice::bottom()
+        && AffinityLattice::difference(AffinityLattice::top(), m).popcount() == AffinityMask::kBits - 896;
+}
+static_assert(difference_bounds());
+
 [[nodiscard]] consteval bool complement_witness() noexcept {
     AffinityMask a = AffinityMask::range(0, 31);
     AffinityMask cmp{};

@@ -191,17 +191,6 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
     return siblings.first();
 }
 
-// The CPUs of left that the group does not hold.  Complexity: linear in the
-// CPUs of left.
-[[nodiscard]] AffinityMask without(AffinityMask const& left, AffinityMask const& group) noexcept {
-    AffinityMask kept{};
-    for (::fixy::CpuIndex const cpu : left) {
-        if (group.holds(cpu)) continue;
-        kept = AffinityLattice::join(kept, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
-    }
-    return kept;
-}
-
 // The groups of the matrix (the measures), each cut to the CPUs that the
 // process may run on, as the affinity of its start gives them.  A group with
 // no such CPU drops out.  Complexity: the handoffs of the cores times the
@@ -248,7 +237,7 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
             }
             ++position;
         }
-        left = without(left, group);
+        left = AffinityLattice::difference(left, group);
         if (found.append(group).is_err()) break;
     }
     ::fixy::HeapArray<AffinityMask> groups =

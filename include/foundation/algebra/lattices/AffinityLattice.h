@@ -251,6 +251,17 @@ struct AffinityLattice {
         }
         return AffinityMask::of_words_(bits);
     }
+    // The CPUs of a that b does not hold: the relative complement of b in a.
+    // The meet of the result and b is the bottom, and the join of the result
+    // and the meet of a and b is a.  Complexity: O(kWords).
+    [[nodiscard]] static constexpr element_type difference(element_type a, element_type b) noexcept {
+        AffinityMask::Words bits = a.words_();
+        AffinityMask::Words const other = b.words_();
+        for (std::size_t i = 0; i < AffinityMask::kWords; ++i) {
+            bits.word[i] &= ~other.word[i];
+        }
+        return AffinityMask::of_words_(bits);
+    }
 
     // A timestamp-counter read is sound only when the thread cannot
     // migrate, so a pin proof tests the mask for exactly one core.
