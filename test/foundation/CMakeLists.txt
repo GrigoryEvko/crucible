@@ -5987,6 +5987,9 @@ foundation_test(test_core_window_stack)
 foundation_test(test_core_lap_sealed)
 foundation_test(test_core_algorithms)
 crucible_property_test(test_core_algorithms)
+# The words of a text: each run of characters with no space and no tab, in
+# order, and the tail after the last word that the cursor gave.
+foundation_test(test_core_word_cursor)
 foundation_test(test_core_iteration)
 crucible_property_test(test_core_iteration)
 foundation_test(test_core_verbs)

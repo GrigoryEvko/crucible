@@ -8,6 +8,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/TextJoin.h>
+#include <foundation/core/WordCursor.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/EntryName.h>
