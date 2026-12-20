@@ -20,11 +20,11 @@
 //   WideAtomicByInstruction<T> uses the instructions of the core, and it has
 //   16 bytes.  Its compare-and-swap is a full barrier:
 //     x86-64 v2 and above      lock cmpxchg16b, in line (the swap on X86-64)
-//     aarch64 with LSE         caspal, in line, through the builtin
-//                              __sync_val_compare_and_swap
-//     aarch64 with no LSE      the helper __aarch64_cas16_sync of libgcc,
-//                              through the same builtin, which picks caspal
-//                              or a loop of ldaxp and stlxp at run time
+//     aarch64                  caspal, in line, through the builtin
+//                              __sync_val_compare_and_swap.  The floor of
+//                              aarch64 is Armv8.1-A with LSE, and each unit
+//                              takes -mno-outline-atomics (CMakeLists.txt),
+//                              so no unit calls a helper of libgcc
 //   The type exists only when the target has a compare-and-swap of 16 bytes
 //   (__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16).  x86-64 v1 does not have one.
 //
