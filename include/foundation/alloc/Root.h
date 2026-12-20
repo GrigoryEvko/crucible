@@ -401,8 +401,8 @@ enum class ThreadHeapEnd : std::uint8_t {
 };
 
 // The end of the heap of each thread (the life of a heap).
-CRUCIBLE_PROCESS_WIDE
-[[gnu::tls_model("initial-exec")]] inline constinit thread_local ThreadHeapEnd tls_heap_end_ = ThreadHeapEnd::none;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ThreadHeapEnd tls_heap_end_ =
+    ThreadHeapEnd::none;
 
 class ThreadHeapDuty;
 

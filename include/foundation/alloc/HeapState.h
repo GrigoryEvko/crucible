@@ -1011,8 +1011,7 @@ struct HeapOrphanLink final {
 CRUCIBLE_PROCESS_WIDE inline constinit HeapState sentinel_heap_{};
 
 // The cell of each thread (the cell).
-CRUCIBLE_PROCESS_WIDE
-[[gnu::tls_model("initial-exec")]] inline constinit thread_local HeapState* tls_heap_ = &sentinel_heap_;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local HeapState* tls_heap_ = &sentinel_heap_;
 
 // The heap of the calling thread: the sentinel before its claim.
 // Complexity: O(1), one read of the cell.

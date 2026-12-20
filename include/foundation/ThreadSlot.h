@@ -181,8 +181,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ThreadSlotTable thread_slot_table{};
 CRUCIBLE_PROCESS_WIDE inline constinit SlotBlock thread_slot_blocks[kMaxThreadSlots]{};
 // The block of the slot of the calling thread, or null before its claim (the
 // thread storage).
-CRUCIBLE_PROCESS_WIDE
-[[gnu::tls_model("initial-exec")]] inline constinit thread_local SlotBlock* thread_slot_block = nullptr;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local SlotBlock* thread_slot_block = nullptr;
 
 // The doors of the table.  The bodies are in src/foundation/ThreadSlot.cpp.
 class ThreadSlotDoor {

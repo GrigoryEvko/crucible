@@ -52,8 +52,8 @@ namespace foundation::detail {
 // can allocate the TLS block of a dynamically loaded module.  The flag takes
 // a few bytes of the static TLS surplus of a library that the process loads
 // later.
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model(
-    "initial-exec")]] inline constinit thread_local volatile std::sig_atomic_t contract_report_in_progress = 0;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local volatile std::sig_atomic_t
+    contract_report_in_progress = 0;
 
 }  // namespace foundation::detail
 

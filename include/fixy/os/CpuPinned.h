@@ -133,8 +133,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::IdDomain const pin_events{n
 // one load or store relative to the thread pointer, also in a library, so no
 // access calls the dynamic loader.  The value takes 8 bytes of the static TLS
 // of the process.
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t tls_pin_event =
-    no_pin_event;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::uint64_t tls_pin_event = no_pin_event;
 
 // Sets the affinity mask of the calling thread to the mask, and records a
 // new pin event (the affinity door).  Returns the event, or the error of the

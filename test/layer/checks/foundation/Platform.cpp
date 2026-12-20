@@ -23,12 +23,12 @@ template <class Name>
 }
 
 // CRUCIBLE_PROCESS_WIDE gives its annotation beside its attributes on each
-// form of declaration that the tree marks: an inline variable, a thread_local
-// variable with a model of its storage, an inline function that holds the
-// object as a static local, and a static member function and a static data
-// member of a class.
+// form of declaration that the tree marks: an inline variable, a thread-local
+// cell of CRUCIBLE_THREAD_CELL, an inline function that holds the object as a
+// static local, and a static member function and a static data member of a
+// class.
 CRUCIBLE_PROCESS_WIDE inline constinit int marked_variable = 0;
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local int marked_per_thread = 0;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local int marked_per_thread = 0;
 CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline int& marked_holder() noexcept {
     static constinit int held = 0;
     return held;

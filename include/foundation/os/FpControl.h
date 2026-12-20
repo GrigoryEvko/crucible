@@ -239,8 +239,7 @@ namespace detail {
 // the thread holds no scope.  One slot for each thread of the process.  The
 // initial-exec model makes each access one load relative to the thread
 // pointer.
-CRUCIBLE_PROCESS_WIDE
-[[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t fp_scope_epoch_of_thread = 0;
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::uint64_t fp_scope_epoch_of_thread = 0;
 
 // The source of the epochs: a domain of ids of the process
 // (foundation/IdBatch.h), in a batch for each thread slot.  Each scope of the

@@ -92,7 +92,7 @@ private:
     // The flag of the calling thread: true while the thread is inside a
     // dispatch window (the flag).
     [[nodiscard]] CRUCIBLE_PROCESS_WIDE static bool& flag_of_thread_() noexcept {
-        [[gnu::tls_model("initial-exec")]] constinit thread_local bool is_in_dispatch_window = false;
+        CRUCIBLE_THREAD_CELL constinit thread_local bool is_in_dispatch_window = false;
         return is_in_dispatch_window;
     }
 };

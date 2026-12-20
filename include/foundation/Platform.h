@@ -204,6 +204,23 @@ struct process_wide final {};
 #define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default")]][[= ::foundation::process_wide{}]]
 #endif
 
+// The one spelling of a thread-local cell of the tree: the initial-exec model
+// of its storage.  Each use writes constinit beside it, so the cell needs no
+// init function and no guard:
+//
+//   CRUCIBLE_THREAD_CELL inline constinit thread_local T cell{};
+//
+// An access in the initial-exec model is one load relative to the thread
+// pointer, so no access calls __tls_get_addr, and no access can allocate the
+// TLS block of a module that the process loads with dlopen.  The model puts
+// the full TLS block of a shared library into the static TLS of the process,
+// which dlopen takes from the part that glibc keeps free.  The measure of
+// 2026-12-20 with glibc 2.43, Python 3.14.10 and the patched PyTorch: after
+// import torch and the libraries of the vessel, 1080 bytes stay free for a
+// library that Python opens later, and the blocks of the vessel take 396
+// bytes.  The rule static-tls holds the block of each library to its limit.
+#define CRUCIBLE_THREAD_CELL [[gnu::tls_model("initial-exec")]]
+
 // The pause hint tells the core that the loop it is in is a spin. It changes
 // power draw and the pipeline-flush penalty on loop exit, not the wait itself.
 // The platform floor admits x86_64 and aarch64 only, and each has a hint.

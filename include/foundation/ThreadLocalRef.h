@@ -132,8 +132,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::os::ClaimRegistry<thread_lo
 // The initial-exec model makes the address of the table one load relative
 // to the thread pointer, with no call.  The table then takes static TLS in
 // each library that holds it, which the rule static-tls bounds.
-CRUCIBLE_PROCESS_WIDE
-[[gnu::tls_model("initial-exec")]] inline constinit thread_local ThreadLocalTable thread_local_table_{};
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ThreadLocalTable thread_local_table_{};
 
 // The fixed public key of the second key: the 16 characters of the text
 // "ThreadLocalRef 2", one byte each.

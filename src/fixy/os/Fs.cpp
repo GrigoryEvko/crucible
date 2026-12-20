@@ -15,6 +15,7 @@
 #include <fixy/os/Fs.h>
 
 #include <fixy/os/GrantKey.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Region.h>
@@ -684,7 +685,7 @@ struct WriteFaultCell {
 // The cell is one for each thread of the process, also across shared
 // libraries.  The initial-exec model makes each access one load or store
 // relative to the thread pointer.
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local WriteFaultCell write_fault{};
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local WriteFaultCell write_fault{};
 
 void arm_write_fault_(core::ByteCount budget, WriteFailure failure) noexcept {
     WriteFaultCell& cell = write_fault;
@@ -722,7 +723,7 @@ struct CommitFaultCell {
 // RenameFaultScope or of SyncFaultScope, which takes a context that owns Test,
 // starts a fault.  The cell is one for each thread of the process, also across
 // shared libraries, as the cell of the write fault is.
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local CommitFaultCell commit_fault{};
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local CommitFaultCell commit_fault{};
 
 namespace {
 
