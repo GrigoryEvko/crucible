@@ -124,8 +124,8 @@ concept LeavesTheLock =
 
 // A body of a door of Locked<T> (the body of the header comment).
 template <class Body, class T>
-concept LockBody = std::is_nothrow_invocable_v<Body&&, T&> && LeavesTheLock<std::invoke_result_t<Body&&, T&>>
-                && core::FrameGates<Body>;
+concept LockBody = ::foundation::linear::LentNothrowCall<Body&&, T&>
+                && LeavesTheLock<::foundation::linear::lent_result_t<Body&&, T&>> && core::FrameGates<Body>;
 
 namespace detail {
 
@@ -150,7 +150,7 @@ class Locked final : Pinned<Locked<T>> {
     alignas(64) T value_{};
 
     template <class Body>
-    using given_t = std::invoke_result_t<Body&&, T&>;
+    using given_t = ::foundation::linear::lent_result_t<Body&&, T&>;
 
     template <class Body>
     using held_t = core::Option<core::body_value_t<given_t<Body>>>;

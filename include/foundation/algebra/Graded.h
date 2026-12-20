@@ -318,10 +318,10 @@ public:
                "through the mint of the door that the type names, such as mint_band of fixy/Bands.h for a band");
 
     template <typename Authority, typename Make>
-        requires std::is_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
+        requires ::foundation::linear::LentCall<Make&&> && std::same_as<::foundation::linear::lent_result_t<Make&&>, T>
                   && ::foundation::linear::HoldsNoLinearValue<Make> && admits_authority_<Authority>
     constexpr Graded(grade_key<Authority> const&, graded_from_call_t, Make&& make,
-                     grade_type grade) noexcept(std::is_nothrow_invocable_v<Make&&>
+                     grade_type grade) noexcept(::foundation::linear::LentNothrowCall<Make&&>
                                                 && std::is_nothrow_move_constructible_v<grade_type>)
         : value_(::foundation::linear::call_lent(static_cast<Make&&>(make))), grade_{stored_(grade)} {
         if constexpr (stores_grade_) {
@@ -332,12 +332,12 @@ public:
     }
 
     // A make that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.  The parse kit reads no macro in the
-    // reason of a deleted constructor, so the reason is the text of
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does.  The parse kit reads no macro in the reason of a
+    // deleted constructor, so the reason is the text of
     // CRUCIBLE_LINEAR_BODY_REFUSAL.
     template <typename Authority, typename Make>
-        requires std::is_invocable_v<Make&&> && (!::foundation::linear::HoldsNoLinearValue<Make>)
-                  && admits_authority_<Authority>
+        requires(!::foundation::linear::HoldsNoLinearValue<Make>) && admits_authority_<Authority>
     Graded(grade_key<Authority> const& key, graded_from_call_t from_call, Make&& make, grade_type grade) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
                "a local of the caller, and let the body capture it by const reference or take it as a parameter.  A "

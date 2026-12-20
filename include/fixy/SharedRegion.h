@@ -253,34 +253,35 @@ public:
     // no borrow outside the call (FrameGates of foundation/core/DoorGates.h).
     // Complexity: O(1), and the cost of body.
     template <class Body>
-        requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
-              && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
+        requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
+              && ::foundation::core::HoldsNoBorrow<
+                     ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>
               && ::foundation::core::FrameGates<Body>
-    constexpr std::invoke_result_t<Body, ::foundation::core::View<T const>> with_view(Body&& body) const
-        noexcept(std::is_nothrow_invocable_v<Body, ::foundation::core::View<T const>>) {
+    constexpr ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>> with_view(Body&& body) const
+        noexcept(::foundation::linear::LentNothrowCall<Body, ::foundation::core::View<T const>>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), run_);
     }
 
     // A body whose result holds a borrow binds to this overload, so the
     // refusal gives its reason.
     template <class Body>
-        requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
-                  && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>)
+        requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
+                  && (!::foundation::core::HoldsNoBorrow<
+                      ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>)
     void with_view(Body&& body) const = delete("the result of a read door holds no borrow: a borrow of an element "
                                                "would outlive the share of the read.  Give a value with no "
                                                "reference and no address");
 
     // A body that holds a linear value by value binds to these overloads, so
     // the refusal gives its reason (LinearBody and ArmsHoldNoLinearValue of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  They test no call, as the twin of
+    // call_lent does.  The lent call test of each other twin refuses a linear
+    // body, so the twins stay disjoint.
     template <class Body>
-        requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
-                  && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
-                  && ::foundation::core::LinearBody<Body>
+        requires ::foundation::core::LinearBody<Body>
     void with_view(Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-                  && (!::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>)
+        requires(!::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -290,14 +291,16 @@ public:
     // body whose result holds a borrow binds to the result twin, as a linear
     // body does, so each refused body binds one twin.
     template <class Body>
-        requires std::is_invocable_v<Body, ::foundation::core::View<T const>>
-                  && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body, ::foundation::core::View<T const>>>
+        requires ::foundation::linear::LentCall<Body, ::foundation::core::View<T const>>
+                  && ::foundation::core::HoldsNoBorrow<
+                      ::foundation::linear::lent_result_t<Body, ::foundation::core::View<T const>>>
                   && ::foundation::core::StoringBody<Body>
     void with_view(Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-                  && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
-                  && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>
+        requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
+                  && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
+                                  ::foundation::linear::lent_result_t<OnNone>>
+                  && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>
                   && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!::foundation::core::LentArmStoresNoBorrow<OnSome, T>)
     void with_element(std::size_t position, OnSome&& on_some,
@@ -308,10 +311,11 @@ public:
     // linear twin alone, and a storing arm with such a result binds to this
     // twin alone.
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
+        requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
                   && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
-                  && (!std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
-                      || !::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>)
+                  && (!std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
+                                    ::foundation::linear::lent_result_t<OnNone>>
+                      || !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>)
     void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const =
         delete("the two arms of a read door give one type, and that type holds no borrow: a borrow of an element "
                "would outlive the share of the read.  Give a value with no reference and no address");
@@ -322,13 +326,16 @@ public:
     // a read, so the position is a count, as for with_element of a HeapArray.
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-              && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
-              && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<OnNone>>
+        requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
+              && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
+                              ::foundation::linear::lent_result_t<OnNone>>
+              && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>>
               && ::foundation::core::ArmsHoldNoLinearValue<OnSome, OnNone>
               && ::foundation::core::LentArmStoresNoBorrow<OnSome, T>
-    constexpr std::invoke_result_t<OnNone> with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const
-        noexcept(std::is_nothrow_invocable_v<OnSome, T const&> && std::is_nothrow_invocable_v<OnNone>) {
+    constexpr ::foundation::linear::lent_result_t<OnNone> with_element(std::size_t position, OnSome&& on_some,
+                                                                       OnNone&& on_none) const
+        noexcept(::foundation::linear::LentNothrowCall<OnSome, T const&>
+                 && ::foundation::linear::LentNothrowCall<OnNone>) {
         if (position >= run_.size()) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }

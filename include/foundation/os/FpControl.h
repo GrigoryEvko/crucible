@@ -268,12 +268,12 @@ class FpScope;
 // the frame, such as a kernel context of foundation/effects/Ctx.h, which holds
 // the address of its scope.
 template <class Body, core::FpMode Mode>
-concept FpScopeBody = core::FrameGates<Body> && std::is_nothrow_invocable_v<Body&, FpScope<Mode> const&>
-                   && core::HoldsNoBorrow<std::invoke_result_t<Body&, FpScope<Mode> const&>>;
+concept FpScopeBody = core::FrameGates<Body> && ::foundation::linear::LentNothrowCall<Body&, FpScope<Mode> const&>
+                   && core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>>;
 
 template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
-auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<Mode> const&>;
+auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>;
 
 // The FP mode Mode on the calling thread, for the life of the scope (the
 // scope).  Only the frame door with_fp_scope builds a scope, in its own
@@ -343,7 +343,8 @@ private:
 
     template <core::FpMode FriendMode, class Body>
         requires EncodableFpMode<FriendMode> && FpScopeBody<Body, FriendMode>
-    friend auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<FriendMode> const&>;
+    friend auto with_fp_scope(Body&& body) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, FpScope<FriendMode> const&>;
 
     // The epoch comes first, so the constructor takes it before it reads the
     // register and the epoch of before.
@@ -359,7 +360,7 @@ private:
 // thread ends them in the reverse order of their start.
 template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
-auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<Mode> const&> {
+auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&> {
     FpScope<Mode> const scope{};
     return ::foundation::linear::call_lent(body, scope);
 }

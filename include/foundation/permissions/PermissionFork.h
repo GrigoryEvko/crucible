@@ -154,8 +154,8 @@ namespace detail {
 // admits is the body that runs.
 template <typename Callable, typename Child, typename Brand, typename Ctx>
 concept PermissionForkBody =
-    std::is_invocable_v<std::decay_t<Callable>&, WriteView<Child, Brand> const&, Ctx const&>
-    && std::is_nothrow_invocable_v<std::decay_t<Callable>&, WriteView<Child, Brand> const&, Ctx const&>;
+    ::foundation::linear::LentCall<std::decay_t<Callable>&, WriteView<Child, Brand> const&, Ctx const&>
+    && ::foundation::linear::LentNothrowCall<std::decay_t<Callable>&, WriteView<Child, Brand> const&, Ctx const&>;
 
 // True when the two tuples are std::tuple, and each body borrows the view
 // of its own child, of the parent's brand, with the context, without
@@ -227,13 +227,14 @@ consteval void permission_fork_check_() noexcept {
 // The type that a body of a borrow gives, void included (the value of a
 // body).
 template <typename Body, typename Tag, typename Brand, typename Ctx>
-using lent_result_t = std::invoke_result_t<std::decay_t<Body>&, WriteView<Tag, Brand> const&, Ctx const&>;
+using write_view_result_t =
+    ::foundation::linear::lent_result_t<std::decay_t<Body>&, WriteView<Tag, Brand> const&, Ctx const&>;
 
 // The value of a body in the result of a fork: what the body gives, or Unit
 // for a body that gives nothing (the value of a body, body_value_t of
 // foundation/core/Choice.h).
 template <typename Body, typename Tag, typename Brand, typename Ctx>
-using fork_value_t = ::foundation::core::body_value_t<lent_result_t<Body, Tag, Brand, Ctx>>;
+using fork_value_t = ::foundation::core::body_value_t<write_view_result_t<Body, Tag, Brand, Ctx>>;
 
 // A type that a body of a borrow can give (the value of a body): void, or a
 // part of a Record that holds no borrow and that an Option takes by
@@ -252,7 +253,7 @@ struct write_view_door {
     [[nodiscard]] static constexpr auto lend(Ctx const& ctx, Permission<Tag, Brand>&& token, Body& body) noexcept {
         Permission<Tag, Brand> held{std::move(token)};
         WriteView<Tag, Brand> const view{};
-        using Given = lent_result_t<Body, Tag, Brand, Ctx>;
+        using Given = write_view_result_t<Body, Tag, Brand, Ctx>;
         if constexpr (std::is_void_v<Given>) {
             ::foundation::linear::call_lent(body, view, ctx);
             return held;
@@ -275,7 +276,7 @@ struct fork_result_;
 // and the parent last.
 template <typename Ctx, typename Parent, typename Brand, typename... Children, typename... Bodies>
 struct fork_result_<Ctx, Parent, Brand, fork_pack_<Children...>, fork_pack_<Bodies...>> {
-    static constexpr bool gives_nothing = (std::is_void_v<lent_result_t<Bodies, Children, Brand, Ctx>> && ...);
+    static constexpr bool gives_nothing = (std::is_void_v<write_view_result_t<Bodies, Children, Brand, Ctx>> && ...);
     using type = std::conditional_t<
         gives_nothing, Permission<Parent, Brand>,
         ::foundation::core::Record<fork_value_t<Bodies, Children, Brand, Ctx>..., Permission<Parent, Brand>>>;
@@ -288,7 +289,7 @@ struct fork_result_<Ctx, Parent, Brand, fork_pack_<Children...>, fork_pack_<Bodi
 template <typename Ctx, typename Tag, typename Brand, typename Body>
 [[nodiscard]] constexpr fork_value_t<Body, Tag, Brand, Ctx> lend_value_(Ctx const& ctx, Permission<Tag, Brand>& child,
                                                                         Body& body) noexcept {
-    if constexpr (std::is_void_v<lent_result_t<Body, Tag, Brand, Ctx>>) {
+    if constexpr (std::is_void_v<write_view_result_t<Body, Tag, Brand, Ctx>>) {
         child = write_view_door::lend(ctx, std::move(child), body);
         return ::foundation::core::Unit{};
     } else {
@@ -306,7 +307,7 @@ template <typename Ctx, typename Tag, typename Brand, typename Body>
 lend_into_(Ctx const& ctx, Permission<Tag, Brand>&& token, Body& body,
            ::foundation::core::Option<fork_value_t<Body, Tag, Brand, Ctx>>& slot) noexcept {
     using Value = fork_value_t<Body, Tag, Brand, Ctx>;
-    if constexpr (std::is_void_v<lent_result_t<Body, Tag, Brand, Ctx>>) {
+    if constexpr (std::is_void_v<write_view_result_t<Body, Tag, Brand, Ctx>>) {
         Permission<Tag, Brand> back = write_view_door::lend(ctx, std::move(token), body);
         slot = ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
         return back;
@@ -348,16 +349,18 @@ using fork_result_t = typename detail::fork_result_<Ctx, Parent, Brand, ChildPac
 template <typename Ctx, typename Tag, typename Brand, typename Body>
     requires ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
           && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
-          && detail::LentValue<detail::lent_result_t<Body, Tag, Brand, Ctx>> && ::foundation::core::FrameGates<Body>
+          && detail::LentValue<detail::write_view_result_t<Body, Tag, Brand, Ctx>>
+          && ::foundation::core::FrameGates<Body>
 [[nodiscard]] constexpr auto with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token, Body&& body) noexcept {
     return detail::write_view_door::lend(ctx, std::move(token), body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does: PermissionForkBody
+// refuses a linear body.
 template <typename Ctx, typename Tag, typename Brand, typename Body>
-    requires ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
-              && detail::PermissionForkBody<Body, Tag, Brand, Ctx> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx> && ::foundation::core::LinearBody<Body>
 void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -406,7 +409,7 @@ void with_write_view(Ctx const&, Token&&, Body&&) =
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
     requires CtxFitsPermissionForkInline<Ctx, Parent, Children...>
           && (detail::each_body_takes_its_child(^^Ctx, ^^Brand, ^^std::tuple<Children...>, ^^std::tuple<Callables...>))
-          && (detail::LentValue<detail::lent_result_t<Callables, Children, Brand, Ctx>> && ...)
+          && (detail::LentValue<detail::write_view_result_t<Callables, Children, Brand, Ctx>> && ...)
           && (::foundation::core::FrameGates<std::decay_t<Callables>> && ...)
 [[nodiscard]] constexpr fork_result_t<Ctx, Parent, Brand, detail::fork_pack_<Children...>,
                                       detail::fork_pack_<std::decay_t<Callables>...>>
@@ -445,14 +448,11 @@ mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, 
 
 // A fork with a body that holds a linear value by value binds to this
 // overload, so the refusal gives its reason (LinearBody of
-// foundation/core/DoorGates.h).  The body of each child is the test of
-// each_body_takes_its_child, written as a fold of the concept that the test
-// substitutes, as the fork on threads of fixy/concurrent/PermissionFork.h
-// writes it.  The fold reads the bodies only when the counts agree.
+// foundation/core/DoorGates.h).  The overload tests no call of a body, as
+// the twin of call_lent does: PermissionForkBody refuses a linear body.
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
     requires(::foundation::core::LinearBody<std::decay_t<Callables>> || ...)
              && CtxFitsPermissionForkInline<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
-             && (detail::PermissionForkBody<Callables, Children, Brand, Ctx> && ...)
 void mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent,
                                  Callables&&... callables) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

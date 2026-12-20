@@ -284,7 +284,7 @@ inline constexpr SignatureRow kSignatureRows[] = {
 // linear value by value (HoldsNoLinearValue of foundation/Linear.h).
 // Complexity: at most 259 reads of a leaf.
 template <class ReadLeaf>
-    requires std::is_nothrow_invocable_r_v<CpuidWords, ReadLeaf&, std::uint32_t>
+    requires ::foundation::linear::LentNothrowCallTo<CpuidWords, ReadLeaf&, std::uint32_t>
           && ::foundation::linear::HoldsNoLinearValue<ReadLeaf>
 [[nodiscard]] constexpr core::Option<HypervisorFacts> decode_hypervisor_facts(ReadLeaf&& read_leaf) noexcept {
     ::foundation::linear::lend_kept(read_leaf);

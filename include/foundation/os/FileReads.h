@@ -103,15 +103,16 @@ private:
 // no borrow, and it holds no linear value and stores no borrow outside the
 // call (the owner).
 template <class Body>
-concept FileReadsBody = std::is_nothrow_invocable_v<Body&, FileReads&>
-                     && core::HoldsNoBorrow<std::invoke_result_t<Body&, FileReads&>> && core::FrameGates<Body>;
+concept FileReadsBody =
+    ::foundation::linear::LentNothrowCall<Body&, FileReads&>
+    && core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&, FileReads&>> && core::FrameGates<Body>;
 
 // The value of body on the reads of the file at path, or the error of the
 // open (the header).  Complexity: one open, the reads of body, and one close.
 template <FileReadsBody Body>
 [[nodiscard]] auto with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) noexcept
-    -> core::Result<core::body_value_t<std::invoke_result_t<Body&, FileReads&>>, Errno> {
-    using Given = std::invoke_result_t<Body&, FileReads&>;
+    -> core::Result<core::body_value_t<::foundation::linear::lent_result_t<Body&, FileReads&>>, Errno> {
+    using Given = ::foundation::linear::lent_result_t<Body&, FileReads&>;
     using Value = core::body_value_t<Given>;
     core::Option<Value> value{};
     auto run = [&body, &value](FileReads& reads) noexcept {
@@ -130,11 +131,12 @@ template <FileReadsBody Body>
 
 // A body that holds a linear value by value, and a body that stores a borrow
 // outside the call, bind to these overloads, so each refusal gives its reason.
+// The first overload tests no call, as the twin of call_lent does.
 template <class Body>
-    requires std::is_nothrow_invocable_v<Body&, FileReads&> && core::LinearBody<Body>
+    requires core::LinearBody<Body>
 void with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Body>
-    requires std::is_nothrow_invocable_v<Body&, FileReads&> && core::StoringBody<Body>
+    requires ::foundation::linear::LentNothrowCall<Body&, FileReads&> && core::StoringBody<Body>
 void with_file_reads(core::IO, core::Block, AbsoluteCText path, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::os

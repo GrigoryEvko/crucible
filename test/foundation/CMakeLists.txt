@@ -643,7 +643,7 @@ foundation_neg_compile_test(neg_permission_forged_without_key
 # view of another region of the tag is refused at the door.
 foundation_neg_compile_test(neg_permission_fork_body_gives_a_borrow
   "no matching function for call to .mint_permission_fork_inline<"
-  "the expression .\\(LentValue<typename std::invoke_result<")
+  "the expression .\\(LentValue<decltype\\(\\(declval<typename std::decay<[A-Za-z_][A-Za-z0-9_]*>::type&>\\)\\(\\)\\(\\(declval<const foundation::permissions::WriteView<")
 # A body of the inline fork that keeps a Ref of its view in a capture, and a
 # body that holds a linear value by value: the twins of the fork refuse them
 # with their reasons.
@@ -4230,7 +4230,7 @@ foundation_neg_compile_test(neg_heap_scope_result_names_brand
   "required for the satisfaction of .LeavesScope<"
   "neg_heap_scope_result_names_brand\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_body_can_throw
-  "the expression .is_nothrow_invocable_v<Body&&, foundation::heap::HeapScope<Brand>&>"
+  "the expression .__is_nothrow_invocable\\(Callee, Arguments \\.\\.\\.\\) \\[with Callee = main::._anon_[0-9]+&&; Arguments = \\{foundation::heap::HeapScope<foundation::heap::._anon_[0-9]+>&\\}\\]. evaluated to .false."
   "neg_heap_scope_body_can_throw\\.cpp:[0-9]+:[0-9]+: error:")
 # The mint refuses a body that captures by reference an Option of a View, which
 # the caller reads after the scope, and the store twin gives the reason.

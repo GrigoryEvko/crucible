@@ -115,8 +115,9 @@ concept CanMintZeroPageArray = PageArrayShape<T, N> && ::foundation::lifetime::V
 // in place, with no copy and no move.  The build holds no linear value by
 // value, because the mint calls it with no consume.
 template <class T, class Build>
-concept CanMintPageBox = PageObject<T> && std::is_nothrow_invocable_v<Build&>
-                      && std::same_as<std::invoke_result_t<Build&>, T> && core::ArmsHoldNoLinearValue<Build>;
+concept CanMintPageBox =
+    PageObject<T> && ::foundation::linear::LentNothrowCall<Build&>
+    && std::same_as<::foundation::linear::lent_result_t<Build&>, T> && core::ArmsHoldNoLinearValue<Build>;
 
 // The build of T().  For a T whose T() writes each byte, the box mint takes
 // a cached span with no memset of the object.

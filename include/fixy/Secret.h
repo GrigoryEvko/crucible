@@ -115,10 +115,10 @@ concept PayloadDeclassification = AdmittedDeclassification<Policy> && !LengthDec
 // an observation of the payload, and an observation also belongs
 // behind a policy.
 template <typename F, typename T>
-concept TransformReturnsByValue = !std::is_reference_v<std::invoke_result_t<F, T&&>>;
+concept TransformReturnsByValue = !std::is_reference_v<::foundation::linear::lent_result_t<F, T&&>>;
 
 template <typename F, typename T>
-concept TransformReturnsNonVoid = !std::is_void_v<std::invoke_result_t<F, T&&>>;
+concept TransformReturnsNonVoid = !std::is_void_v<::foundation::linear::lent_result_t<F, T&&>>;
 
 namespace detail {
 
@@ -206,18 +206,20 @@ concept TransformWritesNoOuterObject =
 // The callable also holds no linear value by value, because transform calls
 // it and a call is no consume.
 template <typename F, typename T>
-concept SecretTransformer =
-    std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
-    && TransformReturnsNonVoid<F, T> && TransformTakesPayloadByReference<F, T> && TransformWritesNoOuterObject<F>;
+concept SecretTransformer = ::foundation::linear::LentCall<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F>
+                         && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
+                         && TransformTakesPayloadByReference<F, T> && TransformWritesNoOuterObject<F>;
 
 // The rules of derive() on its callable, which reads the payload by
 // reference to const: the rules of transform() over T const&.  The callable
 // also holds no linear value by value, because derive calls it and a call is
 // no consume.
 template <typename F, typename T>
-concept SecretDeriver = std::invocable<F, T const&> && !std::is_reference_v<std::invoke_result_t<F, T const&>>
-                     && !std::is_void_v<std::invoke_result_t<F, T const&>> && TransformTakesPayloadByReference<F, T>
-                     && TransformWritesNoOuterObject<F> && ::foundation::linear::HoldsNoLinearValue<F>;
+concept SecretDeriver =
+    ::foundation::linear::LentCall<F, T const&>
+    && !std::is_reference_v<::foundation::linear::lent_result_t<F, T const&>>
+    && !std::is_void_v<::foundation::linear::lent_result_t<F, T const&>> && TransformTakesPayloadByReference<F, T>
+    && TransformWritesNoOuterObject<F> && ::foundation::linear::HoldsNoLinearValue<F>;
 
 // A payload that a Secret can hold: a value that the Secret clears after a
 // move from it and at its end (ClearsOnEnd of foundation/core/Zeroize.h).  A
@@ -245,19 +247,22 @@ template <typename T, typename... Args>
 // holds no linear value by value, because the mint calls it and a call is no
 // consume: a linear payload is built in the call, as mint_linear does.
 template <typename Make>
-concept SecretPayloadCall = std::is_object_v<Make> && !std::is_const_v<Make>
-                         && ::foundation::linear::HoldsNoLinearValue<Make> && std::is_nothrow_move_constructible_v<Make>
-                         && std::is_nothrow_invocable_v<Make&&> && std::is_object_v<std::invoke_result_t<Make&&>>
-                         && std::same_as<std::invoke_result_t<Make&&>, std::remove_cv_t<std::invoke_result_t<Make&&>>>
-                         && SecretPayload<std::invoke_result_t<Make&&>>;
+concept SecretPayloadCall =
+    std::is_object_v<Make> && !std::is_const_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
+    && std::is_nothrow_move_constructible_v<Make> && ::foundation::linear::LentNothrowCall<Make&&>
+    && std::is_object_v<::foundation::linear::lent_result_t<Make&&>>
+    && std::same_as<::foundation::linear::lent_result_t<Make&&>,
+                    std::remove_cv_t<::foundation::linear::lent_result_t<Make&&>>>
+    && SecretPayload<::foundation::linear::lent_result_t<Make&&>>;
 
 template <SecretPayloadCall Make>
-[[nodiscard]] constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
+[[nodiscard]] constexpr Secret<::foundation::linear::lent_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
 
 // A call that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does.
 template <typename Make>
-    requires std::is_object_v<Make> && ::foundation::core::LinearBody<Make> && std::is_invocable_v<Make&&>
+    requires std::is_object_v<Make> && ::foundation::core::LinearBody<Make>
 void mint_secret_from_call(Make make) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The annotation secret_payload of foundation/core/Zeroize.h tells each typed
@@ -309,9 +314,9 @@ private:
     // would leave a copy of the secret bytes in its parameter, and in the
     // parameter of the Graded, and nothing would clear either copy.
     template <typename Make>
-        requires std::is_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
+        requires ::foundation::linear::LentCall<Make&&> && std::same_as<::foundation::linear::lent_result_t<Make&&>, T>
     constexpr Secret(::foundation::algebra::graded_from_call_t,
-                     Make&& make) noexcept(std::is_nothrow_invocable_v<Make&&>)
+                     Make&& make) noexcept(::foundation::linear::LentNothrowCall<Make&&>)
         // The lent check reads no byte of make, and it comes before the move.
         : impl_{key_{}, ::foundation::algebra::graded_from_call,
                 (::foundation::linear::lend_kept(make), static_cast<Make&&>(make)),
@@ -331,7 +336,7 @@ private:
     friend constexpr Secret<U> mint_secret(Args&&... args) noexcept(std::is_nothrow_constructible_v<U, Args...>);
 
     template <SecretPayloadCall Make>
-    friend constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
+    friend constexpr Secret<::foundation::linear::lent_result_t<Make&&>> mint_secret_from_call(Make make) noexcept;
 
     // transform() derives a Secret<R> from a Secret<T>, so each
     // specialization constructs its siblings.
@@ -418,9 +423,9 @@ public:
     // body, as declassify() does, and cannot fire.
     template <typename F>
         requires SecretTransformer<F, T>
-    [[nodiscard]] constexpr auto transform(F&& f) && noexcept(std::is_nothrow_invocable_v<F, T&&>)
-        -> Secret<std::invoke_result_t<F, T&&>> {
-        using R = std::invoke_result_t<F, T&&>;
+    [[nodiscard]] constexpr auto transform(F&& f) && noexcept(::foundation::linear::LentNothrowCall<F, T&&>)
+        -> Secret<::foundation::linear::lent_result_t<F, T&&>> {
+        using R = ::foundation::linear::lent_result_t<F, T&&>;
         static_assert(!std::is_reference_v<R>, "[Capture_Leak_Reference_Return] Secret::transform(f): f"
                                                " must return by value.  A reference return aliases either"
                                                " the moved-from secret storage (UAF) or a member of f's"
@@ -439,26 +444,29 @@ public:
         // The guard clears this payload when the return has built the
         // derived Secret.
         ZeroizeAtEnd_ const clear_after{*this};
-        return Secret<R>{
-            ::foundation::algebra::graded_from_call, [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T&&>) -> R {
-                return ::foundation::linear::call_lent(std::forward<F>(f), std::move(impl_.peek_mut(key_{})));
-            }};
+        return Secret<R>{::foundation::algebra::graded_from_call,
+                         [this, &f]() noexcept(::foundation::linear::LentNothrowCall<F, T&&>) -> R {
+                             return ::foundation::linear::call_lent(std::forward<F>(f),
+                                                                    std::move(impl_.peek_mut(key_{})));
+                         }};
     }
 
     // A callable that holds a linear value by value binds to this overload,
     // so the refusal gives its reason (LinearBody of
     // foundation/core/DoorGates.h).  The two twins below hold no such
-    // callable, so it gets this reason alone.
+    // callable, so it gets this reason alone.  The overload tests no call, as
+    // the twin of call_lent does.
     template <typename F>
-        requires std::invocable<F, T&&> && ::foundation::core::LinearBody<F>
+        requires ::foundation::core::LinearBody<F>
     void transform(F&& f) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A callable that takes the payload by value or by reference to a
     // different type, or whose parameter reflection cannot read, binds to
     // this overload, so the refusal gives its reason.
     template <typename F>
-        requires std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
-                  && TransformReturnsNonVoid<F, T> && (!TransformTakesPayloadByReference<F, T>)
+        requires ::foundation::linear::LentCall<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F>
+                  && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
+                  && (!TransformTakesPayloadByReference<F, T>)
     void transform(F&& f) && = delete("[Secret_TransformCopiesPayload] the callable of transform() takes the payload "
                                       "by value or by reference to a different type, and nothing zeroizes that copy "
                                       "at the end of the call.  Take the payload by reference, as T const& or T&&, "
@@ -468,9 +476,9 @@ public:
     // write an object outside it binds to this overload, so the refusal
     // gives its reason.
     template <typename F>
-        requires std::invocable<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F> && TransformReturnsByValue<F, T>
-                  && TransformReturnsNonVoid<F, T> && TransformTakesPayloadByReference<F, T>
-                  && (!TransformWritesNoOuterObject<F>)
+        requires ::foundation::linear::LentCall<F, T&&> && ::foundation::linear::HoldsNoLinearValue<F>
+                  && TransformReturnsByValue<F, T> && TransformReturnsNonVoid<F, T>
+                  && TransformTakesPayloadByReference<F, T> && (!TransformWritesNoOuterObject<F>)
     void transform(F&& f) && = delete("[Secret_TransformWritesOutside] the callable of transform() holds a reference "
                                       "or a pointer through which it can write an object outside it, so the payload "
                                       "could leave with no declassify<Policy>().  Capture each input by value or by "
@@ -484,11 +492,11 @@ public:
     // result of the callable is built in its payload.
     template <typename F>
         requires SecretDeriver<F, T>
-    [[nodiscard]] constexpr auto derive(F&& f) const& noexcept(std::is_nothrow_invocable_v<F, T const&>)
-        -> Secret<std::invoke_result_t<F, T const&>> {
-        using R = std::invoke_result_t<F, T const&>;
+    [[nodiscard]] constexpr auto derive(F&& f) const& noexcept(::foundation::linear::LentNothrowCall<F, T const&>)
+        -> Secret<::foundation::linear::lent_result_t<F, T const&>> {
+        using R = ::foundation::linear::lent_result_t<F, T const&>;
         return Secret<R>{::foundation::algebra::graded_from_call,
-                         [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T const&>) -> R {
+                         [this, &f]() noexcept(::foundation::linear::LentNothrowCall<F, T const&>) -> R {
                              return ::foundation::linear::call_lent(std::forward<F>(f), impl_.peek());
                          }};
     }
@@ -496,15 +504,17 @@ public:
     // A callable that holds a linear value by value binds to this overload,
     // so the refusal gives its reason (LinearBody of
     // foundation/core/DoorGates.h).  The twin below holds no such callable,
-    // so it gets this reason alone.
+    // so it gets this reason alone.  The overload tests no call, as the twin
+    // of call_lent does.
     template <typename F>
-        requires std::invocable<F, T const&> && ::foundation::core::LinearBody<F>
+        requires ::foundation::core::LinearBody<F>
     void derive(F&& f) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A callable that holds no linear value and breaks another rule of
     // derive() binds to this overload, so the refusal gives its reason.
     template <typename F>
-        requires std::invocable<F, T const&> && ::foundation::linear::HoldsNoLinearValue<F> && (!SecretDeriver<F, T>)
+        requires ::foundation::linear::LentCall<F, T const&> && ::foundation::linear::HoldsNoLinearValue<F>
+                  && (!SecretDeriver<F, T>)
     void derive(F&& f) const& = delete("[Secret_DeriveRefused] the callable of derive() takes the payload by reference "
                                        "to T, returns a value, and holds no reference or pointer through which it can "
                                        "write an object outside it.  Capture each input by value or by reference to "
@@ -571,9 +581,10 @@ template <typename T, typename... Args>
 // the payload in its return statement, as mint_linear does, leaves no copy
 // of the payload outside the Secret.
 template <SecretPayloadCall Make>
-[[nodiscard]] constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept {
+[[nodiscard]] constexpr Secret<::foundation::linear::lent_result_t<Make&&>> mint_secret_from_call(Make make) noexcept {
     ::foundation::linear::lend_kept(make);
-    return Secret<std::invoke_result_t<Make&&>>{::foundation::algebra::graded_from_call, std::move(make)};
+    return Secret<::foundation::linear::lent_result_t<Make&&>>{::foundation::algebra::graded_from_call,
+                                                               std::move(make)};
 }
 
 // True when T, with its references and qualifiers removed, is a Secret.

@@ -901,9 +901,9 @@ concept GivesSingletonRootBack = std::is_same_v<Given, Root> || requires(Given& 
 // rvalue, throws nothing, and gives the root back, alone or after its value
 // in a Record of two (the singleton root, below the class Permission).
 template <typename Body, typename Tag>
-concept SingletonRootBody =
-    std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
-    && GivesSingletonRootBack<std::invoke_result_t<Body, ErasedPermission<Tag>&&>, ErasedPermission<Tag>>;
+concept SingletonRootBody = ::foundation::linear::LentNothrowCall<Body, ErasedPermission<Tag>&&>
+                         && GivesSingletonRootBack<::foundation::linear::lent_result_t<Body, ErasedPermission<Tag>&&>,
+                                                   ErasedPermission<Tag>>;
 
 // The claim of the root of a tag on the erased identity, for the call of a
 // body, which the singleton root section below the class Permission
@@ -1341,7 +1341,7 @@ void take_singleton_root_() noexcept {
 // nothing for a body that gives the root alone.
 template <typename Tag, typename Body>
 auto run_singleton_claim_(Body&& body, ErasedPermission<Tag>&& root) noexcept {
-    using Given = std::invoke_result_t<Body, ErasedPermission<Tag>&&>;
+    using Given = ::foundation::linear::lent_result_t<Body, ErasedPermission<Tag>&&>;
     if constexpr (std::is_same_v<Given, ErasedPermission<Tag>>) {
         ::foundation::linear::drop(::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(root)));
         singleton_live_of_<Tag>().store_release(false);
@@ -1383,26 +1383,27 @@ auto with_singleton_root(CtxT const& ctx, Body&& body) noexcept {
 }
 
 // A body that holds a linear value by value binds to these overloads, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).  The
+// overloads test no call, as the twin of call_lent does: SingletonRootBody
+// refuses a linear body.
 template <typename Tag, typename Body>
-    requires SingletonRootArgs<Tag> && SingletonRootBody<Body, Tag> && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    requires SingletonRootArgs<Tag> && (!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_singleton_root(Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <typename Tag, typename CtxT, typename Body>
-    requires SingletonRootArgs<Tag, CtxT> && SingletonRootBody<Body, Tag>
-              && (!::foundation::linear::HoldsNoLinearValue<Body>)
+    requires SingletonRootArgs<Tag, CtxT> && (!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_singleton_root(CtxT const& ctx, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that does not give the root back binds to these overloads, so the
 // refusal gives its reason.  A body that keeps the root, or drops it, would
 // leave the claim with no end.
 template <typename Tag, typename Body>
-    requires SingletonRootArgs<Tag> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+    requires SingletonRootArgs<Tag> && ::foundation::linear::LentNothrowCall<Body, ErasedPermission<Tag>&&>
               && (!SingletonRootBody<Body, Tag>)
 void with_singleton_root(Body&& body) =
     delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
            "and the root, so the door ends the claim");
 template <typename Tag, typename CtxT, typename Body>
-    requires SingletonRootArgs<Tag, CtxT> && std::is_nothrow_invocable_v<Body, ErasedPermission<Tag>&&>
+    requires SingletonRootArgs<Tag, CtxT> && ::foundation::linear::LentNothrowCall<Body, ErasedPermission<Tag>&&>
               && (!SingletonRootBody<Body, Tag>)
 void with_singleton_root(CtxT const& ctx, Body&& body) =
     delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "

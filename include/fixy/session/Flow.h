@@ -312,9 +312,10 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the call to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does: ReadViewBody refuses a linear body.
     template <class Body>
-        requires ::foundation::core::LinearBody<Body> && ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
+        requires ::foundation::core::LinearBody<Body>
     void read(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
         requires ::foundation::core::StoringBody<Body> && ::foundation::permissions::ReadViewBody<Body, Tag, Brand>
@@ -1472,10 +1473,10 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the call to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does: ReadViewBody refuses a linear body.
     template <class Tag, class Set, class Body>
         requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
-                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
     static void read_slot(HoldSlots<Set>& slots, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Tag, class Set, class Body>
         requires ::foundation::core::StoringBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
@@ -1716,10 +1717,10 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the call to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does: ReadViewBody refuses a linear body.
     template <class Tag, class Body>
         requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))
-                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<Set, Tag>>
     void read(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Tag, class Body>
         requires ::foundation::core::StoringBody<Body> && (detail::holds_loan_of(^^Set, ^^Tag))

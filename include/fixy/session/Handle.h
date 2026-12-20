@@ -2262,11 +2262,11 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the call to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does: ReadViewBody refuses a linear body.
     template <typename Tag, typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Body>
         requires ::foundation::core::LinearBody<Body> && (detail::holds_loan_of(^^PS, ^^Tag))
-                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
     static void read(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle,
                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Tag, typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
@@ -2502,11 +2502,11 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the call to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does: ReadViewBody refuses a linear body.
     template <typename Tag, typename Self, typename Body>
         requires ::foundation::core::LinearBody<Body> && (!std::is_reference_v<Self>)
                   && (detail::holds_loan_of(^^PS, ^^Tag))
-                  && ::foundation::permissions::ReadViewBody<Body, Tag, detail::element_brand_t<PS, Tag>>
     void read(this Self&& self, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Tag, typename Self, typename Body>
         requires ::foundation::core::StoringBody<Body> && (!std::is_reference_v<Self>)

@@ -1382,10 +1382,11 @@ concept KernelArgument = !detail::holds_owner_by_value_(^^Argument);
 // foundation/core/CaptureStore.h), so no borrow of the token leaves the call.
 // Each argument is a KernelArgument, so the kernel frees no owner.
 template <class Kernel, class Brand, ::foundation::core::FpMode Mode, class... Args>
-concept IsKernelOf = std::is_nothrow_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
-                  && std::is_void_v<std::invoke_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
-                  && ::foundation::linear::HoldsNoLinearValue<Kernel>
-                  && ::foundation::core::StoresNoBorrowOutside<Kernel> && (KernelArgument<Args> && ...);
+concept IsKernelOf =
+    ::foundation::linear::LentNothrowCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+    && std::is_void_v<::foundation::linear::lent_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
+    && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
+    && (KernelArgument<Args> && ...);
 
 // The one door of a token, declared here so that the token can name it as a
 // friend.  The definition is below the token.
@@ -1439,17 +1440,17 @@ void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... ar
 }
 
 // A kernel that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (IsKernelOf).
+// refusal gives its reason (IsKernelOf).  The overload tests no call, as the
+// twin of call_lent does.
 template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
-    requires std::is_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
-              && (!::foundation::linear::HoldsNoLinearValue<Kernel>)
+    requires(!::foundation::linear::HoldsNoLinearValue<Kernel>)
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
                 Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A kernel that can store a borrow outside its call binds to this overload, so
 // the refusal gives its reason (IsKernelOf).
 template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
-    requires std::is_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+    requires ::foundation::linear::LentCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
               && ::foundation::linear::HoldsNoLinearValue<Kernel>
               && (!::foundation::core::StoresNoBorrowOutside<Kernel>)
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
@@ -1458,7 +1459,7 @@ void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
 // A kernel that takes an owner, or a class that holds one by value, binds to
 // this overload, so the refusal gives its reason (KernelArgument).
 template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
-    requires std::is_invocable_r_v<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+    requires ::foundation::linear::LentCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
               && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
               && (!(KernelArgument<Args> && ...))
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) = delete(

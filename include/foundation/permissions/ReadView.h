@@ -169,12 +169,12 @@ concept ReadViewSource =
 // and the view has none.  A body that takes a view of another brand, the
 // erased one too, asks for a proof about another region.
 template <typename Body, typename Tag, typename Brand>
-concept ReadViewBody = std::is_invocable_v<Body, ReadView<Tag, Brand> const&>;
+concept ReadViewBody = ::foundation::linear::LentCall<Body, ReadView<Tag, Brand> const&>;
 
 namespace detail {
 
 template <typename Body, typename Tag, typename Brand>
-using read_view_result_t = std::invoke_result_t<Body, ReadView<Tag, Brand> const&>;
+using read_view_result_t = ::foundation::linear::lent_result_t<Body, ReadView<Tag, Brand> const&>;
 
 // True for a node that names a ReadView, for an address whose target the
 // walk cannot read, and for a class whose state the walk cannot read.
@@ -227,7 +227,8 @@ namespace detail {
 // Record with no move, and a moved Record moves its parts with no throw.
 template <typename Source, typename Body>
 inline constexpr bool read_view_door_nothrow_v =
-    std::is_nothrow_invocable_v<Body, ReadView<typename Source::tag_type, typename Source::brand_type> const&>;
+    ::foundation::linear::LentNothrowCall<Body,
+                                          ReadView<typename Source::tag_type, typename Source::brand_type> const&>;
 
 struct read_view_door {
     // Complexity: the cost of the body.  The frame holds the source and
@@ -310,10 +311,11 @@ constexpr void with_read_view(Source&&, Body&&) =
            "std::move, and keep the source that the call returns");
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does: ReadViewBody refuses
+// a linear body.
 template <typename Source, typename Body>
     requires ReadViewSource<Source> && ReadViewNeedsNoCtx<typename Source::tag_type>
-              && ReadViewBody<Body, typename Source::tag_type, typename Source::brand_type>
               && ::foundation::core::LinearBody<Body>
 constexpr void with_read_view(Source&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

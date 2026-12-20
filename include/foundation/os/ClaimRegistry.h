@@ -64,6 +64,7 @@
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
@@ -174,7 +175,7 @@ public:
     // slot in the middle of its claim.  Complexity: the complexity of
     // index_of, and the cost of hold.
     template <class Hold>
-        requires std::is_nothrow_invocable_v<Hold&>
+        requires ::foundation::linear::LentNothrowCall<Hold&>
     [[nodiscard, gnu::cold, gnu::noinline]] IndexResult claim_holding(RegistryIds key, Hold& hold) noexcept {
         return index_of_(key, hold);
     }

@@ -401,14 +401,15 @@ public:
     using value_type = T;
     using row_discipline = ::fixy::row_discipline::ordered_append_only<KeyFn, Cmp>;
     using row_payload = AppendOnly<T>;
-    using key_type = std::invoke_result_t<KeyFn, const T&>;
+    using key_type = ::foundation::linear::lent_result_t<KeyFn, const T&>;
     using key_fn_type = KeyFn;
     using comparator = Cmp;
     using storage_type = ::foundation::core::SegmentList<T>;
 
-    static_assert(std::is_nothrow_invocable_v<KeyFn const&, T const&>
-                      && std::is_nothrow_invocable_v<Cmp const&, key_type, key_type>,
-                  "OrderedAppendOnly: KeyFn and Cmp must not throw. append calls the two, and it does not throw.");
+    static_assert(::foundation::linear::LentNothrowCall<KeyFn const&, T const&>
+                      && ::foundation::linear::LentNothrowCall<Cmp const&, key_type, key_type>,
+                  "OrderedAppendOnly: KeyFn and Cmp must not throw, and they hold no linear value by value. append "
+                  "calls the two with no consume, and it does not throw.");
 
     OrderedAppendOnly(OrderedAppendOnly const&) =
         delete("a copy of an OrderedAppendOnly allocates, and no allocation capability shows at a copy");

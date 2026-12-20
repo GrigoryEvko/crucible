@@ -834,12 +834,14 @@ mint_permission_share(Args&&...) noexcept {
 
 namespace detail {
     // True when the argument list is a context, a pool as an lvalue, and a
-    // body that takes a share of the pool, and the context fits the lend of
-    // the pool (PoolCtx).  The test is a function that is not a template, so
-    // no translation unit can specialize it to lend from a class that is no
-    // pool.  Its lists are std::vector copies.  A ReflectionList here costs
-    // each includer about 16 M instructions, and std::meta::substitute
-    // takes no ReflectionList.
+    // body, and the context fits the lend of the pool (PoolCtx).  The test
+    // reads no call of the body, as the twin of call_lent does, so the twin of
+    // a linear body reads the same shape.  SharedReadBody tests the call of
+    // the body with a share of the pool.  The test is a function that is not
+    // a template, so no translation unit can specialize it to lend from a
+    // class that is no pool.  Its lists are std::vector copies.  A
+    // ReflectionList here costs each includer about 16 M instructions, and
+    // std::meta::substitute takes no ReflectionList.
     [[nodiscard]] consteval bool with_shared_read_shaped(std::initializer_list<std::meta::info> arguments) {
         const std::vector<std::meta::info> args(arguments);
         const std::size_t n_ctx = leading_ctx_count(arguments);
@@ -850,8 +852,6 @@ namespace detail {
         }
         if (!std::meta::is_lvalue_reference_type(args[n_ctx])) return false;
         const std::vector<std::meta::info> pool_arguments = std::meta::template_arguments_of(pool);
-        const std::meta::info token = std::meta::substitute(^^SharedPermission, pool_arguments);
-        if (!std::meta::is_invocable_type(args[n_ctx + 1], {token})) return false;
         return std::meta::extract<bool>(
             std::meta::substitute(^^PoolCtx, {pool_arguments[0], std::meta::remove_cvref(args[0])}));
     }
@@ -867,12 +867,18 @@ namespace detail {
     template <typename... Args>
     using shared_read_body_t = Args...[sizeof...(Args) - 1];
 
+    // The body of a shared read takes a share of the pool, as a lent call
+    // (LentCall of foundation/Linear.h).
     template <typename... Args>
-    using shared_read_result_t = std::invoke_result_t<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
+    concept SharedReadBody = ::foundation::linear::LentCall<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
+
+    template <typename... Args>
+    using shared_read_result_t =
+        ::foundation::linear::lent_result_t<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
 
     template <typename... Args>
     inline constexpr bool shared_read_nothrow_v =
-        std::is_nothrow_invocable_v<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
+        ::foundation::linear::LentNothrowCall<shared_read_body_t<Args...>, shared_read_token_t<Args...>>;
 
     // The answer of a shared read that got no share: false for a body that
     // gives void, and the empty Option for each other body.
@@ -913,7 +919,7 @@ concept WithSharedReadArgs = detail::with_shared_read_shaped({^^Args...});
 
 template <typename... Args>
     requires ::foundation::core::FrameGates<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
-          && (!std::is_void_v<detail::shared_read_result_t<Args...>>)
+          && detail::SharedReadBody<Args...> && (!std::is_void_v<detail::shared_read_result_t<Args...>>)
 [[nodiscard]] ::foundation::core::Option<detail::shared_read_result_t<Args...>>
 with_shared_read(Args&&... args) noexcept(detail::shared_read_nothrow_v<Args...>) {
     return detail::with_shared_read_(std::forward<Args>(args)...);
@@ -921,13 +927,14 @@ with_shared_read(Args&&... args) noexcept(detail::shared_read_nothrow_v<Args...>
 
 template <typename... Args>
     requires ::foundation::core::FrameGates<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
-          && std::is_void_v<detail::shared_read_result_t<Args...>>
+          && detail::SharedReadBody<Args...> && std::is_void_v<detail::shared_read_result_t<Args...>>
 bool with_shared_read(Args&&... args) noexcept(detail::shared_read_nothrow_v<Args...>) {
     return detail::with_shared_read_(std::forward<Args>(args)...);
 }
 
 // A body that holds a linear value by value binds to this twin, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// twin tests no call, as the twin of call_lent does.
 template <typename... Args>
     requires ::foundation::core::LinearBody<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
 void with_shared_read(Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -936,6 +943,7 @@ void with_shared_read(Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 // refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
 template <typename... Args>
     requires ::foundation::core::StoringBody<detail::shared_read_body_t<Args...>> && WithSharedReadArgs<Args...>
+              && detail::SharedReadBody<Args...>
 void with_shared_read(Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The row-hash identities of the guard, the pool and the lease.  The identity

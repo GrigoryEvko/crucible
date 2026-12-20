@@ -353,45 +353,46 @@ public:
     // stores no borrow of it outside the call (LentArmStoresNoBorrow of
     // foundation/core/Choice.h).
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && detail::extract_admits_payload_v<T>
+        requires ::foundation::linear::LentCall<F, const T&> && detail::extract_admits_payload_v<T>
               && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::core::LentArmStoresNoBorrow<F, T>
-    [[nodiscard]] constexpr auto
-    map(F&& f) const& noexcept(std::is_nothrow_invocable_v<F, const T&>
-                               && std::is_nothrow_move_constructible_v<std::invoke_result_t<F, const T&>>)
-        -> Computation<R, std::invoke_result_t<F, const T&>> {
-        using U = std::invoke_result_t<F, const T&>;
+    [[nodiscard]] constexpr auto map(F&& f) const& noexcept(
+        ::foundation::linear::LentNothrowCall<F, const T&>
+        && std::is_nothrow_move_constructible_v<::foundation::linear::lent_result_t<F, const T&>>)
+        -> Computation<R, ::foundation::linear::lent_result_t<F, const T&>> {
+        using U = ::foundation::linear::lent_result_t<F, const T&>;
         return Computation<R, U>{::foundation::linear::call_lent(std::forward<F>(f), base::peek())};
     }
 
     template <typename F>
-        requires std::is_invocable_v<F, T> && detail::extract_admits_payload_v<T>
+        requires ::foundation::linear::LentCall<F, T> && detail::extract_admits_payload_v<T>
               && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::core::LentArmStoresNoBorrow<F, T>
     [[nodiscard]] constexpr auto
-    map(F&& f) && noexcept(std::is_nothrow_invocable_v<F, T>
-                           && std::is_nothrow_move_constructible_v<std::invoke_result_t<F, T>>)
-        -> Computation<R, std::invoke_result_t<F, T>> {
-        using U = std::invoke_result_t<F, T>;
+    map(F&& f) && noexcept(::foundation::linear::LentNothrowCall<F, T>
+                           && std::is_nothrow_move_constructible_v<::foundation::linear::lent_result_t<F, T>>)
+        -> Computation<R, ::foundation::linear::lent_result_t<F, T>> {
+        using U = ::foundation::linear::lent_result_t<F, T>;
         return Computation<R, U>{::foundation::linear::call_lent(std::forward<F>(f), std::move(*this).base::consume())};
     }
 
     // An f that holds a linear value by value binds to these overloads, and
-    // to the same twins of then, so the refusal gives its reason.
+    // to the same twins of then, so the refusal gives its reason.  The twins
+    // test no call, as the twin of call_lent does.
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && (!::foundation::linear::HoldsNoLinearValue<F>)
+        requires(!::foundation::linear::HoldsNoLinearValue<F>)
     void map(F&& f) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename F>
-        requires std::is_invocable_v<F, T> && (!::foundation::linear::HoldsNoLinearValue<F>)
+        requires(!::foundation::linear::HoldsNoLinearValue<F>)
     void map(F&& f) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // An f that can store a borrow of the payload outside the call binds to
     // these overloads, and to the same twins of then, so the refusal gives its
     // reason.
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && ::foundation::linear::HoldsNoLinearValue<F>
+        requires ::foundation::linear::LentCall<F, const T&> && ::foundation::linear::HoldsNoLinearValue<F>
                   && (!::foundation::core::LentArmStoresNoBorrow<F, T>)
     void map(F&& f) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename F>
-        requires std::is_invocable_v<F, T> && ::foundation::linear::HoldsNoLinearValue<F>
+        requires ::foundation::linear::LentCall<F, T> && ::foundation::linear::HoldsNoLinearValue<F>
                   && (!::foundation::core::LentArmStoresNoBorrow<F, T>)
     void map(F&& f) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -408,14 +409,14 @@ public:
     // result type.  Chaining several binds does the same job honestly.
     // The payload constraint on T is the one map carries.
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && detail::extract_admits_payload_v<T>
-              && IsComputation<std::invoke_result_t<F, const T&>>
-              && detail::extract_admits_payload_v<typename std::invoke_result_t<F, const T&>::value_type>
+        requires ::foundation::linear::LentCall<F, const T&> && detail::extract_admits_payload_v<T>
+              && IsComputation<::foundation::linear::lent_result_t<F, const T&>>
+              && detail::extract_admits_payload_v<typename ::foundation::linear::lent_result_t<F, const T&>::value_type>
               && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::core::LentArmStoresNoBorrow<F, T>
-    [[nodiscard]] constexpr auto
-    then(F&& k) const& -> Computation<row_union_t<R, typename std::invoke_result_t<F, const T&>::row_type>,
-                                      typename std::invoke_result_t<F, const T&>::value_type> {
-        using Inner = std::invoke_result_t<F, const T&>;
+    [[nodiscard]] constexpr auto then(F&& k)
+        const& -> Computation<row_union_t<R, typename ::foundation::linear::lent_result_t<F, const T&>::row_type>,
+                              typename ::foundation::linear::lent_result_t<F, const T&>::value_type> {
+        using Inner = ::foundation::linear::lent_result_t<F, const T&>;
         using R2 = typename Inner::row_type;
         using U = typename Inner::value_type;
         using Result = Computation<row_union_t<R, R2>, U>;
@@ -424,14 +425,14 @@ public:
     }
 
     template <typename F>
-        requires std::is_invocable_v<F, T> && detail::extract_admits_payload_v<T>
-              && IsComputation<std::invoke_result_t<F, T>>
-              && detail::extract_admits_payload_v<typename std::invoke_result_t<F, T>::value_type>
+        requires ::foundation::linear::LentCall<F, T> && detail::extract_admits_payload_v<T>
+              && IsComputation<::foundation::linear::lent_result_t<F, T>>
+              && detail::extract_admits_payload_v<typename ::foundation::linear::lent_result_t<F, T>::value_type>
               && ::foundation::linear::HoldsNoLinearValue<F> && ::foundation::core::LentArmStoresNoBorrow<F, T>
     [[nodiscard]] constexpr auto
-    then(F&& k) && -> Computation<row_union_t<R, typename std::invoke_result_t<F, T>::row_type>,
-                                  typename std::invoke_result_t<F, T>::value_type> {
-        using Inner = std::invoke_result_t<F, T>;
+    then(F&& k) && -> Computation<row_union_t<R, typename ::foundation::linear::lent_result_t<F, T>::row_type>,
+                                  typename ::foundation::linear::lent_result_t<F, T>::value_type> {
+        using Inner = ::foundation::linear::lent_result_t<F, T>;
         using R2 = typename Inner::row_type;
         using U = typename Inner::value_type;
         using Result = Computation<row_union_t<R, R2>, U>;
@@ -440,17 +441,17 @@ public:
     }
 
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && (!::foundation::linear::HoldsNoLinearValue<F>)
+        requires(!::foundation::linear::HoldsNoLinearValue<F>)
     void then(F&& k) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename F>
-        requires std::is_invocable_v<F, T> && (!::foundation::linear::HoldsNoLinearValue<F>)
+        requires(!::foundation::linear::HoldsNoLinearValue<F>)
     void then(F&& k) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename F>
-        requires std::is_invocable_v<F, const T&> && ::foundation::linear::HoldsNoLinearValue<F>
+        requires ::foundation::linear::LentCall<F, const T&> && ::foundation::linear::HoldsNoLinearValue<F>
                   && (!::foundation::core::LentArmStoresNoBorrow<F, T>)
     void then(F&& k) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename F>
-        requires std::is_invocable_v<F, T> && ::foundation::linear::HoldsNoLinearValue<F>
+        requires ::foundation::linear::LentCall<F, T> && ::foundation::linear::HoldsNoLinearValue<F>
                   && (!::foundation::core::LentArmStoresNoBorrow<F, T>)
     void then(F&& k) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

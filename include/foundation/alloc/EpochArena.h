@@ -779,7 +779,8 @@ public:
     // past the budget of the tag gives EpochFull and calls the writer no
     // time.  Complexity: the writes of the writer.
     template <class T, class Marker, class Writer>
-        requires core::CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, core::ArenaWriteLease<T>&>
+        requires core::CanFillArenaArray<T, Marker>
+              && ::foundation::linear::LentNothrowCall<Writer&, core::ArenaWriteLease<T>&>
               && ::foundation::linear::HoldsNoLinearValue<Writer> && core::ArenaKeeps<T, Brand>
     [[nodiscard]] EpochSpend<T, Brand> write_array(this Epoch& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
                                                    core::ElementCount count, Writer&& writer) noexcept {
@@ -790,15 +791,16 @@ public:
     // A T that holds a borrow of a different owner binds to this overload, so
     // the refusal gives its reason (objects of an arena).
     template <class T, class Marker, class Writer>
-        requires core::CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, core::ArenaWriteLease<T>&>
+        requires core::CanFillArenaArray<T, Marker>
+                  && ::foundation::linear::LentNothrowCall<Writer&, core::ArenaWriteLease<T>&>
                   && (!core::ArenaKeeps<T, Brand>)
     void write_array(this Epoch& self, Marker, core::ElementCount, Writer&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // A writer that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does.
     template <class T, class Marker, class Writer>
-        requires core::CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, core::ArenaWriteLease<T>&>
-                  && (!::foundation::linear::HoldsNoLinearValue<Writer>)
+        requires core::CanFillArenaArray<T, Marker> && (!::foundation::linear::HoldsNoLinearValue<Writer>)
     void write_array(this Epoch& self, Marker, core::ElementCount, Writer&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class T, class Marker, class Writer>
@@ -843,14 +845,15 @@ template <class... Planned, class Brand>
 struct EpochBodyCall<EpochPlan<Planned...>, Brand> final
     : ::foundation::NoObject<EpochBodyCall<EpochPlan<Planned...>, Brand>> {
     template <class Body>
-    static constexpr bool is_invocable = std::is_invocable_v<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+    static constexpr bool is_lent_call =
+        ::foundation::linear::LentCall<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
 
     template <class Body>
-    static constexpr bool is_nothrow_invocable =
-        std::is_nothrow_invocable_v<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+    static constexpr bool is_lent_nothrow_call =
+        ::foundation::linear::LentNothrowCall<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
 
     template <class Body>
-    using result = std::invoke_result_t<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
+    using result = ::foundation::linear::lent_result_t<Body, Epoch<Brand>&, EpochSlot<Planned, Brand>...>;
 };
 
 }  // namespace detail
@@ -859,16 +862,17 @@ struct EpochBodyCall<EpochPlan<Planned...>, Brand> final
 template <class Body, class Tag, class Plan = EpochPlan<>>
 using EpochBodyResult = typename detail::EpochBodyCall<Plan, EpochOf<Tag>>::template result<Body&&>;
 
-// A body that the epoch of the tag and the plan can call, with no test of a
-// throw or of a linear value.
+// A body that the epoch of the tag and the plan can call as a lent call
+// (LentCall of foundation/Linear.h), with no test of a throw.  So the body
+// holds no linear value by value.
 template <class Body, class Tag, class Plan = EpochPlan<>>
-concept EpochInvocable = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_invocable<Body&&>;
+concept EpochInvocable = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_lent_call<Body&&>;
 
 // The call of the body of an epoch of the tag and the plan: a call with the
 // Epoch by reference and a slot of each type of the plan, with no throw, of
 // a callable that holds no linear value by value.
 template <class Body, class Tag, class Plan = EpochPlan<>>
-concept EpochCall = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_nothrow_invocable<Body&&>
+concept EpochCall = detail::EpochBodyCall<Plan, EpochOf<Tag>>::template is_lent_nothrow_call<Body&&>
                  && ::foundation::linear::HoldsNoLinearValue<Body>;
 
 // The body of an epoch of the tag and the plan.  It stores no borrow of the
@@ -969,10 +973,10 @@ public:
 
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-    // The test of the linear value comes before the call, so the twin reads
-    // no call of a body that holds none.
+    // The twin tests no call, as the twin of call_lent does: EpochCall refuses
+    // a linear body.
     template <class Plan = EpochPlan<>, class Body>
-        requires EpochPlanList<Plan> && core::LinearBody<Body> && EpochInvocable<Body, Tag, Plan>
+        requires EpochPlanList<Plan> && core::LinearBody<Body>
     void with_epoch(Body&&) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class Plan = EpochPlan<>, class Body>

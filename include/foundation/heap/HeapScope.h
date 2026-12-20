@@ -290,16 +290,16 @@ private:
 // header tells.  The mint calls the body, and a call is no consume.
 template <class Brand, class Body>
 concept CanMintHeapScope =
-    ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, HeapScope<Brand>&>
+    ::foundation::brand::IsBrand<Brand> && ::foundation::linear::LentNothrowCall<Body&&, HeapScope<Brand>&>
     && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
-    && !std::is_void_v<std::invoke_result_t<Body&&, HeapScope<Brand>&>>
-    && ::foundation::core::LeavesScope<std::invoke_result_t<Body&&, HeapScope<Brand>&>, Brand>;
+    && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, HeapScope<Brand>&>>
+    && ::foundation::core::LeavesScope<::foundation::linear::lent_result_t<Body&&, HeapScope<Brand>&>, Brand>;
 
 namespace detail {
 
 // The result of mint_heap_scope: the result of the body, as a value.
 template <class Body, class Brand>
-using heap_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, HeapScope<Brand>&>>;
+using heap_scope_result_t = std::decay_t<::foundation::linear::lent_result_t<Body&&, HeapScope<Brand>&>>;
 
 }  // namespace detail
 
@@ -350,17 +350,18 @@ mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexce
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+// refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).  The
+// overload tests no call, as the twin of call_lent does.
 template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (!::foundation::linear::HoldsNoLinearValue<Body>)
-             && std::is_invocable_v<Body&&, HeapScope<Fresh>&>
 void mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
 // the refusal gives its reason.
 template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && std::is_invocable_v<Body&&, HeapScope<Fresh>&> && (!::foundation::core::StoresNoBorrowOutside<Body>)
+             && ::foundation::linear::LentCall<Body&&, HeapScope<Fresh>&>
+             && (!::foundation::core::StoresNoBorrowOutside<Body>)
 void mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::heap

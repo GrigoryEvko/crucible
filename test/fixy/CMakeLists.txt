@@ -1320,11 +1320,11 @@ fixy_neg_compile_test(neg_os_fs_mint_file_at_with_atom_widens_required_row
 fixy_neg_compile_test(neg_secret_transform_returns_reference
   "no matching function for call to .fixy::Secret<int>::transform\\("
   "required for the satisfaction of .TransformReturnsByValue<F, T>."
-  "the expression .!\\(is_reference_v<typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]*, [A-Za-z_][A-Za-z0-9_]*&&>::type>\\) \\[with F = .*T = int\\]. evaluated to .false.")
+  "the expression .!\\(is_reference_v<decltype\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*>\\)\\(\\)\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*&&>\\)\\(\\)\\)\\)>\\) \\[with F = .*T = int\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_secret_transform_returns_void
   "no matching function for call to .fixy::Secret<int>::transform\\("
   "required for the satisfaction of .TransformReturnsNonVoid<F, T>."
-  "the expression .!\\(is_void_v<typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]*, [A-Za-z_][A-Za-z0-9_]*&&>::type>\\) \\[with F = .*T = int\\]. evaluated to .false.")
+  "the expression .!\\(is_void_v<decltype\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*>\\)\\(\\)\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*&&>\\)\\(\\)\\)\\)>\\) \\[with F = .*T = int\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_secret_transform_takes_payload_by_value
   "use of deleted function .void fixy::Secret<T>::transform\\(F&&\\) && \\[with F = .*T = int\\]."
   "Secret_TransformCopiesPayload")
@@ -2058,10 +2058,10 @@ fixy_neg_compile_test(neg_secret_length_policy_releases_payload
 # that can throw, do not satisfy the concept of the mint.
 fixy_neg_compile_test(neg_secret_mint_from_call_reference_result
   "no matching function for call to .mint_secret_from_call"
-  "the expression .is_object_v<typename std::invoke_result<Make&&>::type> .with Make = .* evaluated to .false.")
+  "the expression .is_object_v<decltype\\(\\(declval<Make&&>\\)\\(\\)\\(\\)\\)> .with Make = .* evaluated to .false.")
 fixy_neg_compile_test(neg_secret_mint_from_call_throwing_call
   "no matching function for call to .mint_secret_from_call"
-  "the expression .is_nothrow_invocable_v<Make&&> .with Make = .* evaluated to .false.")
+  "the expression .__is_nothrow_invocable\\(Callee, Arguments \\.\\.\\.\\) \\[with Callee = main::._anon_[0-9]+&&; Arguments = \\{\\}\\]. evaluated to .false.")
 # A call that holds a token by value: the linear twin of the mint refuses it
 # at the call with its reason.
 fixy_neg_compile_test(neg_secret_mint_from_call_holds_a_linear_value

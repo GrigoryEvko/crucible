@@ -185,7 +185,7 @@ private:
 // A visitor of a listing: it takes each entry, answers Visit, and stores no
 // borrow of an entry outside its call.
 template <class Visitor>
-concept EntryVisitor = std::is_nothrow_invocable_r_v<Visit, Visitor&, DirectoryEntry const&>
+concept EntryVisitor = ::foundation::linear::LentNothrowCallTo<Visit, Visitor&, DirectoryEntry const&>
                     && !std::is_const_v<std::remove_reference_t<Visitor>>
                     && ::foundation::linear::HoldsNoLinearValue<Visitor> && core::StoresNoBorrowOutside<Visitor>;
 
@@ -201,7 +201,8 @@ struct EntryVisit {
 // The EntryVisit of the visitor visit of a caller.  The EntryVisit holds the
 // address of visit, so it is valid while visit lives.
 template <class Visitor>
-    requires(std::is_nothrow_invocable_r_v<Visit, Visitor&, DirectoryEntry const&> && !std::is_const_v<Visitor>)
+    requires(::foundation::linear::LentNothrowCallTo<Visit, Visitor&, DirectoryEntry const&>
+             && !std::is_const_v<Visitor>)
 [[nodiscard]] EntryVisit erase_visitor_(Visitor& visit) noexcept {
     return EntryVisit{
         .visitor = static_cast<void*>(&visit),
@@ -278,17 +279,17 @@ template <EntryVisitor Visitor>
 }
 
 // A visitor that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
+// refusal gives its reason.  The overload tests no call, as the twin of
+// call_lent does.
 template <class Visitor>
-    requires std::is_invocable_r_v<Visit, Visitor&, DirectoryEntry const&>
-              && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
+    requires(!::foundation::linear::HoldsNoLinearValue<Visitor>)
 void for_each_entry(core::IO, core::Block, core::Nondet, AbsoluteCText path,
                     Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A visitor that can store an entry outside the listing binds to this
 // overload, so the refusal gives its reason.
 template <class Visitor>
-    requires std::is_invocable_r_v<Visit, Visitor&, DirectoryEntry const&>
+    requires ::foundation::linear::LentCallTo<Visit, Visitor&, DirectoryEntry const&>
               && ::foundation::linear::HoldsNoLinearValue<Visitor> && (!core::StoresNoBorrowOutside<Visitor>)
 void for_each_entry(core::IO, core::Block, core::Nondet, AbsoluteCText path,
                     Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);

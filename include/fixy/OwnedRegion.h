@@ -597,7 +597,7 @@ struct region_scope_value<::foundation::core::Record<Value, Region>, Region> {
 // the region alone, and else a Record of the value and the storage.
 template <class Body, class T, class Tag, class Brand, class Storage>
 using region_scope_return_t = ::foundation::core::detail::frame_return_t<
-    typename region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
+    typename region_scope_value<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
                                 OwnedRegion<T, Tag, Brand>>::type,
     Storage>;
 
@@ -612,13 +612,15 @@ using region_scope_return_t = ::foundation::core::detail::frame_return_t<
 // door gives the storage back.
 template <typename Body, typename T, typename Tag, typename Brand>
 concept RegionScopeBody =
-    std::is_nothrow_invocable_v<Body&&, OwnedRegion<T, Tag, Brand>&&>
-    && detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
+    ::foundation::linear::LentNothrowCall<Body&&, OwnedRegion<T, Tag, Brand>&&>
+    && detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
                                   OwnedRegion<T, Tag, Brand>>::fits
-    && (std::same_as<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>, OwnedRegion<T, Tag, Brand>>
+    && (std::same_as<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
+                     OwnedRegion<T, Tag, Brand>>
         || ::foundation::core::FrameResult<
-            typename detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
-                                                OwnedRegion<T, Tag, Brand>>::type,
+            typename detail::region_scope_value<
+                ::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
+                OwnedRegion<T, Tag, Brand>>::type,
             Brand>)
     && ::foundation::core::FrameGates<Body>;
 
@@ -640,16 +642,16 @@ template <typename Tag, class... Refused, typename T, typename RunBrand, std::si
 with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
 
 // A body that holds a linear value by value binds to these overloads, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overloads test no call, as the twin of call_lent does: RegionScopeBody
+// refuses a linear body.
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0)
-              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0) && RegionScopeTag<Tag>
 void with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0)
-              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+    requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0) && RegionScopeTag<Tag>
 void with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run,
                  Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -658,13 +660,13 @@ void with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run,
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::StoringBody<Body> && (sizeof...(Refused) == 0)
-              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+              && RegionScopeTag<Tag> && ::foundation::linear::LentCall<Body&&, OwnedRegion<T, Tag, Fresh>&&>
 void with_region(::foundation::core::HeapArray<T, Align>&& storage,
                  Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::StoringBody<Body> && (sizeof...(Refused) == 0)
-              && RegionScopeTag<Tag> && std::is_invocable_v<Body&&, OwnedRegion<T, Tag, Fresh>&&>
+              && RegionScopeTag<Tag> && ::foundation::linear::LentCall<Body&&, OwnedRegion<T, Tag, Fresh>&&>
 void with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run,
                  Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -698,7 +700,7 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
     template <typename T, typename Tag, ::foundation::brand::IsBrand Brand, typename Body>
     [[nodiscard]] static auto run(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
         using Region = OwnedRegion<T, Tag, Brand>;
-        using Given = std::invoke_result_t<Body&&, Region&&>;
+        using Given = ::foundation::linear::lent_result_t<Body&&, Region&&>;
         if constexpr (std::same_as<Given, Region>) {
             ::foundation::linear::drop(
                 ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(region)).release());
@@ -732,11 +734,12 @@ using split_shards_t = typename split_parts_t<T, Tag, Brand, SplitName, N>::shar
 // a frame body (FrameGates of foundation/core/DoorGates.h).
 template <typename Body, typename Shards, typename SplitName>
 concept SplitBody =
-    std::is_nothrow_invocable_v<Body&&, Shards&&>
-    && detail::region_scope_value<std::invoke_result_t<Body&&, Shards&&>, Shards>::fits
-    && (std::same_as<std::invoke_result_t<Body&&, Shards&&>, Shards>
+    ::foundation::linear::LentNothrowCall<Body&&, Shards&&>
+    && detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, Shards&&>, Shards>::fits
+    && (std::same_as<::foundation::linear::lent_result_t<Body&&, Shards&&>, Shards>
         || ::foundation::core::FrameResult<
-            typename detail::region_scope_value<std::invoke_result_t<Body&&, Shards&&>, Shards>::type, SplitName>)
+            typename detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, Shards&&>, Shards>::type,
+            SplitName>)
     && ::foundation::core::FrameGates<Body>;
 
 namespace detail {
@@ -753,7 +756,7 @@ using split_in_value_t = typename std::conditional_t<region_scope_value<Given, S
 // alone, and else a Record of the value and the region.
 template <class Body, class T, class Tag, class Brand, class SplitName, std::size_t N>
 using split_in_return_t = ::foundation::core::detail::frame_return_t<
-    split_in_value_t<std::invoke_result_t<Body&&, split_shards_t<T, Tag, Brand, SplitName, N>&&>,
+    split_in_value_t<::foundation::linear::lent_result_t<Body&&, split_shards_t<T, Tag, Brand, SplitName, N>&&>,
                      split_shards_t<T, Tag, Brand, SplitName, N>>,
     OwnedRegion<T, Tag, Brand>>;
 
@@ -805,7 +808,7 @@ template <std::size_t N, typename... Never, typename T, typename Tag, typename B
 split_in(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
     using Shards = split_shards_t<T, Tag, Brand, SplitName, N>;
     auto [witness, shards] = detail::SplitInDoor::split_<N, SplitName>(std::move(region));
-    if constexpr (std::same_as<std::invoke_result_t<Body&&, Shards&&>, Shards>) {
+    if constexpr (std::same_as<::foundation::linear::lent_result_t<Body&&, Shards&&>, Shards>) {
         return detail::SplitInDoor::rebuild_<T, Tag, Brand>(
             std::move(witness), ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(shards)));
     } else {
@@ -879,8 +882,9 @@ auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body)
     -> ::foundation::core::scope_result_t<
         Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>> {
     ::foundation::core::HeapArray<T, Align> held{std::move(storage)};
-    using Value = typename detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
-                                                      OwnedRegion<T, Tag, Fresh>>::type;
+    using Value =
+        typename detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
+                                            OwnedRegion<T, Tag, Fresh>>::type;
     auto region = RegionScopeDoor::open<T, Tag, Fresh>(
         first_of_(::foundation::core::detail::BaseLayerRead{},
                   frame_run_(::foundation::core::OwnedRegionFrameKeyDoor::key_(), held)),
@@ -909,8 +913,9 @@ auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& 
     using Run = ::foundation::core::ViewMut<T, RunBrand, Extent>;
     ::foundation::core::detail::require_run_(run);
     Run held{std::move(run)};
-    using Value = typename detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
-                                                      OwnedRegion<T, Tag, Fresh>>::type;
+    using Value =
+        typename detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
+                                            OwnedRegion<T, Tag, Fresh>>::type;
     auto region =
         RegionScopeDoor::open<T, Tag, Fresh>(first_of_(::foundation::core::detail::BaseLayerRead{}, held), held.size());
     if constexpr (std::is_void_v<Value>) {

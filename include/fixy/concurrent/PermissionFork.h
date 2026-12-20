@@ -100,11 +100,11 @@ struct thread_fork_<Ctx, Site, Brand, ::foundation::permissions::detail::fork_pa
     // and has the type of its value at the reference site.
     [[nodiscard]] static consteval bool values_fit() noexcept {
         return (
-            (ThreadForkValue<::foundation::permissions::detail::lent_result_t<
+            (ThreadForkValue<::foundation::permissions::detail::write_view_result_t<
                  Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, Site, Is>>>
-             && std::is_same_v<::foundation::permissions::detail::lent_result_t<
+             && std::is_same_v<::foundation::permissions::detail::write_view_result_t<
                                    Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, Site, Is>>,
-                               ::foundation::permissions::detail::lent_result_t<
+                               ::foundation::permissions::detail::write_view_result_t<
                                    Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, reference_site_, Is>>>)
             && ...);
     }
@@ -123,8 +123,8 @@ struct thread_fork_values_<Ctx, Site, Brand, ::foundation::permissions::detail::
     // last.
     template <typename Parent>
     using joined = std::conditional_t<
-        (std::is_void_v<::foundation::permissions::detail::lent_result_t<Bodies, Children, Brand,
-                                                                         ::fixy::thread::body_context_t<Ctx, Site, Is>>>
+        (std::is_void_v<::foundation::permissions::detail::write_view_result_t<
+             Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, Site, Is>>>
          && ...),
         ::foundation::permissions::Permission<Parent, Brand>,
         ::foundation::core::Record<::foundation::permissions::detail::fork_value_t<
@@ -419,13 +419,12 @@ mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Paren
 // overload, so the refusal gives its reason (LinearBody of
 // foundation/core/DoorGates.h), as for the inline fork of
 // foundation/permissions/PermissionFork.h.  The two arms of mint_spawn of
-// fixy/concurrent/Spawn.h then take one set of bodies.
+// fixy/concurrent/Spawn.h then take one set of bodies.  The overload tests no
+// call of a body, as the twin of call_lent does: ForkBodiesTakeTheirChildren
+// refuses a linear body.
 template <typename... Children, typename Ctx, typename Parent, typename Brand, typename... Callables>
     requires(::foundation::core::LinearBody<std::decay_t<Callables>> || ...)
              && CtxFitsPermissionFork<Ctx, Parent, Children...> && (sizeof...(Children) == sizeof...(Callables))
-             && ForkBodiesTakeTheirChildren<Ctx, detail::reference_site_, Brand,
-                                            ::foundation::permissions::detail::fork_pack_<Children...>,
-                                            ::foundation::permissions::detail::fork_pack_<Callables...>>
 void mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                           Callables&&... callables) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

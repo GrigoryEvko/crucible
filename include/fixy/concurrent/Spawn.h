@@ -700,7 +700,7 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
                   "a promise the callable can still break, and a throw out of a child tears through the join "
                   "instead of unwinding it. Remove the atom from the callable's type, or do not spawn it.");
     static_assert(
-        (::fixy::concurrent::detail::ThreadForkValue<perm::detail::lent_result_t<Callables, Children, Brand, Ctx>>
+        (::fixy::concurrent::detail::ThreadForkValue<perm::detail::write_view_result_t<Callables, Children, Brand, Ctx>>
          && ...),
         "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So it holds no "
         "borrow, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");

@@ -87,16 +87,17 @@ namespace fixy {
 // stores no borrow of the element outside the door.  A later claim reuses
 // each slot, so a borrow that a body kept would name a later element.
 template <class Body, class Element>
-concept CyclicBody =
-    std::is_invocable_v<Body&&, Element&> && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>
-    && ::foundation::core::FrameGates<Body>;
+concept CyclicBody = ::foundation::linear::LentCall<Body&&, Element&>
+                  && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>
+                  && ::foundation::core::FrameGates<Body>;
 
-// A body of a door of a ring of Unkeyed whose result holds no borrow and that
-// holds a linear value by value (LinearBody of foundation/core/DoorGates.h):
-// the linear twin of the door binds to it.
+// A body of a door of a ring of Unkeyed that holds a linear value by value
+// (LinearBody of foundation/core/DoorGates.h): the linear twin of the door
+// binds to it.  The test reads no call, as the twin of call_lent does.  The
+// lent call test of each other twin refuses a linear body, so the twins stay
+// disjoint.
 template <class Body, class Element>
-concept CyclicLinearBody = ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, Element&>
-                        && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
+concept CyclicLinearBody = ::foundation::core::LinearBody<Body>;
 
 // A body of a door of a ring of Unkeyed whose result holds no borrow, that
 // holds no linear value and that stores a borrow of the element outside the
@@ -104,25 +105,28 @@ concept CyclicLinearBody = ::foundation::core::LinearBody<Body> && std::is_invoc
 // door binds to it.  The twin reads the capture facts before the call, so it
 // reads no call of an admitted body.
 template <class Body, class Element>
-concept CyclicStoringBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Element&>
-                         && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
+concept CyclicStoringBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Element&>
+                         && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
 
 // A body that takes its element to write it, and no const element: the refused
 // twin of the slot door of a ring of Unkeyed binds to it.
 template <class Body, class Element>
-concept CyclicWritingBody = std::is_invocable_v<Body&&, Element&> && !std::is_invocable_v<Body&&, Element const&>;
+concept CyclicWritingBody =
+    ::foundation::linear::LentCall<Body&&, Element&> && !::foundation::linear::LentCall<Body&&, Element const&>;
 
 // A body of a door of a ring whose result holds a borrow: the refused twin of
 // the door binds to it.
 template <class Body, class Element>
 concept CyclicBorrowGivingBody =
-    std::is_invocable_v<Body&&, Element&> && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Element&>>;
+    ::foundation::linear::LentCall<Body&&, Element&>
+    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
 
 // A body of a door of a held ring that reaches the key of the ring, so the
-// ring or an object that holds it: the refused twin of the door binds to it.
+// ring or an object that holds it: the refused twin of the door binds to it,
+// also when the body holds a linear value.  The test reads no call, as the
+// twin of call_lent does.
 template <class Body, class Element, class KeyBrand>
-concept CyclicKeyReachingBody =
-    std::is_nothrow_invocable_v<Body&&, Element&> && !::foundation::core::ReachesNoLoanKey<Body, KeyBrand>;
+concept CyclicKeyReachingBody = !::foundation::core::ReachesNoLoanKey<Body, KeyBrand>;
 
 // The body of a fresh claim of a held ring: an element that starts with no
 // throw, and a body of a keyed element door.
@@ -389,15 +393,16 @@ public:
 
     // A door of a ring of Unkeyed that lends an element that a body writes
     // binds to these overloads, so the refusal gives its reason (the value
-    // doors).
+    // doors).  The two claim doors do not exist on such a ring, so their twins
+    // test no call and refuse each body.
     template <class Body>
-        requires(!is_held_) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_)
     void with_claim(Body&& body) & = delete(
         "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim "
         "the same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed and call "
         "with_claim(body)");
     template <class Body>
-        requires(!is_held_) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_)
     void with_fresh_claim(Body&& body) & = delete(
         "a CyclicBuffer with no brand lends no slot that a body writes, because another name of the ring could claim "
         "the same slot: call push, push_new or update(slot, body), or make the ring with mint_keyed and call "
@@ -415,13 +420,13 @@ public:
     // a push_new of an element that can throw at a move to the one after it.
     // So each refusal gives its reason.
     template <class Body>
-        requires(!is_held_) && (!::foundation::core::CopiedOutElement<T>) && std::is_invocable_v<Body&&, T&>
+        requires(!is_held_) && (!::foundation::core::CopiedOutElement<T>) && ::foundation::linear::LentCall<Body&&, T&>
     void update(Index<N> slot, Body&& body) & = delete(
         "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no "
         "throw: start a new element with push_new, or make the ring with mint_keyed and call with_slot(slot, body)");
     template <class Body>
         requires(!is_held_) && ::foundation::core::CopiedOutElement<T> && (!::foundation::core::PutBackElement<T>)
-                 && std::is_invocable_v<Body&&, T&>
+                 && ::foundation::linear::LentCall<Body&&, T&>
     void update(Index<N> slot, Body&& body) & = delete(
         "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
         "the move and the end of the element run no code: give the element a nothrow assignment, or make the ring with "

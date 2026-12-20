@@ -75,6 +75,7 @@
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/Quantity.h>
@@ -121,20 +122,23 @@ concept SpinCounterSource = requires(Counter& counter) {
     { counter.read() } noexcept -> std::same_as<std::uint64_t>;
 };
 
-// A predicate of a wait: a call with no argument that gives a bool.
+// A predicate of a wait: a call with no argument that gives a bool.  The wait
+// calls it many times with no consume, so it holds no linear value by value
+// (LentCall of foundation/Linear.h).  The park and the forms with a lent
+// object hold the same rule.
 template <class Predicate>
-concept WaitPredicate = std::is_nothrow_invocable_r_v<bool, Predicate&>;
+concept WaitPredicate = ::foundation::linear::LentNothrowCallTo<bool, Predicate&>;
 
 // A park of a wait: a call with no argument that gives a ParkOutcome.
 template <class Park>
-concept WaitPark = std::is_nothrow_invocable_r_v<ParkOutcome, Park&>;
+concept WaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
 
 // A predicate and a park of a wait that borrow one object of the caller: a
 // call with a reference to the LENT object (lent).
 template <class Predicate, class Lent>
-concept LentWaitPredicate = std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&>;
+concept LentWaitPredicate = ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&>;
 template <class Park, class Lent>
-concept LentWaitPark = std::is_nothrow_invocable_r_v<ParkOutcome, Park&, Lent&>;
+concept LentWaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
 
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
