@@ -343,6 +343,16 @@ public:
         return wakes_.read(nondet);
     }
 
+    // The workers that the sleeper map holds: each worker that marked its
+    // slot sleeping and whose bit no wake claimed.  A worker that the state
+    // counts as sleeping and that the map holds parks until a wake claims its
+    // bit, so a test can tell a lost wake from a slow one with no clock.  The
+    // read takes the bare tag of Nondet.  Complexity: O(w + k) for the w words
+    // of the map and its k keys.
+    [[nodiscard]] std::size_t count_marked_sleepers(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return sleepers_.snapshot().size();
+    }
+
 private:
     static constexpr std::uint64_t kSearchingOne = 1;
     static constexpr std::uint64_t kSleepingOne = std::uint64_t{1} << 10;
