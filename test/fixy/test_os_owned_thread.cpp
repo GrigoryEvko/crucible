@@ -55,9 +55,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 static_assert(::foundation::transfer::Sendable<::fixy::thread::OwnedThread>
               && !::foundation::transfer::Shareable<::fixy::thread::OwnedThread>);
 
-// The owner holds the handle, the frame, the end of the frame and the epoch of
-// the fork of its start, and the owner core adds no byte.
-static_assert(sizeof(::fixy::thread::OwnedThread) == 2 * sizeof(std::uint64_t) + 2 * sizeof(void*));
+// The owner holds the frame, the end of the frame and the epoch of the fork
+// of its start, and the owner core adds no byte.
+static_assert(sizeof(::fixy::thread::OwnedThread) == sizeof(std::uint64_t) + 2 * sizeof(void*));
 
 namespace {
 

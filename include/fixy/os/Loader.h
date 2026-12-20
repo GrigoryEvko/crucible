@@ -52,6 +52,15 @@
 //   part of LoaderDoor is private, and its friends are the doors of this
 //   header.
 //
+// Threads of a library
+//   A library that the door opens can start threads of the thread door of
+//   fixy/os/ThreadTasks.h.  The end of such a thread runs code of the library
+//   after the join of the thread: the return of its start function and the
+//   hook that writes its end word.  The record of that hook keeps the library
+//   loaded until the hook ran (the end of a thread of fixy/os/ThreadTasks.h),
+//   so the close of the library cannot unmap that code, and after the hook
+//   only code of the C library runs on the thread.
+//
 // Diagnostic
 //   An error of a Result of the base is small and never allocates (ErrorValue
 //   of foundation/core/Choice.h), but the text of the loader holds up to

@@ -208,16 +208,16 @@ template <typename Body>
 class owned_frame_ {
 public:
     owned_frame_(Body&& moved, ThreadName const& thread_name) noexcept
-        : task_{::foundation::core::mint_erased_address(*this), &owned_frame_::run, &name_, 0},
+        : task_{::foundation::core::mint_erased_address(*this), &owned_frame_::run, &name_},
           name_{thread_name},
           body_{static_cast<Body&&>(moved)} {}
 
     owned_frame_(owned_frame_ const&) = delete("the thread reads the frame at its one address");
     owned_frame_& operator=(owned_frame_ const&) = delete("the thread reads the frame at its one address");
 
-    // Starts the thread of the task of the frame, which names the frame,
-    // and gives the handle of the thread or the error of the door.
-    [[nodiscard]] static ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
+    // Starts the thread of the task of the frame, which names the frame, or
+    // gives the error of the door.
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     start_thread(owned_frame_& frame, ThreadOptions const& options) noexcept {
         return start_thread_task(frame.task_, options);
     }
@@ -266,14 +266,13 @@ private:
 
 namespace fixy::detail::owner {
 
-// The fields of an owned thread: the handle of the thread, the task of the
-// frame that the thread reads, the function that ends the frame through that
-// task, and the epoch of the fork of the process that started the thread.  An
+// The fields of an owned thread: the task of the frame that the thread reads
+// and the join waits on, the function that ends the frame through that task,
+// and the epoch of the fork of the process that started the thread.  An
 // emptied state holds no thread, and its release does nothing.
 struct OwnedThreadState {
     using owner_state_mark = ::foundation::core::OwnerStateMark;
 
-    std::uint64_t handle = 0;
     ::fixy::thread::detail::thread_task* task = nullptr;
     void (*end_frame)(::fixy::thread::detail::thread_task& task) noexcept = nullptr;
     std::uint64_t epoch = 0;
@@ -296,7 +295,7 @@ struct OwnedThreadState {
     // over state that the thread left half written at the fork.
     static void release(OwnedThreadState const& state) noexcept {
         if (state.task == nullptr || !runs_here(state)) return;
-        ::fixy::thread::detail::join_thread_task(state.handle);
+        ::fixy::thread::detail::join_thread_task(*state.task);
         state.end_frame(*state.task);
     }
 };
@@ -361,9 +360,9 @@ private:
     friend struct detail::owned_thread_door;
     friend struct detail::owner_thread_door;
 
-    OwnedThread(std::uint64_t handle, detail::thread_task* task, void (*end_frame)(detail::thread_task& task) noexcept,
+    OwnedThread(detail::thread_task* task, void (*end_frame)(detail::thread_task& task) noexcept,
                 ::foundation::os::ForkEpoch epoch) noexcept
-        : Core{State{handle, task, end_frame, epoch.raw()}} {}
+        : Core{State{task, end_frame, epoch.raw()}} {}
 
     // Takes the thread of the source into this empty owner, and empties the
     // source.  The OwnerThread of an owner keeps its thread with it.
@@ -383,7 +382,7 @@ struct owned_thread_door {
     // An owner that holds no thread, as the source of a move is.  An
     // OwnerThread starts empty with it.
     [[nodiscard]] static OwnedThread empty() noexcept {
-        return OwnedThread{0, nullptr, nullptr, ::foundation::os::ForkEpoch{0}};
+        return OwnedThread{nullptr, nullptr, ::foundation::os::ForkEpoch{0}};
     }
 
     // Arms the epoch of a fork, moves the body into a frame, and starts the
@@ -413,23 +412,24 @@ struct owned_thread_door {
         // named Result, and each arm builds the result of the mint.  An arm
         // reaches the body through the frame, so the match takes the value
         // out of the Result and lends no reference into it.
-        ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> started =
+        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
             Frame::start_thread(*frame, options);
-        return static_cast<::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>&&>(started).match(
-            [frame, epoch](std::uint64_t handle) noexcept -> Started {
-                return OwnedThread{handle, &Frame::task_of(*frame), &Frame::end, epoch};
-            },
-            [frame](::foundation::os::Errno error) noexcept -> Started {
-                if constexpr (holds_linear_part_<Body>) {
-                    Body unrun = Frame::take_unrun_body(*frame);
-                    Frame::end(Frame::task_of(*frame));
-                    return ::foundation::core::err(
-                        RefusedStart<Body>{error, ::foundation::core::Record<Body>{std::move(unrun)}});
-                } else {
-                    Frame::end(Frame::task_of(*frame));
-                    return ::foundation::core::err(error);
-                }
-            });
+        return static_cast<::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>&&>(started)
+            .match(
+                [frame, epoch](::foundation::core::Unit) noexcept -> Started {
+                    return OwnedThread{&Frame::task_of(*frame), &Frame::end, epoch};
+                },
+                [frame](::foundation::os::Errno error) noexcept -> Started {
+                    if constexpr (holds_linear_part_<Body>) {
+                        Body unrun = Frame::take_unrun_body(*frame);
+                        Frame::end(Frame::task_of(*frame));
+                        return ::foundation::core::err(
+                            RefusedStart<Body>{error, ::foundation::core::Record<Body>{std::move(unrun)}});
+                    } else {
+                        Frame::end(Frame::task_of(*frame));
+                        return ::foundation::core::err(error);
+                    }
+                });
     }
 };
 

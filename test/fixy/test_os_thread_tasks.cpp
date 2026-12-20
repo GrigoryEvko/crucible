@@ -17,6 +17,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/ThreadSlot.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
@@ -90,16 +91,23 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limit-address-space]: a limit of the addre
 
 namespace {
 
+// The size of the address space of the process in pages of 4 KiB, the first
+// field of /proc/self/statm, or 0 when the read fails.
+[[nodiscard]] std::uint64_t mapped_pages() noexcept {
+    std::FILE* const statm = std::fopen("/proc/self/statm", "r");
+    if (statm == nullptr) return 0;
+    unsigned long pages = 0;
+    bool const is_read = std::fscanf(statm, "%lu", &pages) == 1;
+    static_cast<void>(std::fclose(statm));
+    return is_read ? std::uint64_t{pages} : 0;
+}
+
 // Limits the address space of the process to its size at the call and room
 // bytes more, so a later mmap of a stack past that room fails, and
 // pthread_create gives EAGAIN.  True when the kernel took the limit.
 [[nodiscard]] bool limit_address_space(std::size_t room) noexcept {
-    std::FILE* const statm = std::fopen("/proc/self/statm", "r");
-    if (statm == nullptr) return false;
-    unsigned long pages = 0;
-    bool const is_read = std::fscanf(statm, "%lu", &pages) == 1;
-    static_cast<void>(std::fclose(statm));
-    if (!is_read) return false;
+    std::uint64_t const pages = mapped_pages();
+    if (pages == 0) return false;
     ::rlimit limit{};
     limit.rlim_cur = pages * 4096ul + room;
     limit.rlim_max = RLIM_INFINITY;
@@ -234,6 +242,51 @@ void test_a_signal_after_the_end_of_a_signal_stack_runs_on_the_thread_stack() {
     CRUCIBLE_FATAL_INVARIANT(facts.frame != 0);
     CRUCIBLE_FATAL_INVARIANT(facts.frame >= facts.stack_first && facts.frame < facts.stack_last);
     CRUCIBLE_FATAL_INVARIANT(facts.frame < facts.ended_first || facts.frame >= facts.ended_last);
+}
+
+// A join returns after each hook of the end of the thread ran (the end of a
+// thread of fixy/os/ThreadTasks.h): a body that claimed a thread slot gives
+// it back before the join returns, so the count of the held slots is the
+// count before the start.
+void test_a_join_returns_after_the_slot_of_the_thread_is_free() {
+    std::uint32_t const before = ::foundation::live_thread_slots();
+    auto [slot] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {
+                      return ::foundation::current_thread_slot().raw();
+                  }).expect("the host starts the thread of the body");
+    static_cast<void>(slot);
+    CRUCIBLE_FATAL_INVARIANT(::foundation::live_thread_slots() == before);
+}
+
+// Two rounds of starts and joins for each slot of the table, each body with
+// a slot of its own, run with no full table: each join frees the slot of its
+// thread before the next start.
+void test_starts_and_joins_past_the_count_of_the_slots() {
+    ThreadOptions options{};
+    options.stack_bytes = std::size_t{64} * 1024;
+    for (std::uint32_t round = 0; round < 2 * ::foundation::kMaxThreadSlots; ++round) {
+        auto [slot] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, options, []() noexcept {
+                          return ::foundation::current_thread_slot().raw();
+                      }).expect("the host starts the thread of the round");
+        CRUCIBLE_FATAL_INVARIANT(slot < ::foundation::kMaxThreadSlots);
+    }
+}
+
+// A thread of the door starts detached, so the C library frees its stack at
+// its end, and no join holds it.  64 rounds of threads with 8 MiB stacks grow
+// the address space by less than the stack cache of glibc, 40 MiB, and two
+// stacks more.  A thread that no call frees would keep 512 MiB.
+void test_the_stacks_of_ended_threads_are_freed() {
+    constexpr std::uint64_t kRounds = 64;
+    constexpr std::uint64_t kPageBytes = 4096;
+    constexpr std::uint64_t kBoundBytes = (std::uint64_t{40} << 20) + 2 * ::fixy::thread::default_stack_bytes;
+    std::uint64_t const before = mapped_pages();
+    CRUCIBLE_FATAL_INVARIANT(before != 0);
+    for (std::uint64_t round = 0; round < kRounds; ++round) {
+        CRUCIBLE_FATAL_INVARIANT(
+            ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {}).is_ok());
+    }
+    std::uint64_t const after = mapped_pages();
+    CRUCIBLE_FATAL_INVARIANT(after < before || (after - before) * kPageBytes < kBoundBytes);
 }
 
 // Two bodies that wait on each other end only if they run at the same
@@ -891,5 +944,8 @@ int main() {
     test_a_real_time_starter_starts_ordinary_threads();
     test_an_ordinary_starter_keeps_its_policy();
     test_a_signal_after_the_end_of_a_signal_stack_runs_on_the_thread_stack();
+    test_a_join_returns_after_the_slot_of_the_thread_is_free();
+    test_starts_and_joins_past_the_count_of_the_slots();
+    test_the_stacks_of_ended_threads_are_freed();
     return 0;
 }

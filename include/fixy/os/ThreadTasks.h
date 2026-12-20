@@ -5,11 +5,12 @@
 // A task is the address of a frame and the function that runs the task from
 // that frame.  run_thread_tasks starts one thread for each task, runs the task
 // on its thread, and joins each thread before it returns.  The door calls
-// pthread_create and pthread_join directly, in src/fixy/os/ThreadTasks.cpp,
-// which is the one owner of <pthread.h>.  It uses no std::thread, no mutex, no
-// condition variable, no cancellation, no detach and no thread key.  The list
-// of the caller holds the handle of each thread, so the door allocates
-// nothing.
+// pthread_create directly, in src/fixy/os/ThreadTasks.cpp, which is the one
+// owner of <pthread.h>, and it joins through the end word of each task (the
+// end of a thread).  It uses no std::thread, no mutex, no condition variable,
+// no cancellation, no pthread_join and no thread key, so no call of the door
+// is a cancellation point.  The list of the caller holds each task, so the
+// door allocates nothing.
 //
 // Options
 //     Each thread of one call gets the options of the call: the size of its
@@ -68,8 +69,9 @@
 //     The door opens each gate when each thread of the call has started.
 //     When a start fails, the door closes the gate of each started thread,
 //     each such thread ends with no task, and the door joins it.  So a started
-//     task never waits for a task that did not start.  A join that fails ends
-//     the process, because the door started and joins each thread one time.
+//     task never waits for a task that did not start.  A join whose sleep
+//     fails ends the process, because the door started and joins each thread
+//     one time.
 //
 // Wait at a start gate
 //     A new thread spins at its gate by the wait budget of the process
@@ -83,10 +85,45 @@
 //     a gate that it finds parked when it opens or closes the gate.  A start
 //     is cold, so the wait is on no hot path.
 //
+// End of a thread
+//     Each thread starts detached, so the C library frees its stack and its
+//     record at its end, and no call joins it.  The stack goes to the stack
+//     cache of glibc, which takes a stack for a new thread only after the
+//     kernel cleared the thread id of the ended one, so no new thread runs on
+//     a stack that an old thread still uses.  The cache holds at most the
+//     tunable glibc.pthread.stack_cache_size, 40 MiB, and glibc unmaps the
+//     stacks past it.
+//
+//     Each task holds an end word: running, then exited.  A new thread first
+//     registers the hook of its end through run_at_thread_exit of
+//     foundation/os/ThreadExit.h, before any other hook and any destructor of
+//     its thread storage.  The record of the hook lives in the task, beside
+//     the end word, so the borrow of the word stays in the frame of the
+//     caller, which lives until the join, and no cell of thread storage holds
+//     it.  The C library runs those records in the reverse
+//     order of their registration, so the hook runs last: after the hook of
+//     the heap, the hook of the thread slot and each later destructor.  So a
+//     join returns after each piece of state of the base of the thread has
+//     ended, and the slot of the thread is free.  The hook writes exited with
+//     one exchange, and it wakes the joiner when the joiner sleeps on the
+//     word.  The joiner can free the task as soon as it reads exited, so the
+//     hook takes the address of the word before the exchange, and the wake
+//     uses only that address (the wake at an address of fixy/os/Futex.h).
+//
+//     The registration names the trampoline of the door of the end of a
+//     thread, a hidden function of the library that holds the door, as its
+//     shared object.  glibc keeps that library loaded while the record waits,
+//     so a dlclose cannot unmap the code of the start function or of the hook
+//     under a thread that has not ended.  After the hook, only code of the C
+//     library runs on the thread.
+//
 // Wait of the caller
-//     The caller does not spin.  A start calls pthread_create, and a join calls
-//     pthread_join, which parks the caller until the thread ends.  run_joined
-//     holds the caller from the first start to the last join.  So the caller
+//     A start calls pthread_create.  A join spins by the wait budget of the
+//     process (foundation/os/WaitBudget.h), one wake cost, so a thread that
+//     ended costs no call of the kernel.  Then it moves the end word from
+//     running to parked and sleeps on it with a futex wait (fixy/os/Futex.h)
+//     until the hook of the end wakes it.  run_joined holds the caller from
+//     the first start to the last join.  So the caller
 //     cannot open a gate of its bodies between the starts and the joins, and
 //     bodies that wait for each other need a wait of their own.  run_beside
 //     and run_beside_each run a continuation on the caller between the starts
@@ -110,11 +147,11 @@
 //     munmap.
 //
 // Owned thread
-//     start_thread_task starts one thread and gives its handle, and
-//     join_thread_task joins it later.  The two are the door of the
-//     OwnedThread of fixy/os/OwnedThread.h, which holds the task, the name
-//     and the body in a frame of its own.  The errors of a start and of a
-//     join are the errors above.
+//     start_thread_task starts the thread of one task, and join_thread_task
+//     joins it later through the end word of the task.  The two are the door
+//     of the OwnedThread of fixy/os/OwnedThread.h, which holds the task, the
+//     name and the body in a frame of its own.  The errors of a start and of
+//     a join are the errors above.
 //
 // Fork hook
 //     run_in_fork_child registers a function that the child of a fork runs
@@ -281,6 +318,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/ThreadExit.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -426,23 +464,34 @@ enum class StartGate : std::uint32_t {
     parked,
 };
 
+// The end word of one task (the end of a thread): running until the hook of
+// the end of its thread writes exited.  A joiner that sleeps on the word
+// writes parked first, and the hook then wakes it.
+enum class EndState : std::uint32_t {
+    running,
+    parked,
+    exited,
+};
+
 // One task.  The caller writes the frame and the function, and it can write
 // the name of the thread of the task.  The door writes the name of the
-// options into a task with no name, and it writes the start gate and the
-// handle.  The frame and the name live in the frame of the caller, which
-// waits in the door until each thread has joined.  The frame is the erased address of the frame
-// object (foundation/core/CallRef.h), and the function reads it back as the
-// type of that object.  The gate is the state word of a StartGate
-// (StateWord of fixy/os/Futex.h), so only a StartGate reaches the word, and
-// a task does not copy or move: a caller builds each task in its place.
+// options into a task with no name, and it writes the start gate.  The
+// thread of the task writes its end word at its end.  The frame and the name
+// live in the frame of the caller, which waits in the door until each thread
+// has joined.  The frame is the erased address of the frame object
+// (foundation/core/CallRef.h), and the function reads it back as the type of
+// that object.  The gate and the end word are state words (StateWord of
+// fixy/os/Futex.h), so only a state reaches a word, and a task does not copy
+// or move: a caller builds each task in its place.
 struct thread_task {
     ::foundation::core::ErasedAddress frame{};
     void (*run)(::foundation::core::ErasedAddress frame) noexcept = nullptr;
     ThreadName const* name = nullptr;
-    std::uint64_t handle = 0;
     ::fixy::futex::StateWord<StartGate> start_gate{StartGate::run};
-    // The four bytes after the gate, so the task holds no padding byte.
-    std::uint32_t pad = 0;
+    ::fixy::futex::StateWord<EndState> end_word{EndState::running};
+    // The record of the hook that writes the end word, which the thread
+    // writes at its start (the end of a thread).
+    ::foundation::os::ThreadExitRecord end_record{};
 };
 
 // Starts one thread for each task with the options, runs each task on its
@@ -451,29 +500,30 @@ struct thread_task {
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept;
 
-// Starts one thread for each task with the options, and keeps the handle of
-// each thread in its task (the errors).  The tasks live until
-// join_thread_tasks returns for them.  Complexity: one start for each task.
+// Starts one thread for each task with the options (the errors).  The tasks
+// live until join_thread_tasks returns for them.  Complexity: one start for
+// each task.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept;
 
 // Joins the thread of each task that start_thread_tasks started, in the
-// order of the tasks.  A join that fails ends the process.  Complexity: one
-// join for each task.
+// order of the tasks (the end of a thread).  Complexity: one join for each
+// task.
 void join_thread_tasks(::foundation::core::View<thread_task> tasks) noexcept;
 
-// Starts one thread that runs the task with the options, and gives the
-// handle of the thread (the owned thread).  The caller writes the frame, the
-// function and the name of the task, and the task lives until
-// join_thread_task returns for the handle.  A refused option or a start that
-// fails is the error, with the error number of the call, and then no thread
-// runs.  Complexity: one start.
-[[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
+// Starts one thread that runs the task with the options (the owned thread).
+// The caller writes the frame, the function and the name of the task, and
+// the task lives until join_thread_task returns for it.  A refused option or
+// a start that fails is the error, with the error number of the call, and
+// then no thread runs.  Complexity: one start.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 
-// Joins the thread of a handle that start_thread_task gave.  A join that
-// fails ends the process, as a join of run_thread_tasks does.
-void join_thread_task(std::uint64_t handle) noexcept;
+// Waits until the thread of a task that a start of the door started has
+// ended (the end of a thread).  The task can end as soon as the join
+// returns.  A failed sleep ends the process.  Complexity: a spin of one wake
+// cost, then one sleep.
+void join_thread_task(thread_task& task) noexcept;
 
 // Gives the calling thread a name.  The type holds the bound of the name,
 // so ERANGE, the only failure of the call, cannot occur, and the door reads
@@ -917,9 +967,10 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, BodyCtx, Body>,
                      &options.name};
     // The start keeps a test and an expect.  The refusal gives the body and
-    // the continuation back, and the join takes the handle, each in this
-    // frame.  An arm of a match would move the two through its captures.
-    ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> started = start_thread_task(task, options);
+    // the continuation back, and the join takes the task, each in this frame.
+    // An arm of a match would move the two through its captures.
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
+        start_thread_task(task, options);
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         // No thread ran, so the slot still holds the body (the errors).
@@ -932,11 +983,10 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
             return Beside{::foundation::core::err(error)};
         }
     }
-    std::uint64_t const handle = std::move(started).expect("a start that is no error holds its handle");
     // The once door owns the continuation, calls it one time and ends it.
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(handle);
+        join_thread_task(task);
         std::move(owned).expect_taken("the thread of the body took it");
         if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
             return Beside{::foundation::core::Unit{}};
@@ -947,7 +997,7 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(handle);
+        join_thread_task(task);
         std::move(owned).expect_taken("the thread of the body took it");
         return Beside{Values{std::move(slot).expect("the body of the thread ran one time"), std::move(continued)}};
     }
