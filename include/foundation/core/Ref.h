@@ -1045,20 +1045,18 @@ template <class T>
 concept CompleteBoxPayload =
     BoxPayload<T> && requires { sizeof(T); } && !std::is_abstract_v<T> && std::is_nothrow_destructible_v<T>;
 
-// The size and the alignment of a Hole: a size of at least one byte, and an
-// alignment that is a power of two.
+// The size and the alignment of a Hole: the facts of a layout of the two
+// constants (foundation/alloc/Layout.h), so a size of at least one byte, an
+// alignment that is a power of two, and storage of at most kMaxBlockBytes.
 template <std::size_t Size, std::size_t Align>
-concept HoleShape = Size > 0 && Align > 0 && (Align & (Align - 1)) == 0;
+concept HoleShape = ::foundation::alloc::BytesLayoutShape<Size, Align>;
 
 namespace detail {
 
-// The layout of the storage of a Hole, a constant.  HoleShape holds the two
-// facts that the door of the layout tests.
+// The layout of the storage of a Hole, a constant with no check at run time.
 template <std::size_t Size, std::size_t Align>
     requires HoleShape<Size, Align>
-inline constexpr ::foundation::alloc::Layout hole_layout_ =
-    ::foundation::alloc::mint_layout(ByteCount{Size}, ::foundation::alloc::Alignment{Align})
-        .expect("a HoleShape is a layout");
+inline constexpr ::foundation::alloc::Layout hole_layout_ = ::foundation::alloc::Layout::of_bytes<Size, Align>();
 
 }  // namespace detail
 

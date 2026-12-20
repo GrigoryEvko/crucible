@@ -2707,6 +2707,21 @@ foundation_neg_compile_test(neg_alignment_from_element_count
 foundation_neg_compile_test(neg_layout_of_incomplete_type
   "no matching function for call to .foundation::alloc::Layout::of<Opaque>\\(\\)."
   "required for the satisfaction of .LayoutType<T>. \\[with T = Opaque\\]")
+# The two constant doors of a Layout state the facts of a layout in their
+# constraints: no object, no byte, and storage past kMaxBlockBytes do not
+# compile.
+foundation_neg_compile_test(neg_layout_constant_array_of_no_object
+  "no matching function for call to .foundation::alloc::Layout::of_array<uint64_t, 0>\\(\\)."
+  "the expression .Count >= 1 \\[with Count = 0\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_layout_constant_array_past_bound
+  "no matching function for call to .foundation::alloc::Layout::of_array<uint64_t, kPastBound>\\(\\)."
+  "required for the satisfaction of .ArrayLayoutShape<T, Count>. \\[with T = long unsigned int; Count = 137438953472\\]")
+foundation_neg_compile_test(neg_layout_constant_bytes_of_zero
+  "no matching function for call to .foundation::alloc::Layout::of_bytes<0, 8>\\(\\)."
+  "required for the satisfaction of .BytesLayoutShape<Bytes, Align>. \\[with Bytes = 0; Align = 8\\]")
+foundation_neg_compile_test(neg_layout_constant_bytes_past_storage
+  "no matching function for call to .foundation::alloc::Layout::of_bytes<foundation::alloc::kMaxBlockBytes, 64>\\(\\)."
+  "required for the satisfaction of .BytesLayoutShape<Bytes, Align>. \\[with Bytes = 1099511627776; Align = 64\\]")
 foundation_neg_compile_test(neg_aligned_bytes_zeroed_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes_zeroed\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
@@ -5400,7 +5415,7 @@ foundation_neg_compile_test(neg_core_hole_without_allocation_tag
   "required for the satisfaction of .CanMintHole<Size, Align, Marker>. \\[with Size = 8; Align = 8; Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_hole_alignment_not_power
   "no matching function for call to .mint_hole<24, 12>\\(foundation::core::Alloc\\)."
-  "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
+  "the expression .holds_layout_facts\\(std::size_t, std::size_t\\)\\(Bytes, Align\\) \\[with Bytes = 24; Align = 12\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_hole_of_lvalue_box
   "no matching function for call to .mint_hole\\(foundation::core::Box<long unsigned int>&\\)."
   "cannot bind rvalue reference of type .foundation::core::Box<long unsigned int>&&. to lvalue of type .foundation::core::Box<long unsigned int>.")

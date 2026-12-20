@@ -22,6 +22,12 @@ struct Incomplete;
 template <class T>
 concept HasLayout = requires { Layout::of<T>(); };
 
+template <class T, std::size_t Count>
+concept HasArrayLayout = requires { Layout::of_array<T, Count>(); };
+
+template <std::size_t Bytes, std::size_t Align>
+concept HasBytesLayout = requires { Layout::of_bytes<Bytes, Align>(); };
+
 }  // namespace layout_check
 
 // The layout of each scalar type is its size and its alignment.
@@ -107,6 +113,32 @@ static_assert(kMostLayoutObjects<std::uint64_t, 4096> == (kMaxBlockBytes - 4096)
 static_assert(kMostLayoutObjects<std::uint8_t, kMaxBlockBytes> == 0);
 static_assert(Layout::of_array<std::uint64_t>(core::ElementCount{kMostLayoutObjects<std::uint64_t>}).is_ok());
 static_assert(Layout::of_array<std::uint64_t>(core::ElementCount{kMostLayoutObjects<std::uint64_t> + 1}).is_err());
+
+// The constant doors run no check at run time: a consteval door gives the
+// same layout as the door of the run time, and a constant that breaks a fact
+// of the layout does not satisfy the constraint of the door.
+static_assert(Layout::of_array<std::uint32_t, 3>()
+              == Layout::of_array<std::uint32_t>(core::ElementCount{3}).expect("three words"));
+static_assert(Layout::of_array<layout_check::LineSized, 2>().bytes().raw() == 128);
+static_assert(Layout::of_array<layout_check::LineSized, 2>().alignment() == Alignment{64});
+static_assert(Layout::of_array<std::uint64_t, kMostLayoutObjects<std::uint64_t>>().bytes().raw() == kMaxBlockBytes - 8);
+static_assert(Layout::of_bytes<24, 8>() == mint_layout(core::ByteCount{24}, Alignment{8}).expect("24 bytes"));
+static_assert(Layout::of_bytes<1000, 256>().unaligned_storage().bytes().raw() == 1024 + 255);
+static_assert(Layout::of_bytes<kMaxBlockBytes, 1>().bytes().raw() == kMaxBlockBytes);
+static_assert(layout_check::HasArrayLayout<std::uint64_t, 1>);
+static_assert(!layout_check::HasArrayLayout<std::uint64_t, 0>);
+static_assert(!layout_check::HasArrayLayout<std::uint64_t, kMostLayoutObjects<std::uint64_t> + 1>);
+static_assert(!layout_check::HasArrayLayout<layout_check::Incomplete, 1>);
+static_assert(layout_check::HasBytesLayout<1, 1>);
+static_assert(!layout_check::HasBytesLayout<0, 8>);
+static_assert(!layout_check::HasBytesLayout<8, 0>);
+static_assert(!layout_check::HasBytesLayout<8, 12>);
+static_assert(!layout_check::HasBytesLayout<kMaxBlockBytes + 1, 1>);
+static_assert(!layout_check::HasBytesLayout<kMaxBlockBytes, 64>);
+static_assert(!layout_check::HasBytesLayout<1, kMaxBlockBytes>);
+static_assert(!layout_check::HasBytesLayout<~std::size_t{0}, 1>);
+static_assert(!layout_check::HasBytesLayout<1, std::size_t{1} << 63>);
+static_assert(ArrayLayoutShape<std::uint64_t, 4> && BytesLayoutShape<4096, 4096>);
 
 // The unaligned storage of a layout holds its bytes rounded up to the
 // alignment and alignment - 1 bytes more, at an alignment of one.

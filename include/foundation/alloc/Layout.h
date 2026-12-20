@@ -11,6 +11,11 @@
 //   Layout                         a count of bytes above zero at an
 //                                  Alignment
 //   Layout::of<T>()                the layout of one object of T
+//   Layout::of_array<T, Count>()   the layout of a constant count of objects
+//                                  of T
+//   Layout::of_bytes<Bytes, Align>()
+//                                  the layout of a constant count of bytes
+//                                  at a constant alignment
 //   Layout::of_array<T>(count)     the layout of count objects of T, or the
 //                                  error zero_bytes or too_large
 //   mint_layout(bytes, alignment)  the layout of bytes bytes at the
@@ -20,6 +25,8 @@
 //   kMaxBlockBytes                 the largest storage of a Layout, 1 TiB
 //   kMostLayoutObjects<T, Align>   the most objects of T that a layout at the
 //                                  alignment holds
+//   ArrayLayoutShape<T, Count>, BytesLayoutShape<Bytes, Align>
+//                                  the facts of a layout of two constants
 //   AllocError                     why a door that can fail gave no storage
 //
 //   SizeClass                      one of the 64 slot sizes of the allocator
@@ -50,15 +57,16 @@
 //     - The bytes, rounded up to a whole count of the alignment, with
 //       alignment - 1 bytes more, are at most kMaxBlockBytes, the largest
 //       storage that a door of the base gives.
-//   Only the three doors of Layout make one, and each door checks the facts.
-//   Layout::of<T>() needs no check at run time: each complete object type
-//   has a size above zero, and its alignment is a power of two.  The two
-//   doors of the run time, of_array<T>(count) and mint_layout, test the facts
-//   once, at the boundary of a number, and give a Result.  The last fact gives
-//   each Layout an unaligned_storage(), with no check: the layout of storage
-//   at an alignment of one that holds the block at its alignment.  That
-//   storage holds the facts too, so a door of the allocator gets no request
-//   past kMaxBlockBytes.
+//   The three constant doors, of<T>(), of_array<T, Count>() and
+//   of_bytes<Bytes, Align>(), are consteval, and a constraint states the
+//   facts.  So a constant layout runs no check at run time, and a constant
+//   that breaks a fact does not compile.  The two doors of the run time,
+//   of_array<T>(count) and mint_layout, test the facts once, at the boundary
+//   of a number, and give a Result.  The last fact gives each Layout an
+//   unaligned_storage(), with no check: the layout of storage at an
+//   alignment of one that holds the block at its alignment.  That storage
+//   holds the facts too, so a door of the allocator gets no request past
+//   kMaxBlockBytes.
 //
 //   A Layout holds a byte_seal of foundation/ByteSeal.h.  Its copy and move
 //   constructors and its destructor stay trivial, so a call passes a Layout
@@ -175,8 +183,9 @@ concept LayoutType = std::is_object_v<T> && requires { sizeof(T); };
 
 // Whether bytes bytes at the alignment step hold the facts of a layout.
 // Each count at most kMaxBlockBytes rounds up with no wrap, so the test
-// takes each pair of numbers.  The bound of the objects of a layout calls it
-// at compile time.  Complexity: O(1).
+// takes each pair of numbers.  The bound of the objects of a layout and the
+// constraints of the constant doors call it at compile time.  Complexity:
+// O(1).
 [[nodiscard]] consteval bool holds_layout_facts(std::size_t bytes, std::size_t step) noexcept {
     if (bytes == 0 || step == 0 || (step & (step - 1)) != 0) return false;
     if (bytes > kMaxBlockBytes || step > kMaxBlockBytes) return false;
@@ -192,6 +201,15 @@ concept LayoutType = std::is_object_v<T> && requires { sizeof(T); };
 template <LayoutType T, std::size_t Align = alignof(T)>
 inline constexpr std::size_t kMostLayoutObjects =
     !holds_layout_facts(sizeof(T), Align) ? 0 : ((kMaxBlockBytes - (Align - 1)) & ~(Align - 1)) / sizeof(T);
+
+// The facts of the layout of Count objects of T at the alignment of T: at
+// least one object, and at most kMostLayoutObjects<T>.
+template <class T, std::size_t Count>
+concept ArrayLayoutShape = LayoutType<T> && Count >= 1 && Count <= kMostLayoutObjects<T>;
+
+// The facts of the layout of Bytes bytes at the alignment Align.
+template <std::size_t Bytes, std::size_t Align>
+concept BytesLayoutShape = holds_layout_facts(Bytes, Align);
 
 template <LayoutType T>
 [[nodiscard]] consteval Alignment alignment_of() noexcept {
@@ -221,6 +239,23 @@ public:
     [[nodiscard]] static consteval Layout of() noexcept {
         static_assert(kMostLayoutObjects<T> >= 1, "an object of T has no layout");
         return Layout{::foundation::core::ByteCount{sizeof(T)}, alignment_of<T>()};
+    }
+
+    // The layout of Count objects of T, a constant.  The bytes of the
+    // objects are a whole count of the alignment of T, so they need no
+    // round-up.  Complexity: none at run time.
+    template <class T, std::size_t Count>
+        requires ArrayLayoutShape<T, Count>
+    [[nodiscard]] static consteval Layout of_array() noexcept {
+        return Layout{::foundation::core::ByteCount{Count * sizeof(T)}, alignment_of<T>()};
+    }
+
+    // The layout of Bytes bytes at the alignment Align, a constant.
+    // Complexity: none at run time.
+    template <std::size_t Bytes, std::size_t Align>
+        requires BytesLayoutShape<Bytes, Align>
+    [[nodiscard]] static consteval Layout of_bytes() noexcept {
+        return Layout{::foundation::core::ByteCount{Bytes}, Alignment{Align}};
     }
 
     // The layout of count objects of T, a Result<Layout, LayoutError>.  Zero

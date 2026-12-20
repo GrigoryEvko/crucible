@@ -951,9 +951,9 @@ witness <foundation/alloc/EpochArena.h> deleted | foundation::alloc::EpochCoreDo
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::detail::EpochCore | foundation::alloc::detail::EpochCore{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::CommittedRange>()}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>> | foundation::alloc::EpochSlot<int, foundation::alloc::EpochOf<forge::owner::arena>>{nullptr}
 # A Layout keeps its constructor from its two words private.  Its one
-# friend is mint_layout, and its static members of and of_array check the
-# facts of a layout, so no request that the allocation door refuses has a
-# Layout.
+# friend is mint_layout, and its static members of, of_array and of_bytes
+# check the facts of a layout, so no request that the allocation door
+# refuses has a Layout.
 witness <foundation/alloc/Layout.h> private | foundation::alloc::Layout | foundation::alloc::Layout{foundation::core::ByteCount{16}, foundation::alloc::Alignment{16}}
 # A biased chunk map claims that its word reads the map of a reserved window,
 # and a window record claims the base, the length and the region of a
