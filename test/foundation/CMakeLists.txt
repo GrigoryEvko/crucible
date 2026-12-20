@@ -3964,6 +3964,11 @@ target_link_libraries(test_alloc_span_cache PRIVATE fixy)
 # and a take by the holder ends the process.
 foundation_test(test_locked)
 target_link_libraries(test_locked PRIVATE fixy)
+# The door with refuses a body that gives a reference to the guarded value:
+# HoldsNoBorrow refuses the result, so no borrow leaves the lock.
+foundation_neg_compile_test(neg_locked_with_gives_a_ref_of_the_value
+  "no matching function for call to .foundation::Locked<long unsigned int>::with\\("
+  "required for the satisfaction of .LeavesTheLock<foundation::linear::lent_result_t<Body&&, T&> >. \\[with Body = main::._anon_[0-9]+; T = long unsigned int\\]")
 # The engine of a budgeted wait of foundation/os/WaitEngine.h, with a counter
 # of the test that fakes each gap, and the private read of its counter.
 foundation_test(test_os_wait_engine)
@@ -7140,6 +7145,52 @@ foundation_neg_compile_test(neg_core_small_list_view_across_move
 foundation_neg_compile_test(neg_core_small_list_frame_gives_view
   "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
   "the result of a frame door holds no borrow: the next append can move the elements of the list")
+# The frame doors and the element doors refuse a body whose result holds a
+# borrow of what they lend: HoldsNoBorrow of foundation/core/Choice.h refuses
+# each reference and each address in the result.
+foundation_neg_compile_test(neg_core_bit_set_keys_gives_the_keys_out
+  "no matching function for call to .foundation::core::BitSet<8>::with_keys\\("
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body, const foundation::core::BitKeys<")
+foundation_neg_compile_test(neg_core_heap_bit_set_keys_gives_the_keys_out
+  "no matching function for call to .foundation::core::HeapBitSet<\\{anonymous\\}::SlotTag>::with_keys\\("
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body, const foundation::core::BitKeys<")
+foundation_neg_compile_test(neg_core_grow_text_view_gives_the_view_out
+  "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
+  "the result of a frame door holds no borrow: the next append can end the storage of the text")
+foundation_neg_compile_test(neg_core_heap_array_element_gives_a_ref_out
+  "no matching function for call to .foundation::core::HeapArray<\\{anonymous\\}::Node>::with_element\\(int, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+> >.")
+foundation_neg_compile_test(neg_core_heap_array_const_element_gives_a_ref_out
+  "no matching function for call to .foundation::core::HeapArray<int>::with_element\\(int, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+> >.")
+foundation_neg_compile_test(neg_core_masked_array_element_gives_a_ref_out
+  "no matching function for call to .foundation::core::MaskedArray<\\{anonymous\\}::Node>::with_masked\\(int, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+, T&> >.")
+foundation_neg_compile_test(neg_core_masked_array_const_element_gives_a_ref_out
+  "no matching function for call to .foundation::core::MaskedArray<int>::with_masked\\(uint64_t, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+, const T&> >.")
+# The rvalue doors and_then and or_else end the payload, so BorrowsNoPart of
+# foundation/core/Choice.h refuses a result that borrows a part of it.
+foundation_neg_compile_test(neg_core_option_and_then_gives_a_ref_of_its_payload
+  "no matching function for call to .foundation::core::Option<int>::and_then\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = int\\]")
+foundation_neg_compile_test(neg_core_result_and_then_gives_a_ref_of_its_value
+  "no matching function for call to .foundation::core::Result<int, Code>::and_then\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = int\\]")
+foundation_neg_compile_test(neg_core_result_or_else_gives_a_ref_of_its_error
+  "no matching function for call to .foundation::core::Result<int, Code>::or_else\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, E&&>, E, Fn>. \\[with Fn = main::._anon_[0-9]+; E = Code\\]")
+# A borrow match of a named sum gives a reference into its payload, and the
+# borrow check of the plugin refuses a return of such a reference of a local.
+foundation_neg_compile_test(neg_core_option_borrow_match_gives_a_ref_of_a_local
+  "neg_core_option_borrow_match_gives_a_ref_of_a_local\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the local local"
+  "and that object ends with the frame of the function")
+# A map stage gives a reference only into an element that the walk borrows:
+# call_lent refuses a reference into an element that an earlier map gives as
+# a value (ReturnsIntoRvalueArgument of foundation/Linear.h).
+foundation_neg_compile_test(neg_core_walk_map_gives_a_ref_into_a_value_element
+  "In instantiation of .constexpr foundation::core::detail::MapStage<Inner, Fn>::element_reference foundation::core::detail::MapStage<Inner, Fn>::at_\\("
+  "use of deleted function .constexpr void foundation::linear::call_lent\\(Body&&, Arguments&& \\.\\.\\.\\) \\[with Body = const main\\(\\)::<lambda\\(const int&\\)>&; Arguments = \\{int\\}\\].: the body returns a reference into the storage of an argument")
 # with_view lends only the View of the const elements, so no two Views of a
 # list write its elements: a body that writes takes with_mut.  The door calls
 # its body through the arm gate call_arm, so a body that reaches a writer of
