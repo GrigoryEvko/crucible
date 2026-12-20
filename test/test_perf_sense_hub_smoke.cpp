@@ -9,6 +9,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Time.h>
@@ -427,9 +428,11 @@ int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     // The loader takes the startup load context, and main is a startup
     // frame.  The call site is also the check that the gated signature
-    // compiles from an ordinary startup frame.
-    ::fixy::Option<crucible::perf::SenseHub> loaded =
-        crucible::perf::load_sense_hub(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    // compiles from an ordinary startup frame.  The probe of each
+    // tracepoint reads beneath the sys root of a set of the host roots.
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    ::fixy::Option<crucible::perf::SenseHub> loaded = crucible::perf::load_sense_hub(startup, roots.ref());
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SenseHub>>);
     // A process with the BPF capabilities must load.  A process without them
     // skips.  A populated hub also carries counters that must agree with

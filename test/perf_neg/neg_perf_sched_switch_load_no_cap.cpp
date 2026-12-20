@@ -1,8 +1,9 @@
 // Negative-compile test. This file must fail to compile.
 //
-// load_sched_switch takes the startup load context, and the parameter
-// has no default.  A call with no argument has too few arguments, so no
-// caller loads the program without the evidence of process startup.
+// load_sched_switch takes the startup load context and a set of roots, and
+// no parameter has a default.  A call with no argument has too few
+// arguments, so no caller loads the program without the evidence of process
+// startup.
 
 #include <crucible/perf/SchedSwitch.h>
 

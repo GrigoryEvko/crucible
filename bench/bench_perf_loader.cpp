@@ -421,8 +421,14 @@ int main() {
     // THE load we actually keep — measuring a temporary load() and then
     // doing it again would (a) double the libbpf attach cost (~130 ms on
     // this hardware) and (b) double the partial-attach noise on stderr.
+    //
+    // The probe of each tracepoint reads beneath the sys root of a set of
+    // the host roots.  The set opens before the first reading, so no row
+    // counts its open.
+    ::fixy::InitLoadCtx const load_startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(load_startup, ::fixy::fs::RootPlan{});
     const std::uint64_t t0 = bench::detail::read_monotonic_ns();
-    auto s = crucible::perf::Senses::load_all(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    auto s = crucible::perf::Senses::load_all(load_startup, roots.ref());
     const std::uint64_t t1 = bench::detail::read_monotonic_ns();
     const auto cov = s.coverage();
     bench::print("load_all: {} ms\n", elapsed_ms(::fixy::side_as<bench::side::ReadingBefore>(t0),
@@ -436,7 +442,7 @@ int main() {
     // a second handle on top of `s` above.
     const std::uint64_t t2 = bench::detail::read_monotonic_ns();
     {
-        auto sub = crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+        auto sub = crucible::perf::Senses::load_subset(load_startup, roots.ref(),
                                                        crucible::perf::SensesMask{
                                                            .sense_hub = true,
                                                            .pmu_sample = true,

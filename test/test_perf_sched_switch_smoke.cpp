@@ -7,6 +7,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
@@ -73,8 +74,11 @@ static_assert(sizeof(crucible::perf::SchedSwitch) == sizeof(::fixy::Option<::fix
 
 int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    ::fixy::Option<crucible::perf::SchedSwitch> loaded =
-        crucible::perf::load_sched_switch(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    // The probe of the tracepoint reads beneath the sys root of a set of the
+    // host roots.
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    ::fixy::Option<crucible::perf::SchedSwitch> loaded = crucible::perf::load_sched_switch(startup, roots.ref());
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SchedSwitch>>);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_sched_switch()");
 

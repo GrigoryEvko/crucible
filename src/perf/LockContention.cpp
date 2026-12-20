@@ -20,7 +20,8 @@ LockContention::LockContention(LockContention&&) noexcept = default;
 LockContention& LockContention::operator=(LockContention&&) noexcept = default;
 LockContention::~LockContention() = default;
 
-::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const& ctx,
+                                                    ::foundation::os::RootSetRef const& roots) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, wait-start entries fill the map to its capacity,
     // and contention data is lost silently past that point.
@@ -35,7 +36,7 @@ LockContention::~LockContention() = default;
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("lock_wait_count"),
         .counter_fallback = "wait_count() returns 0",
     };
-    return detail::load_ring<LockContention>(ctx, spec);
+    return detail::load_ring<LockContention>(ctx, roots, spec);
 }
 
 uint64_t LockContention::wait_count() const noexcept { return detail::ring_count(state_); }

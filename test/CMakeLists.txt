@@ -2051,16 +2051,17 @@ crucible_neg_compile_test(neg_ptp_daemon_report_fg_ctx
     "required for the satisfaction of .CtxFitsPtpRecord<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 
 # Each perf program load, and the Senses aggregate over the seven of
-# them, takes the startup load context as its one parameter.  A
-# background load context also claims Block, but no conversion makes it
-# a startup load context, and the parameter has no default.  The two
-# fixtures of each load pin these two refusals.
+# them, takes the startup load context as its first parameter.  A load
+# that probes a tracepoint also takes a set of roots.  A background load
+# context also claims Block, but no conversion makes it a startup load
+# context, and no parameter has a default.  The two fixtures of each load
+# pin these two refusals.
 crucible_neg_compile_test(neg_perf_sense_hub_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 crucible_neg_compile_test(neg_perf_sense_hub_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 # A read of the live counters of the hub takes the tag of Nondet.
 crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
     "no matching function for call to .crucible::perf::SenseHub::read\\(\\) const."
@@ -2068,10 +2069,10 @@ crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
 
 crucible_neg_compile_test(neg_perf_sched_switch_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 crucible_neg_compile_test(neg_perf_sched_switch_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 
 crucible_neg_compile_test(neg_perf_pmu_sample_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
@@ -2082,24 +2083,24 @@ crucible_neg_compile_test(neg_perf_pmu_sample_load_no_cap
 
 crucible_neg_compile_test(neg_perf_lock_contention_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 crucible_neg_compile_test(neg_perf_lock_contention_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 
 crucible_neg_compile_test(neg_perf_syscall_latency_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 crucible_neg_compile_test(neg_perf_syscall_latency_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 
 crucible_neg_compile_test(neg_perf_senses_load_wrong_cap
     "cannot convert .const fixy::BgLoadCtx. .aka .const foundation::effects::Ctx<foundation::effects::Bg,"
-    "initializing argument 1 of .static crucible::perf::Senses crucible::perf::Senses::load_all\\(const fixy::InitLoadCtx&\\).")
+    "initializing argument 1 of .static crucible::perf::Senses crucible::perf::Senses::load_all\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
 crucible_neg_compile_test(neg_perf_senses_load_no_cap
     "no matching function for call to .crucible::perf::Senses::load_all\\(\\)."
-    "candidate expects 1 argument, 0 provided")
+    "candidate expects 2 arguments, 0 provided")
 crucible_neg_compile_test(neg_perf_sched_tp_btf_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
     "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedTpBtf> crucible::perf::load_sched_tp_btf\\(const fixy::InitLoadCtx&\\).")
@@ -5510,7 +5511,7 @@ crucible_neg_compile_test(neg_vigil_copy_attempt
 # load context: the start seals two tables and can open a store.
 crucible_neg_compile_test(neg_vigil_direct_construction
     "is private within this context"
-    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, const foundation::core::Option<crucible::warden::Policy>&\\).")
+    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, foundation::core::Option<WatchdogStart>\\).")
 crucible_neg_compile_test(neg_vigil_mint_hot_fg_ctx
     "no matching function for call to .mint_vigil\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
@@ -5518,10 +5519,10 @@ crucible_neg_compile_test(neg_vigil_mint_bg_ctx
     "no matching function for call to .mint_vigil\\(const fixy::BgLoadCtx&, <brace-enclosed initializer list>\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 crucible_neg_compile_test(neg_vigil_watchdog_mint_cold_init_ctx
-    "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::ColdInitCtx&, <brace-enclosed initializer list>, crucible::warden::Policy\\)."
+    "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::ColdInitCtx&, <brace-enclosed initializer list>, const foundation::os::RootSetRef&, crucible::warden::Policy\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
 crucible_neg_compile_test(neg_vigil_watchdog_mint_hot_fg_ctx
-    "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>, crucible::warden::Policy\\)."
+    "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>, const foundation::os::RootSetRef&, crucible::warden::Policy\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 
 # Vigil::AlignmentPos is fixy::Refined<bounded_above<5>, uint8_t>, and

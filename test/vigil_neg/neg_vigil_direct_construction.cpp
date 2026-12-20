@@ -9,6 +9,6 @@
 
 int main() {
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-    crucible::Vigil vigil{crucible::Vigil::Config{}, startup, ::fixy::Option<crucible::warden::Policy>{::fixy::none}};
+    crucible::Vigil vigil{crucible::Vigil::Config{}, startup, ::fixy::none};
     return vigil.is_compiled() ? 0 : 1;
 }

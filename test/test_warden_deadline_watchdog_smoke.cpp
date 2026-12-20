@@ -10,6 +10,7 @@
 #include <crucible/warden/Policy.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/ClockSource.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/Time.h>
 
 #include <cstdint>
@@ -241,10 +242,13 @@ int main() {
         // With a scheduler source, a real reading opens the window and a
         // failed read changes nothing.  The source needs a BPF load, so a
         // process with the BPF capabilities must load it, and a process
-        // without them skips this part.
+        // without them skips this part.  The probe of the tracepoint reads
+        // beneath the sys root of a set of the host roots.
+        ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
         ::fixy::Box<::crucible::perf::Senses> senses = ::fixy::mint_box<::crucible::perf::Senses>(
             ::foundation::effects::testing::test().alloc,
-            ::crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+            ::crucible::perf::Senses::load_subset(startup, roots.ref(),
                                                   ::crucible::perf::SensesMask{.sched_switch = true}));
         bool const has_no_counter = ::foundation::core::with_view(
             senses, [](::crucible::perf::Senses const& source) noexcept { return source.sched_switch().is_none(); });

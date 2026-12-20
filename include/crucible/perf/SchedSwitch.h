@@ -7,6 +7,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -131,8 +132,10 @@ private:
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
 // program.  The load stands outside the class, because an Option of a
-// facade needs the complete facade.
-[[nodiscard]] ::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const&) noexcept;
+// facade needs the complete facade.  The probe of the tracepoint reads
+// beneath the sys root of roots, so a set with no sys root loads no program.
+[[nodiscard]] ::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const&,
+                                                            ::foundation::os::RootSetRef const& roots) noexcept;
 
 // The load attaches to the sched_switch tracepoint, maps the timeline
 // ring, and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel
@@ -144,7 +147,7 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes.
+// takes, and the third is the set of roots of its probe.
 
 using sched_switch_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -156,9 +159,9 @@ concept CtxFitsSchedSwitchMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSchedSwitchMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<SchedSwitch> mint_sched_switch(Ctx const&,
-                                                                   ::fixy::InitLoadCtx const& init) noexcept {
-    return load_sched_switch(init);
+[[nodiscard]] inline ::fixy::Option<SchedSwitch> mint_sched_switch(Ctx const&, ::fixy::InitLoadCtx const& init,
+                                                                   ::foundation::os::RootSetRef const& roots) noexcept {
+    return load_sched_switch(init, roots);
 }
 
 }  // namespace crucible::perf

@@ -57,11 +57,6 @@ struct LoadSpec {
     // The libbpf object name, such as "crucible_sched_switch".
     ForeignName object_name{};
     ForeignBytes bytecode{};
-    // One missing tracepoint fails the load of the whole object, so the
-    // loader turns off each program whose tracepoint the kernel lacks.  A
-    // tp_btf object skips the probe, because its BTF lookup at load time
-    // is the check.
-    bool probe_tracepoints = true;
     // The advice printed when bpf_object__load fails.
     ::fixy::TextView load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; verifier rejected, missing "
                                    "CAP_BPF, or kernel too old)";
@@ -98,45 +93,43 @@ public:
     // Loads the object and attaches every program to the target that its
     // section names.  False means that the facade is unavailable, and the
     // reason is already reported.  What a failed load opened is released
-    // by the destructor.
+    // by the destructor.  The load with roots probes the tracepoints, as
+    // the open_and_load with roots does.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool load(Ctx const& ctx, const LoadSpec& spec) noexcept {
         return open_and_load(ctx, spec) && attach_all_(spec);
     }
 
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsBpfLoad<Ctx>
+    [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, const LoadSpec& spec) noexcept {
+        return open_and_load(ctx, roots, spec) && attach_all_(spec);
+    }
+
     // Opens the bytecode, writes this process's tgid into target_tgid,
-    // turns off the programs whose tracepoints are missing, loads, and adds
-    // the calling thread to our_tids.  A facade whose programs need an
-    // attach target that the section cannot name, such as a perf event fd,
-    // calls this and then settles each program itself.
+    // loads, and adds the calling thread to our_tids.  A facade whose
+    // programs need an attach target that the section cannot name, such as
+    // a perf event fd, calls this and then settles each program itself.
+    // The form with no roots probes no tracepoint, for a tp_btf object,
+    // whose BTF lookup at load time is the check.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool open_and_load(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        install_libbpf_log_cb_once(ctx);
+        return open_(ctx, spec) && load_opened_(ctx, spec);
+    }
 
-        bpf_object_open_opts opts{};
-        opts.sz = sizeof(opts);
-        opts.object_name = spec.object_name.abi;
-        bpf_object* const opened = bpf_object__open_mem(spec.bytecode.abi, spec.bytecode.size, &opts);
-        // libbpf returns null or a pointer that encodes an errno.  Closing
-        // the second would dereference the encoded integer, so it is
-        // dropped here and never stored.
-        if (opened == nullptr || libbpf_get_error(opened) != 0) {
-            report_unavailable(spec.facade.text, "bpf_object__open_mem", "failed (corrupt embedded bytecode; rebuild)",
-                               libbpf_errno(opened));
-            return false;
-        }
-        obj_ = opened;
-
-        patch_target_tgid_(::fixy::process::current_process(ctx));
-        if (spec.probe_tracepoints) disable_unavailable_programs(ctx, obj_);
-        if (const int err = bpf_object__load(obj_); err != 0) {
-            report_unavailable(spec.facade.text, "bpf_object__load", spec.load_advice, -err);
-            return false;
-        }
-        register_calling_thread_(::fixy::process::current_thread(ctx));
-        return true;
+    // The open and the load as above.  One missing tracepoint fails the load
+    // of the whole object, so before the load this form turns off each
+    // program whose tracepoint the kernel lacks.  The probe reads beneath
+    // the sys root of roots.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsBpfLoad<Ctx>
+    [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                     const LoadSpec& spec) noexcept {
+        if (!open_(ctx, spec)) return false;
+        disable_unavailable_programs(ctx, roots, obj_);
+        return load_opened_(ctx, spec);
     }
 
     // Records the outcome of one attach.  A clean link is kept.  Null, or a
@@ -199,6 +192,46 @@ public:
     }
 
 private:
+    // Settles the libbpf log once, opens the bytecode, and writes the tgid.
+    // False means that the facade is unavailable, and the reason is already
+    // reported.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsBpfLoad<Ctx>
+    [[nodiscard]] bool open_(Ctx const& ctx, const LoadSpec& spec) noexcept {
+        install_libbpf_log_cb_once(ctx);
+
+        bpf_object_open_opts opts{};
+        opts.sz = sizeof(opts);
+        opts.object_name = spec.object_name.abi;
+        bpf_object* const opened = bpf_object__open_mem(spec.bytecode.abi, spec.bytecode.size, &opts);
+        // libbpf returns null or a pointer that encodes an errno.  Closing
+        // the second would dereference the encoded integer, so it is
+        // dropped here and never stored.
+        if (opened == nullptr || libbpf_get_error(opened) != 0) {
+            report_unavailable(spec.facade.text, "bpf_object__open_mem", "failed (corrupt embedded bytecode; rebuild)",
+                               libbpf_errno(opened));
+            return false;
+        }
+        obj_ = opened;
+
+        patch_target_tgid_(::fixy::process::current_process(ctx));
+        return true;
+    }
+
+    // Loads the opened object and adds the calling thread to our_tids.
+    // False means that the facade is unavailable, and the reason is already
+    // reported.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsBpfLoad<Ctx>
+    [[nodiscard]] bool load_opened_(Ctx const& ctx, const LoadSpec& spec) noexcept {
+        if (const int err = bpf_object__load(obj_); err != 0) {
+            report_unavailable(spec.facade.text, "bpf_object__load", spec.load_advice, -err);
+            return false;
+        }
+        register_calling_thread_(::fixy::process::current_thread(ctx));
+        return true;
+    }
+
     // Every object declares target_tgid as the first variable of its
     // .rodata, so the tgid goes at offset 0.  Before the load, libbpf gives
     // the initial value of a global data map as its own memory, which a
@@ -481,27 +514,48 @@ template <class Owner, class State, class Value, class Read>
         [&fallback] noexcept -> Value { return fallback; });
 }
 
+// Maps the timeline and finds the counter of a ring facade whose object
+// loaded.  False means that the facade is unavailable, and the reason is
+// already reported.
+template <class State, ::foundation::effects::IsCtx Ctx>
+    requires CtxFitsMapArray<Ctx>
+[[nodiscard]] bool map_ring_(Ctx const& ctx, State& state, const RingSpec& spec) noexcept {
+    state.timeline = map_array<typename State::tag_type>(ctx, state.object, spec.load.facade.text, spec.timeline_map,
+                                                         State::layout::bytes);
+    if (state.timeline.is_none()) return false;
+    const ::fixy::Option<Fd> counter = state.object.find_map_fd(spec.counter_map.abi);
+    for (const Fd counter_fd : counter) {
+        state.counter = counter_fd;
+    }
+    if (counter.is_none() && verbose()) {
+        ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} {} map missing: {}\n", spec.load.facade.text,
+                       spec.counter_map.text, spec.counter_fallback);
+    }
+    state.object.report_partial(spec.load.facade.text);
+    return true;
+}
+
 // Loads a ring facade.  An empty result means that the facade is
-// unavailable, and the reason is already reported.
+// unavailable, and the reason is already reported.  The form with no roots
+// probes no tracepoint, for a tp_btf object.  The form with roots turns off
+// each program whose tracepoint the kernel lacks, with a probe beneath the
+// sys root of roots.
 template <class Facade, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx> && CtxFitsBpfLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
     return FacadeDoor::load<Facade>(ctx, [&ctx, &spec](State& state) noexcept {
-        if (!state.object.load(ctx, spec.load)) return false;
-        state.timeline = map_array<typename State::tag_type>(ctx, state.object, spec.load.facade.text,
-                                                             spec.timeline_map, State::layout::bytes);
-        if (state.timeline.is_none()) return false;
-        const ::fixy::Option<Fd> counter = state.object.find_map_fd(spec.counter_map.abi);
-        for (const Fd counter_fd : counter) {
-            state.counter = counter_fd;
-        }
-        if (counter.is_none() && verbose()) {
-            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} {} map missing: {}\n", spec.load.facade.text,
-                           spec.counter_map.text, spec.counter_fallback);
-        }
-        state.object.report_partial(spec.load.facade.text);
-        return true;
+        return state.object.load(ctx, spec.load) && map_ring_(ctx, state, spec);
+    });
+}
+
+template <class Facade, ::foundation::effects::IsCtx Ctx>
+    requires CtxFitsMapArray<Ctx> && CtxFitsBpfLoad<Ctx>
+[[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                               const RingSpec& spec) noexcept {
+    using State = FacadeDoor::State<Facade>;
+    return FacadeDoor::load<Facade>(ctx, [&ctx, &roots, &spec](State& state) noexcept {
+        return state.object.load(ctx, roots, spec.load) && map_ring_(ctx, state, spec);
     });
 }
 

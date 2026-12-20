@@ -7,6 +7,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <foundation/effects/Effect.h>
 
 namespace {
@@ -72,8 +73,11 @@ static_assert(sizeof(crucible::perf::LockContention) == sizeof(::fixy::Option<::
 
 int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    ::fixy::Option<crucible::perf::LockContention> loaded =
-        crucible::perf::load_lock_contention(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    // The probe of each tracepoint reads beneath the sys root of a set of
+    // the host roots.
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    ::fixy::Option<crucible::perf::LockContention> loaded = crucible::perf::load_lock_contention(startup, roots.ref());
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::LockContention>>);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_lock_contention()");
 

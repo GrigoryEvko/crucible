@@ -28,6 +28,58 @@
 
 namespace crucible::perf::detail {
 
+// The probe of a tracepoint reads no libbpf entity, so it stands before the
+// region of libbpf.  It reads the status of the id file of the tracepoint.
+// The status read judges each directory of the path with the effective ids
+// and the capabilities of the process.  /sys/kernel/tracing is mode 0700
+// root, so a process that is not root needs CAP_DAC_READ_SEARCH to traverse
+// it, and a setcap-ed process keeps that capability for the read.  The bare
+// access syscall answers for the real uid, and the kernel then clears the
+// effective capabilities for the length of the check, so every tracepoint
+// would probe as missing.  Root reaches the same answer either way, because
+// uid 0 bypasses DAC.
+
+// The longest path of a probe beneath its events directory: the event and
+// "/id".
+inline constexpr std::size_t kTracepointPathBytes = 512;
+
+// The probe locates the events directory beneath the sys root of roots,
+// opens it beneath the number of that root, and checks the id file of the
+// event beneath it.  A set whose sys root did not open, and an events
+// directory that the process may not open, read as a missing tracepoint.
+template <::foundation::effects::IsCtx Ctx>
+    requires ::fixy::fs::CtxAdmitsFs<Ctx>
+[[nodiscard]] bool has_tracepoint_id(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                     ::fixy::AbsolutePath const& events, ::fixy::TextView event) noexcept {
+    ::foundation::os::PathText<kTracepointPathBytes> path{};
+    bool const is_built = path.append(event).is_ok() && path.append(::fixy::CText{"/id"}).is_ok();
+    if (!is_built) return false;
+    using Events = ::fixy::fs::RootedPath<::fixy::fs::read_root_rights>;
+    using EventsDirectory = ::fixy::fs::DirectoryHandleOf<::fixy::fs::read_root_rights>;
+    return ::fixy::fs::locate<::fixy::fs::read_root_rights>(roots, events)
+        .match(
+            [&ctx, &path](Events rooted) noexcept {
+                return ::fixy::fs::open_directory_at(ctx, rooted)
+                    .and_then([&ctx, &path](EventsDirectory directory) noexcept {
+                        return ::fixy::fs::has_entry_at(ctx, directory.ref(), path.c_text());
+                    })
+                    .value_or(false);
+            },
+            [](::foundation::os::RootRefusal) noexcept { return false; });
+}
+
+// True when the kernel carries the tracepoint category_slash_event, at the
+// tracefs path or at the debugfs path, each beneath the sys root of roots.
+// A probe that the kernel refuses reads as a missing tracepoint.
+template <::foundation::effects::IsCtx Ctx>
+    requires ::fixy::fs::CtxAdmitsFs<Ctx>
+[[nodiscard]] bool tracepoint_exists(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                     ::fixy::TextView category_slash_event) noexcept {
+    return has_tracepoint_id(ctx, roots, ::fixy::absolute_path("/sys/kernel/tracing/events"), category_slash_event)
+        || has_tracepoint_id(ctx, roots, ::fixy::absolute_path("/sys/kernel/debug/tracing/events"),
+                             category_slash_event);
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bpf-map]: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
 
 namespace source {
@@ -187,51 +239,13 @@ inline void install_libbpf_log_cb_once(Ctx const& ctx) noexcept {
     return nullptr;
 }
 
-// The probe reads the status of the id file of the tracepoint.  The status
-// read judges each directory of the path with the effective ids and the
-// capabilities of the process.  /sys/kernel/tracing is mode 0700 root, so a
-// process that is not root needs CAP_DAC_READ_SEARCH to traverse it, and a
-// setcap-ed process keeps that capability for the read.  The bare access
-// syscall answers for the real uid, and the kernel then clears the
-// effective capabilities for the length of the check, so every tracepoint
-// would probe as missing.  Root reaches the same answer either way, because
-// uid 0 bypasses DAC.
-
-// The longest path of a probe: the debugfs root, the event and "/id".
-inline constexpr std::size_t kTracepointPathBytes = 512;
-
-// The probe opens the events directory root, and checks the id file of the
-// event beneath it.
-template <::foundation::effects::IsCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] bool has_tracepoint_id(Ctx const& ctx, ::fixy::AbsolutePath const& root,
-                                     ::fixy::TextView event) noexcept {
-    ::foundation::os::PathText<kTracepointPathBytes> path{};
-    bool const is_built = path.append(event).is_ok() && path.append(::fixy::CText{"/id"}).is_ok();
-    if (!is_built) return false;
-    return ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(ctx, root)
-        .and_then([&ctx, &path](::fixy::fs::ReadRootHandle events) noexcept {
-            return ::fixy::fs::has_entry_at(ctx, events.ref(), path.c_text());
-        })
-        .value_or(false);
-}
-
-// True when the kernel carries the tracepoint category_slash_event, at the
-// tracefs path or at the debugfs path.  A probe that the kernel refuses
-// reads as a missing tracepoint.
-template <::foundation::effects::IsCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] bool tracepoint_exists(Ctx const& ctx, ::fixy::TextView category_slash_event) noexcept {
-    return has_tracepoint_id(ctx, ::fixy::absolute_path("/sys/kernel/tracing/events"), category_slash_event)
-        || has_tracepoint_id(ctx, ::fixy::absolute_path("/sys/kernel/debug/tracing/events"), category_slash_event);
-}
-
 // A load fails for the whole object when any one program names a
 // tracepoint this kernel does not carry, so the missing ones lose
-// their autoload flag before the load rather than after it.
+// their autoload flag before the load rather than after it.  Each probe
+// reads beneath the sys root of roots.
 template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
-void disable_unavailable_programs(Ctx const& ctx, bpf_object* obj) noexcept {
+void disable_unavailable_programs(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, bpf_object* obj) noexcept {
     constexpr ::fixy::TextView kPrefix = "tracepoint/";
     bpf_program* prog = nullptr;
     bpf_object__for_each_program(prog, obj) {
@@ -239,7 +253,7 @@ void disable_unavailable_programs(Ctx const& ctx, bpf_object* obj) noexcept {
         if (!::fixy::starts_with(section, kPrefix)) continue;
         ::fixy::TextView const event =
             section.window(kPrefix.size(), section.size() - kPrefix.size()).value_or(::fixy::TextView{});
-        if (!tracepoint_exists(ctx, event)) {
+        if (!tracepoint_exists(ctx, roots, event)) {
             (void)bpf_program__set_autoload(prog, false);
         }
     }

@@ -7,6 +7,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -191,8 +192,11 @@ private:
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
 // program.  The load stands outside the class, because an Option of a
-// facade needs the complete facade.
-[[nodiscard]] ::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const&) noexcept;
+// facade needs the complete facade.  The probe of each tracepoint reads
+// beneath the sys root of roots, so a set with no sys root loads no program
+// of a tracepoint.
+[[nodiscard]] ::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const&,
+                                                      ::foundation::os::RootSetRef const& roots) noexcept;
 
 // The load issues bpf() and perf_event_open() and maps the counter
 // array.  The bpf(BPF_PROG_LOAD) call enters the kernel and waits while
@@ -204,7 +208,7 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes.
+// takes, and the third is the set of roots of its probe.
 
 using sense_hub_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -216,8 +220,9 @@ concept CtxFitsSenseHubMint =
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSenseHubMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<SenseHub> mint_sense_hub(Ctx const&, ::fixy::InitLoadCtx const& init) noexcept {
-    return load_sense_hub(init);
+[[nodiscard]] inline ::fixy::Option<SenseHub> mint_sense_hub(Ctx const&, ::fixy::InitLoadCtx const& init,
+                                                             ::foundation::os::RootSetRef const& roots) noexcept {
+    return load_sense_hub(init, roots);
 }
 
 }  // namespace crucible::perf

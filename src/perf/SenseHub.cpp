@@ -25,7 +25,8 @@ SenseHub::SenseHub(SenseHub&&) noexcept = default;
 SenseHub& SenseHub::operator=(SenseHub&&) noexcept = default;
 SenseHub::~SenseHub() = default;
 
-::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const& ctx,
+                                        ::foundation::os::RootSetRef const& roots) noexcept {
     constexpr detail::ForeignName facade = CRUCIBLE_PERF_FOREIGN_NAME("BPF sense hub");
     const detail::LoadSpec spec{
         .facade = facade,
@@ -35,8 +36,8 @@ SenseHub::~SenseHub() = default;
                          "every tracepoint, or lacking CAP_PERFMON or CAP_DAC_READ_SEARCH)",
     };
     using State = detail::FacadeDoor::State<SenseHub>;
-    return detail::FacadeDoor::load<SenseHub>(ctx, [&ctx, &facade, &spec](State& state) noexcept {
-        if (!state.object.load(ctx, spec)) return false;
+    return detail::FacadeDoor::load<SenseHub>(ctx, [&ctx, &roots, &facade, &spec](State& state) noexcept {
+        if (!state.object.load(ctx, roots, spec)) return false;
         state.counters = detail::map_array<SenseHubCountersTag>(
             ctx, state.object, facade.text, CRUCIBLE_PERF_FOREIGN_NAME("counters"), NUM_COUNTERS * sizeof(uint64_t));
         if (state.counters.is_none()) return false;

@@ -74,10 +74,13 @@ class Senses {
 public:
     // Each load takes the startup load context.  Its row carries Block,
     // because each program load waits in the kernel while the verifier
-    // examines the program.
-    [[nodiscard]] static Senses load_all(::fixy::InitLoadCtx const&) noexcept;
+    // examines the program.  The facades of a tracepoint probe it beneath
+    // the sys root of roots, so a set with no sys root loads none of them.
+    [[nodiscard]] static Senses load_all(::fixy::InitLoadCtx const&,
+                                         ::foundation::os::RootSetRef const& roots) noexcept;
 
-    [[nodiscard]] static Senses load_subset(::fixy::InitLoadCtx const&, SensesMask which) noexcept;
+    [[nodiscard]] static Senses load_subset(::fixy::InitLoadCtx const&, ::foundation::os::RootSetRef const& roots,
+                                            SensesMask which) noexcept;
 
     // Each accessor gives a borrow of its facade, or none when the facade
     // did not load, when the Senses is moved from, or in a build with no

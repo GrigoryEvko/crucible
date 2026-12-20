@@ -20,7 +20,8 @@ SchedSwitch::SchedSwitch(SchedSwitch&&) noexcept = default;
 SchedSwitch& SchedSwitch::operator=(SchedSwitch&&) noexcept = default;
 SchedSwitch::~SchedSwitch() = default;
 
-::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const& ctx,
+                                              ::foundation::os::RootSetRef const& roots) noexcept {
     const detail::RingSpec spec{
         .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("sched_switch"),
                  .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_sched_switch"),
@@ -31,7 +32,7 @@ SchedSwitch::~SchedSwitch() = default;
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("cs_count"),
         .counter_fallback = "preemptions() returns 0",
     };
-    return detail::load_ring<SchedSwitch>(ctx, spec);
+    return detail::load_ring<SchedSwitch>(ctx, roots, spec);
 }
 
 uint64_t SchedSwitch::preemptions() const noexcept { return detail::ring_count(state_); }

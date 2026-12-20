@@ -6,6 +6,7 @@
 #include <fixy/os/OwnedMmap.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -119,8 +120,10 @@ private:
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
-// program.
-[[nodiscard]] ::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const&) noexcept;
+// program.  The probe of each tracepoint reads beneath the sys root of
+// roots, so a set with no sys root loads no program.
+[[nodiscard]] ::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const&,
+                                                                  ::foundation::os::RootSetRef const& roots) noexcept;
 
 // The load attaches to the raw syscall tracepoints, maps the timeline
 // ring, and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel
@@ -132,7 +135,7 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes.
+// takes, and the third is the set of roots of its probe.
 
 using syscall_latency_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -144,9 +147,9 @@ concept CtxFitsSyscallLatencyMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSyscallLatencyMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<SyscallLatency> mint_syscall_latency(Ctx const&,
-                                                                         ::fixy::InitLoadCtx const& init) noexcept {
-    return load_syscall_latency(init);
+[[nodiscard]] inline ::fixy::Option<SyscallLatency>
+mint_syscall_latency(Ctx const&, ::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots) noexcept {
+    return load_syscall_latency(init, roots);
 }
 
 }  // namespace crucible::perf

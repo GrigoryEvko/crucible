@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 86;
+constexpr std::size_t kRosterRows = 87;
 
 using enum BorrowForm;
 
@@ -210,6 +210,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::Vigil::TakenRecord", forms_of(stage_handle),
               "A copy of the record of the publication slot for the call of a take.  The region takes its lease in "
               "the first write of the leases after the take, before any other lease changes."},
+    RosterRow{"crucible::Vigil::WatchdogStart", forms_of(stage_handle),
+              "roots borrows the root set of the caller of the mint of a Vigil with a watchdog.  The construction "
+              "of the Vigil consumes the start, so the borrow ends before the mint returns."},
     RosterRow{"crucible::HeldRegions", forms_of(stage_handle, through_rows),
               "Its table of leases holds the region of each lease.  Its cells hold store words, which name no "
               "memory.  The lease has a row of its own."},

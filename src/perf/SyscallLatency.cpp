@@ -20,7 +20,8 @@ SyscallLatency::SyscallLatency(SyscallLatency&&) noexcept = default;
 SyscallLatency& SyscallLatency::operator=(SyscallLatency&&) noexcept = default;
 SyscallLatency::~SyscallLatency() = default;
 
-::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const& ctx,
+                                                    ::foundation::os::RootSetRef const& roots) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, every recorded start entry stays unconsumed, and
     // the facade records useless half-events until the LRU hash map evicts
@@ -36,7 +37,7 @@ SyscallLatency::~SyscallLatency() = default;
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("total_syscalls"),
         .counter_fallback = "total_syscalls() returns 0",
     };
-    return detail::load_ring<SyscallLatency>(ctx, spec);
+    return detail::load_ring<SyscallLatency>(ctx, roots, spec);
 }
 
 uint64_t SyscallLatency::total_syscalls() const noexcept { return detail::ring_count(state_); }

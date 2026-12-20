@@ -42,30 +42,34 @@ Senses::~Senses() noexcept = default;
 // A build with no BPF substrate has no facade to load.  The load then gives
 // a Senses that attaches nothing, and each accessor gives none.
 
-Senses Senses::load_subset(::fixy::InitLoadCtx const& init, SensesMask which) noexcept {
+Senses Senses::load_subset(::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots,
+                           SensesMask which) noexcept {
     // State is stack-constructed.  A noexcept load path must not allocate: a
     // failed allocation under memory pressure would degrade silently into an
     // all-false coverage report.
     State state{};
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    if (which.sense_hub) state.sense_hub = load_sense_hub(init);
-    if (which.sched_switch) state.sched_switch = load_sched_switch(init);
+    if (which.sense_hub) state.sense_hub = load_sense_hub(init, roots);
+    if (which.sched_switch) state.sched_switch = load_sched_switch(init, roots);
     if (which.pmu_sample) state.pmu_sample = load_pmu_sample(init);
-    if (which.lock_contention) state.lock_contention = load_lock_contention(init);
-    if (which.syscall_latency) state.syscall_latency = load_syscall_latency(init);
+    if (which.lock_contention) state.lock_contention = load_lock_contention(init, roots);
+    if (which.syscall_latency) state.syscall_latency = load_syscall_latency(init, roots);
     if (which.sched_tp_btf) state.sched_tp_btf = load_sched_tp_btf(init);
     if (which.syscall_tp_btf) state.syscall_tp_btf = load_syscall_tp_btf(init);
     if (which.steal_clock) state.steal_clock = load_steal_clock(init);
 #else
     static_cast<void>(init);
+    static_cast<void>(roots);
     static_cast<void>(which);
 #endif
 
     return Senses{::fixy::Option<State>::some(std::move(state))};
 }
 
-Senses Senses::load_all(::fixy::InitLoadCtx const& init) noexcept { return load_subset(init, SensesMask::all()); }
+Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots) noexcept {
+    return load_subset(init, roots, SensesMask::all());
+}
 
 ::fixy::Option<::fixy::Ref<SenseHub const>> Senses::sense_hub() const noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF

@@ -6,6 +6,7 @@
 #include <fixy/os/OwnedMmap.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -121,8 +122,10 @@ private:
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
-// program.
-[[nodiscard]] ::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const&) noexcept;
+// program.  The probe of each tracepoint reads beneath the sys root of
+// roots, so a set with no sys root loads no program.
+[[nodiscard]] ::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const&,
+                                                                  ::foundation::os::RootSetRef const& roots) noexcept;
 
 // The load attaches to the futex tracepoints, maps the timeline ring,
 // and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel and
@@ -134,7 +137,7 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes.
+// takes, and the third is the set of roots of its probe.
 
 using lock_contention_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -146,9 +149,9 @@ concept CtxFitsLockContentionMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsLockContentionMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<LockContention> mint_lock_contention(Ctx const&,
-                                                                         ::fixy::InitLoadCtx const& init) noexcept {
-    return load_lock_contention(init);
+[[nodiscard]] inline ::fixy::Option<LockContention>
+mint_lock_contention(Ctx const&, ::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots) noexcept {
+    return load_lock_contention(init, roots);
 }
 
 }  // namespace crucible::perf

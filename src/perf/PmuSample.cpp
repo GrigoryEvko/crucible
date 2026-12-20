@@ -183,7 +183,6 @@ namespace {
         .facade = facade,
         .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_pmu_sample"),
         .bytecode = detail::pmu_sample_bpf_object(),
-        .probe_tracepoints = false,
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; verifier rejected, missing CAP_BPF, or kernel too old)",
         .attach_advice = "no perf_event programs attached (apply CAP_PERFMON; kernel.perf_event_paranoid > 2 "
                          "blocks unprivileged use)",

@@ -8,7 +8,8 @@
 // because no configuration of the gate compiles it.  The test loads no
 // program, so it needs no capability.  A BpfObject counts at most its bound of
 // outcomes, and a settle past the bound gets false, with no end of the
-// process.
+// process.  The probe of a tracepoint finds the id file of an event only
+// beneath a root of its set.
 
 #include <crucible/perf/detail/BpfHub.h>
 #include <crucible/perf/detail/BpfLoader.h>
@@ -16,7 +17,10 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <foundation/effects/Effect.h>
+
+#include <utility>
 
 namespace {
 
@@ -112,6 +116,42 @@ void test_settle_refuses_an_outcome_past_the_bound() {
     ::fixy::check::pass(kTest, "  test_settle_refuses_an_outcome_past_the_bound: PASSED\n");
 }
 
+using WriteTruncate = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteTruncate>;
+
+// The probe of a tracepoint reads the id file of the event beneath an events
+// directory, and the directory opens beneath a root of the set.  A scratch
+// directory beneath the tmp root stands for the events directory, so the test
+// needs no tracefs and no capability.  An event with its id file reads as
+// present.  An event with no id file, an events directory that does not exist
+// beneath the sys root, and an events directory beneath no root of the set
+// read as missing.
+void test_tracepoint_probe_reads_beneath_a_root() {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    ::fixy::fs::TemporaryDirectory const events =
+        std::move(::fixy::fs::mint_temporary_directory(kTest, roots.ref()).expect("the scratch directory opens"))
+            .consume();
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::make_directory_at(kTest, events.ref(), "sched_switch").is_ok());
+    bool const has_id_file = ::fixy::fs::mint_file_at<WriteTruncate>(kTest, events.ref(), "sched_switch/id")
+                                 .match(
+                                     [](::fixy::Linear<::fixy::fs::FileOf<WriteTruncate>> opened) noexcept {
+                                         return std::move(opened).consume().is_open();
+                                     },
+                                     [](::foundation::os::Errno) noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, has_id_file);
+    ::fixy::AbsolutePath const scratch =
+        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(events.path().view()))
+            .expect("the path of the scratch directory passes the checks of a path");
+
+    CRUCIBLE_TEST_ASSERT(kTest, detail::has_tracepoint_id(kTest, roots.ref(), scratch, "sched_switch"));
+    CRUCIBLE_TEST_ASSERT(kTest, !detail::has_tracepoint_id(kTest, roots.ref(), scratch, "sched_wakeup"));
+    CRUCIBLE_TEST_ASSERT(kTest, !detail::has_tracepoint_id(
+                                    kTest, roots.ref(), ::fixy::absolute_path("/sys/no-such-events"), "sched_switch"));
+    CRUCIBLE_TEST_ASSERT(kTest, !detail::has_tracepoint_id(kTest, roots.ref(),
+                                                           ::fixy::absolute_path("/no-root-holds-this/events"),
+                                                           "sched_switch"));
+    ::fixy::check::pass(kTest, "  test_tracepoint_probe_reads_beneath_a_root: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -119,6 +159,7 @@ int main() {
     test_perf_programs();
     test_continuous_monitoring_stubs();
     test_settle_refuses_an_outcome_past_the_bound();
+    test_tracepoint_probe_reads_beneath_a_root();
     ::fixy::check::pass(kTest, "test_perf_bpf_objects: all PASSED\n");
     return 0;
 }

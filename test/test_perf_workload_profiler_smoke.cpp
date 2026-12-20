@@ -2,6 +2,7 @@
 #include <crucible/perf/WorkloadProfiler.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/Fs.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -36,11 +37,16 @@ constexpr ::foundation::effects::cap::Nondet kRead = ::foundation::effects::test
     return crucible::perf::mint_workload_profiler(::fixy::ColdInitCtx{::foundation::effects::testing::init()});
 }
 
-// A Senses that attaches no facade, as a host with no BPF capability gives.
-[[nodiscard]] crucible::perf::Senses load_no_facade() noexcept {
-    return crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
-                                               crucible::perf::SensesMask{});
+// The Senses of the mask.  The probe of each tracepoint reads beneath the
+// sys root of a set of the host roots, which ends with the load.
+[[nodiscard]] crucible::perf::Senses load_senses(crucible::perf::SensesMask which) noexcept {
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    return crucible::perf::Senses::load_subset(startup, roots.ref(), which);
 }
+
+// A Senses that attaches no facade, as a host with no BPF capability gives.
+[[nodiscard]] crucible::perf::Senses load_no_facade() noexcept { return load_senses(crucible::perf::SensesMask{}); }
 
 // A state that holds a Senses and the profiler that reads it, as a keeper
 // of the process holds them.
@@ -51,8 +57,7 @@ struct ProfiledState {
 
 // The function builds the state from locals and gives it back by moves.
 [[nodiscard]] ProfiledState build_state() noexcept {
-    crucible::perf::Senses senses = crucible::perf::Senses::load_subset(
-        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::SensesMask{.sense_hub = true});
+    crucible::perf::Senses senses = load_senses(crucible::perf::SensesMask{.sense_hub = true});
     WorkloadProfiler profiler = make_profiler();
     return ProfiledState{.senses = std::move(senses), .profiler = std::move(profiler)};
 }
@@ -140,8 +145,7 @@ int main() {
     // without reading any telemetry.  That must hold even with senses
     // attached.
     {
-        auto senses = crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
-                                                          crucible::perf::SensesMask{.sense_hub = true});
+        auto senses = load_senses(crucible::perf::SensesMask{.sense_hub = true});
         WorkloadProfiler profiler = make_profiler();
 
         const WorkBudget tiny_budget{
@@ -172,8 +176,7 @@ int main() {
     // demotion would need injectable telemetry, which is more than a
     // smoke test is worth.
     {
-        auto senses = crucible::perf::Senses::load_subset(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
-                                                          crucible::perf::SensesMask{.sense_hub = true});
+        auto senses = load_senses(crucible::perf::SensesMask{.sense_hub = true});
         WorkloadProfiler profiler = make_profiler();
 
         const WorkBudget l3_budget{

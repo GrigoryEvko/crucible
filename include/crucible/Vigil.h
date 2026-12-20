@@ -223,7 +223,16 @@ private:
     // friends.  So each Vigil comes from the startup load context of a
     // caller, which the start of the background thread, the seals and the
     // store need.  The transaction log reads no clock and takes no context.
-    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept;
+    //
+    // The start of the watchdog holds the borrow of the root set whose sys
+    // root the load of the scheduler-switch facade probes beneath, and the
+    // policy.  The construction consumes it, so the Vigil holds no borrow of
+    // that set.
+    struct WatchdogStart {
+        ::foundation::os::RootSetRef roots;
+        warden::Policy policy;
+    };
+    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept;
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
@@ -231,8 +240,9 @@ private:
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
-    friend auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Config&& config, warden::Policy policy) noexcept
-        -> Vigil;
+    friend auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Config&& config,
+                                                  ::foundation::os::RootSetRef const& roots,
+                                                  warden::Policy policy) noexcept -> Vigil;
 
 public:
     // src/Vigil.cpp defines it.  The destruction order of the members is
@@ -1264,7 +1274,7 @@ private:
     // of bg_ calls it before the start, while each other member is complete.
     // The body is in src/Vigil.cpp.
     [[nodiscard, gnu::cold]] FoldableNumericsHash prepare_start_(::fixy::InitLoadCtx const& startup,
-                                                                 ::fixy::Option<warden::Policy> const& watchdog);
+                                                                 ::fixy::Option<WatchdogStart>&& watchdog);
 
     // Runs on the background thread when a new region is ready.  It must
     // not touch the persistence store: that owns mutable resident-cache and
@@ -2379,7 +2389,7 @@ template <::foundation::effects::IsCtx Ctx>
     // for the dispatch of its pipeline, so the start loads them.  A second
     // Vigil probes nothing.
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
-    return Vigil{std::move(config), startup, ::fixy::Option<warden::Policy>{::fixy::none}};
+    return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none}};
 }
 
 // A Vigil of the configuration with the deadline watchdog of the policy.  The
@@ -2388,16 +2398,19 @@ template <::foundation::effects::IsCtx Ctx>
 // transition.  The verdict is observation only: nothing here changes the
 // scheduler class, and a caller acts on the verdict itself.  The load needs
 // CAP_BPF and a kernel with the type information of the sched_switch
-// tracepoint.  A load that fails is no error, but each observation then gives
-// InsufficientData.  Only the deadline-miss budget and the window length of
-// the policy are read.
+// tracepoint.  The load probes the tracepoint beneath the sys root of roots,
+// so a set with no sys root loads no program.  A load that fails is no error,
+// but each observation then gives InsufficientData.  Only the deadline-miss
+// budget and the window length of the policy are read.
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Vigil::Config&& config,
+                                                     ::foundation::os::RootSetRef const& roots,
                                                      warden::Policy policy) noexcept -> Vigil {
     // The start loads the host facts, as mint_vigil does.
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
-    return Vigil{std::move(config), startup, ::fixy::Option<warden::Policy>::some(policy)};
+    return Vigil{std::move(config), startup,
+                 ::fixy::Option<Vigil::WatchdogStart>::some(Vigil::WatchdogStart{.roots = roots, .policy = policy})};
 }
 
 }  // namespace crucible

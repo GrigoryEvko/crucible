@@ -1,8 +1,9 @@
 // Negative-compile test. This file must fail to compile.
 //
-// Senses::load_all takes the startup load context, and the parameter has
-// no default.  A call with no argument finds no matching function, so no
-// caller loads the programs without the evidence of process startup.
+// Senses::load_all takes the startup load context and a set of roots, and
+// no parameter has a default.  A call with no argument finds no matching
+// function, so no caller loads the programs without the evidence of process
+// startup.
 
 #include <crucible/perf/Senses.h>
 

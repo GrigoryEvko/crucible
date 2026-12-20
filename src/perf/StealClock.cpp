@@ -39,7 +39,6 @@ StealClock::~StealClock() = default;
         .facade = facade,
         .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_steal_clock"),
         .bytecode = detail::steal_clock_bpf_object(),
-        .probe_tracepoints = false,
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; the kernel shares no record of KVM steal time, as on bare "
                        "metal, on another hypervisor or on aarch64, or the verifier rejected the program)",
         .min_attached = 0,

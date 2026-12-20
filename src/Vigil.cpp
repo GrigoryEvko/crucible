@@ -18,7 +18,7 @@
 
 namespace crucible {
 
-Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept
+Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept
     : cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
           startup.cap().alloc, startup.cap().alloc, TraceRing::make_park_seed(startup))},
@@ -37,14 +37,14 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<ward
           BackgroundThread::Setup{.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(region_ready_))),
                                   .region_marks = ::fixy::some(::fixy::erase_brand(::fixy::to(region_marks_))),
                                   .limits = cfg_.limits},
-          prepare_start_(startup, watchdog),
+          prepare_start_(startup, std::move(watchdog)),
           BackgroundThread::PlanTarget{
               .rank = cfg_.rank,
               .world_size = cfg_.world_size,
               .device_capability = ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)}} {}
 
 FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
-                                           ::fixy::Option<warden::Policy> const& watchdog) {
+                                           ::fixy::Option<WatchdogStart>&& watchdog) {
     // No root gives no store.  The owner of the Vigil planned the root in its
     // root set, so the store opens the number of that root.  A root that does
     // not open gives no store, and the report tells the operator the reason.
@@ -77,16 +77,22 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // The watchdog is constructed before the background thread starts,
     // so on_region_ready can observe on the very first region transition
     // without a null check.  Attach failure is not an error here: every
-    // observation then returns InsufficientData.
-    for (const warden::Policy& policy : watchdog) {
-        // The Box of the Senses moves into the watchdog, which owns it.
-        ::crucible::warden::WatchdogSource senses =
-            ::crucible::warden::WatchdogSource::some(::fixy::mint_box<::crucible::perf::Senses>(
+    // observation then returns InsufficientData.  The match consumes the
+    // start, so its body names no payload that the write of the watchdog can
+    // end.
+    std::move(watchdog).match(
+        [&startup, &watchdog_slot = wd_](WatchdogStart start) {
+            // The Box of the Senses moves into the watchdog, which owns it.
+            ::crucible::warden::WatchdogSource senses =
+                ::crucible::warden::WatchdogSource::some(::fixy::mint_box<::crucible::perf::Senses>(
+                    startup.cap().alloc,
+                    ::crucible::perf::Senses::load_subset(startup, start.roots,
+                                                          ::crucible::perf::SensesMask{.sched_switch = true})));
+            watchdog_slot = ::fixy::some(::fixy::mint_box<::crucible::warden::DeadlineWatchdog>(
                 startup.cap().alloc,
-                ::crucible::perf::Senses::load_subset(startup, ::crucible::perf::SensesMask{.sched_switch = true})));
-        wd_ = ::fixy::some(::fixy::mint_box<::crucible::warden::DeadlineWatchdog>(
-            startup.cap().alloc, ::crucible::warden::mint_deadline_watchdog(startup, std::move(senses), policy)));
-    }
+                ::crucible::warden::mint_deadline_watchdog(startup, std::move(senses), start.policy)));
+        },
+        [] noexcept {});
 
     eager_ = cfg_.eager;
     return compute_numerics_hash(cfg_.numerics, cfg_.eager);

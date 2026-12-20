@@ -28,7 +28,6 @@ SyscallTpBtf::~SyscallTpBtf() = default;
         .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("syscall_tp_btf"),
                  .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_syscall_tp_btf"),
                  .bytecode = detail::syscall_tp_btf_bpf_object(),
-                 .probe_tracepoints = false,
                  .load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel < 5.5, "
                                 "CONFIG_DEBUG_INFO_BTF=n, or verifier rejected)",
                  .min_attached = 2,

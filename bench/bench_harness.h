@@ -2422,19 +2422,24 @@ private:
 namespace detail {
 
 [[nodiscard]] inline ::fixy::Ref<::crucible::perf::Senses const> senses_instance() noexcept {
-    // Senses::load_subset(startup load context, mask) loads only the
+    // Senses::load_subset(startup load context, roots, mask) loads only the
     // masked facades, which are sense_hub, sched_switch and steal_clock.  The bench
     // takes the startup load context from the test door.  Hot-path code
     // holds no init context, so it cannot make the argument, and the
     // call chain of Senses::load_subset() never reaches a hot frame.
     // Senses is move-only, and the static is built from the returned
-    // value.
-    static ::crucible::perf::Senses const slot = ::crucible::perf::Senses::load_subset(
-        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, ::crucible::perf::SensesMask{
-                                                                         .sense_hub = true,
-                                                                         .sched_switch = true,
-                                                                         .steal_clock = true,
-                                                                     });
+    // value.  The probe of each tracepoint reads beneath the sys root of a
+    // set of the host roots, which ends with the load.
+    static ::crucible::perf::Senses const slot = [] noexcept {
+        ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+        return ::crucible::perf::Senses::load_subset(startup, roots.ref(),
+                                                     ::crucible::perf::SensesMask{
+                                                         .sense_hub = true,
+                                                         .sched_switch = true,
+                                                         .steal_clock = true,
+                                                     });
+    }();
     return ::fixy::erase_brand(::fixy::to(slot));
 }
 

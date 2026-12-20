@@ -10,9 +10,12 @@
 #include <crucible/perf/LockContention.h>
 #include <fixy/Ctx.h>
 
-int main() {
+int main() { return 0; }
+
+// Takes the set of roots as a parameter, so nothing here opens it.
+[[maybe_unused]] static int attempt(::foundation::os::RootSetRef const& roots) {
     auto hub = crucible::perf::mint_lock_contention(::fixy::BgDrainCtx{::foundation::effects::testing::bg()},
-                                                    ::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+                                                    ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, roots);
     (void)hub;
     return 0;
 }

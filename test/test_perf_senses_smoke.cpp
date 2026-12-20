@@ -12,6 +12,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
@@ -69,7 +70,9 @@ static_assert(crucible::perf::PMU_SAMPLE_MASK == crucible::perf::PMU_SAMPLE_CAPA
 int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    auto s = crucible::perf::Senses::load_all(startup);
+    // The probe of each tracepoint reads beneath the sys root of this set.
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    auto s = crucible::perf::Senses::load_all(startup, roots.ref());
     static_assert(std::is_same_v<decltype(s), crucible::perf::Senses>);
 
     // For every facade, the coverage report and the accessor must
@@ -129,10 +132,11 @@ int main() {
 
     // Loading a subset must leave every facade outside the mask
     // unloaded.
-    auto sub = crucible::perf::Senses::load_subset(startup, crucible::perf::SensesMask{
-                                                                .sense_hub = true,
-                                                                .pmu_sample = true,
-                                                            });
+    auto sub = crucible::perf::Senses::load_subset(startup, roots.ref(),
+                                                   crucible::perf::SensesMask{
+                                                       .sense_hub = true,
+                                                       .pmu_sample = true,
+                                                   });
     const auto sub_cov = sub.coverage();
     if (sub.sched_switch().is_some() || sub_cov.sched_switch_attached) {
         ::fixy::report(::fixy::Sink::Err, "Senses::load_subset masked off sched_switch but it's loaded\n");
@@ -208,9 +212,9 @@ int main() {
 
     // Move assignment owes the same guarantee as move construction,
     // and it is a separate piece of code, so it is checked separately.
-    auto reloaded = crucible::perf::Senses::load_all(startup);
+    auto reloaded = crucible::perf::Senses::load_all(startup, roots.ref());
     auto assigned_into = crucible::perf::Senses::load_subset(
-        startup, crucible::perf::SensesMask{});  // empty mask — target starts disengaged
+        startup, roots.ref(), crucible::perf::SensesMask{});  // empty mask — target starts disengaged
     assigned_into = std::move(reloaded);
     const auto reloaded_cov = reloaded.coverage();
     if (reloaded_cov.attached_count() != 0u) {

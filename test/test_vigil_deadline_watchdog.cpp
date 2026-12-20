@@ -96,8 +96,12 @@ void test_disabled_watchdog() {
 
 void test_enabled_watchdog() {
     // The production policy allows ten misses over a sixty-second window.
-    crucible::Vigil vigil = crucible::mint_vigil_with_deadline_watchdog(
-        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}, ::crucible::warden::Policy::production());
+    // The load of the watchdog probes its tracepoint beneath the sys root of
+    // a set of the host roots.
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    crucible::Vigil vigil =
+        crucible::mint_vigil_with_deadline_watchdog(startup, {}, roots.ref(), ::crucible::warden::Policy::production());
 
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.watchdog_enabled() && "mint_vigil_with_deadline_watchdog must construct senses_ + wd_");
