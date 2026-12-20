@@ -7612,7 +7612,7 @@ fixy_neg_compile_test(neg_handle_branded_publish_once_erased_ref
 # their body cannot use as it must.
 fixy_neg_compile_test(neg_handle_once_call_not_invocable
   "no matching function for call to .fixy::handle::Once::call\\(const fixy::TestRunnerCtx&, int\\)."
-  "the expression .is_invocable_v<F> \\[with F = int\\]. evaluated to .false.")
+  "the expression .__is_invocable\\(Callee, Arguments \\.\\.\\.\\) \\[with Callee = int; Arguments = \\{\\}\\]. evaluated to .false.")
 # An argument of Once::call and of Lazy::get_or_init that holds a token by
 # value: the linear twin of each door refuses it at the call with its reason.
 fixy_neg_compile_test(neg_handle_once_call_holds_a_linear_value
@@ -7649,7 +7649,7 @@ fixy_neg_compile_test(neg_atomic_snapshot_publish_through_const_reference
   "in call to .void fixy::concurrent::AtomicSnapshot<T, Writer>::publish\\(const Writer&, const T&\\)")
 fixy_neg_compile_test(neg_handle_lazy_init_explicit_conversion
   "no matching function for call to .fixy::handle::Lazy<int>::get_or_init"
-  "the expression .is_invocable_r_v<T, F> \\[with T = int; F = .*\\]. evaluated to .false.")
+  "required for the satisfaction of .ConvertsToResult<Result, foundation::linear::lent_result_t<Callee, Arguments \\.\\.\\.> >. \\[with Result = int; Callee = main::._anon_[0-9]+; Arguments = \\{\\}\\]")
 # A Lazy holds its value in its own bytes, and it states that it owns an object
 # of its type argument.  So the store gate of an epoch reads the View in a Lazy
 # of a View, and it refuses a body that can keep a View of the epoch there.

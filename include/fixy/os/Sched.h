@@ -200,7 +200,7 @@ using ProofRef = ::foundation::core::Ref<Proof const, Brand>;
 
 // The result of a body for the borrow of a proof.
 template <class Body, class Proof, class Brand>
-using frame_result_t = std::invoke_result_t<Body&&, ProofRef<Proof, Brand>>;
+using frame_result_t = ::foundation::linear::lent_result_t<Body&&, ProofRef<Proof, Brand>>;
 
 // A body of a frame: it takes the borrow of the proof, it does not throw, and
 // it passes the gates of a body (FrameGates of foundation/core/DoorGates.h):
@@ -209,21 +209,20 @@ using frame_result_t = std::invoke_result_t<Body&&, ProofRef<Proof, Brand>>;
 // name an object that no longer exists.
 template <class Body, class Proof, class Brand>
 concept SchedFrameBody =
-    std::is_nothrow_invocable_v<Body&&, ProofRef<Proof, Brand>> && ::foundation::core::FrameGates<Body>;
+    ::foundation::linear::LentNothrowCall<Body&&, ProofRef<Proof, Brand>> && ::foundation::core::FrameGates<Body>;
 
 // A body of a frame that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the linear twin of each frame mint binds to
-// it.
+// it.  The test reads no call, as the twin of call_lent does.
 template <class Body, class Proof, class Brand>
-concept SchedLinearFrameBody =
-    ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
+concept SchedLinearFrameBody = ::foundation::core::LinearBody<Body>;
 
 // A body of a frame that holds no linear value and stores a borrow outside
 // the frame (StoringBody of foundation/core/DoorGates.h): the store twin of
 // each frame mint binds to it.
 template <class Body, class Proof, class Brand>
 concept SchedStoringFrameBody =
-    ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, ProofRef<Proof, Brand>>;
+    ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, ProofRef<Proof, Brand>>;
 
 // A body whose result leaves the frame: void, or a value that holds no
 // borrow, names no brand of the frame, and a Result holds.

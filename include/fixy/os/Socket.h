@@ -731,11 +731,11 @@ template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand, bool
 struct stream_halves_result;
 
 template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
-using stream_halves_result_t =
-    typename stream_halves_result<Body, Kind, Rights, Brand,
-                                  is_halves_back_<std::invoke_result_t<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
-                                                                       StreamWriteHalf<Kind, Rights, Brand>&&>,
-                                                  Kind, Rights, Brand>()>::type;
+using stream_halves_result_t = typename stream_halves_result<
+    Body, Kind, Rights, Brand,
+    is_halves_back_<::foundation::linear::lent_result_t<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
+                                                        StreamWriteHalf<Kind, Rights, Brand>&&>,
+                    Kind, Rights, Brand>()>::type;
 
 }  // namespace detail
 
@@ -746,8 +746,8 @@ using stream_halves_result_t =
 // gives back in a static_assert, so a wrong shape gives its reason.
 template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
 concept StreamHalvesBody = ::foundation::core::FrameGates<Body>
-                        && std::is_nothrow_invocable_v<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
-                                                       StreamWriteHalf<Kind, Rights, Brand>&&>;
+                        && ::foundation::linear::LentNothrowCall<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
+                                                                 StreamWriteHalf<Kind, Rights, Brand>&&>;
 
 // The frame of the two halves of a stream socket (halves of a stream).
 // Declared here and defined below SocketDoor, because SocketDoor names it as
@@ -861,7 +861,7 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
                                                  ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
         using ReadHalf = StreamReadHalf<Kind, Rights, Brand>;
         using WriteHalf = StreamWriteHalf<Kind, Rights, Brand>;
-        using Back = std::invoke_result_t<Body&&, ReadHalf&&, WriteHalf&&>;
+        using Back = ::foundation::linear::lent_result_t<Body&&, ReadHalf&&, WriteHalf&&>;
         using Value = decltype(value_of_back_<Kind, Rights, Brand>(std::declval<Back&&>()));
         using Refused = StreamHalvesRefused<Kind, Rights>;
         using Split = ::foundation::core::Result<Value, Refused>;
@@ -982,9 +982,10 @@ template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsCtx 
              && StreamHalvesBody<Body, Kind, Rights, Fresh>)
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
 with_stream_halves(Ctx const& ctx, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
-    constexpr bool is_shaped = detail::is_halves_back_<
-        std::invoke_result_t<Body&&, StreamReadHalf<Kind, Rights, Fresh>&&, StreamWriteHalf<Kind, Rights, Fresh>&&>,
-        Kind, Rights, Fresh>();
+    constexpr bool is_shaped =
+        detail::is_halves_back_<::foundation::linear::lent_result_t<Body&&, StreamReadHalf<Kind, Rights, Fresh>&&,
+                                                                    StreamWriteHalf<Kind, Rights, Fresh>&&>,
+                                Kind, Rights, Fresh>();
     static_assert(is_shaped,
                   "with_stream_halves: the body gives back a Record of the read part, the write part and at most one "
                   "value.  Each part is the half of this frame or the token of its end, and the value names no brand "

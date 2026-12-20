@@ -2255,18 +2255,18 @@ for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) noexce
 }
 
 // A visitor that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
+// refusal gives its reason.  The overload tests no call, as the twin of
+// call_lent does.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visitor>
-    requires CtxFitsEntryListing<Ctx, Rights>
-              && std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::os::DirectoryEntry const&>
-              && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
+    requires CtxFitsEntryListing<Ctx, Rights> && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
 void for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A visitor that can store an entry outside the listing binds to this
 // overload, so the refusal gives its reason.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visitor>
     requires CtxFitsEntryListing<Ctx, Rights>
-              && std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::os::DirectoryEntry const&>
+              && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visitor&,
+                                                  ::foundation::os::DirectoryEntry const&>
               && ::foundation::linear::HoldsNoLinearValue<Visitor>
               && (!::foundation::core::StoresNoBorrowOutside<Visitor>)
 void for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -4444,7 +4444,7 @@ private:
     // maybe-uninitialized warning in the ThreadSanitizer build of GCC 16.
     template <std::size_t Bytes, class Ctx, class Body>
     CRUCIBLE_NOINLINE [[nodiscard]] static ::foundation::core::Result<
-        std::invoke_result_t<Body&, ::foundation::core::View<std::byte const>>, ::foundation::os::Errno>
+        ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>, ::foundation::os::Errno>
     read_with_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, std::size_t wanted,
                Body&& body) noexcept {
         std::size_t count = 0;
@@ -4456,8 +4456,9 @@ private:
                         .match([](std::size_t taken) noexcept { return taken; },
                                [](::foundation::os::Errno) noexcept { return std::size_t{0}; });
             });
-        using Read = ::foundation::core::Result<std::invoke_result_t<Body&, ::foundation::core::View<std::byte const>>,
-                                                ::foundation::os::Errno>;
+        using Read = ::foundation::core::Result<
+            ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>,
+            ::foundation::os::Errno>;
         if (count != wanted) return Read{::foundation::core::err(::foundation::os::Errno::eio)};
         return Read{::foundation::linear::call_lent(body, bytes.view().window(0, wanted).expect("the read fits"))};
     }
@@ -4687,7 +4688,8 @@ inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
-          && std::is_invocable_r_v<::foundation::os::Visit, Visit&, ::foundation::core::View<std::byte const>>
+          && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
+                                              ::foundation::core::View<std::byte const>>
           && ::foundation::linear::HoldsNoLinearValue<Visit>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, DurableFault>
 read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Visit&& visit) noexcept {
@@ -4695,11 +4697,10 @@ read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CTe
 }
 
 // A visit that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
-    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
-              && std::is_invocable_r_v<::foundation::os::Visit, Visit&, ::foundation::core::View<std::byte const>>
-              && ::foundation::core::LinearBody<Visit>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only> && ::foundation::core::LinearBody<Visit>
 void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                     Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

@@ -91,8 +91,8 @@ inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
 // gives no value, which the thunk of the job would drop, and passes the
 // closure check of a half of a join.
 template <class Body, class Arg>
-concept ErasableJobBody = std::is_nothrow_invocable_v<Body&, Arg&> && std::is_void_v<std::invoke_result_t<Body&, Arg&>>
-                       && !std::is_const_v<Body>
+concept ErasableJobBody = ::foundation::linear::LentNothrowCall<Body&, Arg&>
+                       && std::is_void_v<::foundation::linear::lent_result_t<Body&, Arg&>> && !std::is_const_v<Body>
                        && ::foundation::closure::check_closure(^^Body, join_half_policy, "JobSlot::bind").is_admitted();
 
 template <class Arg>
@@ -189,8 +189,8 @@ private:
 // closure check of a body of a grain.
 template <class Body, class Arg>
 concept SharedJobBody =
-    std::is_nothrow_invocable_v<Body const&, Arg&> && std::is_void_v<std::invoke_result_t<Body const&, Arg&>>
-    && !std::is_const_v<Body>
+    ::foundation::linear::LentNothrowCall<Body const&, Arg&>
+    && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arg&>> && !std::is_const_v<Body>
     && ::foundation::closure::check_closure(^^Body, pool_grain_policy, "SharedJobSlot::bind").is_admitted();
 
 // The slot of the job of one grain loop (the slot).  Each member of the call

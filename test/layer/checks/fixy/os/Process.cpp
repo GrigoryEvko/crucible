@@ -1,6 +1,8 @@
 // The compile-time checks of fixy/os/Process.h.
 
 #include <fixy/os/Process.h>
+#include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -29,5 +31,31 @@ static_assert(!std::is_default_constructible_v<Child>);
 static_assert(!std::is_default_constructible_v<TracedChild>);
 static_assert(!std::is_default_constructible_v<SyscallStop>);
 static_assert(!std::is_default_constructible_v<TraceRun>);
+
+// A linear token of the checks.
+struct[[= ::foundation::linear::linear{}]] ChildToken final {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    ChildToken() noexcept = default;
+    ChildToken(ChildToken&&) noexcept = default;
+    ChildToken& operator=(ChildToken&&) noexcept { return *this; }
+    ChildToken(ChildToken const&) = delete("a linear token of the checks does not copy");
+};
+
+// Bodies of the child door that hold a linear token by value.  The caller
+// gives such a body up, and the once door consumes it, so the child door takes
+// it.  A body that the caller keeps would run in place with no consume, so the
+// door refuses it.
+struct BodyHoldsAToken final {
+    ChildToken token{};
+    void operator()() noexcept {}
+};
+struct ProofBodyHoldsAToken final {
+    ChildToken token{};
+    void operator()(ForkedChild const& /*child*/) noexcept {}
+};
+static_assert(ChildBodyTakesNothing<BodyHoldsAToken> && ChildBody<BodyHoldsAToken>);
+static_assert(!ChildBody<BodyHoldsAToken&>);
+static_assert(ChildBodyTakesProof<ProofBodyHoldsAToken> && !ChildBodyTakesNothing<ProofBodyHoldsAToken>);
+static_assert(!ChildBody<ProofBodyHoldsAToken&>);
 
 }  // namespace fixy::process::detail::process_invariants

@@ -88,8 +88,8 @@ concept ProofCellResult = std::is_void_v<Result> || ::foundation::core::BorrowsN
 // borrow of T or of a part of T into a capture, and its result borrows no
 // part of T (the door).
 template <class Body, class Value>
-concept ProofCellBody = std::is_nothrow_invocable_v<Body&&, Value>
-                     && ProofCellResult<std::invoke_result_t<Body&&, Value>, std::remove_cvref_t<Value>>
+concept ProofCellBody = ::foundation::linear::LentNothrowCall<Body&&, Value>
+                     && ProofCellResult<::foundation::linear::lent_result_t<Body&&, Value>, std::remove_cvref_t<Value>>
                      && ::foundation::linear::HoldsNoLinearValue<Body>
                      && ::foundation::core::StoresNoBorrowOfPart<Body, std::remove_cvref_t<Value>>;
 

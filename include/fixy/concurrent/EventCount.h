@@ -348,7 +348,7 @@ concept CtxFitsWaitPolicy = ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Poli
 // A condition of a wait: a call with no argument that gives a bool and does
 // not throw.
 template <class Condition>
-concept WaitCondition = std::is_nothrow_invocable_r_v<bool, Condition&>;
+concept WaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&>;
 
 namespace detail {
 
@@ -441,14 +441,16 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
 
 // A condition that holds a linear value by value binds to this overload, so
 // the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// The overload tests no call, as the twin of call_lent does: WaitCondition
+// refuses a linear condition.
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::LinearBody<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A condition of a wait that borrows one object of its caller: a call with
 // a reference to a LENT object that gives a bool and does not throw.
 template <class Condition, class Lent>
-concept LentWaitCondition = std::is_nothrow_invocable_r_v<bool, Condition&, Lent&>;
+concept LentWaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>;
 
 // Waits by POLICY until CONDITION holds, as the form above, and gives LENT
 // to each call of the condition.  A condition that must reach a linear
@@ -474,10 +476,10 @@ void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condit
 }
 
 // A condition that holds a linear value by value, or a reference that can
-// consume one, binds to this overload, so the refusal gives its reason.
+// consume one, binds to this overload, so the refusal gives its reason.  The
+// overload tests no call, as the twin of call_lent does.
 template <class Policy, class Ctx, class Lent, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
-              && ::foundation::core::LinearBody<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
               Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -496,10 +498,10 @@ template <class Policy, class Ctx, class Condition>
 }
 
 // A condition that holds a linear value by value binds to this overload, so
-// the refusal gives its reason.
+// the refusal gives its reason.  The overload tests no call, as the twin of
+// call_lent does.
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
-              && ::foundation::core::LinearBody<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
               ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

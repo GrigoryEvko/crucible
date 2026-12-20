@@ -942,10 +942,23 @@ SyscallStop::read_text(ChildAddress address, ::foundation::core::FixedText<Capac
     }
 }
 
+// A body of the child door that takes the proof of the child, in one of two
+// forms: a closure that the caller gives up, which the once door calls
+// (OnceClosure of foundation/Linear.h), or a lent body, which the door calls
+// in place (LentCall).  A closure that the caller gives up can hold a linear
+// value, because the once door consumes it.
+template <typename Body>
+concept ChildBodyTakesProof = ::foundation::linear::OnceClosure<Body, ForkedChild const&>
+                           || ::foundation::linear::LentCall<Body&, ForkedChild const&>;
+
+// A body of the child door that takes no argument, in the same two forms.
+template <typename Body>
+concept ChildBodyTakesNothing = ::foundation::linear::OnceClosure<Body> || ::foundation::linear::LentCall<Body&>;
+
 // A body of the child door: a call with no argument, or a call with the
 // proof of the child (the child door).
 template <typename Body>
-concept ChildBody = std::is_invocable_v<Body&> || std::is_invocable_v<Body&, ForkedChild const&>;
+concept ChildBody = ChildBodyTakesNothing<Body> || ChildBodyTakesProof<Body>;
 
 // Starts a child process that runs body, and then ends with the exit code 0
 // (the child door).  The parent gets the Child, or the error of the pipe or
@@ -968,7 +981,7 @@ template <eff::IsCtx Ctx, typename Body>
     return os::detail::start_child_().match(
         [&body, clocks](os::detail::ChildStart start) noexcept -> Spawned {
             if (start.child == 0) {
-                if constexpr (std::is_invocable_v<Body&, ForkedChild const&>) {
+                if constexpr (ChildBodyTakesProof<Body>) {
                     ForkedChild const proof = detail::ChildDoor::make_forked_child();
                     if constexpr (linear::OnceClosure<Body, ForkedChild const&>) {
                         linear::call_once(static_cast<Body&&>(body), proof);
@@ -1034,7 +1047,7 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
 // (the child door).
 template <eff::IsCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::ptrace, Ctx>
-          && ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
+          && ::fixy::time::CtxAdmitsClockWait<Ctx> && ChildBodyTakesNothing<Body>
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
 spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
     namespace os = ::foundation::os;
@@ -1082,7 +1095,8 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
 // foundation/Linear.h).  Complexity: two stops for each system call of the
 // child.
 template <typename Visit>
-    requires std::is_invocable_v<Visit&, SyscallStop const&> && ::foundation::linear::HoldsNoLinearValue<Visit>
+    requires ::foundation::linear::LentCall<Visit&, SyscallStop const&>
+          && ::foundation::linear::HoldsNoLinearValue<Visit>
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
 trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
     detail::ChildParts const parts = detail::ChildDoor::take(child);
@@ -1103,9 +1117,10 @@ trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
 }
 
 // A visit that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does.
 template <typename Visit>
-    requires std::is_invocable_v<Visit&, SyscallStop const&> && ::foundation::core::LinearBody<Visit>
+    requires ::foundation::core::LinearBody<Visit>
 void trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Ends the calling process with code (the child door).  No exit hook and no

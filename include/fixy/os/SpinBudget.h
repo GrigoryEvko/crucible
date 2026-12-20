@@ -247,7 +247,7 @@ private:
 // caller keeps the object as its own value.  Complexity: one call of the
 // predicate and one read of the counter for each turn of the arm.
 template <class Predicate, class... Lent>
-    requires std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&...>
+    requires ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
           && ::foundation::linear::HoldsNoLinearValue<Predicate>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                               Lent&... lent) noexcept {
@@ -261,9 +261,10 @@ template <class Predicate, class... Lent>
 
 // A predicate that holds a linear value by value, or a reference that can
 // consume one, binds to this overload, so the refusal gives its reason
-// (LinearBody of foundation/core/DoorGates.h).
+// (LinearBody of foundation/core/DoorGates.h).  The overload tests no call,
+// as the twin of call_lent does.
 template <class Predicate, class... Lent>
-    requires std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&...> && ::foundation::core::LinearBody<Predicate>
+    requires ::foundation::core::LinearBody<Predicate>
 void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                 Lent&... lent) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 

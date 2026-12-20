@@ -110,7 +110,7 @@ concept CtxOpensDispatch =
 // context, with no throw (the body).
 template <typename Body, typename Ctx>
 concept DispatchBody =
-    ::foundation::linear::OnceClosure<Body, Ctx const&> && std::is_nothrow_invocable_v<Body&&, Ctx const&>;
+    ::foundation::linear::OnceClosure<Body, Ctx const&> && ::foundation::linear::OnceNothrowClosure<Body, Ctx const&>;
 
 // Opens a dispatch window on the calling thread, calls the body one time with
 // the context, closes the window, and gives the value of the body (the

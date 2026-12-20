@@ -304,6 +304,17 @@ using TakesKey = decltype([](lc::OnceKey& key) noexcept { return key.uses; });
 static_assert(std::is_invocable_v<decltype(once_with_probe), TakesKey&&, lc::OnceKey&>);
 static_assert(!std::is_invocable_v<decltype(once_with_probe), TakesKey&&, lc::OnceContext&>);
 static_assert(!std::is_invocable_v<decltype(once_with_probe), TakesKey&, lc::OnceKey&>);
+// The result of the once door is the result of the call of its closure, a
+// reference included, also for a closure that holds a linear value.  A named
+// closure, and arguments that the closure does not take, name no result.
+template <class Closure, class... Arguments>
+concept NamesOnceResult = requires { typename once_result_t<Closure, Arguments...>; };
+using HoldsTokenOnce = decltype([held = lc::Token{}]() mutable noexcept { drop(static_cast<lc::Token&&>(held)); });
+using GivesOnceReference = decltype([](lc::OnceKey& key) noexcept -> lc::OnceKey& { return key; });
+static_assert(std::is_same_v<once_result_t<GiveOne>, int> && std::is_same_v<once_result_t<HoldsTokenOnce>, void>
+              && std::is_same_v<once_result_t<TakesKey, lc::OnceKey&>, decltype(lc::OnceKey{}.uses)>
+              && std::is_same_v<once_result_t<GivesOnceReference, lc::OnceKey&>, lc::OnceKey&>);
+static_assert(NamesOnceResult<GiveOne> && !NamesOnceResult<GiveOne&> && !NamesOnceResult<TakesKey, lc::OnceContext&>);
 
 // The gate of the bodies of the element doors and the frame doors.  A
 // closure that holds a token by value holds a linear value, also through a

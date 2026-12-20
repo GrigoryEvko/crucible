@@ -65,8 +65,8 @@ public:
     // no body, and no check consumes the body, so the body holds no linear
     // value by value (HoldsNoLinearValue of foundation/Linear.h).
     template <typename F>
-        requires std::is_invocable_v<F> && ::foundation::linear::HoldsNoLinearValue<F>
-    [[nodiscard]] CRUCIBLE_INLINE bool check_and_run(F&& body) noexcept(std::is_nothrow_invocable_v<F>) {
+        requires ::foundation::linear::LentCall<F> && ::foundation::linear::HoldsNoLinearValue<F>
+    [[nodiscard]] CRUCIBLE_INLINE bool check_and_run(F&& body) noexcept(::foundation::linear::LentNothrowCall<F>) {
         if (!flag_.load_acquire()) [[likely]]
             return false;
         if (!flag_.exchange_acq_rel(false)) return false;
@@ -76,8 +76,9 @@ public:
 
     // A body that holds a linear value by value binds to this overload, so the
     // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    // The overload tests no call, as the twin of call_lent does.
     template <typename F>
-        requires std::is_invocable_v<F> && ::foundation::core::LinearBody<F>
+        requires ::foundation::core::LinearBody<F>
     void check_and_run(F&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A reset is correct only where neither side can reach the flag.  The

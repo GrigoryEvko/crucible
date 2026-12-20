@@ -481,10 +481,12 @@ void join_thread_task(std::uint64_t handle) noexcept;
 void name_calling_thread(ThreadName const& name) noexcept;
 
 // True when a body of run_joined takes the context Ctx of its thread (the
-// context of a body).  The door calls each body as an rvalue (the bodies by
-// move).
+// context of a body).  The door calls each body one time as an rvalue through
+// the once door (the bodies by move), so the test is the call of the once door
+// (OnceClosure of foundation/Linear.h), and the body can hold a linear value.
 template <typename Ctx, typename Body>
-inline constexpr bool takes_context_ = std::is_nothrow_invocable_v<Body, Ctx const&>;
+inline constexpr bool takes_context_ =
+    ::foundation::linear::OnceClosure<Body, Ctx const&> && ::foundation::linear::OnceNothrowClosure<Body, Ctx const&>;
 
 // The forms of a body of run_joined and run_beside: no argument, or the
 // context (the context of a body).
@@ -499,7 +501,7 @@ template <typename Ctx, typename Body>
 consteval JoinedForm joined_form_() noexcept {
     if constexpr (takes_context_<Ctx, Body>) {
         return JoinedForm::context;
-    } else if constexpr (std::is_nothrow_invocable_v<Body>) {
+    } else if constexpr (::foundation::linear::OnceClosure<Body> && ::foundation::linear::OnceNothrowClosure<Body>) {
         return JoinedForm::bare;
     } else {
         return JoinedForm::none;
@@ -507,13 +509,18 @@ consteval JoinedForm joined_form_() noexcept {
 }
 
 // The type that a call of a body gives, void included (the results).  Only the
-// trait of the form of the body is read.
+// result of the form of the body is read (once_result_t of
+// foundation/Linear.h).
 template <typename Ctx, typename Body, JoinedForm Form = joined_form_<Ctx, Body>()>
 struct joined_call_result_ {};
 template <typename Ctx, typename Body>
-struct joined_call_result_<Ctx, Body, JoinedForm::bare> : std::invoke_result<Body> {};
+struct joined_call_result_<Ctx, Body, JoinedForm::bare> {
+    using type = ::foundation::linear::once_result_t<Body>;
+};
 template <typename Ctx, typename Body>
-struct joined_call_result_<Ctx, Body, JoinedForm::context> : std::invoke_result<Body, Ctx const&> {};
+struct joined_call_result_<Ctx, Body, JoinedForm::context> {
+    using type = ::foundation::linear::once_result_t<Body, Ctx const&>;
+};
 
 template <typename Ctx, typename Body>
 using raw_joined_result_t_ = typename joined_call_result_<Ctx, Body>::type;
@@ -861,16 +868,18 @@ namespace detail {
 // The value of a continuation: what it gives, or Unit when it gives nothing
 // (body_value_t of foundation/core/Choice.h).
 template <typename Continuation>
-using beside_result_t_ = ::foundation::core::body_value_t<std::invoke_result_t<Continuation>>;
+using beside_result_t_ = ::foundation::core::body_value_t<::foundation::linear::once_result_t<Continuation>>;
 
 }  // namespace detail
 
 // A continuation of run_beside: an object that is not const, that runs one
-// time as an rvalue with no argument on the calling thread, and whose value
-// can sit in the result (the thread beside the caller).
+// time as an rvalue with no argument on the calling thread through the once
+// door (OnceClosure of foundation/Linear.h), and whose value can sit in the
+// result (the thread beside the caller).
 template <typename Continuation>
-concept BesideContinuation = !std::is_const_v<Continuation> && std::is_nothrow_invocable_v<Continuation>
-                          && ::foundation::core::RecordElement<detail::beside_result_t_<Continuation>>;
+concept BesideContinuation =
+    ::foundation::linear::OnceClosure<Continuation> && ::foundation::linear::OnceNothrowClosure<Continuation>
+    && ::foundation::core::RecordElement<detail::beside_result_t_<Continuation>>;
 
 // The value of a call of run_beside with the context Ctx at the call site
 // Site (the results): Unit when neither the body nor the continuation gives a
@@ -879,7 +888,7 @@ concept BesideContinuation = !std::is_const_v<Continuation> && std::is_nothrow_i
 template <typename Ctx, typename Site, typename Body, typename Continuation>
 using beside_values_t =
     std::conditional_t<std::is_void_v<detail::raw_joined_result_t_<body_context_t<Ctx, Site, 0>, Body>>
-                           && std::is_void_v<std::invoke_result_t<Continuation>>,
+                           && std::is_void_v<::foundation::linear::once_result_t<Continuation>>,
                        ::foundation::core::Unit,
                        ::foundation::core::Record<detail::joined_result_t_<body_context_t<Ctx, Site, 0>, Body>,
                                                   detail::beside_result_t_<Continuation>>>;
@@ -925,7 +934,7 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     }
     std::uint64_t const handle = std::move(started).expect("a start that is no error holds its handle");
     // The once door owns the continuation, calls it one time and ends it.
-    if constexpr (std::is_void_v<std::invoke_result_t<Continuation>>) {
+    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
         join_thread_task(handle);
         std::move(owned).expect_taken("the thread of the body took it");
@@ -991,8 +1000,8 @@ inline constexpr ::foundation::closure::DoorPolicy beside_each_policy{::foundati
 // A body of run_beside_each: each thread calls it through a reference to
 // const with the index of the thread, and it gives nothing.
 template <typename Body>
-concept BesideEachBody = std::is_nothrow_invocable_v<Body const&, BesideIndex>
-                      && std::is_void_v<std::invoke_result_t<Body const&, BesideIndex>>;
+concept BesideEachBody = ::foundation::linear::LentNothrowCall<Body const&, BesideIndex>
+                      && std::is_void_v<::foundation::linear::lent_result_t<Body const&, BesideIndex>>;
 
 namespace detail {
 
@@ -1112,7 +1121,7 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
             return Continued{::foundation::core::err(error)};
         }
     }
-    if constexpr (std::is_void_v<std::invoke_result_t<Continuation>>) {
+    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
         detail::join_thread_tasks(started_tasks);
         return Continued{::foundation::core::Unit{}};

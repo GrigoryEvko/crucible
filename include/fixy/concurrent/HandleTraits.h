@@ -505,21 +505,24 @@ concept HandlesAgreeOnCapacity =
 // forwarding parameter, so a named body deduces a reference.
 template <class Body, class... Handles>
 concept HandleFrameBody =
-    ::foundation::linear::OnceClosure<Body, Handles...> && std::is_nothrow_invocable_v<Body&&, Handles...>;
+    ::foundation::linear::OnceClosure<Body, Handles...> && ::foundation::linear::OnceNothrowClosure<Body, Handles...>;
 
 // A body of a frame door that the caller names: a second name of the closure
-// could call it again.  The named twin of each door binds to it.
+// could call it again.  The named twin of each door binds to it.  The test is
+// the closure that the door would take if the caller gave it up, so a named
+// closure that holds a linear value binds to it too.
 template <class Body, class... Handles>
 concept HandleNamedFrameBody =
-    std::is_lvalue_reference_v<Body> && std::is_invocable_v<std::remove_reference_t<Body>&, Handles...>;
+    std::is_lvalue_reference_v<Body> && ::foundation::linear::OnceClosure<std::remove_cvref_t<Body>, Handles...>;
 
 // A body whose result leaves the frame: void, or a value that holds no borrow
 // and names no brand of the frame (FrameResult of foundation/core/Choice.h).
 // A handle in the result names the scope brand, also inside a closure or a
 // sum, so such a result does not leave.
 template <class Body, class Scope, class... Handles>
-concept HandleFrameLeaves = HandleFrameBody<Body, Handles...>
-                         && ::foundation::core::FrameResult<std::invoke_result_t<Body&&, Handles...>, Scope>;
+concept HandleFrameLeaves =
+    HandleFrameBody<Body, Handles...>
+    && ::foundation::core::FrameResult<::foundation::linear::once_result_t<Body, Handles...>, Scope>;
 
 // A body that a door can end with no call: it holds no linear value, or each
 // linear value that it holds states its own end (end_unrun_body of

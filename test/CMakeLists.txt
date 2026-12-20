@@ -2496,7 +2496,7 @@ crucible_neg_compile_test(neg_background_thread_key_built_outside_the_door
   "neg_background_thread_key_built_outside_the_door\\.cpp:10:[0-9]+: error:")
 crucible_neg_compile_test(neg_background_thread_handle_as_the_result
   "no matching function for call to .with_background_thread\\("
-  "required for the satisfaction of .FrameResult<typename std::invoke_result<Body&&, Handles ...>::type, Scope>.")
+  "required for the satisfaction of .FrameResult<foundation::linear::once_result_t<Body, Handles \\.\\.\\.>, Scope>.")
 crucible_neg_compile_test(neg_background_thread_handle_in_static_storage
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint: .anonymous namespace.::kept_handle: kept"
   "neg_background_thread_handle_in_static_storage\\.cpp:19:[0-9]+: error:"

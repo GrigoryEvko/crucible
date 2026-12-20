@@ -571,7 +571,7 @@ public:
     // while the slot of the span holds the state taking, as when a taker loses
     // its CPU inside take (the held take of foundation/core/HandoffSlot.h).
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
+        requires ::foundation::linear::LentNothrowCall<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
     [[nodiscard]] ::foundation::core::Option<BackedHugeSpan> take_held(::foundation::core::HeldTakeKey const& key,
                                                                        StashNode node, Body&& body) const noexcept {
         ::foundation::linear::lend_kept(body);

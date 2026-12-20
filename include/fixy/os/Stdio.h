@@ -70,16 +70,18 @@ using LineError = ::foundation::core::OneOf<::foundation::os::Errno, LineTooLong
 // (FrameGates of foundation/core/DoorGates.h).  The line borrows the buffer of
 // the reader, so no part of it leaves the call.
 template <class Body>
-concept LineBody = std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
-                && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, ::foundation::core::TextView>>
-                && ::foundation::core::FrameGates<Body>;
+concept LineBody =
+    ::foundation::linear::LentNothrowCall<Body&&, ::foundation::core::TextView>
+    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>
+    && ::foundation::core::FrameGates<Body>;
 
 // The answer of a door of a line: the value of the body on the line, or Unit
 // for a body that gives nothing, none at the end of the input, or the error.
 template <class Body>
-using LineAnswer = ::foundation::core::Result<::foundation::core::Option<::foundation::core::body_value_t<
-                                                  std::invoke_result_t<Body&&, ::foundation::core::TextView>>>,
-                                              LineError>;
+using LineAnswer =
+    ::foundation::core::Result<::foundation::core::Option<::foundation::core::body_value_t<
+                                   ::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>>,
+                               LineError>;
 
 namespace detail {
 
@@ -220,9 +222,10 @@ public:
         requires CtxAdmitsStdinRead<Ctx> && ::foundation::core::StoringBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <::foundation::effects::IsCtx Ctx, class Body>
-        requires CtxAdmitsStdinRead<Ctx> && std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
+        requires CtxAdmitsStdinRead<Ctx> && ::foundation::linear::LentNothrowCall<Body&&, ::foundation::core::TextView>
                   && ::foundation::core::FrameGates<Body>
-                  && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body &&, ::foundation::core::TextView>>)
+                  && (!::foundation::core::HoldsNoBorrow<
+                      ::foundation::linear::lent_result_t<Body &&, ::foundation::core::TextView>>)
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
     // The next line, lent to body, with step in the place of the read of
@@ -236,11 +239,13 @@ public:
         requires ::foundation::linear::HoldsNoLinearValue<Step> && LineBody<Body> && ReachesNoLineReader<Step, Capacity>
               && ReachesNoLineReader<Body, Capacity>
     [[nodiscard]] LineAnswer<Body> with_next_line_from_(Step step, Body&& body) & noexcept {
-        using Value = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, ::foundation::core::TextView>>;
+        using Value =
+            ::foundation::core::body_value_t<::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>;
         CRUCIBLE_TRY(line, next_line_(step));
         return LineAnswer<Body>{std::move(line).match(
             [&body](::foundation::core::TextView text) noexcept {
-                if constexpr (std::is_void_v<std::invoke_result_t<Body&&, ::foundation::core::TextView>>) {
+                if constexpr (std::is_void_v<
+                                  ::foundation::linear::lent_result_t<Body&&, ::foundation::core::TextView>>) {
                     ::foundation::linear::call_lent(static_cast<Body&&>(body), text);
                     return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
                 } else {

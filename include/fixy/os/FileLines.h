@@ -84,7 +84,7 @@ struct FileLinesRead final {
 // A visitor of the lines of a file (the lines).
 template <class Visitor, std::size_t Capacity>
 concept FileLineVisitor =
-    std::is_nothrow_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
+    ::foundation::linear::LentNothrowCallTo<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
     && !std::is_const_v<std::remove_reference_t<Visitor>> && ::foundation::linear::HoldsNoLinearValue<Visitor>
     && ::foundation::core::StoresNoBorrowOutside<Visitor> && ReachesNoLineReader<Visitor, Capacity>;
 
@@ -159,14 +159,13 @@ for_each_file_line(::foundation::core::IO io, ::foundation::core::Block block, :
 
 // A visitor that holds a linear value by value, and a visitor that can store
 // a line outside the call, bind to these overloads, so each refusal gives its
-// reason.
+// reason.  The first overload tests no call, as the twin of call_lent does.
 template <std::size_t Capacity, class Visitor>
-    requires std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
-              && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
+    requires(!::foundation::linear::HoldsNoLinearValue<Visitor>)
 void for_each_file_line(::foundation::core::IO io, ::foundation::core::Block block,
                         ::foundation::os::AbsoluteCText path, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <std::size_t Capacity, class Visitor>
-    requires std::is_invocable_r_v<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
+    requires ::foundation::linear::LentCallTo<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
               && ::foundation::linear::HoldsNoLinearValue<Visitor>
               && (!::foundation::core::StoresNoBorrowOutside<Visitor>)
 void for_each_file_line(::foundation::core::IO io, ::foundation::core::Block block,

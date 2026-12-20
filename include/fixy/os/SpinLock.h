@@ -602,24 +602,29 @@ struct BodyArgs final {};
 // The arguments of a body of a gate door (design note 8): the held context
 // and the data when the body takes the two, and the data alone else.
 template <class Body, class Held, class... Data>
-using gate_body_args_t = std::conditional_t<std::is_invocable_v<Body&&, Held const&, Data&...>,
+using gate_body_args_t = std::conditional_t<::foundation::linear::LentCall<Body&&, Held const&, Data&...>,
                                             BodyArgs<Held const&, Data&...>, BodyArgs<Data&...>>;
 
-// The facts of a call of a body with the arguments of a gate door, and the
-// result of the call when the body takes them.
+// The facts of a call of a body with the arguments of a gate door, as a lent
+// call (LentCall of foundation/Linear.h), and the result of the call when the
+// body takes them.  The result is a member template, so a body that the door
+// refuses names no result when a test reads the facts.
 template <class Body, class Args>
 struct gate_body_call;
 
 template <class Body, class... Args>
-struct gate_body_call<Body, BodyArgs<Args...>> : std::invoke_result<Body&&, Args...> {
-    static constexpr bool is_invocable = std::is_invocable_v<Body&&, Args...>;
-    static constexpr bool is_nothrow = std::is_nothrow_invocable_v<Body&&, Args...>;
+struct gate_body_call<Body, BodyArgs<Args...>> final : ::foundation::NoObject<gate_body_call<Body, BodyArgs<Args...>>> {
+    static constexpr bool is_lent_call = ::foundation::linear::LentCall<Body&&, Args...>;
+    static constexpr bool is_lent_nothrow_call = ::foundation::linear::LentNothrowCall<Body&&, Args...>;
+
+    template <class Callee = Body&&>
+    using result = ::foundation::linear::lent_result_t<Callee, Args...>;
 };
 
 // The call of a body with the arguments of its form (gate_body_args_t).
 template <class Held, class Body, class... Data>
 constexpr auto call_gate_body_(Held const& held, Body&& body, Data&... data) noexcept {
-    if constexpr (std::is_invocable_v<Body&&, Held const&, Data&...>) {
+    if constexpr (::foundation::linear::LentCall<Body&&, Held const&, Data&...>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held, data...);
     } else {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), data...);
@@ -630,7 +635,7 @@ constexpr auto call_gate_body_(Held const& held, Body&& body, Data&... data) noe
 
 // The result of a body of a gate door with the arguments Args.
 template <class Body, class Args>
-using gate_body_result_t = typename detail::gate_body_call<Body, Args>::type;
+using gate_body_result_t = typename detail::gate_body_call<Body, Args>::template result<>;
 
 // The value that a try of a gate door gives for a body: the result of the
 // body, or Unit for a body that gives void.
@@ -653,22 +658,24 @@ concept LeavesTheGate =
 // names data that another holder writes after the door, so the caller would
 // read it in a data race.
 template <class Body, class Data>
-concept LockedBody = std::is_nothrow_invocable_v<Body&&, Data&> && LeavesTheGate<std::invoke_result_t<Body&&, Data&>>
-                  && ::foundation::core::FrameGates<Body>;
+concept LockedBody =
+    ::foundation::linear::LentNothrowCall<Body&&, Data&>
+    && LeavesTheGate<::foundation::linear::lent_result_t<Body&&, Data&>> && ::foundation::core::FrameGates<Body>;
 
 // A body of such a door whose result holds a borrow: the refused twin of the
 // door binds to it.  A body that also holds a linear value binds to the
 // linear twin alone, so one twin gives the refusal.
 template <class Body, class Data>
 concept LockedBorrowGivingBody =
-    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, Data&>
-    && !std::is_void_v<std::invoke_result_t<Body&&, Data&>>
-    && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>;
+    ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, Data&>
+    && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
+    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>;
 
 // A body of such a door that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the refused twin of the door binds to it.
+// The test reads no call, as the twin of call_lent does.
 template <class Body, class Data>
-concept LockedLinearBody = std::is_invocable_v<Body&&, Data&> && ::foundation::core::LinearBody<Body>;
+concept LockedLinearBody = ::foundation::core::LinearBody<Body>;
 
 // A body of such a door that stores a borrow outside the frame of the door
 // (StoringBody of foundation/core/DoorGates.h): the store twin of the door
@@ -676,9 +683,9 @@ concept LockedLinearBody = std::is_invocable_v<Body&&, Data&> && ::foundation::c
 // result, so one twin gives the refusal.  The twin reads the capture facts
 // before the call, so it reads no call of an admitted body.
 template <class Body, class Data>
-concept LockedStoringBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Data&>
-                         && (std::is_void_v<std::invoke_result_t<Body&&, Data&>>
-                             || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Data&>>);
+concept LockedStoringBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Data&>
+                         && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
+                             || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>);
 
 // A body of a gate door with the arguments Args: it takes them with no throw,
 // its result leaves the gate, it passes the gates of a body (FrameGates of
@@ -687,35 +694,37 @@ concept LockedStoringBody = ::foundation::core::StoringBody<Body> && std::is_inv
 // that another holder writes after the unlock, so the caller would read it in
 // a data race.
 template <class Body, class Args>
-concept GateBody = detail::gate_body_call<Body, Args>::is_nothrow && LeavesTheGate<gate_body_result_t<Body, Args>>
-                && ::foundation::core::FrameGates<Body> && ReachesNoGateContext<Body>;
+concept GateBody =
+    detail::gate_body_call<Body, Args>::is_lent_nothrow_call && LeavesTheGate<gate_body_result_t<Body, Args>>
+    && ::foundation::core::FrameGates<Body> && ReachesNoGateContext<Body>;
 
 // A body of a gate door whose result holds a borrow: the refused twin of the
 // door binds to it.  A body that also holds a linear value binds to the linear
 // twin alone, so one twin gives the refusal.
 template <class Body, class Args>
 concept GateBorrowGivingBody =
-    ::foundation::linear::HoldsNoLinearValue<Body> && detail::gate_body_call<Body, Args>::is_invocable
+    ::foundation::linear::HoldsNoLinearValue<Body> && detail::gate_body_call<Body, Args>::is_lent_call
     && !std::is_void_v<gate_body_result_t<Body, Args>>
     && !::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>;
 
 // A body of a gate door that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the refused twin of the door binds to it.
+// The test reads no call, as the twin of call_lent does.
 template <class Body, class Args>
-concept GateLinearBody = detail::gate_body_call<Body, Args>::is_invocable && ::foundation::core::LinearBody<Body>;
+concept GateLinearBody = ::foundation::core::LinearBody<Body>;
 
 // A body of a gate door that stores a borrow outside the frame of the lock
 // (StoringBody of foundation/core/DoorGates.h): the store twin of the door
 // binds to it.
 template <class Body, class Args>
-concept GateStoringBody = ::foundation::core::StoringBody<Body> && detail::gate_body_call<Body, Args>::is_invocable
+concept GateStoringBody = ::foundation::core::StoringBody<Body> && detail::gate_body_call<Body, Args>::is_lent_call
                        && (std::is_void_v<gate_body_result_t<Body, Args>>
                            || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>);
 
 // A body of a gate door that passes the gates of a body and reaches a context
 // that can take a gate: the context twin of the door binds to it.
 template <class Body, class Args>
-concept GateContextBody = ::foundation::core::FrameGates<Body> && detail::gate_body_call<Body, Args>::is_invocable
+concept GateContextBody = ::foundation::core::FrameGates<Body> && detail::gate_body_call<Body, Args>::is_lent_call
                        && (std::is_void_v<gate_body_result_t<Body, Args>>
                            || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>)
                        && !ReachesNoGateContext<Body>;

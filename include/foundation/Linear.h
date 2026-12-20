@@ -761,6 +761,14 @@ template <class Closure, class... Arguments>
 constexpr void call_once(Closure&, Arguments&&...) = delete("the once door takes the closure that the caller gives "
                                                             "up.  Pass it with std::move");
 
+// The type that the call of the once door gives, a reference included: the
+// result of the closure that call_once calls.  call_once gives it as a value.
+// The closure can hold a linear value, as for the door, so the type comes
+// from the call and not from lent_result_t.
+template <class Closure, class... Arguments>
+    requires OnceClosure<Closure, Arguments...>
+using once_result_t = decltype(std::declval<Closure>()(std::declval<Arguments>()...));
+
 // True when an object of the type OWNER holds an object of the type PART in
 // its own storage: OWNER itself, or a base or a member by value of OWNER or
 // of such a part, also an element of an array.  A member by reference names

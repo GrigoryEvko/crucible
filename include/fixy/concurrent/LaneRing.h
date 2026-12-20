@@ -200,12 +200,12 @@ namespace fixy::concurrent {
 // A drop of the drain of a ring of lanes: it takes each item and does not
 // throw.
 template <class Drop, class T>
-concept LaneDrainDrop = std::is_nothrow_invocable_v<Drop&, T>;
+concept LaneDrainDrop = ::foundation::linear::LentNothrowCall<Drop&, T>;
 
 // A callable that the consumer gives for the lanes whose tail it publishes
 // (the room): it takes the index of the lane and does not throw.
 template <class Freed, class Index>
-concept LaneFreedCall = std::is_nothrow_invocable_v<Freed&, Index>;
+concept LaneFreedCall = ::foundation::linear::LentNothrowCall<Freed&, Index>;
 
 template <RingValue T, std::size_t LaneCapacity, LaneCount Lanes, class Owner>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] LaneRing

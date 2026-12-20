@@ -222,7 +222,8 @@ struct LibraryScopeValue<void> {
 };
 
 template <class Body, class Brand>
-using library_scope_value_t = typename LibraryScopeValue<std::invoke_result_t<Body&&, Library<Brand> const&>>::type;
+using library_scope_value_t =
+    typename LibraryScopeValue<::foundation::linear::lent_result_t<Body&&, Library<Brand> const&>>::type;
 
 }  // namespace detail
 
@@ -245,30 +246,32 @@ concept LibraryScopeResult = std::is_void_v<Given>
 // in the memory of the library, and the last close unmaps that memory, so
 // such an address in a capture would name unmapped memory after the scope.
 template <class Body, class Brand>
-concept LibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>
-                        && LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>
+concept LibraryScopeBody = ::foundation::linear::LentNothrowCall<Body&&, Library<Brand> const&>
+                        && LibraryScopeResult<::foundation::linear::lent_result_t<Body&&, Library<Brand> const&>, Brand>
                         && ::foundation::core::FrameGates<Body>;
 
 // A body that holds a linear value by value: the linear twin of the door binds
-// to it (LinearBody of foundation/core/DoorGates.h).
+// to it (LinearBody of foundation/core/DoorGates.h).  The test reads no call,
+// as the twin of call_lent does.
 template <class Body, class Brand>
-concept LinearLibraryScopeBody =
-    ::foundation::core::LinearBody<Body> && std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>;
+concept LinearLibraryScopeBody = ::foundation::core::LinearBody<Body>;
 
 // A body that holds no linear value and whose result does not leave the
 // scope: the refused twin of the door binds to it.
 template <class Body, class Brand>
 concept RefusedLibraryScopeBody =
-    std::is_nothrow_invocable_v<Body&&, Library<Brand> const&> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && (!LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>);
+    ::foundation::linear::LentNothrowCall<Body&&, Library<Brand> const&>
+    && ::foundation::linear::HoldsNoLinearValue<Body>
+    && (!LibraryScopeResult<::foundation::linear::lent_result_t<Body&&, Library<Brand> const&>, Brand>);
 
 // A body whose result leaves the scope and that stores a borrow outside the
 // scope: the store twin of the door binds to it (StoringBody of
 // foundation/core/DoorGates.h).
 template <class Body, class Brand>
-concept StoringLibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Brand> const&>
-                               && LibraryScopeResult<std::invoke_result_t<Body&&, Library<Brand> const&>, Brand>
-                               && ::foundation::core::StoringBody<Body>;
+concept StoringLibraryScopeBody =
+    ::foundation::linear::LentNothrowCall<Body&&, Library<Brand> const&>
+    && LibraryScopeResult<::foundation::linear::lent_result_t<Body&&, Library<Brand> const&>, Brand>
+    && ::foundation::core::StoringBody<Body>;
 
 // The scope door of a library.  LoaderDoor names it as a friend, and this
 // header defines it after the door.
@@ -330,7 +333,7 @@ class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
     template <class Brand, class Body>
     [[nodiscard]] static library_scope_value_t<Body, Brand> run_scope_(LibraryWord handle, Body&& body) noexcept {
         Library<Brand> const library{handle};
-        if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Library<Brand> const&>>) {
+        if constexpr (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Library<Brand> const&>>) {
             ::foundation::linear::call_lent(static_cast<Body&&>(body), library);
             return ::foundation::core::Unit{};
         } else {
