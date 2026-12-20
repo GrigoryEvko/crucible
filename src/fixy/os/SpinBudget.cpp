@@ -286,10 +286,12 @@ namespace detail {
 // --require-defined of fixy in CMakeLists.txt), and the linker takes this
 // file from libfixy.a into each program and each shared library that links
 // fixy.  A rename of the hook fails each such link.  No header declares the
-// hook, so no other code calls it.
-void settle_wait_facts_at_start_() noexcept;
+// hook, so no other code calls it.  The attribute stands on this first
+// declaration: GCC drops the priority of an attribute on a later declaration
+// of the function, which then runs among the constructors with no priority.
+[[gnu::constructor(105)]] void settle_wait_facts_at_start_() noexcept;
 
-[[gnu::constructor(105)]] void settle_wait_facts_at_start_() noexcept {
+void settle_wait_facts_at_start_() noexcept {
     using Door = ::foundation::os::WaitFactsDoor;
     ::foundation::os::TickRate const rate = Door::settle_rate([]() noexcept { return read_rate_of_counter(); });
     ::foundation::os::WaitFacts const facts = ::foundation::os::detail::process_wait_facts.read_facts();

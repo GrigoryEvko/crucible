@@ -10331,6 +10331,10 @@ fixy_test(test_os_spin_budget)
 # steal of the start-up hook, one probe of the wake cost, and the measured wake
 # of a host profile, which replaces the probe.
 fixy_test(test_os_wake_probe)
+# test_start_order reads the rate of the counter in the constructor of a
+# static object: each start function of the base runs before a constructor
+# with no priority.
+fixy_test(test_start_order)
 fixy_neg_compile_test(neg_spin_deadline_from_the_foreground
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::Nondet>\\("
   "required for the satisfaction of .CtxOwnsCapability<CtxT, E>.")
