@@ -1450,7 +1450,7 @@ constexpr ::foundation::core::TextView kSecondEndText{"second end"};
         watch::claim<kSecondEndText>(site, watch::priority::lowest, watch::holder_on_claim::none_yet);
     watch::link(first, second);
     const auto owner_of = [](watch::endpoint_id endpoint) noexcept {
-        return watch::detail::record_at_(watch::record_index(endpoint)).owner.load_acquire();
+        return watch::detail::read_owner_(watch::record_index(endpoint));
     };
     if (owner_of(first) != 0 || owner_of(second) != 0) {
         std::fprintf(stderr, "a channel claim named the claiming thread as the holder of an end\n");
@@ -1494,10 +1494,9 @@ constexpr ::foundation::core::TextView kThisFile{"test_session_handle.cpp"};
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     constexpr unsigned mint_line = __LINE__ + 1;
     auto head = s::mint_session<s::Recv<int, s::End>>(ctx, LateWire{});
-    const watch::detail::endpoint_record& record =
-        watch::detail::record_at_(watch::record_index(head.watch_endpoint()));
-    const bool is_this_line = record.site_line.load_acquire() == mint_line;
-    const bool is_this_file = record.site_file.load_acquire().match(
+    const watch::record_site site = watch::site_of(head.watch_endpoint());
+    const bool is_this_line = site.line == mint_line;
+    const bool is_this_file = site.file.match(
         [](::foundation::core::StaticText file) noexcept {
             const ::foundation::core::TextView text = file.view();
             if (text.size() < kThisFile.size()) return false;

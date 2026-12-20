@@ -73,6 +73,30 @@ constexpr std::uint32_t kIdleSlot = w::thread_capacity;
     return ::foundation::detail::thread_slot_table.cells[kIdleSlot - 1].generation;
 }
 
+// Publishes that the thread of the one-based slot waits on the key word
+// `word`, or on nothing for zero.
+void store_blocked_on(std::uint32_t slot, std::uint64_t word) noexcept {
+    wd::with_thread_(slot, [word](wd::thread_record& thread) noexcept { thread.blocked_on.store_release(word); });
+}
+
+// Gives the thread of the one-based slot the wait epoch `epoch`.
+void store_wait_epoch(std::uint32_t slot, std::uint64_t epoch) noexcept {
+    wd::with_thread_(slot, [epoch](wd::thread_record& thread) noexcept { thread.wait_epoch.store_release(epoch); });
+}
+
+// The wait epoch of the thread of the one-based slot.
+[[nodiscard]] std::uint64_t read_wait_epoch(std::uint32_t slot) noexcept {
+    return wd::with_thread_(slot,
+                            [](wd::thread_record const& thread) noexcept { return thread.wait_epoch.load_acquire(); });
+}
+
+// Names the thread of the owner token `owner` the holder of the record of
+// `endpoint`.
+void store_owner(w::endpoint_id endpoint, std::uint64_t owner) noexcept {
+    wd::with_record_(w::record_index(endpoint),
+                     [owner](wd::endpoint_record& record) noexcept { record.owner.store_release(owner); });
+}
+
 // The generation of the idle slot in the first cycle of the family.  The
 // state of a slot that a thread holds is odd, so each member of the family
 // has an odd generation.
@@ -165,13 +189,12 @@ void with_cycle(Body body) {
     CRUCIBLE_TEST_ASSERT(kTest, w::is_live(cycle.waited) && w::is_live(cycle.held));
     w::link(cycle.waited, cycle.waited_peer);
     w::link(cycle.idle_waits, cycle.held);
-    wd::thread_record& idle = wd::thread_at_(kIdleSlot);
     const bool is_reserved = idle_generation().cas_acq_rel(0, kFirstGeneration).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, is_reserved);
-    idle.blocked_on.store_release(std::to_underlying(cycle.idle_waits));
-    wd::record_at_(w::record_index(cycle.idle_waits)).owner.store_release(wd::pack(kIdleSlot, kFirstGeneration));
+    store_blocked_on(kIdleSlot, std::to_underlying(cycle.idle_waits));
+    store_owner(cycle.idle_waits, wd::pack(kIdleSlot, kFirstGeneration));
     body(cycle);
-    idle.blocked_on.store_release(0);
+    store_blocked_on(kIdleSlot, 0);
     idle_generation().store_release(0);
     std::move(waited_end).detach(s::detach_reason::TestInstrumentation{});
     std::move(waited_peer_end).detach(s::detach_reason::TestInstrumentation{});
@@ -182,10 +205,9 @@ void with_cycle(Body body) {
 // Gives the idle slot the generation and the wait epoch of `member`, and
 // names the idle slot the holder of `waited_peer`.
 void install(const Cycle& cycle, Member member) noexcept {
-    wd::thread_record& idle = wd::thread_at_(kIdleSlot);
     idle_generation().store_release(member.generation);
-    idle.wait_epoch.store_release(member.wait_epoch);
-    wd::record_at_(w::record_index(cycle.waited_peer)).owner.store_release(wd::pack(kIdleSlot, member.generation));
+    store_wait_epoch(kIdleSlot, member.wait_epoch);
+    store_owner(cycle.waited_peer, wd::pack(kIdleSlot, member.generation));
 }
 
 // The state of the digest of the cycle before the holder of its first link,
@@ -262,15 +284,14 @@ void one_cycle_at_two_traces_of_one_wait_is_a_deadlock(const Cycle& cycle) {
     const std::uint64_t self = wd::owner_token();
     install(cycle, Member{.generation = kFirstGeneration, .wait_epoch = 0x5678});
     wd::suspect_cycle const& suspect = wd::suspect_at_(wd::index_of(self));
-    wd::thread_record const& me = wd::thread_at_(wd::index_of(self));
     {
         w::wait_scope outer{cycle.waited};
-        const std::uint64_t outer_epoch = me.wait_epoch.load_acquire();
+        const std::uint64_t outer_epoch = read_wait_epoch(wd::index_of(self));
         poll_to_trace_point(outer);
         CRUCIBLE_TEST_ASSERT(kTest, outer.trace_points() == 1);
         {
             w::wait_scope inner{cycle.waited};
-            const std::uint64_t inner_epoch = me.wait_epoch.load_acquire();
+            const std::uint64_t inner_epoch = read_wait_epoch(wd::index_of(self));
             CRUCIBLE_TEST_ASSERT(kTest, inner_epoch == outer_epoch + 1);
             poll_until_traced_by(inner, suspect, inner_epoch);
         }

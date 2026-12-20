@@ -251,13 +251,17 @@ void inherited_key_changes_no_record_of_the_child(::fixy::TestRunnerCtx const& t
                 ::fixy::fatal("two live sessions of the child share one record");
             }
             static_cast<void>(watch::note_holder(inherited));
-            if (watch::detail::record_at_(watch::record_index(own)).owner.load_acquire() != 0) {
+            if (watch::detail::read_owner_(watch::record_index(own)) != 0) {
                 ::fixy::fatal("the note of a holder of an inherited key named a holder of a session of the child");
             }
             {
                 watch::wait_scope const wait{inherited};
                 std::uint64_t const self = watch::detail::owner_token();
-                if (watch::detail::thread_at_(watch::detail::index_of(self)).blocked_on.load_acquire() != 0) {
+                if (watch::detail::with_thread_(watch::detail::index_of(self),
+                                                [](watch::detail::thread_record const& thread) noexcept {
+                                                    return thread.blocked_on.load_acquire();
+                                                })
+                    != 0) {
                     ::fixy::fatal("a wait of an inherited key waits on a record of the child");
                 }
             }

@@ -33,25 +33,26 @@ namespace core = ::foundation::core;
 // The protocol text and the file name come from the records, so their bytes
 // go to the sink write as they are.
 void print_endpoint(core::TextView label, std::uint32_t index) noexcept {
-    endpoint_record const& record = record_at_(index);
-    core::Option<core::Ref<core::TextView const, core::StaticStorageBrand>> const text =
-        record.protocol_text.load_acquire();
-    core::Option<core::StaticText> const file = record.site_file.load_acquire();
-    core::report(core::Sink::Err, "  {} endpoint {}: ", label, index);
-    text.match(
-        [](core::Ref<core::TextView const, core::StaticStorageBrand> const& protocol) noexcept {
-            core::detail::write_sink_(core::Sink::Err, core::detail::text_first_(*protocol), protocol->size());
-        },
-        [] noexcept {});
-    core::report(core::Sink::Err, "\n    minted at ");
-    core::TextView const site = file.match([](core::StaticText const& name) noexcept { return name.view(); },
-                                           [] noexcept { return core::TextView{}; });
-    if (site.size() != 0) {
-        core::detail::write_sink_(core::Sink::Err, core::detail::text_first_(site), site.size());
-        core::report(core::Sink::Err, ":{}\n", record.site_line.load_acquire());
-    } else {
-        core::report(core::Sink::Err, "<unknown site>\n");
-    }
+    with_record_(index, [label, index](endpoint_record const& record) noexcept {
+        core::Option<core::Ref<core::TextView const, core::StaticStorageBrand>> const text =
+            record.protocol_text.load_acquire();
+        core::Option<core::StaticText> const file = record.site_file.load_acquire();
+        core::report(core::Sink::Err, "  {} endpoint {}: ", label, index);
+        text.match(
+            [](core::Ref<core::TextView const, core::StaticStorageBrand> const& protocol) noexcept {
+                core::detail::write_sink_(core::Sink::Err, core::detail::text_first_(*protocol), protocol->size());
+            },
+            [] noexcept {});
+        core::report(core::Sink::Err, "\n    minted at ");
+        core::TextView const site = file.match([](core::StaticText const& name) noexcept { return name.view(); },
+                                               [] noexcept { return core::TextView{}; });
+        if (site.size() != 0) {
+            core::detail::write_sink_(core::Sink::Err, core::detail::text_first_(site), site.size());
+            core::report(core::Sink::Err, ":{}\n", record.site_line.load_acquire());
+        } else {
+            core::report(core::Sink::Err, "<unknown site>\n");
+        }
+    });
 }
 
 // Prints each live record.  Complexity: linear in the records ever claimed.
@@ -108,10 +109,12 @@ void forget_records_in_child() noexcept {
     for (std::uint32_t index = 1; index <= bound; ++index) {
         endpoint_id const key = key_at_(index);
         if (!names_a_record(key)) continue;
-        endpoint_record& record = record_at_(index);
-        record.owner.store_release(0);
-        record.peer.store_release(0);
-        record.state.store_release(record_state::of_own_word(generation_word(key)).live_of_own_slot().ended().raw());
+        with_record_(index, [key](endpoint_record& record) noexcept {
+            record.owner.store_release(0);
+            record.peer.store_release(0);
+            record.state.store_release(
+                record_state::of_own_word(generation_word(key)).live_of_own_slot().ended().raw());
+        });
     }
     g_registry.free_head.store_release(0);
     g_registry.next_unused.store_release(0);
@@ -158,9 +161,9 @@ void refuse_wait(wait_refusal refusal, std::uint32_t waited, std::uint32_t held)
                  tag);
     core::report(core::Sink::Err, "  the thread waits on:\n");
     print_endpoint("waited", waited);
-    core::report(core::Sink::Err, "  priority {}\n  and holds:\n", record_at_(waited).priority.load_acquire());
+    core::report(core::Sink::Err, "  priority {}\n  and holds:\n", read_priority_(waited));
     print_endpoint("held", held);
-    core::report(core::Sink::Err, "  priority {}\n", record_at_(held).priority.load_acquire());
+    core::report(core::Sink::Err, "  priority {}\n", read_priority_(held));
     core::fatal("fixy::session: a wait that could close a cycle of waits ends the process");
 }
 

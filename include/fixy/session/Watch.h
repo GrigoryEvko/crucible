@@ -326,9 +326,16 @@ struct alignas(64) thread_record {
     ::foundation::core::Atomic<std::uint64_t> wait_epoch{};
 };
 
+// The two tables lend a record only to a body, through with_record_ and
+// with_thread_ below, so no reference to a record outlives its call.  Each
+// table is a C array, as the cells of foundation/ThreadSlot.h are.  A
+// FixedArray of foundation/core/Array.h refuses both records: their tail
+// bytes are padding with no name, and the transfer walk of
+// foundation/Transfer.h takes no Ref of static storage, as protocol_text
+// holds, as Synchronized.
 struct registry {
-    std::array<endpoint_record, endpoint_capacity> endpoints{};
-    std::array<thread_record, thread_capacity> threads{};
+    endpoint_record endpoints[endpoint_capacity]{};
+    thread_record threads[thread_capacity]{};
     // The free list of released records: a one-based index packed with a
     // tag that changes at each push and pop, which removes the ABA case.
     ::foundation::core::Atomic<std::uint64_t> free_head{};
@@ -380,12 +387,52 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
     return static_cast<std::uint16_t>((slot | ((generation.raw() >> 1) << stamp_index_bits)) & 0xFFFFU);
 }
 
-[[nodiscard]] inline endpoint_record& record_at_(std::uint32_t one_based) noexcept {
-    return g_registry.endpoints[one_based - 1];
+// Lends the record at the one-based index to body for the time of the call,
+// and gives the result of body.  Each field of a record is an Atomic, which
+// two threads can write at the same time, so the table lends the record in
+// place.  An index outside [1, endpoint_capacity] ends the process in each
+// build.
+template <class Body>
+inline auto with_record_(std::uint32_t one_based, Body&& body) noexcept {
+    const ::foundation::core::Index<endpoint_capacity> index =
+        ::foundation::core::Index<endpoint_capacity>::check(one_based - 1U)
+            .expect("an index of a record of the watch lies inside its table");
+    return static_cast<Body&&>(body)(g_registry.endpoints[index.raw()]);
 }
 
-[[nodiscard]] inline thread_record& thread_at_(std::uint32_t one_based) noexcept {
-    return g_registry.threads[one_based - 1];
+// Lends the thread record at the one-based slot to body, as with_record_
+// lends an endpoint record.  A slot outside [1, thread_capacity] ends the
+// process in each build.
+template <class Body>
+inline auto with_thread_(std::uint32_t one_based, Body&& body) noexcept {
+    const ::foundation::core::Index<thread_capacity> index =
+        ::foundation::core::Index<thread_capacity>::check(one_based - 1U)
+            .expect("a slot of a thread record of the watch lies inside its table");
+    return static_cast<Body&&>(body)(g_registry.threads[index.raw()]);
+}
+
+// The state word of the record at the one-based index.  One load.
+[[nodiscard]] inline std::uint32_t read_state_word_(std::uint32_t one_based) noexcept {
+    return with_record_(one_based, [](endpoint_record const& record) noexcept { return record.state.load_acquire(); });
+}
+
+// The word of the key of the peer of the record at the one-based index, or
+// zero for none.  One load.
+[[nodiscard]] inline std::uint64_t read_peer_word_(std::uint32_t one_based) noexcept {
+    return with_record_(one_based, [](endpoint_record const& record) noexcept { return record.peer.load_acquire(); });
+}
+
+// The owner token of the record at the one-based index, or zero for no
+// holder.  One load.
+[[nodiscard]] inline std::uint64_t read_owner_(std::uint32_t one_based) noexcept {
+    return with_record_(one_based, [](endpoint_record const& record) noexcept { return record.owner.load_acquire(); });
+}
+
+// The priority of the session of the record at the one-based index.  One
+// load.
+[[nodiscard]] inline std::uint32_t read_priority_(std::uint32_t one_based) noexcept {
+    return with_record_(one_based,
+                        [](endpoint_record const& record) noexcept { return record.priority.load_acquire(); });
 }
 
 // True when the record of `key` holds the session of the key: the state of
@@ -396,13 +443,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 // the table.  One load.
 [[nodiscard]] inline bool is_current(endpoint_id key) noexcept {
     const bool is_in_table = record_index(key) - 1U < endpoint_capacity;
-    return is_in_table && record_at_(record_index(key)).state.load_acquire() == generation_word(key);
+    return is_in_table && read_state_word_(record_index(key)) == generation_word(key);
 }
 
 // The key of the session that the record at `index` holds, or none for a
 // record that holds no session.  One load of the state.
 [[nodiscard]] inline endpoint_id key_at_(std::uint32_t index) noexcept {
-    const record_state state = record_state::of_own_word(record_at_(index).state.load_acquire());
+    const record_state state = record_state::of_own_word(read_state_word_(index));
     if (!state.is_live()) return endpoint_id::none;
     return id_of_claim(index, state.live_of_own_slot());
 }
@@ -447,7 +494,7 @@ public:
     /// and the holder stamp, so a later use on the thread claims again.
     ~slot_releaser() {
         if (slot_ == 0) return;
-        thread_at_(slot_).blocked_on.store_release(0);
+        with_thread_(slot_, [](thread_record& thread) noexcept { thread.blocked_on.store_release(0); });
         tls_owner_token = 0;
         tls_holder_stamp = 0;
     }
@@ -485,7 +532,8 @@ CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_th
         const std::uint64_t head = g_registry.free_head.load_acquire();
         const std::uint32_t top = index_of(head);
         if (top == 0) return 0;
-        const std::uint32_t next = record_at_(top).next_free.load_acquire();
+        const std::uint32_t next =
+            with_record_(top, [](endpoint_record const& record) noexcept { return record.next_free.load_acquire(); });
         const std::uint64_t replacement = pack(next, generation_of(head) + 1);
         if (g_registry.free_head.cas_acq_rel(head, replacement).is_ok()) return top;
     }
@@ -509,7 +557,8 @@ CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_th
 inline void push_free(std::uint32_t index) noexcept {
     for (;;) {
         const std::uint64_t head = g_registry.free_head.load_acquire();
-        record_at_(index).next_free.store_release(index_of(head));
+        with_record_(index,
+                     [head](endpoint_record& record) noexcept { record.next_free.store_release(index_of(head)); });
         const std::uint64_t replacement = pack(index, generation_of(head) + 1);
         if (g_registry.free_head.cas_acq_rel(head, replacement).is_ok()) return;
     }
@@ -545,8 +594,8 @@ struct chain_link {
     friend constexpr bool operator==(const chain_link&, const chain_link&) noexcept = default;
 };
 
-// links is a C array, because the base has no fixed array, and the report of a
-// deadlock in src/fixy/session/Watch.cpp reads each link of a cycle.
+// The report of a deadlock in src/fixy/session/Watch.cpp reads each link of a
+// cycle.
 //
 // pad_byte, pad_half and pad_word hold the seven bytes after is_cycle, so a
 // chain has no padding byte.  g_suspects below is a large list of chains,
@@ -580,24 +629,26 @@ struct wait_chain {
     endpoint_id current = start;
     for (std::size_t step = 0; step < max_chain; ++step) {
         if (!is_current(current)) return chain;
-        const endpoint_id peer = id_of_own_word(record_at_(record_index(current)).peer.load_acquire());
+        const endpoint_id peer = id_of_own_word(read_peer_word_(record_index(current)));
         if (!is_current(peer)) return chain;
-        const std::uint64_t holder = record_at_(record_index(peer)).owner.load_acquire();
+        const std::uint64_t holder = read_owner_(record_index(peer));
         // A record with no holder has the token zero, which names no slot.
         if (!is_owner_current(holder)) return chain;
-        const thread_record& thread = thread_at_(index_of(holder));
         chain.links[chain.count++] = chain_link{
             .endpoint = record_index(current),
             .endpoint_generation = generation_word(current),
             .peer = record_index(peer),
             .holder = holder,
-            .holder_epoch = thread.wait_epoch.load_acquire(),
+            .holder_epoch =
+                with_thread_(index_of(holder),
+                             [](thread_record const& thread) noexcept { return thread.wait_epoch.load_acquire(); }),
         };
         if (holder == self) {
             chain.is_cycle = true;
             return chain;
         }
-        const endpoint_id next = id_of_own_word(thread.blocked_on.load_acquire());
+        const endpoint_id next = id_of_own_word(with_thread_(
+            index_of(holder), [](thread_record const& thread) noexcept { return thread.blocked_on.load_acquire(); }));
         if (!names_a_record(next)) return chain;
         for (std::size_t seen = 0; seen + 1 < chain.count; ++seen) {
             // A cycle that does not pass through the caller belongs to the
@@ -650,11 +701,12 @@ struct suspect_cycle {
 
 // One suspect for each thread slot.  Every "none" is zero, so the list is in
 // .bss, and a page of it costs memory only after a trace finds a cycle there.
-// The list is a C array, as the links of a chain are: the fixed array of the
-// base would bring foundation/core/Array.h into each unit of a session.
+// The list is a C array: a suspect is a plain value that only the thread of
+// its slot writes, and a fixed array of the base lends such an element only
+// through a holder Keyed (foundation/core/Keyed.h).
 CRUCIBLE_PROCESS_WIDE inline constinit suspect_cycle g_suspects[thread_capacity]{};
 
-// The suspect of the one-based slot, as thread_at_ gives its record.  A
+// The suspect of the one-based slot, as with_thread_ lends its record.  A
 // tracked wait scope has a slot in [1, thread_capacity].
 [[nodiscard]] inline suspect_cycle& suspect_at_(std::uint32_t one_based) noexcept { return g_suspects[one_based - 1]; }
 
@@ -686,7 +738,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit suspect_cycle g_suspects[thread_capacity]
 /// True when the record of `key` holds the session of the key and has
 /// `self` as its owner.
 [[nodiscard]] inline bool holds_record(std::uint64_t self, endpoint_id key) noexcept {
-    return is_current(key) && record_at_(record_index(key)).owner.load_acquire() == self;
+    return is_current(key) && read_owner_(record_index(key)) == self;
 }
 
 /// Adds a record that this thread just took as holder to its list.  It
@@ -728,15 +780,14 @@ enum class wait_refusal : std::uint8_t {
 /// `waited`.  Complexity: linear in held_capacity, or in the records ever
 /// claimed after the list overflowed.
 inline void check_wait_order(std::uint64_t self, endpoint_id waited) noexcept {
-    const endpoint_record& waited_record = record_at_(record_index(waited));
-    const std::uint32_t priority = waited_record.priority.load_acquire();
-    const endpoint_id peer = id_of_own_word(waited_record.peer.load_acquire());
+    const std::uint32_t priority = read_priority_(record_index(waited));
+    const endpoint_id peer = id_of_own_word(read_peer_word_(record_index(waited)));
     const auto check_one = [&](endpoint_id held) noexcept {
         if (record_index(held) == record_index(waited)) return;
         if (names_a_record(peer) && held == peer) {
             refuse_wait(wait_refusal::held_peer, record_index(waited), record_index(held));
         }
-        if (record_at_(record_index(held)).priority.load_acquire() >= priority) {
+        if (read_priority_(record_index(held)) >= priority) {
             refuse_wait(wait_refusal::breaks_priority_order, record_index(waited), record_index(held));
         }
     };
@@ -752,7 +803,7 @@ inline void check_wait_order(std::uint64_t self, endpoint_id waited) noexcept {
     for (std::uint32_t index = 1; index <= bound; ++index) {
         const endpoint_id held = key_at_(index);
         if (!names_a_record(held)) continue;
-        if (record_at_(index).owner.load_acquire() != self) continue;
+        if (read_owner_(index) != self) continue;
         check_one(held);
     }
 }
@@ -775,6 +826,14 @@ enum class holder_on_claim : std::uint8_t {
 
 namespace detail {
 
+// The key and the owner token of a record that a claim took.  The key is none
+// when the record held no free generation, and the token is zero when the
+// claim named no holder.
+struct claimed_record {
+    endpoint_id key{};
+    std::uint64_t owner = 0;
+};
+
 // Claims a record with the protocol text `protocol`.  claim below is the one
 // caller, and the brand of the Ref proves a text of static storage.  The site
 // is a constant Site of foundation/core/Fatal.h, so the file that the record
@@ -786,32 +845,30 @@ namespace detail {
         std::uint32_t index = pop_free();
         if (index == 0) index = take_unused();
         if (index == 0) return endpoint_id::none;
-        endpoint_record& record = record_at_(index);
         // The free list holds only free records, and a record that no claim
         // took is free, so the claimant is the only writer of its state.  A
         // child of a fork takes the records of its parent again in order,
         // and the end of a live generation of the parent can retire one.  A
         // retired record takes no session, so the claim takes the next one.
-        const record_state state = record_state::of_own_word(record.state.load_acquire());
-        if (!state.is_free()) continue;
-        const live_generation started = state.free_of_own_slot().started();
-        record.peer.store_release(0);
-        record.protocol_text.store_release(::foundation::core::Option<decltype(protocol)>::some(protocol));
-        record.site_file.store_release(
-            ::foundation::core::Option<::foundation::core::StaticText>::some(::foundation::core::StaticText{site}));
-        record.site_line.store_release(::foundation::core::detail::site_line_(site));
-        record.priority.store_release(std::to_underlying(order));
-        const endpoint_id key = id_of_claim(index, started);
-        if (holder == holder_on_claim::calling_thread) {
-            const std::uint64_t self = owner_token();
-            record.owner.store_release(self);
-            record.state.store_release(started.raw());
-            remember_held(self, key);
-        } else {
-            record.owner.store_release(0);
-            record.state.store_release(started.raw());
-        }
-        return key;
+        const claimed_record claimed =
+            with_record_(index, [index, protocol, site, order, holder](endpoint_record& record) noexcept {
+                const record_state state = record_state::of_own_word(record.state.load_acquire());
+                if (!state.is_free()) return claimed_record{};
+                const live_generation started = state.free_of_own_slot().started();
+                record.peer.store_release(0);
+                record.protocol_text.store_release(::foundation::core::Option<decltype(protocol)>::some(protocol));
+                record.site_file.store_release(::foundation::core::Option<::foundation::core::StaticText>::some(
+                    ::foundation::core::StaticText{site}));
+                record.site_line.store_release(::foundation::core::detail::site_line_(site));
+                record.priority.store_release(std::to_underlying(order));
+                const std::uint64_t owner = holder == holder_on_claim::calling_thread ? owner_token() : 0;
+                record.owner.store_release(owner);
+                record.state.store_release(started.raw());
+                return claimed_record{.key = id_of_claim(index, started), .owner = owner};
+            });
+        if (!names_a_record(claimed.key)) continue;
+        if (claimed.owner != 0) remember_held(claimed.owner, claimed.key);
+        return claimed.key;
     }
 }
 
@@ -835,8 +892,12 @@ template <::foundation::core::TextView const& Protocol>
 /// record holds no session of it links nothing.
 inline void link(endpoint_id first, endpoint_id second) noexcept {
     if (!detail::is_current(first) || !detail::is_current(second)) return;
-    detail::record_at_(record_index(first)).peer.store_release(std::to_underlying(second));
-    detail::record_at_(record_index(second)).peer.store_release(std::to_underlying(first));
+    detail::with_record_(record_index(first), [second](detail::endpoint_record& record) noexcept {
+        record.peer.store_release(std::to_underlying(second));
+    });
+    detail::with_record_(record_index(second), [first](detail::endpoint_record& record) noexcept {
+        record.peer.store_release(std::to_underlying(first));
+    });
 }
 
 // What a handle at End keeps of the record that the step into End
@@ -881,13 +942,14 @@ namespace detail {
 // holds.  The end of the generation frees the record, or retires it after
 // its last generation, and a retired record goes on no free list.
 inline void end_session_(endpoint_id endpoint) noexcept {
-    endpoint_record& record = record_at_(record_index(endpoint));
     // The state of the record is the generation of the key, so the word is
     // a live generation of own data.
     const live_generation live = record_state::of_own_word(generation_word(endpoint)).live_of_own_slot();
-    record.owner.store_release(0);
-    record.peer.store_release(0);
-    record.state.store_release(live.ended().raw());
+    with_record_(record_index(endpoint), [live](endpoint_record& record) noexcept {
+        record.owner.store_release(0);
+        record.peer.store_release(0);
+        record.state.store_release(live.ended().raw());
+    });
     if (live.freed().is_some()) push_free(record_index(endpoint));
 }
 
@@ -908,8 +970,7 @@ inline void release(endpoint_id endpoint) noexcept {
 /// record holds no session of it releases nothing and gives the empty mark.
 [[nodiscard]] inline channel_mark release_marked(endpoint_id endpoint) noexcept {
     if (!detail::is_current(endpoint)) return {};
-    const channel_mark mark{endpoint,
-                            detail::id_of_own_word(detail::record_at_(record_index(endpoint)).peer.load_acquire())};
+    const channel_mark mark{endpoint, detail::id_of_own_word(detail::read_peer_word_(record_index(endpoint)))};
     detail::end_session_(endpoint);
     return mark;
 }
@@ -947,7 +1008,8 @@ struct session_ref {
 [[gnu::cold, gnu::noinline]] inline thread_slot note_holder(endpoint_id endpoint) noexcept {
     const std::uint64_t token = detail::owner_token();
     if (detail::is_current(endpoint)) {
-        detail::record_at_(record_index(endpoint)).owner.store_release(token);
+        detail::with_record_(record_index(endpoint),
+                             [token](detail::endpoint_record& record) noexcept { record.owner.store_release(token); });
         detail::remember_held(token, endpoint);
     }
     return current_thread_slot();
@@ -968,8 +1030,9 @@ struct record_site {
 /// holds no session of it gives no file.
 [[nodiscard]] inline record_site site_of(endpoint_id endpoint) noexcept {
     if (!detail::is_current(endpoint)) return {};
-    const detail::endpoint_record& record = detail::record_at_(record_index(endpoint));
-    return {record.site_file.load_acquire(), record.site_line.load_acquire()};
+    return detail::with_record_(record_index(endpoint), [](detail::endpoint_record const& record) noexcept {
+        return record_site{record.site_file.load_acquire(), record.site_line.load_acquire()};
+    });
 }
 
 /// The number of records live now, for tests.  Complexity: linear in the
@@ -1062,9 +1125,11 @@ public:
         endpoint_ = endpoint;
         self_ = self;
         detail::check_wait_order(self, endpoint_);
-        detail::thread_record& me = detail::thread_at_(detail::index_of(self));
-        wait_epoch_ = me.wait_epoch.fetch_add_acq_rel(1) + 1;
-        me.blocked_on.store_release(std::to_underlying(endpoint_));
+        wait_epoch_ = detail::with_thread_(detail::index_of(self), [endpoint](detail::thread_record& me) noexcept {
+            const std::uint64_t epoch = me.wait_epoch.fetch_add_acq_rel(1) + 1;
+            me.blocked_on.store_release(std::to_underlying(endpoint));
+            return epoch;
+        });
     }
 
     wait_scope(const wait_scope&) = delete("a wait belongs to one frame of one thread");
@@ -1075,7 +1140,8 @@ public:
     /// Publishes that the thread waits no more.
     ~wait_scope() {
         if (!names_a_record(endpoint_)) return;
-        detail::thread_at_(detail::index_of(self_)).blocked_on.store_release(0);
+        detail::with_thread_(detail::index_of(self_),
+                             [](detail::thread_record& me) noexcept { me.blocked_on.store_release(0); });
     }
 
     /// Pauses once.  Each polls_per_trace_point-th poll of a tracked scope is
