@@ -29,6 +29,7 @@ struct AuxiliaryRecord {
     std::uint64_t minimum_signal_stack = 0;
     std::uint64_t hardware_caps2 = 0;
     std::uint64_t clock_ticks_per_second = 0;
+    std::uint64_t vdso_image = 0;
 };
 
 // The record of the start-up hook.  One copy in each library is correct: the
@@ -58,14 +59,16 @@ constinit AuxiliaryRecord auxiliary_at_load{};
         if (type == AT_MINSIGSTKSZ) record.minimum_signal_stack = value;
         if (type == AT_HWCAP2) record.hardware_caps2 = value;
         if (type == AT_CLKTCK) record.clock_ticks_per_second = value;
+        if (type == AT_SYSINFO_EHDR) record.vdso_image = value;
     }
     return record;
 }
 
 // The read of the vector.  The priority 102 comes after the start-up check of
 // the kernel floor (101), so the raw calls run on a kernel that the check
-// admitted.  It comes before the hook of the spin hint (104), which reads the
-// entry hardware_caps2, and before each constructor with no priority.
+// admitted.  It comes before the hook of the vDSO (103), which reads the entry
+// vdso_image, before the hook of the spin hint (104), which reads the entry
+// hardware_caps2, and before each constructor with no priority.
 [[gnu::constructor(102)]] void read_auxiliary_at_start() noexcept { auxiliary_at_load = read_auxiliary_record(); }
 
 }  // namespace
@@ -84,6 +87,9 @@ core::Option<std::uint64_t> read_auxiliary(AuxiliaryEntry entry) noexcept {
             break;
         case AuxiliaryEntry::clock_ticks_per_second:
             value = auxiliary_at_load.clock_ticks_per_second;
+            break;
+        case AuxiliaryEntry::vdso_image:
+            value = auxiliary_at_load.vdso_image;
             break;
         default:
             break;

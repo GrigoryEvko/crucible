@@ -37,6 +37,10 @@ enum class AuxiliaryEntry : std::uint8_t {
     // The ticks in one second of the clock that procfs counts in, such as
     // the columns of /proc/stat and the times of times(2) (AT_CLKTCK).
     clock_ticks_per_second,
+    // The address of the ELF header of the vDSO that the kernel maps into
+    // the process (AT_SYSINFO_EHDR).  A process with no vDSO has no such
+    // entry.  The vDSO door of foundation/os/Vdso.h reads the image there.
+    vdso_image,
 };
 
 // The value of ENTRY that the start-up hook kept.  The Option is empty when

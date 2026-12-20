@@ -93,12 +93,14 @@ void test_closes_each_descriptor() {
 void test_keeps_the_auxiliary_vector() {
     constexpr std::uint64_t kPageSizeType = 6;
     constexpr std::uint64_t kClockTickType = 17;
+    constexpr std::uint64_t kVdsoImageType = 33;
     constexpr std::size_t kEntryBytes = 16;
     constexpr std::size_t kWordBytes = 8;
     core::FixedText<4096> auxiliary;
     CRUCIBLE_FATAL_INVARIANT(os::read_file(kTest.io, kTest.block, "/proc/self/auxv", auxiliary).is_ok());
     std::uint64_t page_size = 0;
     std::uint64_t clock_ticks = 0;
+    std::uint64_t vdso_image = 0;
     std::uint64_t type = 0;
     std::uint64_t value = 0;
     std::size_t position = 0;
@@ -113,6 +115,7 @@ void test_keeps_the_auxiliary_vector() {
         if (in_entry == kEntryBytes - 1) {
             if (type == kPageSizeType) page_size = value;
             if (type == kClockTickType) clock_ticks = value;
+            if (type == kVdsoImageType) vdso_image = value;
             type = 0;
             value = 0;
         }
@@ -121,6 +124,8 @@ void test_keeps_the_auxiliary_vector() {
     CRUCIBLE_FATAL_INVARIANT(page_size > 0 && clock_ticks > 0);
     CRUCIBLE_FATAL_INVARIANT(os::read_auxiliary(os::AuxiliaryEntry::page_size).value_or(0) == page_size);
     CRUCIBLE_FATAL_INVARIANT(os::read_auxiliary(os::AuxiliaryEntry::clock_ticks_per_second).value_or(0) == clock_ticks);
+    // A process with no vDSO has no entry, and the door then gives no value.
+    CRUCIBLE_FATAL_INVARIANT(os::read_auxiliary(os::AuxiliaryEntry::vdso_image).value_or(0) == vdso_image);
 }
 
 // A path holds each piece in order, and its CText reads the same characters.
