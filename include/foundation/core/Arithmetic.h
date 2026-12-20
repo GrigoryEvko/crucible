@@ -39,6 +39,10 @@
 //                                           result
 //   widening_mul(a, b)                     the full product of two unsigned
 //                                           values, as two halves
+//   divide_wide(high, low, c)               the quotient of the word of 128
+//                                           bits high:low by c.  A high half
+//                                           at or past c, whose quotient
+//                                           passes 64 bits, ends the process
 //   checked_mul_div(a, b, c)                the floor of a * b / c for an
 //                                           unsigned type, from the exact
 //                                           product, or no value for a zero
@@ -131,14 +135,16 @@
 // the type exactly when the high half of the product is below c, so one
 // compare refuses each quotient past the type before the division.  A
 // product with a high half of zero takes one division of 64 bits.  Each
-// other product takes the division of 128 bits by 64 bits of libgcc, whose
-// last step on x86_64 is one divq.  A narrower type takes its product in 64
-// bits.  The result is an integer function of the operands, so it has the
+// other product takes divide_wide, the door of the base to the division of
+// 128 bits by 64 bits of foundation/os/DivideWide.h: one divq on x86_64, and
+// two udiv or a long division of 64 steps on aarch64.  So the base calls no
+// __udivti3 of libgcc.  A narrower type takes its product in 64 bits.  The result is an integer function of the operands, so it has the
 // same bits on each target, where a float or a long double does not.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Number.h>
+#include <foundation/os/DivideWide.h>
 
 #include <compare>
 #include <concepts>
@@ -449,6 +455,20 @@ template <UnsignedInteger T>
     }
 }
 
+// The quotient of the word of 128 bits high:low by divisor, through the door
+// of the ISA of foundation/os/DivideWide.h.  The quotient fits 64 bits
+// exactly when the high half is below the divisor, so a high half at or past
+// the divisor, and with it the divisor 0, ends the process.  A caller whose
+// operands can pass the bound tests it first, as checked_mul_div does.
+// Complexity: one divq on x86_64.
+[[nodiscard]] constexpr std::uint64_t divide_wide(std::uint64_t high, std::uint64_t low,
+                                                  std::uint64_t divisor) noexcept {
+    if (high >= divisor) [[unlikely]] {
+        fatal("divide_wide got a high half at or past the divisor, so the quotient passes 64 bits");
+    }
+    return ::foundation::os::detail::divide_wide_word(high, low, divisor);
+}
+
 template <UnsignedInteger T>
 [[nodiscard]] constexpr Option<T> checked_mul_div(T left, T right, T divisor) noexcept {
     if (divisor == T{0}) return none;
@@ -456,8 +476,7 @@ template <UnsignedInteger T>
         WideProduct<T> const product = widening_mul(left, right);
         if (product.high >= divisor) return none;
         if (product.high == T{0}) return Option<T>::some(static_cast<T>(product.low / divisor));
-        detail::WideWord const wide = (static_cast<detail::WideWord>(product.high) << 64) | product.low;
-        return Option<T>::some(static_cast<T>(wide / divisor));
+        return Option<T>::some(static_cast<T>(divide_wide(product.high, product.low, divisor)));
     } else {
         std::uint64_t const quotient = (std::uint64_t{left} * std::uint64_t{right}) / std::uint64_t{divisor};
         if (quotient > std::uint64_t{max_of<T>}) return none;

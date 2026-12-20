@@ -441,6 +441,7 @@ using ::foundation::core::checked_shl;
 using ::foundation::core::checked_shr;
 using ::foundation::core::checked_sub;
 using ::foundation::core::div_ceil;
+using ::foundation::core::divide_wide;
 using ::foundation::core::gcd;
 using ::foundation::core::midpoint;
 using ::foundation::core::mul_div_floor;

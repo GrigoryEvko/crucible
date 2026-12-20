@@ -1369,6 +1369,12 @@ PROBES: tuple[Probe, ...] = (
         "toward its first operand, so it compares the two and multiplies the half difference by the sign",
     ),
     Probe("scalar_widening_mul", "widening_mul is one mul, and the low and the high half come back in rax and rdx"),
+    Probe(
+        "scalar_divide_wide",
+        "divide_wide of 128 bits by 64 bits is the one divq of the raw form and no call of __udivti3.  The family "
+        "tests that the high half is below the divisor first, into the cold report of fatal, so the divq never faults",
+        checks=("fatal",),
+    ),
     Probe("scalar_min_float", "min of two doubles is the one compare and the one select of std::min"),
     Probe(
         "scalar_clamp_bounds",

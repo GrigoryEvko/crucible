@@ -1803,6 +1803,12 @@ protocol_decode(fixy::View<std::byte const, 16> image) noexcept {
     return fixy::midpoint(first, second);
 }
 
+// The quotient of a word of 128 bits by a word, with the high half below the
+// divisor.
+[[gnu::used]] std::uint64_t scalar_divide_wide(std::uint64_t high, std::uint64_t low, std::uint64_t divisor) noexcept {
+    return ::foundation::core::divide_wide(high, low, divisor);
+}
+
 [[gnu::used]] ::foundation::core::WideProduct<std::uint64_t> scalar_widening_mul(std::uint64_t left,
                                                                                  std::uint64_t right) noexcept {
     return ::foundation::core::widening_mul(left, right);
@@ -3250,6 +3256,18 @@ struct RawWideProduct final {
     std::uint64_t low;
     std::uint64_t high;
 };
+
+// The raw division of 128 bits by 64 bits is the one divq of RDX:RAX, which
+// the caller keeps below the divisor in its high half.  A division of
+// unsigned __int128 would call __udivti3 of libgcc, and the rule refuses a
+// family side that adds a division that its raw side lacks.
+[[gnu::used]] std::uint64_t scalar_divide_wide_raw(std::uint64_t high, std::uint64_t low,
+                                                   std::uint64_t divisor) noexcept {
+    std::uint64_t quotient = low;
+    std::uint64_t remainder = high;
+    __asm__("divq %[divisor]" : "+a"(quotient), "+d"(remainder) : [divisor] "rm"(divisor) : "cc");
+    return quotient;
+}
 
 [[gnu::used]] RawWideProduct scalar_widening_mul_raw(std::uint64_t left, std::uint64_t right) noexcept {
     __extension__ using Wide = unsigned __int128;

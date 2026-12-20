@@ -7,12 +7,15 @@
 // saturating form is the exact result clamped to the limits.  A zero divisor
 // of saturating_div ends the process.  checked_mul_div agrees with a long
 // division of the exact product, and mul_div_floor ends the process for a
-// zero divisor and for a quotient past the type.  midpoint is the floor of
+// zero divisor and for a quotient past the type.  divide_wide agrees with the
+// division of unsigned __int128 over the edges and a drawn sweep, and it ends
+// the process for a high half at or past the divisor.  midpoint is the floor of
 // the exact mean in each order of its operands.  A strict form and
 // Strict<T> give the exact result where it fits, and each other input ends
 // the process with the operands in the report.
 
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 
 #include <foundation/Platform.h>
@@ -422,6 +425,46 @@ void test_mul_div_against_long_division(Test const& test, PropertyPlan const& pl
     });
 }
 
+// True when divide_wide gives the quotient of the division of unsigned
+// __int128 for high:low by divisor, with high below divisor.  The operands
+// pass through opaque, so the door runs its instruction and no constant
+// folds.
+[[nodiscard]] bool agrees_on_divide_wide(std::uint64_t high, std::uint64_t low, std::uint64_t divisor) noexcept {
+    Unsigned128 const dividend = (Unsigned128{high} << 64) | Unsigned128{low};
+    std::uint64_t const expected = static_cast<std::uint64_t>((dividend / divisor) & core::max_of<std::uint64_t>);
+    return core::divide_wide(opaque(high), opaque(low), opaque(divisor)) == expected;
+}
+
+// divide_wide agrees with the division of unsigned __int128: over the edges
+// of the divisor (1, 3, 2^32 - 1, 2^32, 2^32 + 1, 2^63 and 2^64 - 1) with a
+// high half of zero, of one and of the divisor less one, and over the drawn
+// triples of a property, whose divisors take each magnitude.
+void test_divide_wide_against_wide_division(Test const& test, PropertyPlan const& plan) {
+    std::uint64_t const top = core::max_of<std::uint64_t>;
+    core::FixedArray<std::uint64_t, 7> const divisors{std::uint64_t{1},
+                                                      std::uint64_t{3},
+                                                      std::uint64_t{0xFFFFFFFF},
+                                                      std::uint64_t{1} << 32,
+                                                      (std::uint64_t{1} << 32) + 1,
+                                                      std::uint64_t{1} << 63,
+                                                      top};
+    core::FixedArray<std::uint64_t, 4> const lows{std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x123456789ABCDEF},
+                                                  top};
+    for (std::uint64_t const divisor : divisors) {
+        for (std::uint64_t const low : lows) {
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_divide_wide(0, low, divisor));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_divide_wide(divisor - 1, low, divisor));
+            if (divisor > 1) CRUCIBLE_FATAL_INVARIANT(agrees_on_divide_wide(1, low, divisor));
+        }
+    }
+    property(test, plan, "divide_wide agrees with the division of 128 bits", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const drawn = draw.magnitude<std::uint64_t>();
+        std::uint64_t const divisor = drawn == 0 ? std::uint64_t{1} : drawn;
+        std::uint64_t const high = draw.integer<std::uint64_t>(std::uint64_t{0}, divisor - 1);
+        return agrees_on_divide_wide(high, draw.word(), divisor);
+    });
+}
+
 // gcd agrees with the algorithm of Euclid, also at the minimum of a signed
 // type.
 template <class T>
@@ -513,6 +556,24 @@ void test_mul_div_floor_ends(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(
         core::mul_div_floor(opaque(core::max_of<std::uint64_t>), std::uint64_t{2}, std::uint64_t{2})
         == core::max_of<std::uint64_t>);
+}
+
+// divide_wide ends the process for a high half at the divisor and past it,
+// whose quotient passes 64 bits, and for the divisor 0, before its
+// instruction runs.
+void test_divide_wide_ends(::fixy::TestRunnerCtx const& test) {
+    using ::fixy::check::expect_dies;
+    ::foundation::core::TextView const reason{
+        "foundation: fatal: divide_wide got a high half at or past the divisor, so the quotient passes 64 bits"};
+    expect_dies(
+        test, [] noexcept { (void)core::divide_wide(opaque(std::uint64_t{5}), std::uint64_t{0}, std::uint64_t{5}); },
+        reason);
+    expect_dies(
+        test, [] noexcept { (void)core::divide_wide(opaque(std::uint64_t{9}), std::uint64_t{0}, std::uint64_t{5}); },
+        reason);
+    expect_dies(
+        test, [] noexcept { (void)core::divide_wide(opaque(std::uint64_t{0}), std::uint64_t{7}, std::uint64_t{0}); },
+        reason);
 }
 
 using StrictInt32 = core::Strict<std::int32_t>;
@@ -646,8 +707,10 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_widening_mul(test, plan);
     test_gcd_against_euclid(test, plan);
     test_mul_div_against_long_division(test, plan);
+    test_divide_wide_against_wide_division(test, plan);
     test_saturating_div_ends_on_zero(test);
     test_mul_div_floor_ends(test);
+    test_divide_wide_ends(test);
     test_strict_sums_end(test);
     test_strict_refusals_end(test);
     test_strict_report_names_the_caller(test);
