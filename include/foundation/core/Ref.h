@@ -69,12 +69,19 @@
 // result of the body holds no borrow, and the body reaches no writer of a Box
 // of its type (the read frame of a Box below).
 //
-// C++ keeps a moved-from object alive, and no type can refuse its use.  So
-// each access tests for the object in each build, and a Box with no object
-// ends the process through fatal().  The test is one compare with a branch
-// to a cold call.  A loop that reads the object many times runs in the body
-// of with_view or of with_mut, which test the Box one time and lend the
-// object as a reference with no test.
+// C++ keeps a moved-from object alive, and no type can refuse its use.  The
+// use-after-move guard refuses each use that it can see, at compile time.  A
+// use that slips past it, through a second name, reads the object at the
+// address zero.  An object of at most null_page_bytes bytes lies in the null
+// page of foundation/Platform.h, which no process maps, so the read faults,
+// and the read doors test no address.  A start-up check proves the page on
+// each host.  For an empty class and for an object of more bytes, each access
+// tests for the object in each build, and a Box with no object ends the
+// process through fatal().  The test is one compare with a branch to a cold
+// call.  A loop that reads the object many times runs in the body of
+// with_view or of with_mut, which test the Box one time and lend the object
+// as a reference with no test.  The doors that give the object away, to a
+// Hole or to a word, test it at each size, because they read no byte first.
 //
 // A Box moves to another thread through a ring of cells as a BoxCell (the
 // word of a Box below).  release_to_word gives the object to a linear word
@@ -92,10 +99,12 @@
 //
 // A Hole is linear, and consume() is its drop door.  The destructor also
 // gives the storage back, so a Hole that a path drops does not leak.  A move
-// leaves the source empty, and each spend of an empty Hole ends the process
-// through fatal().  No constructor of a Hole takes a pointer: one allocates
-// the storage, and one takes the storage of a Box.  The two constructors
-// take the key that only HoleDoor builds.
+// leaves the source empty.  The rule must-consume refuses a second spend at
+// compile time.  A consume of an empty Hole gives nothing back, and the
+// mint of a Box in an empty Hole ends the process through fatal().  No
+// constructor of a Hole takes a pointer: one allocates the storage, and one
+// takes the storage of a Box.  The two constructors take the key that only
+// HoleDoor builds.
 //
 // Box and Hole name each other.  Each declaration of the two stands in this
 // header with its definition, so a unit that sees one declaration also sees
@@ -107,6 +116,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -1054,6 +1064,19 @@ template <class T>
 concept CompleteBoxPayload =
     BoxPayload<T> && requires { sizeof(T); } && !std::is_abstract_v<T> && std::is_nothrow_destructible_v<T>;
 
+namespace detail {
+
+// True when each read of a byte of an object of T through the address zero
+// lies in the null page of foundation/Platform.h, which no process maps.  A
+// read of the object of a Box that holds no object then faults, so the read
+// doors of the Box test no address.  An empty class has no byte that a read
+// reaches, so a call on it would pass with no fault, and its Box keeps the
+// test, as the Box of an object of more bytes than the page does.
+template <class T>
+inline constexpr bool reads_fault_at_null = !std::is_empty_v<T> && sizeof(T) <= ::foundation::null_page_bytes;
+
+}  // namespace detail
+
 // The size and the alignment of a Hole: the facts of a layout of the two
 // constants (foundation/alloc/Layout.h), so a size of at least one byte, an
 // alignment that is a power of two, and storage of at most kMaxBlockBytes.
@@ -1573,12 +1596,27 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
     using Core = OwnerCore<State, Box>;
 
     // A moved-from or consumed Box holds no object.  The use-after-move
-    // guard refuses a use of it that it can see, and each build tests it
-    // here.  The door always inlines, so the cold path of each read calls the
-    // fatal exit itself.  A split part of the door that two reads of one unit
-    // share would put a call of that part, not of the fatal exit, on the
-    // cold path.
+    // guard refuses a use of it that it can see.  A read that slips past the
+    // guard, through a second name, reads the object at the address zero.
+    // For an object in the null page (reads_fault_at_null), that read
+    // faults, so the door tests no address.  For each other object, each
+    // build tests the address here.  The door always inlines, so the cold
+    // path of each read calls the fatal exit itself.  A split part of the
+    // door that two reads of one unit share would put a call of that part,
+    // not of the fatal exit, on the cold path.
     [[nodiscard]] CRUCIBLE_INLINE T* held_() const noexcept {
+        if constexpr (!detail::reads_fault_at_null<T>) {
+            return given_object_();
+        } else {
+            return this->state_.object;
+        }
+    }
+
+    // The object of a Box that a door reads or gives away, with a test of the
+    // address in each build and at each size.  A door that gives the address
+    // to a Hole or to a word reads no byte of the object before it, so no
+    // fault would stop it.
+    [[nodiscard]] CRUCIBLE_INLINE T* given_object_() const noexcept {
         if (this->state_.object == nullptr) [[unlikely]] {
             fatal("a borrow of a Box that holds no object: the Box was moved from or consumed");
         }
@@ -1596,7 +1634,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
     // before the end of the object starts, so code of the object that reaches
     // the Box finds no ended object.
     [[nodiscard]] void* vacate_() noexcept {
-        T* const object = held_();
+        T* const object = given_object_();
         this->state_.object = nullptr;
         object->~T();
         return static_cast<void*>(object);
@@ -1687,7 +1725,7 @@ public:
     template <class Authority>
         requires DroppableBoxPayload<T>
     [[nodiscard]] BoxWord<T, Authority> release_to_word(box_word_key<Authority> const& /*key*/) && noexcept {
-        T* const object = held_();
+        T* const object = given_object_();
         this->state_.object = nullptr;
         return BoxWord<T, Authority>{object};
     }
@@ -1731,14 +1769,19 @@ public:
 
     // Moves the object out, destroys the moved-from object, and frees the
     // storage.  The Box holds no object before the move starts, so code of the
-    // object that reaches the Box changes no object that moves.  The constraint
-    // reads T only at a call, because consume is a template.  So an Option of a
-    // Box of a declared type can read the members of the Box with no error.
+    // object that reaches the Box changes no object that moves.  A consume of
+    // a Box that holds no object reads the object at the address zero, which
+    // faults for an object in the null page (reads_fault_at_null), and each
+    // build tests the address of each other object.  The constraint reads T
+    // only at a call, because consume is a template.  So an Option of a Box of
+    // a declared type can read the members of the Box with no error.
     template <class Payload = T>
         requires std::same_as<Payload, T> && std::is_nothrow_move_constructible_v<Payload>
     [[nodiscard]] T consume() && noexcept {
-        if (this->state_.object == nullptr) [[unlikely]] {
-            fatal("consume of a Box that holds no object: the Box was moved from or consumed");
+        if constexpr (!detail::reads_fault_at_null<T>) {
+            if (this->state_.object == nullptr) [[unlikely]] {
+                fatal("consume of a Box that holds no object: the Box was moved from or consumed");
+            }
         }
         State held = this->take_state_();
         T taken(static_cast<T&&>(*held.object));
@@ -2226,8 +2269,9 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetim
     template <BoxPayload T>
     friend class Box;
 
-    // The storage of a Hole that a path spends.  A moved-from or spent Hole
-    // holds none, and each build tests it here.
+    // The storage of a Hole that a Box takes.  A moved-from or spent Hole
+    // holds none, and each build tests it here at each size, because the
+    // build of an object at a null address does not promise a fault.
     [[nodiscard]] void* held_() const noexcept {
         if (this->state_.storage == nullptr) [[unlikely]] {
             fatal("a spend of a Hole that holds no storage: the Hole was moved from or spent");
@@ -2264,11 +2308,11 @@ public:
     Hole& operator=(Hole const&) = delete("a Hole owns its storage alone: a copy would free the storage two times");
 
     // Gives the storage back to the allocation door.  The Hole is then
-    // empty.
-    [[= ::foundation::linear::drop_door{}]] void consume() && noexcept {
-        static_cast<void>(held_());
-        this->reset_();
-    }
+    // empty.  The rule must-consume refuses a second spend of a Hole at
+    // compile time.  A spend that slips past it, through a second name, finds
+    // no storage and gives nothing back, because the release tests the
+    // storage, so the door tests nothing.
+    [[= ::foundation::linear::drop_door{}]] void consume() && noexcept { this->reset_(); }
 };
 
 // The gate of the mint of a Hole from the allocation capability.

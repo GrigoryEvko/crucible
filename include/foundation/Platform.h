@@ -58,6 +58,25 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
               "foundation supports little-endian targets only. Before you add a big-endian target, audit each file "
               "format and wire format that the tree reads or writes as raw bytes, and each hash of raw bytes.");
 
+// The null page
+//   No process maps the first null_page_bytes bytes from the address zero:
+//   the smallest page of x86-64 and of aarch64.  So a read of an object of at
+//   most that size through a null address faults, and some doors of the base
+//   test no address: the read of a Box that holds no object
+//   (foundation/core/Ref.h), and the read of a ViewMut of a fixed extent that
+//   gave its run up (foundation/core/Region.h).  Each unit compiles with
+//   -fno-delete-null-pointer-checks (cmake/CodeFlags.cmake), so GCC emits
+//   each such read as a load and drops no later test of the address.  The
+//   host setting vm.mmap_min_addr gives the lowest address that a process
+//   can map, and a process with the rights to map page zero would break the
+//   fact.  The start-up check of foundation/os/NullPage.h reads the setting
+//   one time, and it ends the process when the setting is below this size.
+namespace foundation {
+
+inline constexpr std::size_t null_page_bytes = 4096;
+
+}  // namespace foundation
+
 // GCC gives two interference sizes as predefined macros.  For each x86
 // target, GCC sets the two sizes to 64.  For an aarch64 core whose GCC tuning
 // gives an L1 line, GCC sets the two sizes to that line.  For each other

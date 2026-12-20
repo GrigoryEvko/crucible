@@ -73,6 +73,20 @@ static_assert(detail::option_form_of<Box<Hole<8, 8>>> == detail::OptionForm::own
 // Only the reader of the niche builds the key of the empty Box.
 static_assert(!std::is_default_constructible_v<emptied_key<Box<int>>>);
 
+// The read doors of a Box test no address for an object in the null page of
+// foundation/Platform.h, whose read through the address zero faults.  An
+// object of more bytes and an object with no byte keep the test.
+struct EmptyObject {};
+struct PageObject {
+    FixedArray<unsigned char, ::foundation::null_page_bytes> bytes{};
+};
+struct LargerObject {
+    FixedArray<unsigned char, ::foundation::null_page_bytes + 1> bytes{};
+};
+static_assert(detail::reads_fault_at_null<int> && detail::reads_fault_at_null<EndsWithCode>);
+static_assert(detail::reads_fault_at_null<PageObject> && !detail::reads_fault_at_null<LargerObject>);
+static_assert(!detail::reads_fault_at_null<EmptyObject>);
+
 // No pointer converts to a Box.
 static_assert(!std::is_constructible_v<Box<int>, int*>);
 static_assert(!std::is_convertible_v<int*, Box<int>>);

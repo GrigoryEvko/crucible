@@ -465,6 +465,7 @@ add_library(foundation STATIC
   src/foundation/os/Hypervisor.cpp
   src/foundation/os/Intercepted.cpp
   src/foundation/os/KernelFallbacks.cpp
+  src/foundation/os/NullPage.cpp
   src/foundation/os/PageSource.cpp
   src/foundation/os/Poison.cpp
   src/foundation/os/ProcessPath.cpp
@@ -503,9 +504,11 @@ target_link_libraries(foundation INTERFACE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundat
 # file door, the door of the paths of the process that the file door opens
 # through, the root set whose roots the named files of that door open
 # beneath, the sink write of the Report family, the report of the fallback
-# rows that the init door writes, the abort door and the raw system call
-# primitive under them.  These sources call only functions of the
-# C library and the primitive, so they need no archive of the toolchain.  A
+# rows that the init door writes, the abort door, the raw system call
+# primitive under them, and the start-up check of the null page that the
+# start-up check of the primitive calls.  These sources call only functions
+# of the C library and the primitive, so they need no archive of the
+# toolchain.  A
 # target that compiles the base code with its own flags, and links no
 # libfoundation.a of the flags of the build, compiles this list: the timing
 # harness and the taint tests of test/ct, and the level probe of the vessel.
@@ -516,6 +519,7 @@ set(CRUCIBLE_HANDLER_SOURCES
   ${CMAKE_SOURCE_DIR}/src/foundation/os/Abort.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/File.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/KernelFallbacks.cpp
+  ${CMAKE_SOURCE_DIR}/src/foundation/os/NullPage.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/ProcessPath.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/ReportSink.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/RootSet.cpp

@@ -6,7 +6,9 @@
 // process before it works on the storage of the door that runs the code.
 //
 // Each death runs in a child process through expect_dies of the Check family,
-// which requires SIGABRT and the text of the refusal.
+// which requires SIGABRT and the text of the refusal.  A read of a Box that
+// holds no object reads the null page, and its death runs through
+// expect_null_read_ends.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -73,6 +75,10 @@ enum class Turn : std::uint8_t {
 constinit Turn turn_at_end = Turn::Nothing;
 constinit Turn turn_at_move = Turn::Nothing;
 
+// The sum of the labels that the reads of the box gave.  A read whose value no
+// code uses can leave the code, so each read adds its label here.
+constinit std::uint64_t labels_read = 0;
+
 void take_turn(Turn& turn) noexcept;
 
 // An object of the box and an element of the two arrays.  The mint of a
@@ -136,8 +142,8 @@ void take_turn(Turn& turn) noexcept {
         default:
             return;
         case Turn::ReadBox:
-            static_cast<void>(
-                core::with_view(reached_box(), [](Turning const& reached) noexcept { return reached.label(); }));
+            labels_read +=
+                core::with_view(reached_box(), [](Turning const& reached) noexcept { return reached.label(); });
             return;
         case Turn::ReplaceBox:
             reached_box() = make_box(2);
@@ -157,11 +163,10 @@ void take_turn(Turn& turn) noexcept {
     }
 }
 
-constexpr ::fixy::TextView kEmptyBox{"a borrow of a Box that holds no object: the Box was moved from or consumed"};
-
 // A consume empties the Box before the object moves, so a new object that the
 // move puts into the Box stays.  A Hole takes the storage of a Box that holds no
-// object before the old object ends.
+// object before the old object ends.  So the read of the Box by the end of the
+// object reads the object at the address zero, in the null page, and faults.
 void test_the_code_of_an_object_finds_an_empty_box() {
     reached_box() = make_box(1);
     turn_at_move = Turn::ReplaceBox;
@@ -170,14 +175,11 @@ void test_the_code_of_an_object_finds_an_empty_box() {
         core::with_view(reached_box(), [](Turning const& reached) noexcept { return reached.label(); });
     CRUCIBLE_TEST_ASSERT(kTest, taken.label() == 1 && reached_label == 2);
 
-    ::fixy::check::expect_dies(
-        kTest,
-        [] noexcept {
-            reached_box() = make_box(1);
-            turn_at_end = Turn::ReadBox;
-            core::mint_hole(std::move(reached_box())).consume();
-        },
-        kEmptyBox);
+    ::fixy::check::expect_null_read_ends(kTest, [] noexcept {
+        reached_box() = make_box(1);
+        turn_at_end = Turn::ReadBox;
+        core::mint_hole(std::move(reached_box())).consume();
+    });
     ::fixy::check::pass(kTest, "  test_the_code_of_an_object_finds_an_empty_box: PASSED\n");
 }
 
@@ -647,8 +649,13 @@ struct Holder<BoxTag> final {
     Holder(Holder const&) = delete("an element of the box names its holder");
     Holder& operator=(Holder const&) = delete("an element of the box names its holder");
 
+    // Reads the object of the box.  The end of the box emptied the box first,
+    // so the read of its end reads the object at the address zero, in the
+    // null page, and faults.  The read adds to labels_read, so it stays in the
+    // code.
     void read() const noexcept {
-        static_cast<void>(core::with_view(held, [](Ending<BoxTag> const& end) noexcept { return end.is_live(); }));
+        labels_read +=
+            core::with_view(held, [](Ending<BoxTag> const& end) noexcept { return end.is_live() ? 1U : 0U; });
     }
 };
 
@@ -746,7 +753,7 @@ void test_the_end_of_an_owner_empties_it_first() {
             holder.read();
         },
         ::fixy::TextView{"get_or_init of a Lazy runs in the code of its value, while the Lazy ends that value"});
-    ::fixy::check::expect_dies(kTest, [] noexcept { Holder<BoxTag> const holder{}; }, kEmptyBox);
+    ::fixy::check::expect_null_read_ends(kTest, [] noexcept { Holder<BoxTag> const holder{}; });
     ::fixy::check::pass(kTest, "  test_the_end_of_an_owner_empties_it_first: PASSED\n");
 }
 

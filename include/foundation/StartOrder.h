@@ -23,7 +23,8 @@
 // The steps, in their order:
 //   kernel_floor           foundation/os: the start-up check of the kernel
 //                          floor (KernelFloor.h), so each later raw call runs
-//                          on a kernel that the check admitted
+//                          on a kernel that the check admitted, and after it
+//                          the start-up check of the null page (NullPage.h)
 //   auxiliary_vector       foundation/os: the read of the auxiliary vector
 //                          (Auxiliary.h)
 //   vdso_functions         foundation/os: the addresses of the functions of

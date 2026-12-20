@@ -1,17 +1,20 @@
 // Tests of the door directory of the base floor: the file door of
-// foundation/os/File.h, the path of foundation/os/PathText.h and the kernel
-// floor of foundation/os/KernelFloor.h.  test_os_directory tests the doors of
+// foundation/os/File.h, the path of foundation/os/PathText.h, the kernel
+// floor of foundation/os/KernelFloor.h and the null page of
+// foundation/os/NullPage.h.  test_os_directory tests the doors of
 // foundation/os/Directory.h.
 //
 // The start-up check of the kernel floor runs before main in each program
-// that links the raw system call primitive, so this test runs only on a
-// kernel that the check admits.
+// that links the raw system call primitive, with the start-up check of the
+// null page, so this test runs only on a kernel and a host that the checks
+// admit.
 
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/File.h>
 #include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFallbacks.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/NullPage.h>
 #include <foundation/os/PathText.h>
 
 #include <foundation/Platform.h>
@@ -392,6 +395,27 @@ void test_mints_a_proof_only_for_an_admitted_flag() {
     CRUCIBLE_FATAL_INVARIANT(os::mint_flag_admitted<KernelFlag::resolve_beneath>(os::running_kernel()).is_some());
 }
 
+// The verdict of the start-up check of the null page for each kind of text of
+// the setting vm.mmap_min_addr.  The setting of this host passed the check
+// before main, so its text reads as guarded.
+void test_judges_each_lowest_map_address() {
+    using os::NullPageVerdict;
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("65536\n") == NullPageVerdict::guarded);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("4096\n") == NullPageVerdict::guarded);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("4096") == NullPageVerdict::guarded);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("4095\n") == NullPageVerdict::too_low);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("0\n") == NullPageVerdict::too_low);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("") == NullPageVerdict::unreadable);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("\n") == NullPageVerdict::unreadable);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("65536\n\n") == NullPageVerdict::unreadable);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address(" 65536\n") == NullPageVerdict::unreadable);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("-1\n") == NullPageVerdict::unreadable);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address("18446744073709551616\n") == NullPageVerdict::unreadable);
+    core::FixedText<32> setting{};
+    CRUCIBLE_FATAL_INVARIANT(os::read_file(kTest.io, kTest.block, "/proc/sys/vm/mmap_min_addr", setting).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(os::judge_lowest_map_address(setting.view()) == NullPageVerdict::guarded);
+}
+
 }  // namespace
 
 int main() {
@@ -412,5 +436,6 @@ int main() {
     test_reports_each_fallback_row_of_a_release();
     test_keeps_the_running_release();
     test_mints_a_proof_only_for_an_admitted_flag();
+    test_judges_each_lowest_map_address();
     return 0;
 }

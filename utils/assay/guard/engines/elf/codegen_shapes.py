@@ -1036,8 +1036,8 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "box_read",
-        "A read through the dereference of a Box adds one test and one branch to a call of the fatal exit",
-        checks=("fatal",),
+        "a read through the dereference of a Box is the raw read through a unique_ptr: the object lies in the null "
+        "page when the Box holds none, so the read faults there, and the Box tests no address",
     ),
     Probe(
         "immortal_read",

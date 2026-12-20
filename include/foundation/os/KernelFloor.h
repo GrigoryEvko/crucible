@@ -39,6 +39,8 @@
 // release text that does not start with MAJOR.MINOR, ends the process with
 // a message on standard error that names the two releases.  The check keeps
 // the release that it read for running_kernel(), and holds no other state.
+// After it admits the kernel, it runs the start-up check of the null page of
+// foundation/os/NullPage.h.
 //
 // Flags
 //   A flag is a word that a door passes in an argument of a call, such as an
@@ -104,6 +106,17 @@ struct KernelVersion {
 // when the release lacks no word.  The init door calls it with
 // running_kernel(), and a test calls it with a release that lacks rows.
 void report_kernel_fallbacks_once(KernelVersion running) noexcept;
+
+namespace detail {
+
+// The start-up check of the null page of foundation/os/NullPage.h, which
+// src/foundation/os/NullPage.cpp defines.  Only the start-up check of the
+// kernel floor calls it, after it admits the kernel.  A setting of
+// vm.mmap_min_addr of null_page_bytes or more returns, and each other
+// setting ends the process through fatal().
+void refuse_a_mapped_null_page_() noexcept;
+
+}  // namespace detail
 
 // A flag that a door of the base passes to the kernel.  The comment of each
 // enumerator names the word of the kernel header, and the door that passes

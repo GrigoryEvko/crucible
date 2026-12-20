@@ -4,9 +4,11 @@
 // expected text, and it ends the test for each other end: an exit, a
 // different text, and an end by a different signal.  A death test by a
 // signal passes for a fault and for an abort that it expects, and it ends
-// the test for an abort and an exit that it does not expect.  Each such
-// refusal runs inside an outer expect_dies, which requires the report of the
-// inner one.
+// the test for an abort and an exit that it does not expect.  A death test by
+// a null read passes for a fault and for a failed exit after the report of a
+// null pointer, and it ends the test for each other end.  Each such refusal
+// runs inside an outer expect_dies, which requires the report of the inner
+// one.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -26,6 +28,7 @@ namespace {
 
 using ::fixy::check::expect_dies;
 using ::fixy::check::expect_dies_by;
+using ::fixy::check::expect_null_read_ends;
 using ::fixy::check::pass;
 using ::fixy::signal::FatalSignal;
 
@@ -147,6 +150,40 @@ void other_end_than_the_signal_is_refused(::fixy::TestRunnerCtx const& test) {
     pass(test, "  other_end_than_the_signal_is_refused: PASSED\n");
 }
 
+// A fault ends the child by SIGSEGV, and the death test by a null read
+// passes.  So does an exit code that is not zero after a report that names a
+// null pointer, as the null check of a sanitizer ends a child.  A body that
+// returns, and an exit code with no such report, are refused.
+void death_by_a_null_read(::fixy::TestRunnerCtx const& test) {
+    expect_null_read_ends(test, [] noexcept { read_a_page_with_no_access(); });
+    expect_null_read_ends(test, [&test] noexcept {
+        ::fixy::report(::fixy::Sink::Err, "runtime error: load of null pointer of type 'int'\n");
+        ::fixy::process::exit_now(test, 1);
+    });
+    expect_dies(
+        test, [&test] noexcept { expect_null_read_ends(test, [] noexcept {}); },
+        ::fixy::TextView{"expect_null_read_ends: the child ended by the exit code 0"});
+    expect_dies(
+        test,
+        [&test] noexcept {
+            expect_null_read_ends(test, [&test] noexcept {
+                ::fixy::report(::fixy::Sink::Err, "an end with no read\n");
+                ::fixy::process::exit_now(test, 9);
+            });
+        },
+        ::fixy::TextView{"expect_null_read_ends: the child ended by the exit code 9"});
+    expect_dies(
+        test,
+        [&test] noexcept {
+            expect_null_read_ends(test, [&test] noexcept {
+                ::fixy::report(::fixy::Sink::Err, "runtime error: load of null pointer of type 'int'\n");
+                ::fixy::process::exit_now(test, 0);
+            });
+        },
+        ::fixy::TextView{"expect_null_read_ends: the child ended by the exit code 0"});
+    pass(test, "  death_by_a_null_read: PASSED\n");
+}
+
 // A Tally whose checks hold ends with no end of the test.
 void tally_of_held_checks_ends_quietly(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::run_counted_checks(test, "tally_of_held_checks", [](::fixy::check::Tally& checks) noexcept {
@@ -222,6 +259,7 @@ int main() {
     exit_with_text_is_refused(test);
     death_by_a_signal(test);
     other_end_than_the_signal_is_refused(test);
+    death_by_a_null_read(test);
     tally_of_held_checks_ends_quietly(test);
     tally_of_failed_checks_ends_at_close(test);
     run_of_holds_the_values(test);

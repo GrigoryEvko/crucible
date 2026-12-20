@@ -71,6 +71,24 @@ struct Pair {
     int second = 0;
 };
 
+// An object of more bytes than the null page of foundation/Platform.h, and an
+// object with no byte.  The Box of each tests the address of its object.
+struct LargeObject {
+    ::foundation::core::FixedArray<std::uint8_t, 2 * ::foundation::null_page_bytes> bytes{};
+};
+struct EmptyObject {};
+
+// Writes a number that a death test read, so the read stays in the code of
+// the child.  A read whose value no code uses can leave the code.
+void keep_read(int number) noexcept {
+    ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n", number);
+}
+
+// The text of the end of a read of a Box that holds no object and tests the
+// address of its object.
+constexpr ::foundation::core::TextView kEmptyBorrow{
+    "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"};
+
 // True when a Box of the reference kind gives a Ref of its object.
 template <class BoxReference>
 concept gives_view = requires(BoxReference&& box) { static_cast<BoxReference&&>(box).view(); };
@@ -210,67 +228,79 @@ void test_consume() {
     CRUCIBLE_FATAL_INVARIANT(mint_box<int>(alloc, 17).consume() == 17);
 }
 
-// The death test consumes a moved-from Box on purpose: it holds no object,
-// and the precondition ends the process.  The consume runs in a child through
-// expect_dies of the Check family.
+// The death test consumes a moved-from Box on purpose: it holds no object.
+// The object of a Box of an int lies in the null page, so the move of the
+// consume reads the page and faults (expect_null_read_ends of the Check
+// family).  The Box of a large object and the Box of an empty object test the
+// address, and the process ends through fatal().
 void test_consume_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
-    Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 1);
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    Box<int> source = mint_box<int>(alloc, 1);
     Box<int> target{std::move(source)};
-    ::fixy::check::expect_dies(
-        test, [&source] noexcept { static_cast<void>(std::move(source).consume()); },
-        ::foundation::core::TextView{
-            "foundation: fatal: consume of a Box that holds no object: the Box was moved from or consumed"});
+    ::fixy::check::expect_null_read_ends(test, [&source] noexcept { keep_read(std::move(source).consume()); });
     CRUCIBLE_FATAL_INVARIANT(*target == 1);
+    constexpr ::foundation::core::TextView empty_consume{
+        "foundation: fatal: consume of a Box that holds no object: the Box was moved from or consumed"};
+    Box<LargeObject> large = mint_box<LargeObject>(alloc);
+    Box<LargeObject> const large_target{std::move(large)};
+    ::fixy::check::expect_dies(
+        test, [&large] noexcept { static_cast<void>(std::move(large).consume()); }, empty_consume);
+    Box<EmptyObject> empty = mint_box<EmptyObject>(alloc);
+    Box<EmptyObject> const empty_target{std::move(empty)};
+    ::fixy::check::expect_dies(
+        test, [&empty] noexcept { static_cast<void>(std::move(empty).consume()); }, empty_consume);
 }
 
-// The death test borrows a moved-from Box on purpose: each build tests for
-// the object, so the borrow ends the process and reads no null pointer.  Each
+// The death test borrows a moved-from Box on purpose.  The object of a Box of
+// an int lies in the null page, so each read of a borrow faults.  The Box of
+// a large object and the Box of an empty object test for the object in each
+// build, so their borrow ends the process and reads no null pointer.  Each
 // body moves its own Box, so no body reads a Box that a different body moved.
 void test_borrow_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+        Box<int> const target{std::move(source)};
+        auto [value, back] =
+            ::foundation::core::with_mut(std::move(source), [](int& object) noexcept { return object; });
+        keep_read(value);
+    });
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+        Box<int> const target{std::move(source)};
+        keep_read(*source);
+    });
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+        Box<int> const& fixed_source = source;
+        Box<int> const target{std::move(source)};
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[consume-borrow-moved]: consume() and a borrow of a moved-from Box abort")
+        keep_read(::foundation::core::with_view(fixed_source, [](int const& object) noexcept { return object; }));
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    });
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
+        Box<int> const& fixed_source = source;
+        Box<int> const target{std::move(source)};
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-moved-aborts]: consume() and a borrow of a moved-from Box abort")
+        keep_read(*fixed_source);
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    });
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
-            Box<int> const target{std::move(source)};
-            static_cast<void>(
-                ::foundation::core::with_mut(std::move(source), [](int& object) noexcept { return object; }));
+            Box<LargeObject> source = mint_box<LargeObject>(::foundation::effects::testing::test().alloc);
+            Box<LargeObject> const target{std::move(source)};
+            keep_read(::foundation::core::with_view(source, [](LargeObject const&) noexcept { return 1; }));
         },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+        kEmptyBorrow);
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
-            Box<int> const target{std::move(source)};
-            static_cast<void>(*source);
+            Box<EmptyObject> source = mint_box<EmptyObject>(::foundation::effects::testing::test().alloc);
+            Box<EmptyObject> const target{std::move(source)};
+            static_cast<void>(::foundation::core::with_view(source, [](EmptyObject const&) noexcept { return 0; }));
         },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
-            Box<int> const& fixed_source = source;
-            Box<int> const target{std::move(source)};
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[consume-borrow-moved]: consume() and a borrow of a moved-from Box abort")
-            static_cast<void>(
-                ::foundation::core::with_view(fixed_source, [](int const& object) noexcept { return object; }));
-            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
-            Box<int> const& fixed_source = source;
-            Box<int> const target{std::move(source)};
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-moved-aborts]: consume() and a borrow of a moved-from Box abort")
-            static_cast<void>(*fixed_source);
-            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+        kEmptyBorrow);
 }
 
 // The frame door of a Box lends the object to a body and gives the Box back:
@@ -302,20 +332,24 @@ void test_frame_door() {
     static_cast<void>(pair_again);
 }
 
-// The frame door of a moved-from Box ends the process before the body runs,
-// as each access of a Box does.  The door runs in a child through expect_dies
-// of the Check family.
+// The frame door of a moved-from Box lends the object at the address zero,
+// and the write of the body faults, as each access of a Box of an object in
+// the null page does.  The frame of a Box of a large object ends the process
+// before the body runs.  The doors run in a child through the Check family.
 void test_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 4);
     Box<int> target{std::move(source)};
+    ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
+        static_cast<void>(::foundation::core::with_mut(std::move(source), [](int& object) noexcept { object = 5; }));
+    });
+    Box<LargeObject> large = mint_box<LargeObject>(::foundation::effects::testing::test().alloc);
+    Box<LargeObject> const large_target{std::move(large)};
     ::fixy::check::expect_dies(
         test,
-        [&source] noexcept {
-            static_cast<void>(
-                ::foundation::core::with_mut(std::move(source), [](int& object) noexcept { object = 5; }));
+        [&large] noexcept {
+            static_cast<void>(::foundation::core::with_mut(std::move(large), [](LargeObject&) noexcept {}));
         },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+        kEmptyBorrow);
     auto [value, target_back] =
         ::foundation::core::with_mut(std::move(target), [](int& object) noexcept { return object; });
     CRUCIBLE_FATAL_INVARIANT(value == 4);
@@ -348,18 +382,15 @@ void test_read_frame() {
     static_assert(sizeof(Box<Pair>) == sizeof(void*));
 }
 
-// The read frame of a moved-from Box ends the process before the body runs,
-// as operator* does.  The door runs in a child through expect_dies.
+// The read frame of a moved-from Box lends the object at the address zero,
+// and the read of the body faults, as operator* does.  The door runs in a
+// child through expect_null_read_ends.
 void test_read_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 4);
     Box<int> target{std::move(source)};
-    ::fixy::check::expect_dies(
-        test,
-        [&source] noexcept {
-            static_cast<void>(::foundation::core::with_view(source, [](int const& object) noexcept { return object; }));
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+    ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
+        keep_read(::foundation::core::with_view(source, [](int const& object) noexcept { return object; }));
+    });
     int const value = ::foundation::core::with_view(target, [](int const& object) noexcept { return object; });
     CRUCIBLE_FATAL_INVARIANT(value == 4);
 }
@@ -485,8 +516,9 @@ private:
 
 // The owner door gives the object of the Box in place: the address of the
 // borrow is the address of the object, and the door ends no object.  A
-// moved-from holder holds an empty Box, and the door ends the process, as
-// the frames do.  The door runs in a child through expect_dies.
+// moved-from holder holds an empty Box, and the read of its object faults, as
+// a read of each frame does.  The door runs in a child through
+// expect_null_read_ends.
 void test_owner_door(::fixy::TestRunnerCtx const& test) {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
@@ -497,10 +529,7 @@ void test_owner_door(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
         OwnerOfBox moved{std::move(owner)};
         CRUCIBLE_FATAL_INVARIANT(moved.label() == 6 && live_objects == 1);
-        ::fixy::check::expect_dies(
-            test, [&owner] noexcept { static_cast<void>(owner.label()); },
-            ::foundation::core::TextView{
-                "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+        ::fixy::check::expect_null_read_ends(test, [&owner] noexcept { keep_read(owner.label()); });
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
 }
@@ -732,8 +761,7 @@ void test_word_round_trip(::fixy::TestRunnerCtx const& test) {
         ::foundation::core::BoxWord<CountedObject, WordCourier> word = WordCourier::send(std::move(sent));
         CRUCIBLE_FATAL_INVARIANT(!word.is_empty());
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
-        ::fixy::check::expect_dies(
-            test, [&sent] { static_cast<void>(*sent); }, "a borrow of a Box that holds no object");
+        ::fixy::check::expect_null_read_ends(test, [&sent] noexcept { keep_read(sent->label()); });
 
         Box<CountedObject> received = WordCourier::receive(std::move(word));
         CRUCIBLE_FATAL_INVARIANT(address_in(received) == address);

@@ -267,25 +267,25 @@ struct BoxProbe {
 
     static void linear();
 
-    // Empty: a read and a borrow of a moved-from Box end through fatal().
+    // Empty: a read and a borrow of a moved-from Box read the node at the
+    // address zero, in the null page, so each read faults.  Each body writes
+    // the label it read, so the read stays in the code of the child.
     static void empty() {
         {
             ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
             Box<BoxNode> source = make_chain(1, 1);
             Box<BoxNode> const target{static_cast<Box<BoxNode>&&>(through(source))};
             CRUCIBLE_FATAL_INVARIANT(label_in(target) == 1);
-            expect_dies(
-                test, [&source] noexcept { static_cast<void>(label_in(through(source))); },
-                ::foundation::core::TextView{
-                    "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
-            expect_dies(
-                test,
-                [&source] noexcept {
-                    static_cast<void>(::foundation::core::with_view(
-                        through(source), [](BoxNode const& node) noexcept { return node.label; }));
-                },
-                ::foundation::core::TextView{
-                    "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+            ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
+                ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n",
+                                           label_in(through(source)));
+            });
+            ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
+                ::foundation::core::report(
+                    ::foundation::core::Sink::Err, "the read gave {}\n",
+                    ::foundation::core::with_view(through(source),
+                                                  [](BoxNode const& node) noexcept { return node.label; }));
+            });
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);
     }
@@ -663,21 +663,17 @@ struct HoleProbe {
 
     static void linear() {}
 
-    // Empty: a consume of a moved-from Hole ends through fatal().  The body of
-    // the death test takes a Ref of the spent Hole by value, so no closure
-    // captures the linear Hole.  The rule view-escape refuses a use of that
-    // Ref after the move, so the death test reads it in an opt-out region of
-    // the class PROBE.
+    // Empty: a consume of a moved-from Hole finds no storage and gives nothing
+    // back, so the storage of the target stays with the target.  The test
+    // reaches the spent Hole through a Ref of it.  The rule view-escape
+    // refuses a use of that Ref after the move, so the test reads it in an
+    // opt-out region of the class PROBE.
     static void empty() {
-        ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
         Owner source = ::foundation::core::mint_hole<16, 8>(kAlloc);
         auto const spent = ::foundation::core::to(source);
         Owner target{static_cast<Owner&&>(source)};
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[death-consumes-moved]: a death test consumes a moved-from Hole through a Ref of it")
-        expect_dies(
-            test, [spent] noexcept { static_cast<Owner&&>(*spent).consume(); },
-            ::foundation::core::TextView{
-                "foundation: fatal: a spend of a Hole that holds no storage: the Hole was moved from or spent"});
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[death-consumes-moved]: a test consumes a moved-from Hole through a Ref of it")
+        static_cast<Owner&&>(*spent).consume();
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         static_cast<Owner&&>(target).consume();
     }

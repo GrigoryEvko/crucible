@@ -201,10 +201,11 @@ void test_each_alignment() {
 }
 
 // The two helpers spend a Hole two times on purpose.  The first spend gives
-// the storage back, and the second spend finds no storage, so each build
-// ends the process.  The rule must-consume reads the Hole that the caller
-// lends, so its ledger counts the second spend and the move out of the lent
-// Hole of each helper.
+// the storage back, and the second spend finds no storage.  A second consume
+// gives nothing back, and a Box in the spent Hole ends the process in each
+// build.  The rule must-consume reads the Hole that the caller lends, so its
+// ledger counts the second spend and the move out of the lent Hole of each
+// helper.
 void consume_two_times(CountedHole& hole) {
     CountedHole taken{std::move(hole)};
     std::move(taken).consume();
@@ -217,22 +218,21 @@ void build_in_spent_hole(CountedHole& hole) {
     static_cast<void>(mint_box<Counted>(std::move(hole), std::uint64_t{3}));
 }
 
-// Each body runs in a child through expect_dies of the Check family.  The
-// first spend gave the storage back.  The consume after each helper is the
-// one spend of the Hole of the body.
-void test_spend_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            CountedHole hole =
-                mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
-            consume_two_times(hole);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved]: a second spend of a moved-from Hole aborts")
-            std::move(hole).consume();
-            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a spend of a Hole that holds no storage: the Hole was moved from or spent"});
+// The first spend gave the storage back.  A consume of the spent Hole finds
+// no storage and gives nothing back, so it runs in the test, and the
+// sanitizer finds no second release.  The build of a Box in the spent Hole
+// runs in a child through expect_dies of the Check family.  The consume after
+// each helper is the one spend of the Hole of the body.
+void test_spend_of_a_spent_hole(::fixy::TestRunnerCtx const& test) {
+    {
+        CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
+        std::size_t const gives = allocator_gives;
+        consume_two_times(hole);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved]: a second spend of a moved-from Hole gives nothing")
+        std::move(hole).consume();
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+        CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    }
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
@@ -270,7 +270,7 @@ int main() {
     test_end_of_box_in_hole_gives_the_storage_back();
     test_move_and_drop();
     test_each_alignment();
-    test_spend_of_moved_from_aborts(test);
+    test_spend_of_a_spent_hole(test);
     test_hole_of_moved_from_box_aborts(test);
     return 0;
 }

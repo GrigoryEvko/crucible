@@ -995,7 +995,10 @@ void write_to_standard_error(char const* bytes, std::size_t count) noexcept {
 // the first start step of foundation/StartOrder.h, so the check runs before
 // each other step and each constructor of the program that has no priority.
 // The check reads the release one time, and it keeps the release of an
-// admitted kernel for running_kernel().
+// admitted kernel for running_kernel().  It then runs the start-up check of
+// the null page (foundation/os/NullPage.h).  The call from this file links
+// that check into each program and each shared library that links the
+// primitive.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::kernel_floor))]] void
 refuse_an_older_kernel() noexcept {
     ::new_utsname names{};
@@ -1008,6 +1011,7 @@ refuse_an_older_kernel() noexcept {
                                                            : KernelVerdict::admitted;
     if (verdict == KernelVerdict::admitted) {
         running_at_start = running;
+        detail::refuse_a_mapped_null_page_();
         return;
     }
     char message[256] = {};

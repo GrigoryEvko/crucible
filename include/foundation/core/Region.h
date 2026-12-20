@@ -391,11 +391,6 @@ template <class T, class Brand, std::size_t Extent>
 template <class T, class Brand, std::size_t Extent>
 constexpr void require_run_(ViewMut<T, Brand, Extent> const& view) noexcept;
 
-// The bytes from the address zero that a process does not map: the smallest
-// page of x86-64 and of aarch64.  Linux maps no page below the first 64 KiB for
-// a process with no privilege.
-inline constexpr std::size_t null_page_bytes = 4096;
-
 // The end of the process for a read of a ViewMut of a fixed extent that gave
 // its run up, out of the path of the doors.
 [[noreturn]] CRUCIBLE_COLD inline void report_given_up_run_() noexcept {
@@ -1476,12 +1471,13 @@ public:
 // The source of a dynamic extent has no element.  The source of a fixed extent
 // keeps its extent, and its first address is null.  The doors that trust two
 // brands, and the doors that drop the fixed extent, end the process for it.
-// Each other read of a run of more than detail::null_page_bytes bytes ends the
+// Each other read of a run of more than null_page_bytes bytes ends the
 // process too.  Each other read of a smaller run lies in the page at the
-// address zero, which a process does not map, so the read faults.  An
-// assignment drops the old run of the target, and a self move keeps the run.
-// The move constructor is user-provided, so the ABI passes a ViewMut by value
-// in memory, and std::bit_cast builds no ViewMut.
+// address zero, which a process does not map (the null page of
+// foundation/Platform.h), so the read faults.  An assignment drops the old
+// run of the target, and a self move keeps the run.  The move constructor is
+// user-provided, so the ABI passes a ViewMut by value in memory, and
+// std::bit_cast builds no ViewMut.
 //
 //   size(), for (x : view)   as a View gives them
 //   get(position)            the element as an Option<Ref<T const, Brand>>,
@@ -1607,8 +1603,9 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] ViewMut fina
     // more bytes than the page at the address zero ends the process here when
     // the view gave it up, because an index into such a run can name mapped
     // memory.  A smaller run needs no test: each of its addresses lies in the
-    // page at the address zero, which a process does not map, so the read
-    // faults.  The size is a constant, so a smaller run has no branch.
+    // page at the address zero, which a process does not map (the null page
+    // of foundation/Platform.h), so the read faults.  The size is a constant,
+    // so a smaller run has no branch.
     //
     // The rule use-after-move refuses a read of the old name in the function of
     // the move, and that is the compile-time answer.  This test is the backstop
@@ -1618,7 +1615,7 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] ViewMut fina
     // test holds under each contract semantic, and it puts one test and one
     // branch on the path.
     [[nodiscard]] constexpr T* read_first_() const noexcept {
-        if constexpr (Extent != dynamic_extent && Extent > detail::null_page_bytes / sizeof(T)) {
+        if constexpr (Extent != dynamic_extent && Extent > ::foundation::null_page_bytes / sizeof(T)) {
             CRUCIBLE_FATAL_INVARIANT(first_ != nullptr);
         }
         return first_;

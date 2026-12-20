@@ -78,7 +78,8 @@ namespace detail {
 
 // The read with no tag, which the door read_file below calls.  The base also
 // calls it with no tag where no context exists:
-// the start-up hook of src/foundation/os/Auxiliary.cpp, the check of a
+// the start-up hook of src/foundation/os/Auxiliary.cpp, the start-up check of
+// the null page of src/foundation/os/NullPage.cpp, the check of a
 // debugger on the fatal path of src/foundation/Platform.cpp, the read of
 // the limit in a child before its exec in src/foundation/os/ChildProcess.cpp,
 // and the read of the steal share of /proc/stat in the start-up hook of

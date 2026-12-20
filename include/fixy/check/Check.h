@@ -15,6 +15,11 @@
 //                                      the default action of signal, and
 //                                      ends the test when the child does
 //                                      not end by that signal
+//   expect_null_read_ends(test, body)  runs body in a child process with
+//                                      the default action of SIGSEGV, and
+//                                      ends the test when the child does
+//                                      not end as a read of the null page
+//                                      ends it
 //   run_counted_checks(test, name, body)
 //                                      lends a Tally to body, which counts
 //                                      the failed checks of a test, and ends
@@ -55,6 +60,19 @@
 //   writes a report.  A child that ends by that signal passes, and the test
 //   reads no text.  On each other end, the test writes the end and the
 //   output of the child, and ends with the site of the call.
+//
+// Death by a read of the null page
+//   expect_null_read_ends tests a body that reads an object at the address
+//   zero, such as the object of a moved-from Box (the null page of
+//   foundation/Platform.h).  With no sanitizer, the read faults, and the
+//   kernel ends the child by SIGSEGV.  The null check of UBSan reports the
+//   null pointer before the read, and it ends the child with an exit code.
+//   So a child that ends by SIGSEGV passes, and so does a child that ends
+//   with an exit code that is not zero after a report that holds the text
+//   "null pointer".  On each other end, the test writes the end and the
+//   output of the child, and ends with the site of the call.  A body that
+//   binds a reference and reads no byte reads nothing, so each body reads a
+//   byte of the object.
 //
 // Counting check
 //   A test that reads many facts in one run can count its failures in place
@@ -122,6 +140,17 @@ namespace detail {
 [[noreturn, gnu::cold]] void report_unexpected_signal_(::fixy::process::ChildReport const& report,
                                                        ::fixy::signal::FatalSignal expected,
                                                        ::foundation::core::Site site) noexcept;
+
+// True when a child ended as a read of the null page ends it (the death by a
+// read of the null page): by SIGSEGV, or with an exit code that is not zero
+// after a report that names a null pointer.
+[[nodiscard]] bool is_end_of_a_null_read_(::fixy::process::ChildReport const& report) noexcept;
+
+// Writes the end and the output of a child that did not end as a read of the
+// null page ends it, and ends the process with the site of the call of
+// expect_null_read_ends.
+[[noreturn, gnu::cold]] void report_unexpected_null_read_end_(::fixy::process::ChildReport const& report,
+                                                              ::foundation::core::Site site) noexcept;
 
 // Writes the error of the child door, and ends the process with the site of
 // the call of expect_dies.
@@ -238,17 +267,18 @@ void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expe
         [](os::Errno const&) noexcept {});
 }
 
-// Runs body in a child process with the default action of FATAL_SIGNAL (the
-// death by a signal).  The test continues when the child ends by that
-// signal.  Each other end, and an error of the child door, ends the test with
-// the site of the call.  A closure that the caller gives up goes to the once
-// door in the child, and a lent body or a function gets one call in place.
-// The context also admits the rows of the clock, as for expect_dies.
-// Complexity: one child process, and O(n) in the bytes of its output.
+namespace detail {
+
+// Runs body in a child process with the default action of FATAL_SIGNAL, and
+// gives the report of the child.  An error of the child door ends the test
+// with the site of the call.  A closure that the caller gives up goes to the
+// once door in the child, and a lent body or a function gets one call in
+// place.  Complexity: one child process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
     requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
-void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fatal_signal,
-                    ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
+[[nodiscard]] ::foundation::core::Result<::fixy::process::ChildReport, ::foundation::os::Errno>
+run_with_default_action_(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fatal_signal,
+                         ::foundation::core::Site site) noexcept {
     namespace core = ::foundation::core;
     namespace os = ::foundation::os;
     namespace process = ::fixy::process;
@@ -266,15 +296,54 @@ void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fa
             .match([](process::Child child) noexcept -> Collected { return process::wait(std::move(child)); },
                    [](os::Errno error) noexcept -> Collected { return core::err(error); });
     if (collected.is_err()) [[unlikely]] {
-        detail::report_child_error_(collected.err().value_or(os::Errno::eio), site);
+        report_child_error_(collected.err().value_or(os::Errno::eio), site);
     }
+    return collected;
+}
+
+}  // namespace detail
+
+// Runs body in a child process with the default action of FATAL_SIGNAL (the
+// death by a signal).  The test continues when the child ends by that
+// signal.  Each other end, and an error of the child door, ends the test with
+// the site of the call.  A closure that the caller gives up goes to the once
+// door in the child, and a lent body or a function gets one call in place.
+// The context also admits the rows of the clock, as for expect_dies.
+// Complexity: one child process, and O(n) in the bytes of its output.
+template <TestContext Ctx, typename Body>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
+void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fatal_signal,
+                    ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
+    auto const collected = detail::run_with_default_action_(test, static_cast<Body&&>(body), fatal_signal, site);
     collected.match(
-        [fatal_signal, site](process::ChildReport const& report) noexcept {
+        [fatal_signal, site](::fixy::process::ChildReport const& report) noexcept {
             if (!report.is_signaled_by(::fixy::signal::number_of(fatal_signal))) [[unlikely]] {
                 detail::report_unexpected_signal_(report, fatal_signal, site);
             }
         },
-        [](os::Errno const&) noexcept {});
+        [](::foundation::os::Errno const&) noexcept {});
+}
+
+// Runs body in a child process with the default action of SIGSEGV (the death
+// by a read of the null page).  The test continues when the child ends by
+// SIGSEGV, or when the null check of a sanitizer ends it first, with an exit
+// code that is not zero and a report that names a null pointer.  Each other
+// end, and an error of the child door, ends the test with the site of the
+// call.  The context also admits the rows of the clock, as for expect_dies.
+// Complexity: one child process, and O(n) in the bytes of its output.
+template <TestContext Ctx, typename Body>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
+void expect_null_read_ends(Ctx const& test, Body&& body,
+                           ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
+    auto const collected = detail::run_with_default_action_(test, static_cast<Body&&>(body),
+                                                            ::fixy::signal::FatalSignal::segmentation_fault, site);
+    collected.match(
+        [site](::fixy::process::ChildReport const& report) noexcept {
+            if (!detail::is_end_of_a_null_read_(report)) [[unlikely]] {
+                detail::report_unexpected_null_read_end_(report, site);
+            }
+        },
+        [](::foundation::os::Errno const&) noexcept {});
 }
 
 // The outcome of one check of a Tally.
