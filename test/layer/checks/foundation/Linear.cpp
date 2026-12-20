@@ -289,6 +289,14 @@ static_assert(std::is_invocable_v<decltype(once_probe), GiveOne&&>);
 static_assert(!std::is_invocable_v<decltype(once_probe), GiveOne&>);
 static_assert(!std::is_invocable_v<decltype(once_probe), GiveOne const&&>);
 static_assert(!std::is_invocable_v<decltype(once_probe), int&&>);
+// The door throws nothing for a closure that throws nothing, also one that
+// states no noexcept, and the test agrees with the trait it replaces.
+using GiveTwo = decltype([] { return 2; });
+using MayThrow = decltype([]() noexcept(false) { return 3; });
+static_assert(OnceNothrowClosure<GiveOne> && !OnceNothrowClosure<GiveTwo> && !OnceNothrowClosure<MayThrow>);
+static_assert(OnceNothrowClosure<GiveOne> == std::is_nothrow_invocable_v<GiveOne&&>
+              && OnceNothrowClosure<GiveTwo> == std::is_nothrow_invocable_v<GiveTwo&&>);
+static_assert(noexcept(call_once(GiveOne{})));
 // The door refuses arguments that the closure does not take.
 inline constexpr auto once_with_probe = [](auto&& closure, auto&& argument)
     -> decltype(call_once(static_cast<decltype(closure)&&>(closure), static_cast<decltype(argument)&&>(argument))) {};
@@ -321,6 +329,72 @@ static_assert([] consteval {
     drop(static_cast<lc::Token&&>(token));
     return holds_none;
 }());
+
+// The lent call tests.  A body that holds a token by value is no lent body,
+// and a pointer to a member is no body.  The result type is the type of the
+// call.  A void result takes each result, a result converts as a prvalue, and
+// a conversion that binds a reference to a temporary is refused.  Each test of
+// a result agrees with the trait of the standard library that it replaces.
+namespace linear_checks {
+struct Member {
+    int value = 0;
+    [[nodiscard]] constexpr int read() const noexcept { return value; }
+};
+struct NoMove {
+    constexpr NoMove() noexcept = default;
+    NoMove(NoMove&&) = delete("a check of a result that cannot move");
+};
+struct ExplicitFromInt {
+    constexpr explicit ExplicitFromInt(int /*value*/) noexcept {}
+};
+// The check needs an implicit conversion that can throw.
+struct ThrowingFromInt {
+    ThrowingFromInt(int /*value*/) {}
+};
+struct GivesInt {
+    int operator()() const noexcept;
+};
+struct GivesIntMaybeThrows {
+    int operator()() const;
+};
+struct GivesIntReference {
+    int& operator()() const noexcept;
+};
+struct GivesNoMove {
+    NoMove operator()() const noexcept;
+};
+}  // namespace linear_checks
+
+static_assert(LentCall<TakesTokenBody&, lc::Token&> && !LentCall<TakesTokenBody&, int&>);
+static_assert(!LentCall<HoldsTokenBody&, int&> && !LentNothrowCall<HoldsTokenBody&, int&>);
+static_assert(std::is_invocable_v<decltype(&lc::Member::read), lc::Member const&>
+              && !LentCall<decltype(&lc::Member::read), lc::Member const&>);
+static_assert(LentNothrowCall<lc::GivesInt const&> && LentCall<lc::GivesIntMaybeThrows const&>
+              && !LentNothrowCall<lc::GivesIntMaybeThrows const&>);
+static_assert(std::is_same_v<lent_result_t<lc::GivesInt const&>, int>
+              && std::is_same_v<lent_result_t<lc::GivesIntReference const&>, int&>
+              && std::is_same_v<lent_result_t<TakesTokenBody&, lc::Token&>, void>);
+
+template <class Result, class Callee>
+inline constexpr bool agrees_on_result =
+    LentCallTo<Result, Callee> == std::is_invocable_r_v<Result, Callee>
+    && LentNothrowCallTo<Result, Callee> == std::is_nothrow_invocable_r_v<Result, Callee>;
+
+static_assert(agrees_on_result<void, lc::GivesInt const&> && LentCallTo<void, lc::GivesInt const&>);
+static_assert(agrees_on_result<long, lc::GivesInt const&> && LentNothrowCallTo<long, lc::GivesInt const&>);
+static_assert(agrees_on_result<lc::ExplicitFromInt, lc::GivesInt const&>
+              && !LentCallTo<lc::ExplicitFromInt, lc::GivesInt const&>);
+static_assert(agrees_on_result<lc::ThrowingFromInt, lc::GivesInt const&>
+              && LentCallTo<lc::ThrowingFromInt, lc::GivesInt const&>
+              && !LentNothrowCallTo<lc::ThrowingFromInt, lc::GivesInt const&>);
+static_assert(agrees_on_result<long, lc::GivesIntMaybeThrows const&> && LentCallTo<long, lc::GivesIntMaybeThrows const&>
+              && !LentNothrowCallTo<long, lc::GivesIntMaybeThrows const&>);
+static_assert(agrees_on_result<long const&, lc::GivesInt const&> && !LentCallTo<long const&, lc::GivesInt const&>);
+static_assert(agrees_on_result<int const&, lc::GivesIntReference const&>
+              && LentNothrowCallTo<int const&, lc::GivesIntReference const&>);
+static_assert(agrees_on_result<lc::NoMove, lc::GivesNoMove const&>
+              && LentNothrowCallTo<lc::NoMove, lc::GivesNoMove const&>);
+static_assert(!LentCallTo<void, HoldsTokenBody&, int&> && !LentNothrowCallTo<void, HoldsTokenBody&, int&>);
 
 // The door end_unrun_body ends a body that holds a token by value, and it
 // refuses a body that holds a sum of a token, because the end of the body
@@ -398,6 +472,11 @@ static_assert(!std::is_invocable_v<decltype(lent_probe), lc::LargerOf, int&, int
 static_assert(std::is_invocable_v<decltype(lent_probe), lc::LargerOf, int&, int&>);
 static_assert(std::is_invocable_v<decltype(lent_probe), lc::LeafAt&, unsigned long&&>);
 static_assert(std::is_invocable_v<decltype(lent_probe), lc::ElementAt, int&&>);
+// The lent door refuses a body that holds a token by value, also a body that
+// no call with the arguments fits.
+static_assert(!std::is_invocable_v<decltype(lent_probe), HoldsTokenBody&, int&>);
+static_assert(!std::is_invocable_v<decltype(lent_probe), HoldsTokenBody&, lc::Token&>);
+static_assert(std::is_invocable_v<decltype(lent_probe), TakesTokenBody&, lc::Token&>);
 static_assert(takes_reference_at(^^lc::LargerOf, 1) && !takes_reference_at(^^lc::LeafAt, 0));
 static_assert(holds_in_storage(^^lc::KeyedRecord, ^^int) && !holds_in_storage(^^lc::ReadsCount, ^^int));
 

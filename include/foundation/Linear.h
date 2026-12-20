@@ -528,6 +528,72 @@ concept HoldsNoLinearValue =
     "reference that is not const holds the value too, because the body can consume it through the capture: "        \
     "consume it in the caller after the door, by the result of the body"
 
+// The lent call tests.  A door of the base that tests whether it can call a
+// body of its caller states one of them, and no trait of the standard
+// library, so each body that it tests holds no linear value
+// (HoldsNoLinearValue).  The gate thus holds also for a body that the door
+// gives to code that call_lent never sees.  CALLEE is the type of the body as
+// the door calls it, with its value category: Body& for a call of the name,
+// and Body&& for a forwarded call.  The tests are builtins of GCC, so they
+// need no header:
+//   LentCall<Callee, Arguments...>       the door can call the body
+//   LentNothrowCall<Callee, Arguments...>
+//                                        the call does not throw
+//   LentCallTo<Result, Callee, Arguments...>
+//                                        the result converts to Result
+//   LentNothrowCallTo<Result, Callee, Arguments...>
+//                                        the call and the conversion do not
+//                                        throw
+//   lent_result_t<Callee, Arguments...>  the type of the result
+// A door calls its body with the call syntax, so a pointer to a member is no
+// body.  A void Result takes each result, as INVOKE<void> does.  Otherwise a
+// prvalue of the result converts to Result, and a conversion that binds a
+// reference to a temporary is refused, as std::is_invocable_r is.  A door
+// that owns its body and calls it one time, such as call_once, holds no lent
+// body.  Its constraint states the call as a requires-expression.
+template <class Callee, class... Arguments>
+concept LentCall =
+    HoldsNoLinearValue<Callee> && !__is_member_pointer(__remove_cvref(Callee)) && __is_invocable(Callee, Arguments...);
+
+template <class Callee, class... Arguments>
+concept LentNothrowCall = HoldsNoLinearValue<Callee> && !__is_member_pointer(__remove_cvref(Callee))
+                       && __is_nothrow_invocable(Callee, Arguments...);
+
+template <class Callee, class... Arguments>
+    requires LentCall<Callee, Arguments...>
+using lent_result_t = decltype(std::declval<Callee>()(std::declval<Arguments>()...));
+
+namespace detail {
+
+// True when a prvalue of the type From converts to Result: a void Result
+// takes each value, and a conversion that binds a reference to a temporary
+// is refused.  The two parameters of the test give a prvalue of From and a
+// function that takes Result by value, so the call converts the prvalue
+// with no move, as the copy elision of a result does.  Each is noexcept, so
+// the test of the nothrow form reads the conversion alone.  The test reads
+// no template that a unit could specialize.
+template <class Result, class From>
+concept ConvertsToResult = std::is_void_v<Result> || (requires(From (*make)() noexcept, void (*take)(Result) noexcept) {
+                               take(make());
+                           } && !__reference_converts_from_temporary(Result, From));
+
+// The same with a conversion that does not throw.
+template <class Result, class From>
+concept ConvertsToResultNothrow =
+    std::is_void_v<Result> || (requires(From (*make)() noexcept, void (*take)(Result) noexcept) {
+        { take(make()) } noexcept;
+    } && !__reference_converts_from_temporary(Result, From));
+
+}  // namespace detail
+
+template <class Result, class Callee, class... Arguments>
+concept LentCallTo =
+    LentCall<Callee, Arguments...> && detail::ConvertsToResult<Result, lent_result_t<Callee, Arguments...>>;
+
+template <class Result, class Callee, class... Arguments>
+concept LentNothrowCallTo = LentNothrowCall<Callee, Arguments...>
+                         && detail::ConvertsToResultNothrow<Result, lent_result_t<Callee, Arguments...>>;
+
 // True when the class owes a consume at its end (owes_consume).
 [[nodiscard]] consteval bool owes_consume_at_end(std::meta::info type) {
     const std::meta::info bare = ::foundation::reflect::bare_type(type);
@@ -655,10 +721,23 @@ template <LinearValue T>
 }
 
 // A closure that the once door can call: a class, not a reference and not
-// const, that runs as an rvalue with the arguments.
+// const, that runs as an rvalue with the arguments.  The door owns the
+// closure, so the closure can hold a linear value, and the test is the call
+// itself, not a lent call test.
 template <class Closure, class... Arguments>
 concept OnceClosure = std::is_class_v<Closure> && !std::is_reference_v<Closure> && !std::is_const_v<Closure>
-                   && std::is_invocable_v<Closure&&, Arguments&&...>;
+                   && requires(Closure&& closure, Arguments&&... arguments) {
+                          static_cast<Closure&&>(closure)(static_cast<Arguments&&>(arguments)...);
+                      };
+
+// True when the call of the once door does not throw.  The test states the
+// call as a compound requirement, as OnceClosure does.  A noexcept operator
+// on the call would warn for a closure that throws nothing and states no
+// noexcept (-Wnoexcept).
+template <class Closure, class... Arguments>
+concept OnceNothrowClosure = requires(Closure&& closure, Arguments&&... arguments) {
+    { static_cast<Closure&&>(closure)(static_cast<Arguments&&>(arguments)...) } noexcept;
+};
 
 // The once door.  The closure moves into the frame of the door, and the door
 // calls it one time with the forwarded arguments, such as a context and a
@@ -670,8 +749,7 @@ concept OnceClosure = std::is_class_v<Closure> && !std::is_reference_v<Closure> 
 template <class Closure, class... Arguments>
     requires OnceClosure<Closure, Arguments...>
 [[= once_door{}]] constexpr auto
-    call_once(Closure&& closure,
-              Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Closure&&, Arguments&&...>) {
+    call_once(Closure&& closure, Arguments&&... arguments) noexcept(OnceNothrowClosure<Closure, Arguments...>) {
     Closure owned(static_cast<Closure&&>(closure));
     return static_cast<Closure&&>(owned)(static_cast<Arguments&&>(arguments)...);
 }
@@ -756,8 +834,7 @@ template <class Body, class... Arguments>
     if constexpr (sizeof...(Arguments) == 0) {
         return false;
     } else {
-        const std::meta::info result =
-            std::meta::dealias(^^std::remove_cvref_t<std::invoke_result_t<Body&&, Arguments&&...>>);
+        const std::meta::info result = std::meta::dealias(^^std::remove_cvref_t<lent_result_t<Body&&, Arguments&&...>>);
         std::size_t position = 0;
         bool is_found = false;
         ((is_found = is_found || is_rvalue_storage_of(^^Body, position, ^^Arguments, result), ++position), ...);
@@ -775,8 +852,8 @@ template <class Body, class... Arguments>
 // stops at the first test of the pack, with no walk.
 template <class Body, class... Arguments>
 concept ReturnsIntoRvalueArgument =
-    (!std::is_lvalue_reference_v<Arguments> || ...) && std::is_reference_v<std::invoke_result_t<Body&&, Arguments&&...>>
-    && returns_into_rvalue_argument<Body, Arguments...>();
+    (!std::is_lvalue_reference_v<Arguments> || ...)
+    && std::is_reference_v<lent_result_t<Body&&, Arguments&&...>> && returns_into_rvalue_argument<Body, Arguments...>();
 
 // The reason of the deleted twin of the lent door for such a call.
 #define CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL                                                                    \
@@ -795,25 +872,24 @@ concept ReturnsIntoRvalueArgument =
 // (ReturnsIntoRvalueArgument).  The door always inlines, so it costs no
 // instruction, also in a build with no optimization.
 template <class Body, class... Arguments>
-    requires HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Arguments&&...>
-          && (!ReturnsIntoRvalueArgument<Body, Arguments...>)
+    requires LentCall<Body&&, Arguments&&...> && (!ReturnsIntoRvalueArgument<Body, Arguments...>)
 [[= lent_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
-    call_lent(Body&& body, Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Body&&, Arguments&&...>) {
+    call_lent(Body&& body, Arguments&&... arguments) noexcept(LentNothrowCall<Body&&, Arguments&&...>) {
     return static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)...);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
+// refusal gives its reason.  The overload tests no call, so a linear body
+// that no call fits gets this reason too.
 template <class Body, class... Arguments>
-    requires(!HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Arguments&&...>
+    requires(!HoldsNoLinearValue<Body>)
 constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A call whose reference result names the storage of an rvalue argument
 // binds to this overload (ReturnsIntoRvalueArgument), so the refusal gives
 // its reason.
 template <class Body, class... Arguments>
-    requires HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Arguments&&...>
-              && ReturnsIntoRvalueArgument<Body, Arguments...>
+    requires LentCall<Body&&, Arguments&&...> && ReturnsIntoRvalueArgument<Body, Arguments...>
 constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL);
 
 // The lent check of a door that keeps a body of its caller and calls it
