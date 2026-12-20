@@ -6800,6 +6800,11 @@ fixy_neg_compile_test(neg_marked_link_marks_above_alignment
 fixy_neg_compile_test(neg_marked_link_of_temporary
   "use of deleted function .static foundation::core::MarkedLink<T, Mark> foundation::core::MarkedLink<T, Mark>::of\\(const T&&\\)"
   "a link of a temporary names an object that ends at the end of the full expression")
+# The arms of match give a result that holds no borrow, so no Ref of the
+# linked object leaves the match: the object can end after it.
+fixy_neg_compile_test(neg_marked_link_match_gives_the_link_out
+  "no matching function for call to .foundation::core::MarkedLink<\\{anonymous\\}::Request, foundation::core::NoMark>::match\\("
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+&&> >.")
 
 # ── The snapshot and the single-writer many-reader channel ────────────
 #
