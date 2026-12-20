@@ -5,9 +5,9 @@
 
 namespace crucible {
 
-static_assert(sizeof(PoolAllocator) == 96,
+static_assert(sizeof(PoolAllocator) == 104,
               "PoolAllocator layout: the View of the bytes (16) + 2*u32 + one HeapColumns of three columns (16 each) + "
-              "the OneOf of the block (24)");
+              "the Option of the block (32)");
 static_assert(alignof(PoolAllocator) == 8);
 
 // A view must not outlive the scope it was minted in, so storing one in a

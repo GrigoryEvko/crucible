@@ -68,24 +68,27 @@ namespace roles = cpu::side;
 
 namespace test_compute_vit {
 
-void fill_weights(Weights& weights) {
+// Each block draws from its own key, so the order of the members gives the
+// same bits as each other order of the draws.
+Weights make_weights() {
     const auto as_drawn = [](float value) noexcept { return value; };
     const auto as_scale = [](float value) noexcept { return 1.0f + value * 0.1f; };
     const auto as_shift = [](float value) noexcept { return value * 0.1f; };
 
-    weights.X = make_drawn_block<1>(::fixy::ElementCount{B * S * D}, as_drawn);
-    weights.W_q = make_drawn_block<2>(::fixy::ElementCount{D * D}, as_drawn);
-    weights.W_k = make_drawn_block<3>(::fixy::ElementCount{D * D}, as_drawn);
-    weights.W_v = make_drawn_block<4>(::fixy::ElementCount{D * D}, as_drawn);
-    weights.W_out = make_drawn_block<5>(::fixy::ElementCount{D * D}, as_drawn);
-    weights.W_ff1 = make_drawn_block<6>(::fixy::ElementCount{D * D_FF}, as_drawn);
-    weights.W_ff2 = make_drawn_block<7>(::fixy::ElementCount{D_FF * D}, as_drawn);
-    weights.W_head = make_drawn_block<8>(::fixy::ElementCount{D * N_CLS}, as_drawn);
-
-    weights.gamma1 = make_drawn_block<9>(::fixy::ElementCount{D}, as_scale);
-    weights.beta1 = make_drawn_block<10>(::fixy::ElementCount{D}, as_shift);
-    weights.gamma2 = make_drawn_block<11>(::fixy::ElementCount{D}, as_scale);
-    weights.beta2 = make_drawn_block<12>(::fixy::ElementCount{D}, as_shift);
+    return Weights{
+        .X = make_drawn_block<1>(::fixy::ElementCount{B * S * D}, as_drawn),
+        .gamma1 = make_drawn_block<9>(::fixy::ElementCount{D}, as_scale),
+        .beta1 = make_drawn_block<10>(::fixy::ElementCount{D}, as_shift),
+        .W_q = make_drawn_block<2>(::fixy::ElementCount{D * D}, as_drawn),
+        .W_k = make_drawn_block<3>(::fixy::ElementCount{D * D}, as_drawn),
+        .W_v = make_drawn_block<4>(::fixy::ElementCount{D * D}, as_drawn),
+        .W_out = make_drawn_block<5>(::fixy::ElementCount{D * D}, as_drawn),
+        .gamma2 = make_drawn_block<11>(::fixy::ElementCount{D}, as_scale),
+        .beta2 = make_drawn_block<12>(::fixy::ElementCount{D}, as_shift),
+        .W_ff1 = make_drawn_block<6>(::fixy::ElementCount{D * D_FF}, as_drawn),
+        .W_ff2 = make_drawn_block<7>(::fixy::ElementCount{D_FF * D}, as_drawn),
+        .W_head = make_drawn_block<8>(::fixy::ElementCount{D * N_CLS}, as_drawn),
+    };
 }
 
 void compute_reference(const Weights& weights, Reference& reference) {

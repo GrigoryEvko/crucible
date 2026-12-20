@@ -1147,6 +1147,13 @@ namespace {
     return written.is_ok();
 }
 
+// The test of an Option of a block is the null test of the storage word.  The
+// emptied state of the block is the empty value of the Option (the emptied
+// niche of foundation/core/Owner.h), so the Option holds no tag.
+[[gnu::used]] bool aligned_bytes_option_is_some(fixy::Option<foundation::AlignedBytes<64>> const& held) noexcept {
+    return held.is_some();
+}
+
 // ── Ref, Choice and Report ──────────────────────────────────────────────────
 
 [[gnu::used]] std::uint32_t box_read(fixy::Box<Payload>& box) noexcept { return box->value; }
@@ -2835,6 +2842,10 @@ struct RawByteWindow final {
     if (second.length != 0) *static_cast<float*>(static_cast<void*>(base + second.start)) = value;
     return true;
 }
+
+// The raw form of an Option of a block is the two words of the block, with
+// the null storage for no block.
+[[gnu::used]] bool aligned_bytes_option_is_some_raw(RawBlock const& block) noexcept { return block.storage != nullptr; }
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }
 

@@ -1192,6 +1192,8 @@ inline constexpr StatedZero kZeros[] = {
      "the list of the home namespaces of a roster of owner states: it lives at compile time, and holds nothing"},
     {^^::foundation::core::OwnerCore,
      "the protected base of an owner of storage: it holds the state of its owner, and is never a value of its own"},
+    {^^::foundation::core::emptied_key,
+     "the proof that the storage of an Option builds an emptied owner: it lives for one call, and holds nothing"},
     {^^::foundation::core::Box,
      "an owned allocation of one object: it holds storage and makes no claim about what the object holds"},
     {^^::foundation::core::Hole,

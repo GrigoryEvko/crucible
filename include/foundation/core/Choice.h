@@ -54,12 +54,19 @@
 // foundation/Linear.h on these doors, on the two tests and on the two
 // constructors of an empty Option.
 //
-// The storage has three forms, and the payload type selects the form:
+// The storage has four forms, and the payload type selects the form:
 //
 //   niche    The payload declares an empty value through the members of the
 //            niche protocol, which niche<T> reads.  The
 //            Option then has the size of the payload, and the empty value
 //            is the state "no value".
+//   emptied  The payload is an owner on the core of foundation/core/Owner.h
+//            whose emptied state is the empty value (the emptied niche of
+//            that header), such as a block of bytes.  The Option holds the
+//            owner alone and has its size.  Its move, its assignment and its
+//            end are those of the owner, so a move leaves the source empty,
+//            and is_some() is one test of the state, such as the null test of
+//            a storage word.
 //   plain    A payload with no niche whose copy, move and end are those of
 //            its bytes.  The Option holds the payload and a tag, in the
 //            layout of a plain Result.  Its copy, move and end are those of
@@ -77,7 +84,8 @@
 // A move of a niche or plain Option is a copy of the bytes, so the source
 // keeps its value.  The payload owns nothing in those two forms, so two
 // copies of it are safe.  expect(), value_or() and the rvalue match()
-// empty the source in each form.
+// empty the source in each form.  An emptied Option and an owning Option
+// own their payload, so they have no loop and give no Ref of the payload.
 //
 // A linear payload (foundation/Linear.h) takes the owning form, also when
 // its bytes are trivially copyable, so a move never leaves a second copy
@@ -169,6 +177,7 @@ enum class OptionForm : unsigned char {
     niche,
     plain,
     owning,
+    emptied,
 };
 
 // The storage of each Option, and the one reader of the niche of T.
@@ -177,6 +186,10 @@ class OptionSlot;
 
 template <class T>
 class NicheRead;
+
+// The one reader of the emptied niche of an owner (the emptied form).
+template <class T>
+class EmptiedRead;
 
 template <class T>
 class ConsumedNiche;
@@ -316,6 +329,24 @@ public:
 
     // The mark of a key of the base (the check of the statement).
     static constexpr niche_statement is_niche_voucher{};
+};
+
+// The key of the two doors of the emptied niche of an owner (the emptied
+// niche of foundation/core/Owner.h): the constructor of its emptied value and
+// the test of its state.  Only detail::EmptiedRead<Owner> builds one, and it
+// opens the doors of its own owner only.  The two constructors are
+// user-provided and private, so std::bit_cast and a lifetime start over bytes
+// build no key, as for niche_key.
+template <class Owner>
+class [[nodiscard]] emptied_key final {
+    friend class detail::EmptiedRead<Owner>;
+
+    constexpr emptied_key() noexcept {}
+    constexpr emptied_key(emptied_key const&) noexcept {}
+
+public:
+    emptied_key&
+    operator=(emptied_key const&) = delete("an emptied key lives for one call of the storage of an Option");
 };
 
 // The niche protocol.  A payload class T with an empty value that no valid
@@ -1179,6 +1210,24 @@ concept HoldsLinearAlternative = (!DroppablePayload<Ts> || ...);
 template <class T>
 concept PlainPayload =
     std::is_trivially_copy_constructible_v<T> && (std::is_trivially_copyable_v<T> || detail::TrivialCopyShape<T>);
+
+// The two doors of the emptied niche of an owner: the constructor of its
+// emptied value from the key, and the test of its state with the key.
+template <class T>
+concept GivesEmptiedDoors =
+    std::is_nothrow_constructible_v<T, emptied_key<T> const&> && requires(T const& owner, emptied_key<T> const& key) {
+        { owner.is_emptied(key) } noexcept -> std::same_as<bool>;
+    };
+
+// A payload of the emptied form (the emptied niche of foundation/core/Owner.h):
+// a bare owner whose state states is_emptied, which gives the two doors of the
+// niche, whose end runs no code of a caller, and which a holder can drop.  The
+// move of a bare owner runs no such code either.  So each event of the Option
+// is the event of the owner, and no code of a caller runs while the Option is
+// in the middle of one.
+template <class T>
+concept EmptiedNichePayload =
+    BareOwner<T> && StatesEmptiedOwner<T> && GivesEmptiedDoors<T> && !EndRunsCode<T> && DroppablePayload<T>;
 
 // The value of a Result of an operation that gives no value.
 struct Unit final {
@@ -2235,13 +2284,24 @@ struct AlternativeAt final {
 // also when its bytes are trivially copyable.  Each branch that the form
 // does not take stays out of the instantiation, so a payload with a niche
 // is never walked: a member of such a payload can name its Option, which is
-// not complete while its form is chosen.
+// not complete while its form is chosen.  An owner whose state states
+// is_emptied takes the emptied form, and the test of the statement lists no
+// member (StatesEmptiedOwner), so only such an owner pays for the walks of the
+// payload concept.  An owner that states it and fails the concept is an error,
+// and does not fall back to the owning form.
 template <class T>
 consteval OptionForm option_form_for() noexcept {
     if constexpr (!UndeclaredNicheOf<T>) {
         return OptionForm::niche;
     } else if constexpr (PlainPayload<T>) {
         return OptionForm::plain;
+    } else if constexpr (StatesEmptiedOwner<T>) {
+        static_assert(EmptiedNichePayload<T>,
+                      "an owner whose state states is_emptied takes the emptied form of its Option, so it is a bare "
+                      "owner whose end runs no code of a caller, a holder can drop it, and it gives the constructor "
+                      "and the test of its emptied value with an emptied_key (the emptied niche of "
+                      "foundation/core/Owner.h)");
+        return OptionForm::emptied;
     } else {
         return OptionForm::owning;
     }
@@ -2249,6 +2309,12 @@ consteval OptionForm option_form_for() noexcept {
 
 template <class T>
 inline constexpr OptionForm option_form_of = option_form_for<T>();
+
+// True when the payload of an Option owns no storage: the niche form and the
+// plain form.  Only such an Option has the loop and gives its payload as a
+// Ref (as_ref of foundation/core/Ref.h).
+template <class T>
+concept OwnsNoPayloadStorage = option_form_of<T> == OptionForm::niche || option_form_of<T> == OptionForm::plain;
 
 // The mark of a niche Option against a lifetime start over bytes.  Zero
 // bytes are the empty value of a niche whose empty value has zero bytes.
@@ -2352,6 +2418,97 @@ public:
             }
         }
     }
+};
+
+// The one reader of the emptied niche of an owner T (foundation/core/Owner.h),
+// and the one class that builds an emptied_key<T>.  The storage of an emptied
+// Option builds its empty value and tests the state of its owner through the
+// private members, so no other code gets an emptied owner or a test of its
+// state from the key.
+template <class T>
+class EmptiedRead final {
+    friend class OptionSlot<T, OptionForm::emptied>;
+
+    [[nodiscard]] static constexpr T empty_() noexcept { return T{emptied_key<T>{}}; }
+    [[nodiscard]] static constexpr bool is_empty_(T const& owner) noexcept {
+        return owner.is_emptied(emptied_key<T>{});
+    }
+};
+
+// An emptied Option holds its owner alone (the emptied niche of
+// foundation/core/Owner.h).  The emptied state of the owner is the empty
+// value, so the slot has no tag, no lend count and the size of the owner.
+// The move, the move assignment and the end of the slot are those of the
+// owner: a move leaves the emptied state in the source, which reads as empty,
+// and the assignment releases the old state after it takes the new one, as
+// the core orders it.  The move and the end of the owner run no code of a
+// caller (EmptiedNichePayload), so no such code reaches the slot in the
+// middle of a change.  The slot counts no lend, as the owner alone counts
+// none: the arm gate of a borrow match (call_arm of
+// foundation/core/DoorGates.h) refuses an arm that reaches a writer of an
+// Option of this type, and a static Option is outside that gate, as a static
+// owner is.  So the emptied form has no loop and no Ref of its payload,
+// which pass no arm gate.
+//
+// The slot tests no payload.  Each owner that a caller holds came from a mint
+// or a move, because the owner gives no public default constructor, so some()
+// of a minted owner gives a full Option.  some() of a moved-from owner gives
+// an empty Option.  That is a surprise of logic and no memory fault: the empty
+// value owns nothing, and each read of the Option tests the state first.
+template <class T>
+class OptionSlot<T, OptionForm::emptied> {
+    T value_ = EmptiedRead<T>::empty_();
+
+    template <ChoicePayload U>
+    friend class ::foundation::core::Option;
+
+    // One test of the state of the owner, such as the null test of the
+    // storage word of a block.
+    [[nodiscard]] constexpr bool holds_() const noexcept { return !EmptiedRead<T>::is_empty_(value_); }
+    [[nodiscard]] constexpr NoLendCount::Lend lend_() const noexcept { return NoLendCount::lend(); }
+    constexpr void expect_value_(Fmt<> why) const noexcept {
+        if (!holds_()) [[unlikely]] {
+            fatal(why);
+        }
+    }
+    [[nodiscard]] constexpr bool same_state_(OptionSlot const& other) const noexcept {
+        return holds_() == other.holds_();
+    }
+    // A storage door: the payload is a member of the slot, which its Option owns.
+    [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]] constexpr T& payload_() noexcept { return value_; }
+    [[nodiscard]] constexpr T const& payload_() const noexcept { return value_; }
+    constexpr void require_empty_() const noexcept {
+        if (holds_()) [[unlikely]] {
+            detail::report_full_fill_();
+        }
+    }
+    // The payload of a full slot for the one move out of it, which the caller
+    // makes before it calls end_take_.
+    // A storage door: the payload is a member of the slot, which its Option owns.
+    [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]] constexpr T&& begin_take_() noexcept {
+        return static_cast<T&&>(value_);
+    }
+    // The move out of the payload left the emptied state, which is the empty
+    // value, so the end of a take writes nothing.
+    constexpr void end_take_() noexcept {}
+
+    // Puts the payload into an empty slot.  The move assignment of the owner
+    // releases the emptied state, which owns nothing.
+    template <class U>
+    constexpr void fill_(U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>) {
+        if constexpr (std::same_as<std::remove_cvref_t<U>, T>) {
+            value_ = static_cast<U&&>(value);
+        } else {
+            value_ = T(static_cast<U&&>(value));
+        }
+    }
+
+public:
+    constexpr OptionSlot() noexcept = default;
+
+    template <class U>
+    constexpr OptionSlot(SomeTag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
+        : value_(static_cast<U&&>(value)) {}
 };
 
 // The one layout rule of the plain forms of the family: the storage, and
@@ -2924,6 +3081,10 @@ public:
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
                       "payload, and a full Option would then read as empty.  State is_niche_empty_never_built in the "
                       "payload, or match the Option and build a new one");
+        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied,
+                      "Option::with_mut: a move or a reset of the owner through the RefMut writes its emptied state, "
+                      "and a full Option would then read as empty.  Take the owner with take(), change it, and fill "
+                      "the Option again");
         if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
         return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some),
@@ -2972,15 +3133,28 @@ public:
     // counts no lend, so only a niche or a plain Option has the loop.  Those
     // two forms own nothing, and their borrow match counts no lend either.
     [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] constexpr OptionCursor<T const> begin() const& noexcept
-        requires(detail::option_form_of<T> != detail::OptionForm::owning)
+        requires detail::OwnsNoPayloadStorage<T>
     {
         return OptionCursor<T const>{slot_.holds_() ? &slot_.payload_() : nullptr};
     }
     [[nodiscard]] constexpr OptionCursor<T const> end() const& noexcept
-        requires(detail::option_form_of<T> != detail::OptionForm::owning)
+        requires detail::OwnsNoPayloadStorage<T>
     {
         return OptionCursor<T const>{nullptr};
     }
+
+    // An emptied Option holds an owner, and a cursor names it past each read
+    // of the state.  A write that releases the storage of the owner in the
+    // body would then go unseen by the cursor, so an emptied Option has no
+    // loop either, and its payload reads through the match.
+    void begin() const&
+        requires(detail::option_form_of<T> == detail::OptionForm::emptied)
+    = delete("a loop over an Option of an owner names the owner past each read of its state, and a write that "
+             "releases its storage in the body goes unseen: read the payload with match, is_some_and or is_none_or");
+    void end() const&
+        requires(detail::option_form_of<T> == detail::OptionForm::emptied)
+    = delete("a loop over an Option of an owner names the owner past each read of its state, and a write that "
+             "releases its storage in the body goes unseen: read the payload with match, is_some_and or is_none_or");
 
     // An owning Option counts each lend of its payload (the lend count), and
     // a cursor counts none.  A loop would then lend the payload while a write

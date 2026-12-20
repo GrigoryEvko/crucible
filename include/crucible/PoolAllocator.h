@@ -137,11 +137,19 @@ struct CRUCIBLE_OWNER PoolAllocator {
                                     ::foundation::AlignedBytes<ALIGNMENT>>;
 
     // The bytes of a block of a pool for a read, such as the block that
-    // detach gave.  The View borrows the block.  Complexity: O(1).
-    [[nodiscard]] static ::fixy::View<uint8_t const> bytes_of(PoolBytes const& bytes) noexcept {
-        auto const bytes_of_block = [](auto const& block) noexcept { return block.view(); };
-        return bytes.match(bytes_of_block, bytes_of_block);
+    // detach gave, or no byte for a pool with no block.  The View borrows the
+    // block.  Complexity: O(1).
+    [[nodiscard]] static ::fixy::View<uint8_t const> bytes_of(::fixy::Option<PoolBytes> const& bytes
+                                                              CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return bytes.match(
+            [](PoolBytes const& held) noexcept {
+                auto const bytes_of_block = [](auto const& block) noexcept { return block.view(); };
+                return held.match(bytes_of_block, bytes_of_block);
+            },
+            [] noexcept { return ::fixy::View<uint8_t const>{}; });
     }
+    static void bytes_of(::fixy::Option<PoolBytes> const&& bytes) =
+        delete("the View borrows the block, and a temporary block ends at the end of the statement: name the block");
 
     // Ceilings on what a plan may ask for. The slot count fits a 32-bit field,
     // but a pointer table for the whole range would be tens of gigabytes, and
@@ -216,14 +224,12 @@ struct CRUCIBLE_OWNER PoolAllocator {
         if (is_huge) {
             CRUCIBLE_TRY(huge, (mint_pool_bytes_<crucible::warden::kHugePageBytes>(allocation, plan.pool_bytes)));
             ::fixy::View<uint8_t> const huge_view = huge.view();
-            PoolBytes held{std::move(huge)};
-            pool_ = std::move(held);
+            pool_ = ::fixy::some(PoolBytes{std::move(huge)});
             pool_view_ = huge_view;
         } else if (plan.pool_bytes > 0) {
             CRUCIBLE_TRY(base, (mint_pool_bytes_<ALIGNMENT>(allocation, plan.pool_bytes)));
             ::fixy::View<uint8_t> const base_view = base.view();
-            PoolBytes held{std::move(base)};
-            pool_ = std::move(held);
+            pool_ = ::fixy::some(PoolBytes{std::move(base)});
             pool_view_ = base_view;
         }
 
@@ -271,7 +277,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
         refuse_lent_change_();
         withdraw_hot_region_();
         pool_view_ = ::fixy::View<uint8_t>{};
-        pool_ = PoolBytes{::foundation::AlignedBytes<ALIGNMENT>{}};
+        pool_ = ::fixy::Option<PoolBytes>{::fixy::none};
         columns_ = PoolSlotColumns{};
         num_external_ = 0;
         // Back to the default-constructed shape, which is what a subsequent
@@ -499,19 +505,20 @@ public:
     }
 
     // Hands the bytes out and empties this allocator, which lets a caller
-    // keep the old data alive while it builds the replacement.  The view is
-    // stale once this returns, since the pool it vouched for is now empty.
-    // It cannot be refreshed by assignment either.  A detach of a lent pool
-    // ends the process (the lent pool).
+    // keep the old data alive while it builds the replacement.  A pool of a
+    // plan with no pooled byte holds no block, and gives an empty Option.  The
+    // view is stale once this returns, since the pool it vouched for is now
+    // empty.  It cannot be refreshed by assignment either.  A detach of a lent
+    // pool ends the process (the lent pool).
     [[nodiscard, gnu::cold]]
-    PoolBytes detach(InitializedView const&) noexcept {
+    ::fixy::Option<PoolBytes> detach(InitializedView const&) noexcept {
         refuse_lent_change_();
         withdraw_hot_region_();
         // The bytes move out before the reset, so the reset does not give
         // back a block whose ownership has already moved to the return value.
         // The View goes with them, so the destroy withdraws no region a second
         // time.
-        PoolBytes detached = std::move(pool_);
+        ::fixy::Option<PoolBytes> detached = pool_.take();
         pool_view_ = ::fixy::View<uint8_t>{};
         destroy();
         return detached;
@@ -735,7 +742,7 @@ private:
 
     // The layout: the View of the bytes and the two words of the count take
     // bytes 0 to 23, the three columns bytes 24 to 71, and the block bytes 72
-    // to 95.  The context holds the pool at offset 104, so the columns take
+    // to 103.  The context holds the pool at offset 104, so the columns take
     // one line of the context (CrucibleContext.h).
     //
     // The View of the bytes of pool_, which init takes from the minted block
@@ -763,9 +770,9 @@ private:
     // So no borrow of a column lives while the columns take new storage.
     PoolSlotColumns columns_{};
     // The block of the pool, at the alignment of a huge page or at ALIGNMENT,
-    // or the empty block of ALIGNMENT.  No path of the replay of an op reads
-    // it.
-    PoolBytes pool_{::foundation::AlignedBytes<ALIGNMENT>{}};
+    // or no block before an init, after a destroy and for a plan with no
+    // pooled byte.  No path of the replay of an op reads it.
+    ::fixy::Option<PoolBytes> pool_{};
 };
 
 }  // namespace crucible

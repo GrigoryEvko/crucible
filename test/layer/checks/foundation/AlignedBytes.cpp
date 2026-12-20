@@ -152,15 +152,65 @@ concept writes_moved = requires(Unwritten& block, Writer writer) {
 static_assert(!writes_moved<WritesAndKeeps<core::Option<core::View<int const>>>>);
 static_assert(writes_moved<WritesAndKeeps<int>>);
 
-// A constant evaluation builds an empty block and destroys it, so a class
-// with an empty block member is a literal type.
-consteval bool empty_block_lives_in_a_constant_evaluation() {
-    Block block{};
-    block.reset();
-    [[maybe_unused]] Unwritten const unwritten{};
-    return true;
+// The emptied niche of foundation/core/Owner.h.  The state states that the
+// emptied state, and only it, holds no storage, because each mint takes
+// storage from the allocation door.  So an Option of a block takes the
+// emptied form, and it holds the block alone, with no tag and no lend count,
+// at each alignment.  A block has no public default constructor, so an empty
+// block comes only from a move.
+// The storage is a local of the evaluation, because the build keeps each test
+// of a global address for null (-fno-delete-null-pointer-checks), and such a
+// test is no constant expression.
+consteval bool states_its_emptied_state() {
+    std::uint8_t stored = 0;
+    BlockState const held{&stored, 1};
+    return BlockState::is_emptied(BlockState{}) && BlockState::is_emptied(BlockState::emptied(held))
+        && !BlockState::is_emptied(held);
 }
-static_assert(empty_block_lives_in_a_constant_evaluation());
+static_assert(states_its_emptied_state());
+static_assert(core::detail::option_form_of<Block> == core::detail::OptionForm::emptied);
+static_assert(core::detail::option_form_of<Unwritten> == core::detail::OptionForm::emptied);
+static_assert(!std::is_default_constructible_v<Block> && !std::is_default_constructible_v<Unwritten>);
+static_assert(sizeof(core::Option<AlignedBytes<1>>) == 16 && sizeof(core::Option<Block>) == 16);
+static_assert(sizeof(core::Option<AlignedBytes<4096>>) == 16 && sizeof(core::Option<Unwritten>) == 16);
+static_assert(sizeof(core::Option<AlignedBytes<core::kHugePageBytes.raw()>>) == 16);
+
+// An owner with no statement of its state keeps the owning form, with its tag
+// and its lend count.
+static_assert(core::detail::option_form_of<core::HeapArray<std::uint8_t>> == core::detail::OptionForm::owning);
+static_assert(sizeof(core::Option<core::HeapArray<std::uint8_t>>) > sizeof(core::HeapArray<std::uint8_t>));
+
+// The compiler has no trait of trivial relocation: GCC 16 implements no
+// P2786.  So the check proves that an Option of a block is its block and
+// nothing more.  The Option has the size and the alignment of the block, so
+// it holds no byte beside the block.  The walks of foundation/core/Owner.h
+// read the parts of the Option, and its move, its end and its assignment run
+// no code of a caller, as those of the block run none.  Its two moves do not
+// throw, and it copies and ends as the block does.  A relocation of the bytes
+// of the Option is then a relocation of the bytes of the block, so the Option
+// relocates exactly when its block does.
+template <class Held>
+[[nodiscard]] consteval bool option_is_its_owner() {
+    using HeldOption = core::Option<Held>;
+    return sizeof(HeldOption) == sizeof(Held) && alignof(HeldOption) == alignof(Held)
+        && !core::MoveRunsCode<HeldOption> && !core::EndRunsCode<HeldOption> && !core::AssignRunsCode<HeldOption>
+        && std::is_nothrow_move_constructible_v<HeldOption> && std::is_nothrow_move_assignable_v<HeldOption>
+        && std::is_copy_constructible_v<HeldOption> == std::is_copy_constructible_v<Held>
+        && std::is_trivially_destructible_v<HeldOption> == std::is_trivially_destructible_v<Held>;
+}
+static_assert(option_is_its_owner<Block>() && option_is_its_owner<Unwritten>());
+static_assert(option_is_its_owner<AlignedBytes<core::kHugePageBytes.raw()>>());
+static_assert(!option_is_its_owner<core::HeapArray<std::uint8_t>>());
+
+// A constant evaluation builds an empty Option of each block, takes from it
+// and ends it, so a class with an empty Option of a block is a literal type.
+consteval bool empty_option_lives_in_a_constant_evaluation() {
+    core::Option<Block> held{};
+    core::Option<Block> const taken = held.take();
+    core::Option<Unwritten> const unwritten{};
+    return held.is_none() && taken.is_none() && unwritten.is_none();
+}
+static_assert(empty_option_lives_in_a_constant_evaluation());
 
 }  // namespace detail::aligned_bytes_self_test
 

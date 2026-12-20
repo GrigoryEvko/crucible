@@ -104,20 +104,21 @@ inline constexpr uint64_t SZ_BNCLS = B * N_CLS * 4;
 
 // The input and the parameters of the block.  Each is a block of floats on
 // the host at an alignment of 64, so the test registers its bytes as the
-// View of an external slot.
+// View of an external slot.  A block has no default constructor, so
+// make_weights builds each member.
 struct Weights {
-    ::crucible::ExternalBlock X{};
-    ::crucible::ExternalBlock gamma1{};
-    ::crucible::ExternalBlock beta1{};
-    ::crucible::ExternalBlock W_q{};
-    ::crucible::ExternalBlock W_k{};
-    ::crucible::ExternalBlock W_v{};
-    ::crucible::ExternalBlock W_out{};
-    ::crucible::ExternalBlock gamma2{};
-    ::crucible::ExternalBlock beta2{};
-    ::crucible::ExternalBlock W_ff1{};
-    ::crucible::ExternalBlock W_ff2{};
-    ::crucible::ExternalBlock W_head{};
+    ::crucible::ExternalBlock X;
+    ::crucible::ExternalBlock gamma1;
+    ::crucible::ExternalBlock beta1;
+    ::crucible::ExternalBlock W_q;
+    ::crucible::ExternalBlock W_k;
+    ::crucible::ExternalBlock W_v;
+    ::crucible::ExternalBlock W_out;
+    ::crucible::ExternalBlock gamma2;
+    ::crucible::ExternalBlock beta2;
+    ::crucible::ExternalBlock W_ff1;
+    ::crucible::ExternalBlock W_ff2;
+    ::crucible::ExternalBlock W_head;
 };
 
 // The floats of a block of the weights.
@@ -134,7 +135,7 @@ struct Reference {
 
 // The fixed-seed weights and the direct CPU reference pass
 // (test_compute_vit_reference.cpp).
-void fill_weights(Weights& weights);
+[[nodiscard]] Weights make_weights();
 void compute_reference(const Weights& weights, Reference& reference);
 
 // One compiled iteration is these two steps in sequence.  The first does

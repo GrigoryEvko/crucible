@@ -997,6 +997,12 @@ PROBES: tuple[Probe, ...] = (
         calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
+        "aligned_bytes_option_is_some",
+        "is_some of an Option of a block is the null test of the storage word of the raw block, because the emptied "
+        "state of the block is the empty value of the Option, so the Option holds the two words of the block and no "
+        "tag",
+    ),
+    Probe(
         "box_read",
         "A read through the dereference of a Box adds one test and one branch to a call of the fatal exit",
         checks=("fatal",),

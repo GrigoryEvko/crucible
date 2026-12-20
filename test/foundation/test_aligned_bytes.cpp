@@ -4,9 +4,10 @@
 // write give the AlignedBytes, and each byte then holds the value of its
 // write.  mint_aligned_bytes_zeroed gives an AlignedBytes whose bytes each
 // read zero.  The block keeps the alignment of the Layout that the mint got
-// at run time, also the alignment of a huge page.  The empty block is the
-// default constructor of each state, and a Layout has no zero bytes.  A move
-// gives the block to the target.  The doors of a Layout refuse an alignment
+// at run time, also the alignment of a huge page.  A block has no default
+// constructor, so an Option of a block holds no block, with the two words of
+// the block, and a count has no zero bytes.  A move gives the block to the
+// target.  The doors of a Layout refuse an alignment
 // that is not a power of two, so no such request reaches a mint.  The try
 // mints give the same blocks, and an AllocError for a layout that the host or
 // the ceiling of the fallible doors refuses.
@@ -81,18 +82,61 @@ template <std::size_t Align>
     return total;
 }
 
-// The empty block has no byte and no storage, and no count of bytes is zero.
-// The type gives the alignment, also of the empty block.
-void test_empty_block() {
-    UnwrittenBytes<8> const unwritten{};
-    CRUCIBLE_FATAL_INVARIANT(unwritten.size() == 0);
-    static_assert(UnwrittenBytes<8>::alignment() == 8);
+using ::foundation::core::Option;
 
-    AlignedBytes<256> const unminted{};
-    CRUCIBLE_FATAL_INVARIANT(unminted.size() == 0 && unminted.view().size() == 0);
-    static_assert(AlignedBytes<256>::alignment() == 256);
-
+// A block has no default constructor, and no count of bytes is zero, so each
+// block that a caller holds came from a mint.  An Option of a block holds no
+// block in the two words of the block.  The type gives the alignment.
+void test_no_empty_block() {
+    static_assert(!std::is_default_constructible_v<UnwrittenBytes<8>> && UnwrittenBytes<8>::alignment() == 8);
+    static_assert(!std::is_default_constructible_v<AlignedBytes<256>> && AlignedBytes<256>::alignment() == 256);
+    static_assert(sizeof(Option<AlignedBytes<256>>) == sizeof(AlignedBytes<256>));
+    static_assert(sizeof(Option<UnwrittenBytes<8>>) == sizeof(UnwrittenBytes<8>));
     CRUCIBLE_FATAL_INVARIANT(BlockBytes<256>::check(0).is_none());
+
+    Option<AlignedBytes<256>> const none_held{};
+    CRUCIBLE_FATAL_INVARIANT(none_held.is_none());
+    CRUCIBLE_FATAL_INVARIANT(none_held.is_none_or([](AlignedBytes<256> const&) noexcept { return false; }));
+}
+
+// The empty value of an Option of a block is the emptied block.  A fill, a
+// replace and some() give a full Option, and a take, a move and an rvalue
+// match leave the source empty.  An assignment over a full Option gives its
+// block back first, and the ASan run finds a block that no door gave back.
+void test_option_of_a_block() {
+    using Held = Option<AlignedBytes<64>>;
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto const size_of = [](AlignedBytes<64> const& block) noexcept { return block.size(); };
+    auto const no_size = [] noexcept { return std::size_t{0}; };
+
+    Held held{};
+    held.fill(mint_aligned_bytes_zeroed(alloc, bytes_of<100, 64>()));
+    CRUCIBLE_FATAL_INVARIANT(held.match(size_of, no_size) == 100);
+
+    Held moved{std::move(held)};
+    CRUCIBLE_FATAL_INVARIANT(held.is_none() && moved.match(size_of, no_size) == 100);
+
+    Held old = moved.replace(mint_aligned_bytes_zeroed(alloc, bytes_of<32, 64>()));
+    CRUCIBLE_FATAL_INVARIANT(old.match(size_of, no_size) == 100 && moved.match(size_of, no_size) == 32);
+
+    Held taken = moved.take();
+    CRUCIBLE_FATAL_INVARIANT(moved.is_none() && taken.match(size_of, no_size) == 32);
+
+    old = Held::some(mint_aligned_bytes_zeroed(alloc, bytes_of<16, 64>()));
+    std::size_t const given = std::move(old).match([](AlignedBytes<64> block) noexcept { return block.size(); },
+                                                   [] noexcept { return std::size_t{0}; });
+    CRUCIBLE_FATAL_INVARIANT(given == 16 && old.is_none());
+
+    AlignedBytes<64> block = std::move(taken).expect("the take gave the block");
+    CRUCIBLE_FATAL_INVARIANT(taken.is_none() && block.size() == 32);
+    Held again = Held::some(std::move(block));
+    Held from_moved = Held::some(std::move(block));
+    CRUCIBLE_FATAL_INVARIANT(again.is_some() && from_moved.is_none());
+
+    Option<UnwrittenBytes<64>> unwritten =
+        Option<UnwrittenBytes<64>>::some(mint_aligned_bytes(alloc, bytes_of<8, 64>()));
+    AlignedBytes<64> const written = std::move(unwritten).expect("the Option holds the block").fill(std::uint8_t{7});
+    CRUCIBLE_FATAL_INVARIANT(written.size() == 8 && unwritten.is_none());
 }
 
 // The block keeps each alignment of its type, from below the alignment of
@@ -338,6 +382,40 @@ void test_windows_lend_disjoint_views() {
     CRUCIBLE_FATAL_INVARIANT(empty.is_ok());
 }
 
+// The door of an Option of a block lends the windows of a full Option as the
+// door of the block does.  An empty Option lends them as a block of no byte:
+// a window that holds an element gives outside_block, and body runs when no
+// window holds one.  The door gives the Option back.
+void test_windows_of_an_option() {
+    using Held = Option<AlignedBytes<64>>;
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
+    auto const count_elements = [](auto& views) noexcept {
+        std::size_t count = 0;
+        for (auto const& view : views) {
+            count += view.size();
+        }
+        return count;
+    };
+    auto const is_twelve = [](std::size_t const& count) noexcept { return count == 12; };
+    auto [full, full_back] = with_mut_windows<float>(Held::some(mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>())),
+                                                     windows, count_elements);
+    CRUCIBLE_FATAL_INVARIANT(full.is_ok_and(is_twelve));
+    CRUCIBLE_FATAL_INVARIANT(
+        full_back.is_some_and([](AlignedBytes<64> const& block) noexcept { return block.size() == 256; }));
+
+    auto [refused, refused_back] = with_mut_windows<float>(Held{}, windows, count_elements);
+    CRUCIBLE_FATAL_INVARIANT(refused.is_err_and(
+        [](WindowRefusal const& refusal) noexcept { return refusal == WindowRefusal::outside_block; }));
+    CRUCIBLE_FATAL_INVARIANT(refused_back.is_none());
+
+    constexpr ByteWindow kFirstEmpty{side_as<Start>(ByteCount{0}), side_as<Length>(ByteCount{0})};
+    FixedList<ByteWindow, 1> const no_element = make_windows(kFirstEmpty);
+    auto [counted, counted_back] = with_mut_windows<float>(Held{}, no_element, count_elements);
+    CRUCIBLE_FATAL_INVARIANT(counted.is_ok_and([](std::size_t const& count) noexcept { return count == 0; }));
+    CRUCIBLE_FATAL_INVARIANT(counted_back.is_none());
+}
+
 // A body that opens a second frame of the name of its block finds the block
 // in the frame of the first door.  So the second door refuses each window that
 // holds an element, and its body does not run.  The block comes back with its
@@ -519,7 +597,8 @@ void test_static_windows_agree_with_the_list() {
 }  // namespace
 
 int main() {
-    test_empty_block();
+    test_no_empty_block();
+    test_option_of_a_block();
     test_alignments();
     test_zeroed_mint_reads_zero();
     test_try_mints_give_blocks();
@@ -528,6 +607,7 @@ int main() {
     test_move();
     test_layouts_refuse_bad_requests();
     test_windows_lend_disjoint_views();
+    test_windows_of_an_option();
     test_nested_windows_find_no_block();
     test_keyed_windows();
     test_windows_refusals();

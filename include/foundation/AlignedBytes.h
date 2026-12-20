@@ -42,9 +42,16 @@
 // count of 1 to the most bytes of a layout at the alignment, which a door of
 // the count checked once at its boundary, or a constant.  So no mint tests
 // the count again, and the alignment of the count is the alignment of the
-// block.  Each mint thus allocates, and the empty block is the default
-// constructor of each state.  The allocation door of a plain mint ends the
-// process when the memory is exhausted, as for mint_heap_array.
+// block.  Each mint thus allocates.  The allocation door of a plain mint ends
+// the process when the memory is exhausted, as for mint_heap_array.
+//
+// Empty block
+//   A block has no public default constructor, so each block that a caller
+//   holds came from a mint, or is the empty source of a move.  A holder that
+//   can hold no block holds an Option of a block.  The emptied state, with no
+//   storage, is the empty value of that Option (the emptied niche of
+//   foundation/core/Owner.h), so the Option has the two words of the block,
+//   and is_some() is the null test of the storage word.
 //
 // Storage
 //   A block takes its bytes rounded up to the alignment, and alignment - 1
@@ -85,6 +92,12 @@
 //                   and each pair at a fixed position, with no loop over a
 //                   run-time count, and it gives the same refusals in the
 //                   same order
+//   with_mut_windows<T>(std::move(maybe_block), windows, body)
+//                   the door of the form of a list over an Option of a block,
+//                   for a holder that can hold no block.  An empty Option
+//                   lends its windows as a block of no byte, so each window
+//                   that holds an element gives outside_block, and the door
+//                   gives the Option back
 //   keyed.with_mut_windows<T>(windows, body)
 //                   the two doors of a KeyedBytes, the holder of a block and
 //                   of its own key, with no key
@@ -92,8 +105,8 @@
 // its bytes while body runs.  Thus a body opens no second frame of the block,
 // the door takes no key, and two ViewMuts of two frames never share a byte.  A
 // second call on the name that the caller moved from finds an empty block, and
-// it refuses each window that holds an element.  The move takes three words in
-// and three out, and the bytes stay where they are.  So a View of the bytes
+// it refuses each window that holds an element.  The move takes two words in
+// and two out, and the bytes stay where they are.  So a View of the bytes
 // that the caller made before the call stays valid in the body.  A View has no
 // brand, so it proves no difference from a window.  The windows of one call do
 // not overlap, so two ViewMuts of one call never share a byte either.
@@ -253,6 +266,14 @@ struct AlignedBytesState {
         return AlignedBytesState{};
     }
 
+    // The emptied state, and only it, holds no storage, because each mint
+    // takes storage from the allocation door (the emptied niche of
+    // foundation/core/Owner.h).  So an Option of a block holds the block
+    // alone, and is_some() is the null test of the storage word.
+    [[nodiscard]] static constexpr bool is_emptied(AlignedBytesState const& state) noexcept {
+        return state.storage == nullptr;
+    }
+
     // The storage of a block of the count, from the door of the kind (the
     // storage).  The count holds the facts of a layout, so the layout of its
     // storage needs no check.  The take and the release of a block are
@@ -319,8 +340,18 @@ public:
     // The alignment of the first byte of each block of the type.
     [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
 
-    // The empty block: no byte and no storage.
-    constexpr AlignedBytes() noexcept = default;
+    // The empty value of an Option of a block: no byte and no storage, with
+    // the key that only the storage of an Option builds (the emptied niche of
+    // foundation/core/Owner.h).  The block has no public default
+    // constructor, so a caller holds an empty block only after a move.
+    constexpr explicit AlignedBytes(core::emptied_key<AlignedBytes> const& /*key*/) noexcept {}
+
+    // True when the block holds no storage: the empty value of an Option of
+    // a block, with the key that only the storage of an Option builds.  The
+    // test is the statement of the state on the state of this block.
+    [[nodiscard]] constexpr bool is_emptied(core::emptied_key<AlignedBytes> const& /*key*/) const noexcept {
+        return State::is_emptied(state_);
+    }
 
     // The block of the fields, with the key that only AlignedBytesDoor
     // builds.  The caller gives fields whose bytes each hold a value: fields
@@ -342,7 +373,7 @@ public:
     CRUCIBLE_INLINE constexpr ~AlignedBytes() = default;
 
     // The end of the block and reset() are constexpr, so a class with an
-    // empty block member stays a literal type.  No constant evaluation
+    // empty Option of a block stays a literal type.  No constant evaluation
     // allocates, so none reaches the allocation door.  reset() gives the
     // block back and leaves the empty block, and the block is empty before
     // the release starts.
@@ -409,8 +440,12 @@ public:
     // The alignment of the first byte of each block of the type.
     [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
 
-    // The empty block: no byte and no storage.
-    constexpr UnwrittenBytes() noexcept = default;
+    // The empty value of an Option of a block and its test, as for an
+    // AlignedBytes.
+    constexpr explicit UnwrittenBytes(core::emptied_key<UnwrittenBytes> const& /*key*/) noexcept {}
+    [[nodiscard]] constexpr bool is_emptied(core::emptied_key<UnwrittenBytes> const& /*key*/) const noexcept {
+        return State::is_emptied(state_);
+    }
 
     // A block of the count, with the key that only AlignedBytesDoor builds.
     // The bytes start their lifetime with no value and with no write.  The
@@ -692,6 +727,10 @@ using listed_window_return_t =
 template <class Body, class T, class Brand, std::size_t N, std::size_t Align>
 using fixed_window_return_t =
     window_frame_return_t<window_body_result_t<Body&&, core::ViewMut<T, Brand>, N>, AlignedBytes<Align>>;
+template <class Body, class T, class Brand, std::size_t N, std::size_t Align>
+using held_window_return_t =
+    window_frame_return_t<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>,
+                          core::Option<AlignedBytes<Align>>>;
 
 }  // namespace detail
 
@@ -724,6 +763,18 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align>>
 with_mut_windows(AlignedBytes<Align>&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
+
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
+         && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(core::Option<AlignedBytes<Align>>&& block, core::FixedList<ByteWindow, N> const& windows,
+                 Body&& body) noexcept;
 
 namespace core {
 
@@ -767,7 +818,9 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
 // call.  A KeyedBytes holds its block and its own key in place, and the gate
 // of its two window doors refuses a body that reaches it, so no second frame
 // of the windows of the block is open.  The two frame doors of the windows of
-// an AlignedBytes and the class KeyedBytes are its friends.  Each door passes
+// an AlignedBytes, the frame door of an Option of an AlignedBytes, which holds
+// the Option by move in its frame too, and the class KeyedBytes are its
+// friends.  Each door passes
 // the key to the lend of its windows, which builds each ViewMut.  A home owner
 // row of utils/rule-table.txt keeps this definition in this header.
 class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameKeyDoor> {
@@ -791,6 +844,16 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
     friend auto ::foundation::with_mut_windows(AlignedBytes<Align>&& block,
                                                core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align>>;
+    template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
+              ::foundation::brand::IsBrand Fresh>
+        requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
+             && ::foundation::linear::LentNothrowCall<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
+             && FrameResult<::foundation::linear::lent_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
+             && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+    friend auto ::foundation::with_mut_windows(core::Option<AlignedBytes<Align>>&& block,
+                                               core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align>>;
     template <class Brand, std::size_t Align>
         requires IsKeyBrand<Brand> && ::foundation::detail::BlockAlignment<Align>
     friend class ::foundation::KeyedBytes;
@@ -918,6 +981,36 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
 void with_mut_windows(AlignedBytes<Align>& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
     delete("with_mut_windows takes the block into its frame and gives it back after the Result: pass std::move(block), "
            "and keep the block that the call returns");
+
+// The frame door of the windows of a block in an Option, for a holder that
+// can hold no block (the windows).  The Option moves into the frame.  A full
+// Option lends the windows of its block, as the door of a block does, and an
+// empty Option lends them as a block of no byte: each window that holds an
+// element gives outside_block, and body runs when no window holds one.  The
+// door gives the Option back after the Result.  Complexity: as the door of a
+// block.
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align, ::foundation::brand::IsBrand Fresh>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
+         && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(core::Option<AlignedBytes<Align>>&& block, core::FixedList<ByteWindow, N> const& windows,
+                 Body&& body) noexcept {
+    using Held = core::Option<AlignedBytes<Align>>;
+    Held taken{std::move(block)};
+    if (taken.is_none()) {
+        return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(),
+                                                       core::View<std::uint8_t>{}, windows, static_cast<Body&&>(body)),
+                Held{core::none}};
+    }
+    AlignedBytes<Align> held = std::move(taken).expect("the test above found a block");
+    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
+                                                   static_cast<Body&&>(body)),
+            Held::some(std::move(held))};
+}
 
 // ── The windows of a static count ──────────────────────────────────────────
 
@@ -1148,7 +1241,9 @@ class [[nodiscard]][[= core::loan_key_mark{}]] KeyedBytes final {
 
     using run_type_ = core::View<std::uint8_t const>;
 
-    AlignedBytes<Align> bytes_{};
+    // The block.  The one constructor takes it, because a block has no
+    // default constructor.
+    AlignedBytes<Align> bytes_;
     // The one key of the block.  It is empty, so it takes no byte, and it
     // does not copy or move, so the block does neither.
     [[no_unique_address]] core::HolderKey<KeyedBytes> key_{};

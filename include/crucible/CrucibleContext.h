@@ -178,9 +178,11 @@ inline constexpr size_t kExternalBlockAlignment = 64;
 using ExternalBlock = ::foundation::AlignedBytes<kExternalBlockAlignment>;
 
 // The blocks of some external slots and the window of each slot, for
-// with_external_blocks.  One block can hold many slots.
+// with_external_blocks.  One block can hold many slots.  A position can hold
+// no block, and a window of it gives NoBlock.  An Option of a block has the
+// two words of the block (the emptied niche of foundation/core/Owner.h).
 struct ExternalBlocks {
-    ::fixy::HeapArray<ExternalBlock> blocks{};
+    ::fixy::HeapArray<::fixy::Option<ExternalBlock>> blocks{};
     ::fixy::HeapArray<ExternalWindow> windows{};
 };
 
@@ -482,7 +484,7 @@ public:
         // Detaching empties the pool, which makes the view stale, but it goes
         // out of scope before anything touches the pool again.
         auto pv = pool_.initialized_view_();
-        const PoolAllocator::PoolBytes old_pool = pool_.detach(pv);
+        const ::fixy::Option<PoolAllocator::PoolBytes> old_pool = pool_.detach(pv);
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         // A refusal here finds the engine clear, the pool empty, the plan and
@@ -732,10 +734,14 @@ private:
             [this, &plan, &held](const ExternalWindow& window) noexcept -> ::fixy::Result<::fixy::Unit, ViewRefusal> {
                 if (window.block.raw() >= held.blocks.size()) [[unlikely]]
                     return ::fixy::err(ViewRefusal::NoBlock);
-                ExternalBlock block = held.blocks.exchange(window.block.raw(), ExternalBlock{});
+                ::fixy::Option<ExternalBlock> taken =
+                    held.blocks.exchange(window.block.raw(), ::fixy::Option<ExternalBlock>{::fixy::none});
+                if (taken.is_none()) [[unlikely]]
+                    return ::fixy::err(ViewRefusal::NoBlock);
+                ExternalBlock block = std::move(taken).expect("the test above found a block");
                 const ::fixy::Result<::fixy::Unit, ViewRefusal> registered =
                     register_bytes_(plan, window.slot, block.view(), window.offset);
-                static_cast<void>(held.blocks.exchange(window.block.raw(), std::move(block)));
+                static_cast<void>(held.blocks.exchange(window.block.raw(), ::fixy::some(std::move(block))));
                 return registered;
             });
     }
@@ -1094,7 +1100,7 @@ private:
     ::fixy::Ref<HeldRegions> table_;  // offset 96
     // The three columns of the pool take bytes 24 to 71 of it, so they take
     // bytes 128 to 175 of this object: one cache line.
-    PoolAllocator pool_;  // 96 bytes, offset 104
+    PoolAllocator pool_;  // 104 bytes, offset 104
     // Guard of an activation
     //   region_ is the region that the context replays, and guard_ is the
     //   holder of its lease in the table, or none of the two while the context
@@ -1108,14 +1114,14 @@ private:
     //   the engine to the region of the lease.  Only an activation, a switch
     //   and the list of the external reads read the region, so it stands after
     //   the pool, past the line of the columns.
-    ConstRegionLink region_{};  // offset 200
-    HeldRegions::Holder guard_{};  // 16 bytes, offset 208
+    ConstRegionLink region_{};  // offset 208
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 216
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
     // The count of the activations and switches whose pool the host refused
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
-    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 240
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1345,18 +1351,29 @@ public:
                 PoolAllocator& pool = context.pool_;
                 [[maybe_unused]] auto const lend = pool.lends_.lend();
                 // The block of either alignment moves into the frame door, and
-                // the arm puts it back in the pool after body.
-                PoolAllocator::PoolBytes held = std::move(pool.pool_);
+                // the arm puts it back in the pool after body.  A pool with no
+                // block lends its windows as a block of no byte, through the
+                // door of an Option of a block, and keeps no block.
+                auto const to_output_refusal = [](::foundation::WindowRefusal refusal) noexcept {
+                    return CrucibleContext::output_refusal_of_(refusal);
+                };
                 auto lend_windows = [&pool, &windows, &body](auto block) noexcept {
                     auto [answer, given] =
                         ::foundation::with_mut_windows<T>(std::move(block), windows, static_cast<Body&&>(body));
-                    pool.pool_ = PoolAllocator::PoolBytes{std::move(given)};
+                    pool.pool_ = ::fixy::some(PoolAllocator::PoolBytes{std::move(given)});
                     return std::move(answer);
                 };
+                // The door gives back the empty Option, which ends here and
+                // gives nothing back.
+                auto lend_no_block = [&windows, &body]() noexcept {
+                    using NoBlock = ::fixy::Option<::foundation::AlignedBytes<PoolAllocator::ALIGNMENT>>;
+                    auto [answer, given] =
+                        ::foundation::with_mut_windows<T>(NoBlock{::fixy::none}, windows, static_cast<Body&&>(body));
+                    return std::move(answer);
+                };
+                CRUCIBLE_LET_ELSE(held, pool.pool_.take(), lend_no_block().map_err(to_output_refusal));
                 auto written = std::move(held).match(lend_windows, lend_windows);
-                return std::move(written).map_err([](::foundation::WindowRefusal refusal) noexcept {
-                    return CrucibleContext::output_refusal_of_(refusal);
-                });
+                return std::move(written).map_err(to_output_refusal);
             });
     }
 

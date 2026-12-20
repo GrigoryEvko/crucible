@@ -1042,6 +1042,11 @@
       "constructor": "(?<!~)\\bZipStage\\("
     },
     {
+      "name": "neg_witness_core_emptied_key_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bemptied_key\\("
+    },
+    {
       "name": "neg_witness_core_erasedaddress_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bErasedAddress\\("
@@ -3777,6 +3782,10 @@
     },
     {
       "type": "foundation::core::niche_key<int>",
+      "header": "foundation/core/Choice.h"
+    },
+    {
+      "type": "foundation::core::emptied_key<int>",
       "header": "foundation/core/Choice.h"
     },
     {

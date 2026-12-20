@@ -582,7 +582,7 @@ class BoxCell;
 // as a friend, so this declaration stands before the door, and the default
 // argument of the brand belongs to it.
 template <class... Refused, ChoicePayload T, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-    requires(sizeof...(Refused) == 0) && (detail::option_form_of<T> != detail::OptionForm::owning)
+    requires(sizeof...(Refused) == 0) && detail::OwnsNoPayloadStorage<T>
 [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
 as_ref(Option<T> const& option) noexcept;
 
@@ -664,7 +664,7 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
         requires(sizeof...(Refused) == 0)
     friend constexpr auto ::foundation::core::to(T& object) noexcept -> Ref<T, carrier_brand_t<T, Fresh>>;
     template <class... Refused, ChoicePayload T, ::foundation::brand::IsBrand Fresh>
-        requires(sizeof...(Refused) == 0) && (detail::option_form_of<T> != detail::OptionForm::owning)
+        requires(sizeof...(Refused) == 0) && detail::OwnsNoPayloadStorage<T>
     friend constexpr auto ::foundation::core::as_ref(Option<T> const& option) noexcept
         -> Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>;
     template <RefTarget T, ErasableBrand Brand>
@@ -736,7 +736,7 @@ template <class... Refused, RefTarget T, ::foundation::brand::IsBrand Fresh>
 // count of Choice.h), and a Ref outlives each count: a write of the Option
 // would then end the object that the Ref names, with no check.
 template <class... Refused, ChoicePayload T, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0) && (detail::option_form_of<T> != detail::OptionForm::owning)
+    requires(sizeof...(Refused) == 0) && detail::OwnsNoPayloadStorage<T>
 [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
 as_ref(Option<T> const& option) noexcept {
     [[assume(__builtin_addressof(option) != nullptr)]];
@@ -752,6 +752,15 @@ template <class... Refused, ChoicePayload T>
 void as_ref(Option<T> const& option) =
     delete("a Ref of the payload of an owning Option outlives each lend that the Option counts, and a write of the "
            "Option then ends the object that the Ref names: read the payload with match");
+
+// An emptied Option holds an owner, and a Ref of the owner outlives each read
+// of its state: a write of the Option then releases the storage of the owner
+// that the Ref names.
+template <class... Refused, ChoicePayload T>
+    requires(detail::option_form_of<T> == detail::OptionForm::emptied)
+void as_ref(Option<T> const& option) =
+    delete("a Ref of the owner of an Option outlives each read of its state, and a write of the Option then releases "
+           "the storage of the owner that the Ref names: read the payload with match");
 
 template <class... Refused, class T>
 void as_ref(Option<T> const&& option) =

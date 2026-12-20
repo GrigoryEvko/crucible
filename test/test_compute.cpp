@@ -340,12 +340,14 @@ int main() {
         for (int iter = 0; iter < 100; iter++)
             run_iteration(scoped);
     };
-    ExternalBlocks blocks{.blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
-                              test.alloc, ::fixy::ElementCount{3},
-                              [&x_block, &w1_block, &w2_block](std::size_t position) noexcept {
-                                  return std::move(position == 0 ? x_block : position == 1 ? w1_block : w2_block);
-                              }),
-                          .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(test.alloc, windows.view())};
+    using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
+    ExternalBlocks blocks{
+        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(
+            test.alloc, ::fixy::ElementCount{3},
+            [&x_block, &w1_block, &w2_block](std::size_t position) noexcept {
+                return ::fixy::some(std::move(position == 0 ? x_block : position == 1 ? w1_block : w2_block));
+            }),
+        .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(test.alloc, windows.view())};
     // The scope gives the blocks back into their list, and the body gives the
     // answer alone: a result of a body of the scope holds no owner of bytes.
     const auto replayed = ctx.with_compiled([&blocks, &replay_iterations](CompiledScope& scope) noexcept {
@@ -354,9 +356,9 @@ int main() {
         return answer.is_ok();
     });
     CRUCIBLE_TEST_ASSERT(kTest, replayed == ::fixy::some(true) && blocks.blocks.size() == 3);
-    x_block = blocks.blocks.exchange(0, ::crucible::ExternalBlock{});
-    w1_block = blocks.blocks.exchange(1, ::crucible::ExternalBlock{});
-    w2_block = blocks.blocks.exchange(2, ::crucible::ExternalBlock{});
+    x_block = blocks.blocks.exchange(0, HeldBlock{::fixy::none}).expect("the scope gives back each block");
+    w1_block = blocks.blocks.exchange(1, HeldBlock{::fixy::none}).expect("the scope gives back each block");
+    w2_block = blocks.blocks.exchange(2, HeldBlock{::fixy::none}).expect("the scope gives back each block");
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 100);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);

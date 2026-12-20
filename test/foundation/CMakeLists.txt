@@ -2637,6 +2637,12 @@ foundation_neg_compile_test(neg_swiss_table_buffer_view_of_temporary
 # allocation capability and no other tag, and a View of a block that a
 # full expression gives back is deleted.
 foundation_test(test_aligned_bytes)
+# A block has no public default constructor, so a caller holds an empty block
+# only after a move.  The one constructor of the empty value takes the key of
+# the emptied niche.
+foundation_neg_compile_test(neg_aligned_bytes_default_construction
+  "neg_aligned_bytes_default_construction\\.cpp:8:[0-9]+: error: no matching function for call to .foundation::AlignedBytes<64>::AlignedBytes\\(<brace-enclosed initializer list>\\)."
+  "candidate 3: .constexpr foundation::AlignedBytes<Align>::AlignedBytes\\(const foundation::core::emptied_key<foundation::AlignedBytes<Align> >&\\)")
 foundation_neg_compile_test(neg_aligned_bytes_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 8>\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
@@ -3151,6 +3157,17 @@ foundation_neg_compile_test(neg_core_option_loop_owning_assigns
 foundation_neg_compile_test(neg_core_option_loop_owning_reads_after_reset
   "neg_core_option_loop_owning_reads_after_reset\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::Option<T>::begin\\(\\) const &"
   "a loop over an owning Option counts no lend of its payload")
+# An emptied Option holds an owner, so it has no loop, no as_ref and no frame
+# door: each names the owner past each read of its state.
+foundation_neg_compile_test(neg_core_option_loop_emptied
+  "neg_core_option_loop_emptied\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::Option<T>::begin\\(\\) const & requires .option_form_of<T>. == foundation::core::detail::OptionForm::emptied"
+  "a loop over an Option of an owner names the owner past each read of its state")
+foundation_neg_compile_test(neg_core_as_ref_emptied
+  "neg_core_as_ref_emptied\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::as_ref\\(const Option<.>&\\) \\[with Refused = \\{\\}; T = foundation::AlignedBytes<64>\\]"
+  "a Ref of the owner of an Option outlives each read of its state")
+foundation_neg_compile_test(neg_core_option_with_mut_emptied
+  "error: static assertion failed: Option::with_mut: a move or a reset of the owner through the RefMut writes its emptied state"
+  "Take the owner with take\\(\\), change it, and fill the Option again")
 foundation_neg_compile_test(neg_core_option_match_arm_types
   "no matching function for call to .foundation::core::Option<int>::match\\(main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(\\)>\\)."
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = int. _Up = long int\\]. evaluated to .false.")

@@ -56,8 +56,7 @@ int main() {
     auto test = ::foundation::effects::testing::test();
     ::fixy::report(::fixy::Sink::Out, "test_compute_vit:\n");
 
-    Weights weights;
-    fill_weights(weights);
+    Weights weights = make_weights();
 
     ::fixy::BumpArena<DagArena> arena =
         ::fixy::mint_bump_arena<DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{4096});
@@ -215,21 +214,24 @@ int main() {
     const ::fixy::FixedArray<SlotId, 12> slot_ids{SlotId{SL_X},  SlotId{SL_G1},   SlotId{SL_B1},   SlotId{SL_WQ},
                                                   SlotId{SL_WK}, SlotId{SL_WV},   SlotId{SL_WOUT}, SlotId{SL_G2},
                                                   SlotId{SL_B2}, SlotId{SL_WFF1}, SlotId{SL_WFF2}, SlotId{SL_WHEAD}};
-    ::fixy::FixedArray<::crucible::ExternalBlock, 12> blocks{
-        std::move(weights.X),     std::move(weights.gamma1), std::move(weights.beta1), std::move(weights.W_q),
-        std::move(weights.W_k),   std::move(weights.W_v),    std::move(weights.W_out), std::move(weights.gamma2),
-        std::move(weights.beta2), std::move(weights.W_ff1),  std::move(weights.W_ff2), std::move(weights.W_head)};
+    using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
+    ::fixy::FixedArray<HeldBlock, 12> blocks{
+        ::fixy::some(std::move(weights.X)),     ::fixy::some(std::move(weights.gamma1)),
+        ::fixy::some(std::move(weights.beta1)), ::fixy::some(std::move(weights.W_q)),
+        ::fixy::some(std::move(weights.W_k)),   ::fixy::some(std::move(weights.W_v)),
+        ::fixy::some(std::move(weights.W_out)), ::fixy::some(std::move(weights.gamma2)),
+        ::fixy::some(std::move(weights.beta2)), ::fixy::some(std::move(weights.W_ff1)),
+        ::fixy::some(std::move(weights.W_ff2)), ::fixy::some(std::move(weights.W_head))};
     const auto take_block = [&blocks](std::size_t position) noexcept {
         return blocks.exchange(::fixy::Index<12>::check(position).expect("the list holds twelve blocks"),
-                               ::crucible::ExternalBlock{});
+                               HeldBlock{::fixy::none});
     };
     const auto make_window = [&slot_ids](std::size_t position) noexcept {
         return ExternalWindow{.slot = *slot_ids.get(position).expect("the list holds twelve slots"),
                               .block = BlockPosition{::fixy::narrow<uint32_t>(position).expect("below twelve")}};
     };
     ExternalBlocks weight_blocks{
-        .blocks =
-            ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(test.alloc, ::fixy::ElementCount{12}, take_block),
+        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(test.alloc, ::fixy::ElementCount{12}, take_block),
         .windows = ::fixy::mint_heap_array_with<ExternalWindow>(test.alloc, ::fixy::ElementCount{12}, make_window)};
     const auto replay_iterations = [](CompiledScope& scoped) noexcept {
         for (int iter = 0; iter < 50; iter++) {

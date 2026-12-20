@@ -117,6 +117,27 @@
 // test/foundation/test_core_owner_probe.cpp, names each home in an
 // OwnerHomes list and reads the homes through count_owner_roster_gaps, so a
 // new owner on the core is in its roster at once.
+//
+// Emptied niche
+// An Option of an owner can hold the owner alone, with no tag and no lend
+// count, when the emptied state of the owner is the empty value of the
+// Option (the emptied form of foundation/core/Choice.h).  The state opts in,
+// and the owner gives the two doors of the niche:
+//
+//   static constexpr bool is_emptied(State const&) noexcept
+//                    in the state: true for the state that emptied gives and
+//                    for the default state, and false for each state that owns
+//   explicit constexpr Owner(emptied_key<Owner> const&) noexcept
+//                    in the owner: it builds the default state
+//   constexpr bool is_emptied(emptied_key<Owner> const&) const noexcept
+//                    in the owner: the statement of the state on its state
+//
+// Only the reader of the niche in Choice.h builds the key, so no other code
+// builds an emptied owner or tests it through the two doors.  The core names
+// no friend for the niche.  An owner that opts in gives no public default
+// constructor, so a caller holds an emptied owner only after a move.  The
+// form also asks that the owner is a bare owner whose end runs no code of a
+// caller.
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
@@ -190,6 +211,13 @@ struct keeps_its_blocks final {};
 // of its core is trivial, as the end of its two words was before the core.
 template <class State>
 concept ReleasesNothing = requires { requires State::releases_nothing; };
+
+// A state that states its emptied state as the empty value of an Option of
+// its owner (the emptied niche).
+template <class State>
+concept StatesEmptiedValue = requires(State const& state) {
+    { State::is_emptied(state) } noexcept -> std::same_as<bool>;
+};
 
 namespace detail {
 
@@ -402,6 +430,27 @@ template <class Bases>
 // one runs none.  A const type and a type that is only declared are none.
 template <class T>
 concept BareOwner = detail::is_bare_owner_(^^T);
+
+namespace detail {
+
+// The state of the one core that the owner derives from, as the type of the
+// result, for a test in an unevaluated operand.  The deduction reads the bases
+// and lists no member, so the test costs no walk of the class.
+template <class State, class Owner>
+[[nodiscard]] constexpr std::type_identity<State> state_of_core_(OwnerCore<State, Owner> const* /*core*/) noexcept {
+    return {};
+}
+
+}  // namespace detail
+
+// An owner whose state states is_emptied (the emptied niche).  The test lists
+// no member of the class, so the choice of the form of an Option reads it for
+// each payload, and only an owner that opts in pays for the walks of
+// BareOwner.
+template <class T>
+concept StatesEmptiedOwner = requires {
+    requires StatesEmptiedValue<typename decltype(detail::state_of_core_(static_cast<T const*>(nullptr)))::type>;
+};
 
 namespace detail {
 

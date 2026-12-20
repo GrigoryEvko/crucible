@@ -482,6 +482,10 @@ static ::fixy::BlockBytes<crucible::kExternalBlockAlignment> make_external_bytes
     return ::fixy::BlockBytes<crucible::kExternalBlockAlignment>::constant<64>();
 }
 
+// A position of the list of the blocks of a scope, which holds a block or no
+// block.
+using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
+
 // A region of two ops and two slots.  Op 0 reads slot 1 and writes slot 0,
 // and op 1 writes slot 0.  The plan marks slot 1 external, or puts it in the
 // pool.
@@ -924,13 +928,13 @@ template <class Body>
 [[nodiscard]] static auto in_block_scope(crucible::CompiledScope& scope, crucible::ExternalWindow const& window,
                                          ::crucible::ExternalBlock& block, Body&& body) noexcept {
     auto [answer, externals] = scope.with_external_blocks(
-        crucible::ExternalBlocks{
-            .blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
-                g_test.alloc, ::fixy::ElementCount{1}, [&block](std::size_t) noexcept { return std::move(block); }),
-            .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, window)},
+        crucible::ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
+                                     g_test.alloc, ::fixy::ElementCount{1},
+                                     [&block](std::size_t) noexcept { return ::fixy::some(std::move(block)); }),
+                                 .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, window)},
         static_cast<Body&&>(body));
     CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && externals.windows.size() == 1);
-    block = externals.blocks.exchange(0, ::crucible::ExternalBlock{});
+    block = externals.blocks.exchange(0, HeldBlock{::fixy::none}).expect("the scope gives back its block");
     return std::move(answer);
 }
 
@@ -1264,15 +1268,17 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     int runs = 0;
     const auto refusal_of = [&scope, &runs](::fixy::View<const ExternalWindow> windows) noexcept {
         auto [answer, externals] = scope.with_external_blocks(
-            ExternalBlocks{
-                .blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
-                    g_test.alloc, ::fixy::ElementCount{2}, [](std::size_t) noexcept { return make_external_block(); }),
-                .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
+            ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
+                               g_test.alloc, ::fixy::ElementCount{2},
+                               [](std::size_t) noexcept { return ::fixy::some(make_external_block()); }),
+                           .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
             [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
         CRUCIBLE_TEST_ASSERT(kTest, externals.windows.size() == windows.size());
         CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 2);
-        for (::crucible::ExternalBlock const& block : externals.blocks) {
-            CRUCIBLE_TEST_ASSERT(kTest, block.size() == 64);
+        for (HeldBlock const& block : externals.blocks) {
+            CRUCIBLE_TEST_ASSERT(kTest, block.is_some_and([](::crucible::ExternalBlock const& held) noexcept {
+                return held.size() == 64;
+            }));
         }
         return std::move(answer).err().expect("the door refuses a window");
     };
@@ -1284,6 +1290,19 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
                                                                 make_window(SlotId{2}, no_bytes, BlockPosition{2})};
     CRUCIBLE_TEST_ASSERT(kTest, refusal_of(past_the_blocks.view()) == ViewRefusal::NoBlock);
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external());
+
+    // A position of the list that holds no block gives NoBlock too, and the
+    // body does not run.
+    {
+        auto [answer, externals] = scope.with_external_blocks(
+            ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
+                               g_test.alloc, ::fixy::ElementCount{1},
+                               [](std::size_t) noexcept { return HeldBlock{::fixy::none}; }),
+                           .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, slot_one)},
+            [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
+        CRUCIBLE_TEST_ASSERT(kTest, std::move(answer).err() == ::fixy::some(ViewRefusal::NoBlock));
+        CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && has_no_external() && runs == 0);
+    }
 
     // A slot has one registration at a time: an entry that names the slot of an
     // earlier entry is refused, and so is the slot of an outer scope.
@@ -1305,10 +1324,9 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
 
     // Two slots can share one block.
     const ::fixy::FixedArray<ExternalWindow, 2> one_block{slot_one, slot_two};
-    const auto make_block = [](std::size_t) noexcept { return make_external_block(); };
+    const auto make_block = [](std::size_t) noexcept { return ::fixy::some(make_external_block()); };
     ExternalBlocks one_block_of_two{
-        .blocks =
-            ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
+        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, one_block.view())};
     const auto reads_both = [](crucible::CompiledScope const& scoped) noexcept {
         return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1});
