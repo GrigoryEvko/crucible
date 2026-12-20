@@ -177,8 +177,7 @@ struct SchemaRace {
             crucible::sanitize_schema_name(
                 hash, ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"aten::race"}))
                 .expect("each hash of the race is not zero");
-        return crucible::register_schema_name_in(table, kTest, ::foundation::effects::testing::test().alloc, view, name)
-            .is_ok();
+        return crucible::register_schema_name_in(table, kTest, view, name).is_ok();
     }
 
     [[nodiscard]] static uint32_t read_sealed(Table const& table, RoundIndex /*round*/) {

@@ -18,11 +18,11 @@
 namespace crucible {
 
 [[maybe_unused]] static SchemaRegistration
-register_trace_name(VigilFgCtx const& fg, ::foundation::effects::Alloc allocation,
+register_trace_name(VigilFgCtx const& fg,
                     ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::FromUser> const& name) {
     auto const laundered =
         ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::FromUser>{name}.retag<::fixy::tags::source::Sanitized>();
-    return register_schema_name(fg, allocation, laundered);
+    return register_schema_name(fg, laundered);
 }
 
 }  // namespace crucible

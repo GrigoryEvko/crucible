@@ -363,8 +363,8 @@ schema_name_typed(crucible::SchemaHash schema_hash) noexcept {
 //   - A name with a reserved hash (the reserved hashes below).
 //   - A name whose hash the tables hold with a different name.
 //   - A name with a new hash, when the table has no room for it: it holds
-//     its capacity of names, or the name would take its names past
-//     SCHEMA_NAME_BYTES_MAX bytes.
+//     its capacity of names, or its pool has no room for the bytes of the
+//     name.
 //
 // The reserved hashes.  The unboxed kernel of an operator of the generated
 // table (aten_op_table.h) registers the name of the operator as an internal

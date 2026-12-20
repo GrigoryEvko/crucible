@@ -147,19 +147,19 @@ private:
 // validator refuses.
 constexpr bool kChecksExportedNames = ::foundation::has_test_oracles;
 
-// True when the name of entry passes sanitize_schema_name, the validator that
-// the loader runs on each name of a file.  The export of a test build writes
-// the name into a file only after this check.  A refused name gets a report
-// with its hash and the reason.  Complexity: the length of the name.
-[[nodiscard]] bool is_exportable_name(const crucible::SchemaEntry& entry) noexcept {
-    const ::fixy::TextView name = crucible::SchemaTable::name_of(entry).value().view();
-    return crucible::sanitize_schema_name(entry.hash, ::fixy::mint_tagged<::fixy::tags::source::External>(name))
+// True when the name of the hash passes sanitize_schema_name, the validator
+// that the loader runs on each name of a file.  The export of a test build
+// writes the name into a file only after this check.  A refused name gets a
+// report with its hash and the reason.  Complexity: the length of the name.
+[[nodiscard]] bool is_exportable_name(crucible::SchemaHash hash, crucible::InternedSchemaName const& name) noexcept {
+    return crucible::sanitize_schema_name(hash,
+                                          ::fixy::mint_tagged<::fixy::tags::source::External>(name.value().view()))
         .match([](crucible::SanitizedSchemaName) noexcept { return true; },
-               [&entry](crucible::SchemaNameError error) noexcept {
+               [hash](crucible::SchemaNameError error) noexcept {
                    ::fixy::report(::fixy::Sink::Err,
                                   "crucible_export_crtrace: the schema table holds a name of the schema hash {} that "
                                   "a trace cannot hold ({}), so the export writes nothing\n",
-                                  entry.hash.raw(), schema_name_error_text(error));
+                                  hash.raw(), schema_name_error_text(error));
                    return false;
                });
 }
@@ -1084,10 +1084,10 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
     // makes the export write nothing.
     if (kChecksExportedNames) {
         for (const crucible::SchemaEntry& entry : table.entries()) {
-            if (!is_exportable_name(entry)) return ::fixy::none;
+            if (!is_exportable_name(entry.hash, table.name_of(entry))) return ::fixy::none;
         }
         for (const crucible::SchemaEntry& entry : late.entries()) {
-            if (!is_in_global(entry.hash) && !is_exportable_name(entry)) return ::fixy::none;
+            if (!is_in_global(entry.hash) && !is_exportable_name(entry.hash, late.name_of(entry))) return ::fixy::none;
         }
     }
 
@@ -1098,11 +1098,11 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
     uint32_t num_names = table.count();
     size_t name_bytes = 0;
     for (const crucible::SchemaEntry& entry : table.entries())
-        name_bytes += kNameHead + crucible::SchemaTable::name_of(entry).value().size();
+        name_bytes += kNameHead + table.name_of(entry).value().size();
     for (const crucible::SchemaEntry& entry : late.entries()) {
         if (is_in_global(entry.hash)) continue;
         num_names++;
-        name_bytes += kNameHead + crucible::SchemaTable::name_of(entry).value().size();
+        name_bytes += kNameHead + late.name_of(entry).value().size();
     }
     // The tails of the ops, one record for each op with a tail.
     uint32_t num_tails = 0;
@@ -1202,16 +1202,17 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
         }
 
         cursor.put_field(num_names);
-        const auto write_entry = [&cursor](const crucible::SchemaEntry& entry) noexcept {
-            const ::fixy::TextView name = crucible::SchemaTable::name_of(entry).value().view();
-            cursor.put_field(entry.hash.raw());
+        const auto write_entry = [&cursor](crucible::SchemaHash hash,
+                                           crucible::InternedSchemaName const& interned) noexcept {
+            const ::fixy::TextView name = interned.value().view();
+            cursor.put_field(hash.raw());
             cursor.put_field(static_cast<uint16_t>(name.size()));
             cursor.put_text(name);
         };
         for (const crucible::SchemaEntry& entry : table.entries())
-            write_entry(entry);
+            write_entry(entry.hash, table.name_of(entry));
         for (const crucible::SchemaEntry& entry : late.entries())
-            if (!is_in_global(entry.hash)) write_entry(entry);
+            if (!is_in_global(entry.hash)) write_entry(entry.hash, late.name_of(entry));
     };
     return ::fixy::Option<::fixy::HeapArray<std::byte>>::some(
         ::fixy::mint_heap_array_written<std::byte>(alloc, ::fixy::ElementCount{file_bytes}, write_image));

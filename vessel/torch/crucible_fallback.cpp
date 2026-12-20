@@ -3058,30 +3058,26 @@ enum class EntryMark : uint8_t {
         .expect("the two schema tables hold at most 2^17 names");
 }
 
-// Body on each entry of the global schema table, then on each entry of the
-// late table.  Linear in the entries.
+// Body on the hash and the name of each entry of the global schema table,
+// then of each entry of the late table.  Linear in the entries.
 template <class Body>
 static void for_each_schema_entry(Body&& body) noexcept {
-    for (const crucible::SchemaEntry& entry : crucible::global_schema_table().entries())
-        body(entry);
-    for (const crucible::SchemaEntry& entry : crucible::late_schema_table().entries())
-        body(entry);
+    crucible::SchemaTable const& global = crucible::global_schema_table();
+    for (const crucible::SchemaEntry& entry : global.entries())
+        body(entry.hash, global.name_of(entry));
+    crucible::LateSchemaTable const& late = crucible::late_schema_table();
+    for (const crucible::SchemaEntry& entry : late.entries())
+        body(entry.hash, late.name_of(entry));
 }
 
 // The C record of one entry of a schema table: its hash, and its name as a C
-// text that the C caller reads up to its zero.  The name lives in the table,
-// so the record borrows the row of the entry.
+// text that the C caller reads up to its zero.  The name lives in the pool of
+// its table, a table of the process, so the C text keeps its address until
+// the end of the process.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-gives-name]: the C record of a schema entry gives ctypes its name as a C text")
-[[nodiscard]] static CrucibleSchemaEntry schema_entry_of(const crucible::SchemaEntry& entry
-                                                         CRUCIBLE_LIFETIMEBOUND) noexcept;
-static CrucibleSchemaEntry schema_entry_of(crucible::SchemaEntry&& entry) = delete(
-    "the C record borrows the name of a row of a schema table, so a temporary entry gives a name that the caller "
-    "cannot read");
-[[nodiscard]] static CrucibleSchemaEntry schema_entry_of(const crucible::SchemaEntry& entry
-                                                         CRUCIBLE_LIFETIMEBOUND) noexcept {
-    return CrucibleSchemaEntry{.hash = entry.hash.raw(),
-                               .name =
-                                   ::foundation::core::foreign_c_str(crucible::SchemaTable::name_of(entry).value())};
+[[nodiscard]] static CrucibleSchemaEntry schema_entry_of(crucible::SchemaHash hash,
+                                                         crucible::InternedSchemaName const& name) noexcept {
+    return CrucibleSchemaEntry{.hash = hash.raw(), .name = ::foundation::core::foreign_c_str(name.value())};
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -3378,8 +3374,8 @@ CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, Crucible
                 if (count > capacity) return CRUCIBLE_HANDLE_REFUSED;
                 uint32_t written = 0;
                 crucible::vessel::entries::for_each_schema_entry(
-                    [first, &written](const crucible::SchemaEntry& entry) noexcept {
-                        first[written] = crucible::vessel::entries::schema_entry_of(entry);
+                    [first, &written](crucible::SchemaHash hash, crucible::InternedSchemaName const& name) noexcept {
+                        first[written] = crucible::vessel::entries::schema_entry_of(hash, name);
                         ++written;
                     });
                 return CRUCIBLE_HANDLE_LIVE;

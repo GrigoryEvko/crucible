@@ -662,9 +662,8 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
         .mint_mutable_view(kVigilForeground)
         .match(
             [&kHeldHash](SchemaTable::MutableView view) noexcept {
-                const bool was_registered = register_schema_name(kTestIo, kTestIo.cap().alloc, view,
-                                                                 InternalSchemaName{kHeldHash, "aten::held"})
-                                                .is_ok();
+                const bool was_registered =
+                    register_schema_name(kTestIo, view, InternalSchemaName{kHeldHash, "aten::held"}).is_ok();
                 CRUCIBLE_TEST_ASSERT(kTest, was_registered);
             },
             []() noexcept {});
@@ -712,7 +711,7 @@ static void register_outside_fillers(::fixy::ElementCount count) {
                         sanitize_schema_name(SchemaHash{filler}, ::fixy::mint_tagged<::fixy::tags::source::External>(
                                                                      ::fixy::TextView{"aten::filler"}))
                             .expect("each filler passes the validator");
-                    const bool was_registered = register_schema_name(kTestIo, kTestIo.cap().alloc, view, name).is_ok();
+                    const bool was_registered = register_schema_name(kTestIo, view, name).is_ok();
                     CRUCIBLE_TEST_ASSERT(kTest, was_registered);
                 }
             },
@@ -756,9 +755,9 @@ static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& t
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
     CRUCIBLE_TEST_ASSERT(
         kTest, ::fixy::find(report.output(),
-                            ::fixy::TextView{"load_trace: the schema table takes at most 480 names from outside and "
-                                             "has no place for each new name of the trace, so the load refuses the "
-                                             "trace and registers none of its 3 names"})
+                            ::fixy::TextView{"load_trace: the schema table takes at most 480 names and 122880 bytes "
+                                             "of names from outside, and it has no place for each new name of the "
+                                             "trace, so the load refuses the trace and registers none of its 3 names"})
                    .is_some());
 
     // A table with three places for names from outside takes the three new
@@ -1172,6 +1171,27 @@ static void test_the_writer_maxima_pass_the_check() {
     remove_image(kLongestFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_registered);
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0x10E6ULL}), longest_name.view()));
+
+    // The part of the global pool for names from outside holds one name of
+    // the longest length and not two.  So a trace with a second such name
+    // gets the refusal of a full table from the bound of the bytes, and the
+    // table keeps the first name.
+    static_assert((SchemaTable::kPoolBytes.raw() - SchemaTable::kInternalRoomBytes.raw()) / (SCHEMA_NAME_MAX + 1) == 1);
+    auto second = make_zero_op_header();
+    append_le<uint32_t>(second, 1);
+    append_le<uint64_t>(second, 0x10E7ULL);
+    append_le<uint16_t>(second, SCHEMA_NAME_LEN_MAX);
+    for (std::size_t character = 0; character < SCHEMA_NAME_LEN_MAX; ++character) {
+        CRUCIBLE_TEST_ASSERT(kTest, second.append(std::byte{'n'}).is_ok());
+    }
+    constexpr ::fixy::CText kSecondFile{"crtrace-second-longest-name.bin"};
+    const ::fixy::AbsolutePath second_path = write_image(second.view(), kSecondFile);
+    const bool is_second_full =
+        is_refused_as(load_named_trace(second_path, kNoReservedNames), TraceLoadError::NameTableFull);
+    remove_image(kSecondFile);
+    CRUCIBLE_TEST_ASSERT(kTest, is_second_full);
+    CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, missing(global_schema_table().lookup(SchemaHash{0x10E7ULL})));
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
 
     const ::fixy::HeapArray<std::byte> widest =

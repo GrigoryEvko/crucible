@@ -24,7 +24,7 @@ int main() {
                           .expect("an open table mints a mutable view");
     ::fixy::FixedText<64> full_name{};
     static_cast<void>(full_name.append(foreign_name().characters()).is_ok());
-    (void)table.register_name(held_section(), ::foundation::effects::testing::test().alloc, view,
+    (void)table.register_name(held_section(), view,
                               crucible::InternalSchemaName{crucible::SchemaHash{0x42}, full_name.view()});
     return 0;
 }

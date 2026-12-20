@@ -182,7 +182,7 @@ struct LookupRow {
                                                ::fixy::mint_tagged<::fixy::tags::source::External>(name_view))
                     .expect("each name of the bench passes the validator");
             const bool was_registered =
-                crucible::register_schema_name_in(table, writer, kAllocation, mutable_view, sanitized).is_ok();
+                crucible::register_schema_name_in(table, writer, mutable_view, sanitized).is_ok();
             CRUCIBLE_FATAL_INVARIANT(was_registered);
         }
         hot = hashes.at(::fixy::index<kTableNames / 2>());

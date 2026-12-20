@@ -17,7 +17,7 @@ int main() {
     t.seal(test);
     auto sv = t.mint_sealed_view().expect("the table is sealed");
 
-    t.register_name(held_section(), ::foundation::effects::testing::test().alloc, sv,
+    t.register_name(held_section(), sv,
                     crucible::InternalSchemaName{crucible::SchemaHash{0x42}, ::fixy::TextView{"aten::mm"}});
     return 0;
 }

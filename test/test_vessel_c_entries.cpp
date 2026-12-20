@@ -527,9 +527,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
         EXPECT(leading_zero.size() == 3, "the view of the name holds the zero");
         const crucible::SanitizedSchemaName unchecked =
             crucible::mint_planted_schema_name(kTest, crucible::SchemaHash{kEmptyStoredSchema}, leading_zero.view());
-        EXPECT(crucible::register_schema_name(kForeground, ::foundation::effects::testing::test().alloc, unchecked)
-                   .is_ok(),
-               "the table takes the Sanitized name");
+        EXPECT(crucible::register_schema_name(kForeground, unchecked).is_ok(), "the table takes the Sanitized name");
         const auto stored = crucible::schema_name(crucible::SchemaHash{kEmptyStoredSchema});
         const bool is_stored_empty = stored.match(
             [](crucible::InternedSchemaName const& found) noexcept { return found.value().view().size() == 0; },
@@ -557,9 +555,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
         const crucible::SanitizedSchemaName late_name =
             crucible::sanitize_schema_name(hash, ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(name.view()))
                 .expect("each name of the case passes the validator");
-        EXPECT(crucible::register_schema_name(kForeground, ::foundation::effects::testing::test().alloc, late_name)
-                   .is_ok(),
-               "the late table takes each name");
+        EXPECT(crucible::register_schema_name(kForeground, late_name).is_ok(), "the late table takes each name");
     }
     EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 1,
            "the export writes a table of valid names");

@@ -40,7 +40,7 @@ void process_wide_write() noexcept {
                           .expect("no code seals the global schema table before the writer runs");
     const bool was_name_registered =
         crucible::register_schema_name(
-            kVigilForeground, ::foundation::effects::testing::test().alloc, view,
+            kVigilForeground, view,
             crucible::InternalSchemaName{crucible::SchemaHash{kNamedHash}, ::fixy::TextView{kSchemaName}})
             .is_ok();
     CRUCIBLE_FATAL_INVARIANT(was_name_registered);

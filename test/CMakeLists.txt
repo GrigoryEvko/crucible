@@ -2320,10 +2320,10 @@ crucible_neg_compile_test(neg_schema_table_lookup_cross_tag
 #   * neg_schema_sanitized_name_from_test: a test outside the friends of the
 #     Sanitized name cannot build one from a retag.
 crucible_neg_compile_test(neg_schema_register_external_name
-  "neg_schema_register_external_name.cpp:30:31: error: no matching function for call to .crucible::SchemaTableOf<512>::register_name"
-  "no known conversion for argument 4 from .const fixy::Tagged<foundation::core::TextView, fixy::tags::source::External>. to .const crucible::SanitizedSchemaName&.")
+  "neg_schema_register_external_name.cpp:29:31: error: no matching function for call to .crucible::SchemaTableOf<512, [0-9]+>::register_name"
+  "no known conversion for argument 3 from .const fixy::Tagged<foundation::core::TextView, fixy::tags::source::External>. to .const crucible::SanitizedSchemaName&.")
 crucible_neg_compile_test(neg_schema_register_abi_boundary_name
-  "neg_schema_register_abi_boundary_name.cpp:24:42: error: no matching function for call to .register_schema_name"
+  "neg_schema_register_abi_boundary_name.cpp:23:42: error: no matching function for call to .register_schema_name"
   "required for the satisfaction of .SchemaNameSource<NameType>. \\[with NameType = fixy::Tagged<foundation::core::TextView, fixy::tags::source::ABIBoundary>\\]")
 crucible_neg_compile_test(neg_schema_register_retagged_name
   "neg_schema_register_retagged_name.cpp:25:32: error: no matching function for call to .register_schema_name"
@@ -5096,7 +5096,7 @@ crucible_neg_compile_test(neg_cipher_durable_head_advancer_lacks_create
 # signature requires MutableView; SealedView reaches GCC's conversion
 # diagnostic before any runtime path can exist.
 crucible_neg_compile_test(neg_schema_register_with_sealed_view
-  "no known conversion for argument 3 from .fixy::ScopedView<crucible::SchemaTableOf<512>, crucible::schema_state::Sealed, foundation::brand::DefaultBrand>. to .const crucible::SchemaTableOf<512>::MutableView&."
+  "no known conversion for argument 2 from .fixy::ScopedView<crucible::SchemaTableOf<512, [0-9]+>, crucible::schema_state::Sealed, foundation::brand::DefaultBrand>. to .const crucible::SchemaTableOf<512, [0-9]+>::MutableView&."
   "neg_schema_register_with_sealed_view.cpp:20")
 crucible_neg_compile_test(neg_ckernel_register_with_sealed_view
   "cannot convert .fixy::ScopedView<crucible::CKernelTable, crucible::ckernel_state::Sealed>. to .const crucible::CKernelTable::MutableView&."
@@ -5132,8 +5132,8 @@ crucible_neg_compile_test(neg_ckernel_mint_mutable_view_in_field
 # fixture for the carrier whose class it names.  This pair is the schema
 # table's own witness.
 crucible_neg_compile_test(neg_schema_mint_mutable_view_to_sealed_overload
-  "invalid initialization of reference of type .const crucible::SchemaTableOf<512>::SealedView&."
-  "from expression of type .const fixy::ScopedView<crucible::SchemaTableOf<512>, crucible::schema_state::Mutable, foundation::brand::DefaultBrand>.")
+  "invalid initialization of reference of type .const crucible::SchemaTableOf<512, [0-9]+>::SealedView&."
+  "from expression of type .const fixy::ScopedView<crucible::SchemaTableOf<512, [0-9]+>, crucible::schema_state::Mutable, foundation::brand::DefaultBrand>.")
 crucible_neg_compile_test(neg_schema_mint_mutable_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
   "! fixy::contains_scoped_view<OffendingSchemaContainer>\\(\\). evaluates to false")
@@ -5141,7 +5141,7 @@ crucible_neg_compile_test(neg_schema_mint_mutable_view_in_field
 # A sealed table mints no mutable view.  The view comes back as an Option,
 # so a registration that forgets the seal does not compile.
 crucible_neg_compile_test(neg_schema_mutable_view_unchecked
-  "no known conversion for argument 3 from .foundation::core::Option<fixy::ScopedView<crucible::SchemaTableOf<512>, crucible::schema_state::Mutable, foundation::brand::DefaultBrand> >. to .const crucible::SchemaTableOf<512>::MutableView&."
+  "no known conversion for argument 2 from .foundation::core::Option<fixy::ScopedView<crucible::SchemaTableOf<512, [0-9]+>, crucible::schema_state::Mutable, foundation::brand::DefaultBrand> >. to .const crucible::SchemaTableOf<512, [0-9]+>::MutableView&."
   "neg_schema_mutable_view_unchecked.cpp:16")
 crucible_neg_compile_test(neg_ckernel_mutable_view_unchecked
   "cannot convert .foundation::core::Option<fixy::ScopedView<crucible::CKernelTable, crucible::ckernel_state::Mutable> >. to .const crucible::CKernelTable::MutableView&."
@@ -5153,16 +5153,16 @@ crucible_neg_compile_test(neg_ckernel_mutable_view_unchecked
 # context builds.
 crucible_neg_compile_test(neg_schema_table_entries_private
   "is private within this context"
-  "crucible::SchemaTableOf<512>::entries_")
-crucible_neg_compile_test(neg_schema_table_name_of_temporary_entry
-  "use of deleted function .static void crucible::SchemaTableOf<Capacity>::name_of\\(const crucible::SchemaEntry&&\\)"
-  "the name of a temporary entry points into storage that the full expression frees: name the entry first")
+  "crucible::SchemaTableOf<512, [0-9]+>::entries_")
+crucible_neg_compile_test(neg_schema_table_name_of_temporary_table
+  "use of deleted function .void crucible::SchemaTableOf<Capacity, PoolBytes>::name_of\\(const crucible::SchemaEntry&\\) const &&"
+  "the name of an entry points into the pool of its table, which the full expression ends")
 crucible_neg_compile_test(neg_ckernel_table_entries_private
   "is private within this context"
   "crucible::CKernelTable::entries_")
 crucible_neg_compile_test(neg_schema_table_clear_needs_test_context
   "no matching function for call to"
-  "crucible::SchemaTableOf<512>::clear..")
+  "crucible::SchemaTableOf<512, [0-9]+>::clear..")
 crucible_neg_compile_test(neg_ckernel_table_clear_needs_test_context
   "no matching function for call to"
   "crucible::CKernelTable::clear..")
@@ -5174,16 +5174,16 @@ crucible_neg_compile_test(neg_ckernel_table_clear_needs_test_context
 # section.  The first fixture of each pair names no context and no section.
 # The second gives the cold init context, which owns no Div.
 crucible_neg_compile_test(neg_schema_table_seal_no_context
-  "no matching function for call to .crucible::SchemaTableOf<512>::seal\\(\\)."
+  "no matching function for call to .crucible::SchemaTableOf<512, [0-9]+>::seal\\(\\)."
   "neg_schema_table_seal_no_context.cpp:15")
 crucible_neg_compile_test(neg_schema_table_seal_no_div
-  "no matching function for call to .crucible::SchemaTableOf<512>::seal\\(const fixy::ColdInitCtx&\\)."
+  "no matching function for call to .crucible::SchemaTableOf<512, [0-9]+>::seal\\(const fixy::ColdInitCtx&\\)."
   "satisfaction of .CtxMaySpinForSeal<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Init, ")
 crucible_neg_compile_test(neg_schema_register_no_context
-  "no matching function for call to .crucible::SchemaTableOf<512>::register_name\\(foundation::core::Alloc, "
+  "no matching function for call to .crucible::SchemaTableOf<512, [0-9]+>::register_name\\(const fixy::ScopedView<"
   "neg_schema_register_no_context.cpp:18")
 crucible_neg_compile_test(neg_schema_register_no_div
-  "no matching function for call to .crucible::SchemaTableOf<512>::try_enter_write_section\\(const fixy::ColdInitCtx&\\)."
+  "no matching function for call to .crucible::SchemaTableOf<512, [0-9]+>::try_enter_write_section\\(const fixy::ColdInitCtx&\\)."
   "satisfaction of .CtxMayEnterWriteSection<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Init, ")
 
 # An internal name is a text of the program image on a constant hash: its
@@ -5489,7 +5489,7 @@ crucible_neg_compile_test(neg_vigil_producer_context_to_unbranded_gate
 # side overload-set rejection in Cipher.  Same accepted-intrinsic
 # rationale.
 crucible_neg_compile_test(neg_cipher_wrong_tag
-  "cannot convert .st_view. .type .fixy::ScopedView<crucible::SchemaTableOf<512>, crucible::schema_state::Sealed, foundation::brand::DefaultBrand>.. to type .const crucible::Cipher::OpenView&."
+  "cannot convert .st_view. .type .fixy::ScopedView<crucible::SchemaTableOf<512, [0-9]+>, crucible::schema_state::Sealed, foundation::brand::DefaultBrand>.. to type .const crucible::Cipher::OpenView&."
   "aka .const fixy::ScopedView<crucible::Cipher, crucible::cipher_state::Open>&.")
 
 # deserialize_federation_entry takes the peer token of the reading

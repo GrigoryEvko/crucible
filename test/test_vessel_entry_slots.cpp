@@ -874,7 +874,7 @@ void test_name_of_zero_fold_registers() {
     const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
     constexpr crucible::SchemaHash hash = crucible::vessel::schema_hash_of_fold(crucible::SchemaHash{0}).value();
     const bool is_registered =
-        crucible::register_schema_name_in(table, kTest, ::foundation::effects::testing::test().alloc, view,
+        crucible::register_schema_name_in(table, kTest, view,
                                           crucible::InternalSchemaName{hash, ::fixy::TextView{"aten::zero_fold"}})
             .is_ok();
     CRUCIBLE_FATAL_INVARIANT(is_registered && "the table takes a name whose fold is zero");

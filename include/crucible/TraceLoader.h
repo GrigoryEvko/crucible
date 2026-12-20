@@ -545,11 +545,12 @@ inline constexpr std::size_t kTraceNameHeadBytes = sizeof(uint64_t) + sizeof(uin
 
 // The most bytes of a name table: the count, the hash and the length of
 // TRACE_NAMES_MAX names, and the characters of the names of the two schema
-// tables.  Each table holds at most SCHEMA_NAME_BYTES_MAX bytes of names, each
-// name with a zero that the file does not hold.  So each table that the
-// writer writes fits, and the load sizes no buffer for a longer file.
+// tables.  Each table holds at most the bytes of its pool, each name with a
+// zero that the file does not hold.  So each table that the writer writes
+// fits, and the load sizes no buffer for a longer file.
 inline constexpr uint64_t kTraceNameTableMaxBytes =
-    kTraceNameCountBytes + uint64_t{TRACE_NAMES_MAX} * kTraceNameHeadBytes + 2 * uint64_t{SCHEMA_NAME_BYTES_MAX.raw()};
+    kTraceNameCountBytes + uint64_t{TRACE_NAMES_MAX} * kTraceNameHeadBytes + uint64_t{SCHEMA_TABLE_POOL_BYTES.raw()}
+    + uint64_t{LATE_SCHEMA_TABLE_POOL_BYTES.raw()};
 
 // One name of a name table: its schema hash and its characters.
 struct TraceName {
@@ -1076,10 +1077,11 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
             return;
         case TraceLoadError::NameTableFull:
             ::fixy::report(::fixy::Sink::Err,
-                           "load_trace: the schema table takes at most {} names from outside and has no place for "
-                           "each new name of the trace, so the load refuses the trace and registers none of its {} "
-                           "names\n",
-                           SCHEMA_TABLE_CAP - SchemaTable::kInternalRoomNames, image.num_names());
+                           "load_trace: the schema table takes at most {} names and {} bytes of names from outside, "
+                           "and it has no place for each new name of the trace, so the load refuses the trace and "
+                           "registers none of its {} names\n",
+                           SCHEMA_TABLE_CAP - SchemaTable::kInternalRoomNames,
+                           SchemaTable::kPoolBytes.raw() - SchemaTable::kInternalRoomBytes.raw(), image.num_names());
             return;
         case TraceLoadError::NameTableSealed:
             ::fixy::report(::fixy::Sink::Err,
@@ -1425,7 +1427,7 @@ load_trace_(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::Ab
             SchemaTable& table = global_schema_table();
             return table.try_enter_write_section(io).match(
                 [&table, &io, &view, &walk_names](WriteSection<SchemaTable> section) {
-                    return table.register_names(section, io.cap().alloc, view, walk_names);
+                    return table.register_names(section, view, walk_names);
                 },
                 [] noexcept { return SchemaRegistration{::fixy::err(SchemaRefusal::sealed)}; });
         },

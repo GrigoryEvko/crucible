@@ -13,7 +13,7 @@ crucible::WriteSection<crucible::SchemaTable>& held_section() noexcept;
 
 int main() {
     crucible::SchemaTable table;
-    table.register_name(held_section(), ::foundation::effects::testing::test().alloc,
+    table.register_name(held_section(),
                         table.mint_mutable_view(::foundation::effects::testing::foreground<crucible::Vigil>()),
                         crucible::InternalSchemaName{crucible::SchemaHash{0x42}, ::fixy::TextView{"aten::mm"}});
     return 0;

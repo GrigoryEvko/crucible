@@ -510,20 +510,18 @@ public:
 
     // Registers the name of one schema from the thread that holds the
     // producer claim of this Vigil, as crucible::register_schema_name does.
-    // The copy of the name allocates through the allocation capability of the
-    // startup context, which this Vigil keeps.  So the foreground context
-    // holds no atom, and only this cold path allocates through the kept one.
-    // A collision of an internal name ends the process, so the registration
-    // of an internal name gives nothing.
+    // The name goes into the pool of its table, so the registration
+    // allocates nothing.  A collision of an internal name ends the process,
+    // so the registration of an internal name gives nothing.
     [[gnu::cold]] void register_schema_name(InternalSchemaName const& name) {
-        ::crucible::register_schema_name(assert_producer_thread_(), allocation_, name)
+        ::crucible::register_schema_name(assert_producer_thread_(), name)
             .expect("an internal name lands in the global or the late schema table");
     }
 
     // The same for a name from outside the process, which gives the refusal
     // of a collision (SchemaTableOf::register_name).
     [[nodiscard, gnu::cold]] SchemaRegistration register_schema_name(SanitizedSchemaName const& name) {
-        return ::crucible::register_schema_name(assert_producer_thread_(), allocation_, name);
+        return ::crucible::register_schema_name(assert_producer_thread_(), name);
     }
 
     // Marks the entry of a forward of a wrapped module: the next op that the

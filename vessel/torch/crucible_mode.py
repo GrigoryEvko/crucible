@@ -742,7 +742,7 @@ class CrucibleMode(TorchDispatchMode):
                                f"op in the schema table")
         if plan.name_result == SchemaNameResult.FULL:
             raise RuntimeError(f"crucible: the schema table has no room for the op {op_name}.  Raise "
-                               f"LATE_SCHEMA_TABLE_CAP or SCHEMA_NAME_BYTES_MAX in crucible/SchemaTable.h")
+                               f"LATE_SCHEMA_TABLE_CAP or LATE_SCHEMA_TABLE_POOL_BYTES in crucible/SchemaTable.h")
         cached = (plan.schema_hash, plan.structural_positions)
         self._schema_cache[op_name] = cached
         return cached

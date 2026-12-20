@@ -26,6 +26,5 @@ int main() {
     const auto view = table.mint_mutable_view(::foundation::effects::testing::foreground<crucible::Vigil>())
                           .expect("an open table mints a mutable view");
     const auto name = ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"aten::mm"});
-    const ::foundation::effects::Alloc allocation = ::foundation::effects::testing::test().alloc;
-    return table.register_name(held_section(), allocation, view, name) ? 0 : 1;
+    return table.register_name(held_section(), view, name) ? 0 : 1;
 }

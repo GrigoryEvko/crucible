@@ -41,10 +41,25 @@ inline constexpr uint32_t LATE_SCHEMA_TABLE_CAP = 65536;
 // than 256 characters, and a library can define a longer one at run time.
 inline constexpr std::size_t SCHEMA_NAME_MAX = 65535;
 
-// The most bytes of the names of one table, each name with its zero.  A name
-// can come from outside the process, so this bound, and not the count alone,
-// keeps the memory of the names of a table at 64 MiB.
-inline constexpr ::fixy::ByteCount SCHEMA_NAME_BYTES_MAX{std::size_t{64} << 20};
+// The bytes of the pool of the names of each table, each name with its zero.
+// A name can come from outside the process, so this bound, and not the count
+// alone, keeps the memory of the names of a table.  The pool is a part of the
+// static object of its table, so a process that registers no name touches no
+// page of it, and a page costs memory only when a name first writes it.
+//
+// The measure, the largest over the vessel tests (vessel/torch/test_*.py):
+// the global table holds 0 names of 0 bytes, and the late table holds 615
+// names of 91044 bytes.  The room of internal names of the late table also
+// holds the names of the generated operator table, 3110 names of 77128 bytes
+// (vessel/torch/crucible_fallback.cpp).  The rule: each pool holds the next
+// power of two of 16 times the larger of its measure and its internal names,
+// at least 64 KiB and at most 8 MiB.  The part of each pool for names from
+// outside also holds one name of SCHEMA_NAME_MAX characters with its zero,
+// because a trace file can hold such a name, and the load of the trace
+// registers it in the global table.  So the global pool holds 128 KiB, and
+// the late pool holds 2 MiB.
+inline constexpr ::fixy::ByteCount SCHEMA_TABLE_POOL_BYTES{std::size_t{128} << 10};
+inline constexpr ::fixy::ByteCount LATE_SCHEMA_TABLE_POOL_BYTES{std::size_t{2} << 20};
 
 // The room for internal names: one part in SCHEMA_INTERNAL_ROOM_SHARE of the
 // names and of the name bytes of each table.  A name from outside gets the
@@ -54,17 +69,20 @@ inline constexpr ::fixy::ByteCount SCHEMA_NAME_BYTES_MAX{std::size_t{64} << 20};
 // bound of their own, and an internal name that finds no place ends the
 // process.  The internal names of the program fit the room: the vessel checks
 // at compile time that the names of the operators of its generated table fit
-// the room of the late table.  The late table keeps 4096 names and 4 MiB.
+// the room of the late table.  The late table keeps 4096 names and 128 KiB.
 inline constexpr uint32_t SCHEMA_INTERNAL_ROOM_SHARE = 16;
 
-// The name holds its characters and one zero after them, so a C caller reads
-// the name through foreign_c_str.  The name is a HeapText, so no append
-// changes it, and a C text of it lives as long as the entry keeps it.  A
-// move of the entry moves the owner of the characters, not the characters.
-// The text of an entry that no registration wrote holds no storage.
+// The place of the name of an entry in the pool of its table: the offset of
+// its first character and the count of its characters.  The table keeps one
+// zero after the characters, so a C caller reads the name through
+// foreign_c_str.  The pool never moves, and a registration writes only bytes
+// past each name that the table holds, so the C text of a name keeps one
+// address until the end of the process.  An entry holds no storage, so its
+// end and the end of its table run no code.
 struct SchemaEntry {
     SchemaHash hash;
-    ::fixy::HeapText name = ::fixy::freeze(::fixy::mint_grow_text(0));
+    ::fixy::ByteCount offset{0};
+    ::fixy::ByteCount length{0};
 };
 
 namespace schema_state {
@@ -166,9 +184,9 @@ enum class SchemaRefusal : std::uint8_t {
     // this one.
     collision,
     // The table has no place for a new hash: it holds its capacity of names,
-    // or the bytes of the name would take its names past
-    // SCHEMA_NAME_BYTES_MAX.  The name came from outside the process, so the
-    // table keeps each name that it holds and refuses this one.
+    // or its pool has no room for the bytes of the name.  The name came from
+    // outside the process, so the table keeps each name that it holds and
+    // refuses this one.
     full,
 };
 
@@ -457,25 +475,33 @@ private:
     SchemaNameSearch search_;
 };
 
-// A table of schema names of at most Capacity names, sorted by hash, with at
-// most SCHEMA_NAME_BYTES_MAX bytes of names.  The entries, the count and the
-// phase are private.  A public field is a write that no view and no seal can
-// refuse.  The two tables of the process are SchemaTable, the global table,
-// and LateSchemaTable, the late table.
+// A table of schema names of at most Capacity names, sorted by hash, with
+// the names in a pool of PoolBytes bytes, each name with its zero.  The
+// entries, the pool and the phase are private.  A public field is a write
+// that no view and no seal can refuse.  The two tables of the process are
+// SchemaTable, the global table, and LateSchemaTable, the late table.  The
+// part of the pool for names from outside holds at least one name of
+// SCHEMA_NAME_MAX characters with its zero.  The table holds no storage
+// outside its own bytes, so a constant initializer builds it, and its end
+// runs no code.
 //
 // Threads use one table at the same time: the writers, one at a time in the
 // write section, the seal, and the readers after the seal.  Each door that
 // writes the names takes the write section (crucible/RegistrationSeal.h),
 // clear takes the proof of a reopen, and the seal and each read are const
 // doors.  So the class states synchronized{} (foundation/Transfer.h).
-template <uint32_t Capacity>
-    requires(Capacity >= SCHEMA_INTERNAL_ROOM_SHARE)
+template <uint32_t Capacity, std::size_t PoolBytes>
+    requires(Capacity >= SCHEMA_INTERNAL_ROOM_SHARE
+             && PoolBytes - PoolBytes / SCHEMA_INTERNAL_ROOM_SHARE > SCHEMA_NAME_MAX)
 class[[= ::foundation::transfer::synchronized{}]] SchemaTableOf {
 public:
+    // The bytes of the pool of the names, each name with its zero.
+    static constexpr ::fixy::ByteCount kPoolBytes{PoolBytes};
+
     // The room of the internal names of the table (SCHEMA_INTERNAL_ROOM_SHARE):
     // the names and the name bytes past which a name from outside gets full.
     static constexpr uint32_t kInternalRoomNames = Capacity / SCHEMA_INTERNAL_ROOM_SHARE;
-    static constexpr ::fixy::ByteCount kInternalRoomBytes{SCHEMA_NAME_BYTES_MAX.raw() / SCHEMA_INTERNAL_ROOM_SHARE};
+    static constexpr ::fixy::ByteCount kInternalRoomBytes{PoolBytes / SCHEMA_INTERNAL_ROOM_SHARE};
 
     SchemaTableOf() = default;
 
@@ -557,15 +583,15 @@ public:
     // the section each name the table that they prove, and a view or a
     // section of another table proves nothing about this one.  The check of
     // the view runs in every build mode, and the check of the section is a
-    // precondition.  The copy of the name allocates through the allocation
-    // capability of the caller.
+    // precondition.  The copy of the name goes into the pool of the table,
+    // so a registration allocates nothing.
     //
     // A different name of a held hash is a collision of two schemas, and
     // the table keeps its first name.  A new hash finds no place in a table
-    // that holds Capacity names, or whose names would pass
-    // SCHEMA_NAME_BYTES_MAX with the bytes of the name, and the table keeps
-    // each name that it holds.  A Sanitized name finds no place already at
-    // the room of internal names (SCHEMA_INTERNAL_ROOM_SHARE), so no name
+    // that holds Capacity names, or whose pool has no room for the bytes of
+    // the name, and the table keeps each name that it holds.  A Sanitized
+    // name finds no place already at the room of internal names
+    // (SCHEMA_INTERNAL_ROOM_SHARE), so no name
     // from outside takes the place of an internal one.  A Sanitized name
     // comes from outside the process, such as a trace file or the C
     // interface, and outside input can be wrong, so it gives the refusal
@@ -582,16 +608,14 @@ public:
     // template, so the check of the statement synchronized{} reads its
     // parameters (foundation/Transfer.h).  Neither overload gives the
     // refusal sealed: the claim door gives no section for a sealed table.
-    [[nodiscard]] SchemaRegistration register_name(WriteSection<SchemaTableOf>& section,
-                                                   ::foundation::effects::Alloc allocation, MutableView const& view,
-                                                   SanitizedSchemaName const& name) {
-        return register_name_(section, allocation, view, name);
+    [[nodiscard]] SchemaRegistration register_name(WriteSection<SchemaTableOf>& section, MutableView const& view,
+                                                   SanitizedSchemaName const& name) noexcept {
+        return register_name_(section, view, name);
     }
 
-    [[nodiscard]] SchemaRegistration register_name(WriteSection<SchemaTableOf>& section,
-                                                   ::foundation::effects::Alloc allocation, MutableView const& view,
-                                                   InternalSchemaName const& name) {
-        return register_name_(section, allocation, view, name);
+    [[nodiscard]] SchemaRegistration register_name(WriteSection<SchemaTableOf>& section, MutableView const& view,
+                                                   InternalSchemaName const& name) noexcept {
+        return register_name_(section, view, name);
     }
 
     // Registers each name of a walk from outside the process, or none, each on
@@ -613,8 +637,7 @@ public:
     // walk for each name, and O(n) for each new hash.
     template <typename Walk>
         requires std::is_invocable_r_v<void, Walk&, AddSchemaName const&>
-    [[nodiscard]] SchemaRegistration register_names(WriteSection<SchemaTableOf>& section,
-                                                    ::foundation::effects::Alloc allocation, MutableView const& view,
+    [[nodiscard]] SchemaRegistration register_names(WriteSection<SchemaTableOf>& section, MutableView const& view,
                                                     Walk&& walk_names) {
         static_assert(Capacity <= SCHEMA_TABLE_CAP,
                       "the first walk of register_names keeps a hash for each name on the stack, so only a table of "
@@ -654,14 +677,14 @@ public:
         }
         NameCheck const& checked = check;
         std::size_t written = 0;
-        auto write_name = [this, &checked, &written, allocation](SanitizedSchemaName const& name) noexcept {
+        auto write_name = [this, &checked, &written](SanitizedSchemaName const& name) noexcept {
             const SchemaNameParts characters = cut_at_zero_(name.parts());
             if (characters.name().size() == 0) return;
             const SchemaHash hash = name.hash();
             const bool is_checked_name = checked.hashes.get(written).match(
                 [hash](auto held) noexcept { return *held == hash; }, [] noexcept { return false; });
             CRUCIBLE_FATAL_INVARIANT(is_checked_name);
-            const bool is_written = write_name_(allocation, hash, characters, NameSource::outside).is_none();
+            const bool is_written = write_name_(hash, characters, NameSource::outside).is_none();
             CRUCIBLE_FATAL_INVARIANT(is_written);
             ++written;
         };
@@ -694,7 +717,7 @@ public:
         const auto found = entries_.get(position_of_(hash));
         for (const auto& entry : found) {
             if (entry->hash != hash) break;
-            const ::fixy::TextView stored = entry->name.view();
+            const ::fixy::TextView stored = stored_text_of_(*entry);
             if (!::fixy::starts_with(stored, kAtenPrefix)) return ::fixy::some(name_of(*entry));
             const ::fixy::TextView rest = stored.window(kAtenPrefix.size(), stored.size() - kAtenPrefix.size())
                                               .expect("the prefix is a part of the name");
@@ -704,21 +727,22 @@ public:
         return ::fixy::none;
     }
 
-    // The name of an entry as a C text.  The table keeps one zero after the
-    // characters of each name, so the C text always exists.  The text
-    // borrows the name of the entry, so a temporary entry is refused.
-    // Complexity: the length of the name.
-    [[nodiscard]] static InternedSchemaName name_of(SchemaEntry const& entry CRUCIBLE_LIFETIMEBOUND) noexcept {
+    // The name of an entry of this table as a C text.  The table keeps one
+    // zero after the characters of each name, so the C text always exists.
+    // The text borrows the pool of the table, so a temporary table is
+    // refused.  Complexity: the length of the name.
+    [[nodiscard]] InternedSchemaName name_of(SchemaEntry const& entry) const& noexcept {
         return ::fixy::mint_tagged<::fixy::tags::source::Interned>(
-            ::fixy::mint_c_text(entry.name.view()).expect("the table keeps one zero after each name"));
+            ::fixy::mint_c_text(stored_text_of_(entry)).expect("the table keeps one zero after each name"));
     }
-    static void name_of(SchemaEntry const&& entry) = delete(
-        "the name of a temporary entry points into storage that the full expression frees: name the entry first");
+    void name_of(SchemaEntry const& entry) const&& = delete(
+        "the name of an entry points into the pool of its table, which the full expression ends: name the table "
+        "first");
 
     [[nodiscard]] uint32_t count() const noexcept { return static_cast<uint32_t>(entries_.size()); }
 
     // The bytes of the names that the table holds, each name with its zero.
-    [[nodiscard]] ::fixy::ByteCount name_bytes() const noexcept { return name_bytes_; }
+    [[nodiscard]] ::fixy::ByteCount name_bytes() const noexcept { return ::fixy::ByteCount{pool_.size()}; }
 
     // The registered entries, sorted by hash.  Before the seal, only the
     // registering thread may read them, because a write can run at the
@@ -732,7 +756,7 @@ public:
     // makes sure that no other thread uses the table.
     void clear(TableReopen<SchemaTableOf>&& reopen) {
         entries_.clear();
-        name_bytes_ = ::fixy::ByteCount{0};
+        pool_.clear();
         room_report_ = RoomReport::pending;
         seal_.reopen(reopen);
         // The clear and the reopen above state it, so the check is an oracle
@@ -751,16 +775,15 @@ private:
 
     // The body of the two overloads of register_name.
     template <SchemaNameSource NameType>
-    [[nodiscard]] SchemaRegistration register_name_(WriteSection<SchemaTableOf>& section,
-                                                    ::foundation::effects::Alloc allocation, MutableView const& view,
-                                                    NameType const& name) {
+    [[nodiscard]] SchemaRegistration register_name_(WriteSection<SchemaTableOf>& section, MutableView const& view,
+                                                    NameType const& name) noexcept {
         CRUCIBLE_PRE(section.names(seal_));
         CRUCIBLE_FATAL_INVARIANT(&view.carrier() == this);
         const SchemaNameParts parts = name.parts();
         if (parts.name().size() == 0) return ::fixy::Unit{};
         constexpr NameSource source =
             std::same_as<NameType, InternalSchemaName> ? NameSource::internal : NameSource::outside;
-        return write_name_(allocation, name.hash(), parts, source)
+        return write_name_(name.hash(), parts, source)
             .match([](SchemaRefusal why) noexcept { return SchemaRegistration{::fixy::err(why)}; },
                    [] noexcept { return SchemaRegistration{::fixy::Unit{}}; });
     }
@@ -822,15 +845,14 @@ private:
     // source: the names that it holds and the more names are at most the
     // bound of the names, and the bytes of its names and the more bytes are at
     // most the bound of the bytes.  The bounds of an internal name are
-    // Capacity and SCHEMA_NAME_BYTES_MAX.  The bounds of a name from outside
-    // leave out the room of internal names.  Complexity: constant.
+    // Capacity and PoolBytes.  The bounds of a name from outside leave out the
+    // room of internal names.  Complexity: constant.
     [[nodiscard]] bool has_room_for_(::fixy::ElementCount more_names, ::fixy::ByteCount more_bytes,
                                      NameSource source) const noexcept {
         const bool is_internal = source == NameSource::internal;
         const std::size_t names_bound = is_internal ? Capacity : Capacity - kInternalRoomNames;
-        const std::size_t bytes_bound =
-            is_internal ? SCHEMA_NAME_BYTES_MAX.raw() : SCHEMA_NAME_BYTES_MAX.raw() - kInternalRoomBytes.raw();
-        return entries_.size() + more_names.raw() <= names_bound && name_bytes_.raw() + more_bytes.raw() <= bytes_bound;
+        const std::size_t bytes_bound = is_internal ? PoolBytes : PoolBytes - kInternalRoomBytes.raw();
+        return entries_.size() + more_names.raw() <= names_bound && pool_.size() + more_bytes.raw() <= bytes_bound;
     }
 
     // Runs inside the write section, so no seal and no other writer runs
@@ -839,18 +861,18 @@ private:
     // keeps its first copy: the same name again writes nothing, and a
     // different name is a collision of two schemas.  A new hash in a table
     // with no room finds no place.  The check of the room comes before the
-    // copy of the name and before the pass below, so a refused name
-    // allocates nothing and moves no entry.  An internal name ends the
-    // process at a collision and at a table with no room.  A new hash goes
-    // before the first entry of a larger hash, and each such entry moves one
-    // place up, so the entries keep the order of the hashes.  A move of an
-    // entry keeps the address of its characters, so a looked-up name stays.
-    // The name of a Sanitized name keeps its characters before its first
-    // zero.  The count of the table reports at each power of two past
-    // SCHEMA_TABLE_CAP.  Complexity: O(log n) for a held hash and for a hash
-    // past each held hash, O(n) for each other new hash.
-    [[nodiscard]] ::fixy::Option<SchemaRefusal> write_name_(::foundation::effects::Alloc allocation, SchemaHash hash,
-                                                            SchemaNameParts const& parts, NameSource source) {
+    // copy of the name and before the pass below, so a refused name writes no
+    // byte of the pool and moves no entry.  An internal name ends the process
+    // at a collision and at a table with no room.  A new hash goes before the
+    // first entry of a larger hash, and each such entry moves one place up,
+    // so the entries keep the order of the hashes.  The characters of a name
+    // stay at their place in the pool, so a looked-up name stays.  The name of
+    // a Sanitized name keeps its characters before its first zero.  The count
+    // of the table reports at each power of two past SCHEMA_TABLE_CAP.
+    // Complexity: O(log n) for a held hash and for a hash past each held
+    // hash, O(n) for each other new hash, and the length of the name.
+    [[nodiscard]] ::fixy::Option<SchemaRefusal> write_name_(SchemaHash hash, SchemaNameParts const& parts,
+                                                            NameSource source) noexcept {
         const SchemaNameParts characters = cut_at_zero_(parts);
         const std::size_t position = position_of_(hash);
         for (const auto& held : entries_.get(position)) {
@@ -867,13 +889,11 @@ private:
             report_room_once_();
             return ::fixy::some(SchemaRefusal::full);
         }
+        const SchemaEntry entry = write_characters_(hash, characters);
         entries_
             .insert(::fixy::Index<Capacity>::check(position).expect("a table with room has a place for the entry"),
-                    SchemaEntry{.hash = hash, .name = copy_name_(allocation, characters)})
+                    entry)
             .expect("the test of the room above found a free entry");
-        name_bytes_ = ::fixy::checked_add(name_bytes_, name_bytes)
-                          .expect("a table holds at most LATE_SCHEMA_TABLE_CAP names of at most SCHEMA_NAME_MAX "
-                                  "bytes each, which fit in 64 bits");
         if (count() > SCHEMA_TABLE_CAP && ::fixy::has_single_bit(count())) [[unlikely]]
             report_growth_();
         CRUCIBLE_POST(0, is_registered_(hash));
@@ -904,26 +924,31 @@ private:
                                ::fixy::side_as<side::SchemaOverload>(parts.overload())};
     }
 
-    // The characters of the name that held keeps.  The stored name ends with
-    // its zero, which is no character of the name.  The TextView borrows the
-    // name of the entry, so a temporary entry is refused.
-    [[nodiscard]] static ::fixy::TextView stored_characters_of_(SchemaEntry const& held
-                                                                CRUCIBLE_LIFETIMEBOUND) noexcept {
-        const ::fixy::TextView stored = held.name.view();
-        return stored.window(0, stored.size() - 1).expect("the table keeps one zero after each name");
+    // The characters of the name of an entry and the zero after them, in the
+    // pool.  Complexity: constant.
+    [[nodiscard]] ::fixy::TextView stored_text_of_(SchemaEntry const& entry) const noexcept {
+        return pool_.view()
+            .window(entry.offset.raw(), entry.length.raw() + 1)
+            .expect("an entry names its characters and its zero in the pool of its table");
     }
-    static void stored_characters_of_(SchemaEntry const&& held) = delete(
-        "the name of a temporary entry points into storage that the full expression frees: name the entry first");
+
+    // The characters of the name that held keeps, with no zero.
+    // Complexity: constant.
+    [[nodiscard]] ::fixy::TextView stored_characters_of_(SchemaEntry const& held) const noexcept {
+        return pool_.view()
+            .window(held.offset.raw(), held.length.raw())
+            .expect("an entry names its characters in the pool of its table");
+    }
 
     // A table with no room refuses an internal name.  A quiet return leaves
     // each later schema unregistered, and the fallback dispatch that results
     // shows far from the registration that was lost.
     [[noreturn, gnu::cold]] void report_full_(SchemaNameParts const& name) const noexcept {
         ::fixy::fatal("crucible: the schema table holds {} of {} names and {} of {} bytes of names, so it has no "
-                      "place for the schema {}{}{}.  Raise the capacity of the table or SCHEMA_NAME_BYTES_MAX in "
+                      "place for the schema {}{}{}.  Raise the capacity or the pool of the table in "
                       "crucible/SchemaTable.h, or register fewer schemas",
-                      count(), Capacity, name_bytes_.raw(), SCHEMA_NAME_BYTES_MAX.raw(), name.name(),
-                      detail::schema_name_dot_of(name), name.overload());
+                      count(), Capacity, pool_.size(), PoolBytes, name.name(), detail::schema_name_dot_of(name),
+                      name.overload());
     }
 
     // The count of the table at a power of two past SCHEMA_TABLE_CAP: the
@@ -931,7 +956,7 @@ private:
     [[gnu::cold, gnu::noinline]] void report_growth_() const noexcept {
         ::fixy::report(::fixy::Sink::Err,
                        "crucible: the schema table holds {} of {} names and {} of {} bytes of names\n", count(),
-                       Capacity, name_bytes_.raw(), SCHEMA_NAME_BYTES_MAX.raw());
+                       Capacity, pool_.size(), PoolBytes);
     }
 
     // The first refusal of a name for lack of room, one time between two
@@ -947,27 +972,26 @@ private:
                        "crucible: the schema table holds {} of {} names and {} of {} bytes of names, so it refuses "
                        "each new name from outside.  The last {} names and {} bytes are a room for the internal "
                        "names of the program\n",
-                       count(), Capacity, name_bytes_.raw(), SCHEMA_NAME_BYTES_MAX.raw(), kInternalRoomNames,
-                       kInternalRoomBytes.raw());
+                       count(), Capacity, pool_.size(), PoolBytes, kInternalRoomNames, kInternalRoomBytes.raw());
     }
 
-    // The characters of the full name, and one zero after them, frozen into a
-    // HeapText.  The copy allocates through the allocation capability of the
-    // caller.  Complexity: the length of the name.
-    [[nodiscard]] static ::fixy::HeapText copy_name_(::foundation::effects::Alloc allocation,
-                                                     SchemaNameParts const& parts) {
+    // Writes the characters of the full name and one zero after them at the
+    // end of the pool, and gives the entry of the name.  The caller found the
+    // room of the name (has_room_for_), and no write moves a byte that the
+    // pool holds.  Complexity: the length of the name.
+    [[nodiscard]] SchemaEntry write_characters_(SchemaHash hash, SchemaNameParts const& parts) noexcept {
         if (parts.full_size() > SCHEMA_NAME_MAX) [[unlikely]] {
             ::fixy::fatal("crucible: a schema name is longer than SCHEMA_NAME_MAX characters.  Raise SCHEMA_NAME_MAX "
                           "in crucible/SchemaTable.h");
         }
-        ::fixy::GrowText copy = ::fixy::mint_grow_text(SCHEMA_NAME_MAX + 1);
-        copy.append(allocation, parts.name()).expect("the name fits below the maximum of its text");
+        const ::fixy::ByteCount offset{pool_.size()};
+        pool_.append(parts.name()).expect("the test of the room found the room of the name");
         if (parts.overload().size() != 0) {
-            copy.append(allocation, '.').expect("the dot fits below the maximum of its text");
-            copy.append(allocation, parts.overload()).expect("the overload fits below the maximum of its text");
+            pool_.append('.').expect("the test of the room found the room of the dot");
+            pool_.append(parts.overload()).expect("the test of the room found the room of the overload");
         }
-        copy.append(allocation, '\0').expect("the zero fits below the maximum of its text");
-        return ::fixy::freeze(std::move(copy));
+        pool_.append('\0').expect("the test of the room found the room of the zero");
+        return SchemaEntry{.hash = hash, .offset = offset, .length = ::fixy::ByteCount{parts.full_size()}};
     }
 
     // The position of the first entry whose hash is not below hash.  The
@@ -980,7 +1004,9 @@ private:
     [[nodiscard]] bool is_registered_(SchemaHash hash) const noexcept { return lookup(hash).is_some(); }
 
     ::fixy::FixedList<SchemaEntry, Capacity> entries_{};
-    ::fixy::ByteCount name_bytes_{0};
+    // The characters of each name and one zero after them, in the order of
+    // the registrations.  Its size is the bytes of the names of the table.
+    ::fixy::FixedText<PoolBytes> pool_{};
     RoomReport room_report_ = RoomReport::pending;
     // The phase of the table.  Its one word is an Atomic with acquire and
     // release steps, so two threads write it at the same time.  It is
@@ -994,21 +1020,23 @@ private:
 // argument-dependent lookup from mint_view.  They are free functions, not
 // friends: the rule proof-routes refuses a friend function of a class that
 // states synchronized{}, and is_sealed is public.
-template <uint32_t Capacity>
-[[nodiscard]] bool view_ok(SchemaTableOf<Capacity> const& table, std::type_identity<schema_state::Mutable>) noexcept {
+template <uint32_t Capacity, std::size_t PoolBytes>
+[[nodiscard]] bool view_ok(SchemaTableOf<Capacity, PoolBytes> const& table,
+                           std::type_identity<schema_state::Mutable>) noexcept {
     return !table.is_sealed();
 }
 
-template <uint32_t Capacity>
-[[nodiscard]] bool view_ok(SchemaTableOf<Capacity> const& table, std::type_identity<schema_state::Sealed>) noexcept {
+template <uint32_t Capacity, std::size_t PoolBytes>
+[[nodiscard]] bool view_ok(SchemaTableOf<Capacity, PoolBytes> const& table,
+                           std::type_identity<schema_state::Sealed>) noexcept {
     return table.is_sealed();
 }
 
 // The global table: the names that arrive before the first Vigil seals it.
-using SchemaTable = SchemaTableOf<SCHEMA_TABLE_CAP>;
+using SchemaTable = SchemaTableOf<SCHEMA_TABLE_CAP, SCHEMA_TABLE_POOL_BYTES.raw()>;
 
 // The late table: the names that arrive after the seal of the global table.
-using LateSchemaTable = SchemaTableOf<LATE_SCHEMA_TABLE_CAP>;
+using LateSchemaTable = SchemaTableOf<LATE_SCHEMA_TABLE_CAP, LATE_SCHEMA_TABLE_POOL_BYTES.raw()>;
 
 // The global is sealed before any second thread starts, so a registration
 // must mint its mutable view before that point.  A view minted after it is
@@ -1038,17 +1066,17 @@ CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline LateSchemaTable& late_schema_table() 
 // The registration of one name in table, in a write section that the call
 // takes and ends (SchemaTableOf::register_name).  It gives the refusal sealed
 // when the table was sealed after the view was minted, and then nothing is
-// registered.  The copy of the name allocates through the allocation
-// capability of the caller.  The context of the writer picks the entry of
-// the write section (CtxMayEnterWriteSection).
-template <uint32_t Capacity, typename Ctx, SchemaNameSource NameType>
+// registered.  The copy of the name goes into the pool of the table, so a
+// registration allocates nothing.  The context of the writer picks the entry
+// of the write section (CtxMayEnterWriteSection).
+template <uint32_t Capacity, std::size_t PoolBytes, typename Ctx, SchemaNameSource NameType>
     requires CtxMayEnterWriteSection<Ctx>
 [[nodiscard]] inline SchemaRegistration
-register_schema_name_in(SchemaTableOf<Capacity>& table, Ctx const& writer, ::foundation::effects::Alloc allocation,
-                        typename SchemaTableOf<Capacity>::MutableView const& view, NameType const& name) {
+register_schema_name_in(SchemaTableOf<Capacity, PoolBytes>& table, Ctx const& writer,
+                        typename SchemaTableOf<Capacity, PoolBytes>::MutableView const& view, NameType const& name) {
     return table.try_enter_write_section(writer).match(
-        [&table, allocation, &view, &name](WriteSection<SchemaTableOf<Capacity>> section) {
-            return table.register_name(section, allocation, view, name);
+        [&table, &view, &name](WriteSection<SchemaTableOf<Capacity, PoolBytes>> section) {
+            return table.register_name(section, view, name);
         },
         [] { return SchemaRegistration{::fixy::err(SchemaRefusal::sealed)}; });
 }
@@ -1056,10 +1084,9 @@ register_schema_name_in(SchemaTableOf<Capacity>& table, Ctx const& writer, ::fou
 // The registration in the global table (register_schema_name_in).
 template <typename Ctx, SchemaNameSource NameType>
     requires CtxMayEnterWriteSection<Ctx>
-[[nodiscard]] inline SchemaRegistration register_schema_name(Ctx const& writer, ::foundation::effects::Alloc allocation,
-                                                             SchemaTable::MutableView const& view,
+[[nodiscard]] inline SchemaRegistration register_schema_name(Ctx const& writer, SchemaTable::MutableView const& view,
                                                              NameType const& name) {
-    return register_schema_name_in(global_schema_table(), writer, allocation, view, name);
+    return register_schema_name_in(global_schema_table(), writer, view, name);
 }
 
 // True when a registration gave the refusal of a collision.
@@ -1085,16 +1112,15 @@ template <typename Ctx, SchemaNameSource NameType>
 // that takes the name gives its refusal, and an internal name ends the
 // process there (SchemaTableOf::register_name).  A hash that the sealed
 // global table holds keeps its name there: the late table takes no second
-// name of it.  The foreground context holds no allocation capability, so the
-// caller gives one.  A Vigil gives the one of its startup context.
+// name of it.  The name goes into the pool of its table, so the registration
+// allocates nothing.
 template <SchemaNameSource NameType>
-[[nodiscard]] inline SchemaRegistration
-register_schema_name(VigilFgCtx const& fg, ::foundation::effects::Alloc allocation, NameType const& name) {
+[[nodiscard]] inline SchemaRegistration register_schema_name(VigilFgCtx const& fg, NameType const& name) {
     // A sealed table mints no view, which is the refusal of a sealed table.
     SchemaTable& global_table = global_schema_table();
     SchemaRegistration in_global = global_table.mint_mutable_view(fg).match(
-        [&fg, &global_table, allocation, &name](SchemaTable::MutableView global_view) {
-            return register_schema_name_in(global_table, fg, allocation, global_view, name);
+        [&fg, &global_table, &name](SchemaTable::MutableView global_view) {
+            return register_schema_name_in(global_table, fg, global_view, name);
         },
         [] { return SchemaRegistration{::fixy::err(SchemaRefusal::sealed)}; });
     if (!is_sealed_refusal(in_global)) return in_global;
@@ -1130,7 +1156,7 @@ register_schema_name(VigilFgCtx const& fg, ::foundation::effects::Alloc allocati
     LateSchemaTable& late_table = late_schema_table();
     const LateSchemaTable::MutableView late_view =
         late_table.mint_mutable_view(fg).expect("nothing seals the late schema table, so it mints a mutable view");
-    SchemaRegistration in_late = register_schema_name_in(late_table, fg, allocation, late_view, name);
+    SchemaRegistration in_late = register_schema_name_in(late_table, fg, late_view, name);
     CRUCIBLE_FATAL_INVARIANT(!is_sealed_refusal(in_late));
     return in_late;
 }

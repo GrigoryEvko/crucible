@@ -593,13 +593,13 @@ void test_schema_name_typed() {
         [&](crucible::SchemaTable::MutableView view) {
             const bool was_a_registered =
                 crucible::register_schema_name(
-                    fg, ::foundation::effects::testing::test().alloc, view,
+                    fg, view,
                     crucible::InternalSchemaName{crucible::SchemaHash{hash_a}, ::fixy::TextView{"aten::test_op_a"}})
                     .is_ok();
             EXPECT(was_a_registered, "an open schema table must take the first registration");
             const bool was_b_registered =
                 crucible::register_schema_name(
-                    fg, ::foundation::effects::testing::test().alloc, view,
+                    fg, view,
                     crucible::InternalSchemaName{crucible::SchemaHash{hash_b}, ::fixy::TextView{"aten::test_op_b"}})
                     .is_ok();
             EXPECT(was_b_registered, "an open schema table must take the second registration");

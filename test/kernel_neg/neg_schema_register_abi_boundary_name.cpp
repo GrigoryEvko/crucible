@@ -20,9 +20,7 @@ int main() {
     const auto view = table.mint_mutable_view(::foundation::effects::testing::foreground<crucible::Vigil>())
                           .expect("an open table mints a mutable view");
     const auto name = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(::fixy::TextView{"aten::mm"});
-    const ::foundation::effects::Alloc allocation = ::foundation::effects::testing::test().alloc;
-    return crucible::register_schema_name(::foundation::effects::testing::foreground<crucible::Vigil>(), allocation,
-                                          view, name)
+    return crucible::register_schema_name(::foundation::effects::testing::foreground<crucible::Vigil>(), view, name)
              ? 0
              : 1;
 }

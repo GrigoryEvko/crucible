@@ -40,8 +40,7 @@ static bool eq(::fixy::Option<InternedSchemaName> const& name, ::fixy::TextView 
 // A registration into an open table always lands, on the hash of the name.
 template <SchemaNameSource NameType>
 static void reg(SchemaTable& t, SchemaTable::MutableView const& view, NameType const& name) {
-    const bool was_registered =
-        register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, view, name).is_ok();
+    const bool was_registered = register_schema_name_in(t, kTest, view, name).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, was_registered);
 }
 
@@ -70,7 +69,7 @@ static_assert(std::is_same_v<decltype(sanitize_schema_name(
 
 template <typename NameType>
 concept registers_name = requires(SchemaTable& t, WriteSection<SchemaTable>& s, SchemaTable::MutableView const& v,
-                                  NameType const& n, ::foundation::effects::Alloc a) { t.register_name(s, a, v, n); };
+                                  NameType const& n) { t.register_name(s, v, n); };
 template <typename Tag>
 concept registers_as = registers_name<TaggedName<Tag>>;
 static_assert(registers_name<SanitizedSchemaName>);
@@ -102,8 +101,9 @@ static_assert(S(H(0x9), "aten::mm").hash() == H(0x9));
 // the table.
 template <typename NameType>
 concept registers_with_separate_hash =
-    requires(SchemaTable& t, WriteSection<SchemaTable>& s, SchemaTable::MutableView const& v, NameType const& n,
-             ::foundation::effects::Alloc a) { t.register_name(s, a, v, SchemaHash{1}, n); };
+    requires(SchemaTable& t, WriteSection<SchemaTable>& s, SchemaTable::MutableView const& v, NameType const& n) {
+        t.register_name(s, v, SchemaHash{1}, n);
+    };
 static_assert(!registers_with_separate_hash<InternalSchemaName>);
 static_assert(!registers_with_separate_hash<SanitizedSchemaName>);
 
@@ -117,9 +117,8 @@ static_assert(!seals_with<::fixy::ColdInitCtx> && !seals_with<crucible::VigilFgC
 // context, so a writer with no section does not compile.  A section of the
 // late table reaches no door of the global table.
 template <class Writer>
-concept registers_name_with =
-    requires(SchemaTable& table, Writer& writer, SchemaTable::MutableView const& view, InternalSchemaName const& name,
-             ::foundation::effects::Alloc allocation) { table.register_name(writer, allocation, view, name); };
+concept registers_name_with = requires(SchemaTable& table, Writer& writer, SchemaTable::MutableView const& view,
+                                       InternalSchemaName const& name) { table.register_name(writer, view, name); };
 static_assert(registers_name_with<WriteSection<SchemaTable>>);
 static_assert(!registers_name_with<VigilFgCtx const>);
 static_assert(!registers_name_with<::foundation::effects::Test const>);
@@ -138,9 +137,9 @@ static ::foundation::effects::Test test_ctx() { return ::foundation::effects::te
 
 // Empties a table that a test reuses and opens it again, with the proof of a
 // reopen that the test context builds.
-template <uint32_t Capacity>
-static void clear_table(SchemaTableOf<Capacity>& table) {
-    table.clear(TableReopen<SchemaTableOf<Capacity>>{test_ctx()});
+template <uint32_t Capacity, std::size_t PoolBytes>
+static void clear_table(SchemaTableOf<Capacity, PoolBytes>& table) {
+    table.clear(TableReopen<SchemaTableOf<Capacity, PoolBytes>>{test_ctx()});
 }
 
 // A mutable view asks for the context of a Vigil's producer claim.  These
@@ -218,12 +217,10 @@ static void test_outside_name_collision_is_refused() {
     const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x42), "first"));
     const SanitizedSchemaName other = sanitize_outside_name(H(0x42), "second");
-    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(
-                                    t, kTest, ::foundation::effects::testing::test().alloc, mv, other)));
+    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(t, kTest, mv, other)));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 1 && eq(t.lookup(H(0x42)), "first"));
     const SanitizedSchemaName same = sanitize_outside_name(H(0x42), "first");
-    CRUCIBLE_TEST_ASSERT(
-        kTest, register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv, same).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, kTest, mv, same).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 1 && eq(t.lookup(H(0x42)), "first"));
     ::fixy::check::pass(kTest, "  test_outside_name_collision:    PASSED\n");
 }
@@ -284,8 +281,7 @@ static void test_outside_name_at_full_table_is_refused() {
     const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
     fill_table(t, mv);
     const SanitizedSchemaName outside = sanitize_outside_name(H(1), "aten::outside");
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_full(register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv, outside)));
+    CRUCIBLE_TEST_ASSERT(kTest, is_full(register_schema_name_in(t, kTest, mv, outside)));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == SCHEMA_TABLE_CAP);
     CRUCIBLE_TEST_ASSERT(kTest, missing(t.lookup(H(1))));
     const ::fixy::FixedText<16> first = op_name(0);
@@ -294,11 +290,9 @@ static void test_outside_name_at_full_table_is_refused() {
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(filler_hash(kOutsideNames - 1)), last.view()));
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(filler_hash(SCHEMA_TABLE_CAP - 1)), "aten::filler"));
     const SanitizedSchemaName same = sanitize_outside_name(filler_hash(0), first.view());
-    CRUCIBLE_TEST_ASSERT(
-        kTest, register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv, same).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, kTest, mv, same).is_ok());
     const SanitizedSchemaName other = sanitize_outside_name(filler_hash(0), "aten::outside");
-    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(
-                                    t, kTest, ::foundation::effects::testing::test().alloc, mv, other)));
+    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(t, kTest, mv, other)));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == SCHEMA_TABLE_CAP);
     ::fixy::check::pass(kTest, "  test_outside_name_at_full_table: PASSED\n");
 }
@@ -318,8 +312,8 @@ static void test_internal_name_at_full_table_ends_the_process() {
     const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
     ::fixy::check::expect_dies(
         test, register_past_a_full_table,
-        ::fixy::TextView{"crucible: the schema table holds 512 of 512 names and 3666 of 67108864 bytes of names, so "
-                         "it has no place for the schema aten::one_too_many"});
+        ::fixy::TextView{"crucible: the schema table holds 512 of 512 names and 3666 of 131072 bytes of names, so it "
+                         "has no place for the schema aten::one_too_many"});
     ::fixy::check::pass(kTest, "  test_internal_name_at_full_table: PASSED\n");
 }
 
@@ -336,8 +330,7 @@ static void test_outside_names_leave_the_room_of_internal_names() {
     for (; registered <= SCHEMA_TABLE_CAP; ++registered) {
         const ::fixy::FixedText<16> name = op_name(registered);
         const SanitizedSchemaName outside = sanitize_outside_name(filler_hash(registered), name.view());
-        if (!register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv, outside).is_ok())
-            break;
+        if (!register_schema_name_in(t, kTest, mv, outside).is_ok()) break;
     }
     reg(t, mv, S(H(1), "aten::internal"));
     CRUCIBLE_TEST_ASSERT(kTest, registered == kOutsideNames);
@@ -368,8 +361,7 @@ static void test_binary_search_across_many() {
 static void test_global_table_convenience() {
     clear_table(global_schema_table());  // this table outlives the test
     const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
-    const bool was_registered =
-        register_schema_name(kTest, ::foundation::effects::testing::test().alloc, gv, S(H(0xAA), "aten::relu")).is_ok();
+    const bool was_registered = register_schema_name(kTest, gv, S(H(0xAA), "aten::relu")).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, was_registered);
     CRUCIBLE_TEST_ASSERT(kTest, eq(schema_name(H(0xAA)), "aten::relu"));
     CRUCIBLE_TEST_ASSERT(kTest, eq(schema_short_name(H(0xAA)), "relu"));
@@ -411,11 +403,9 @@ static void test_internal_name_of_two_parts() {
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.short_name(H(0x61)), "add.Tensor"));
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0x62)), "aten::relu"));
     const SanitizedSchemaName other_overload = sanitize_outside_name(H(0x61), "aten::add.Scalar");
-    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(
-                                    t, kTest, ::foundation::effects::testing::test().alloc, mv, other_overload)));
+    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(t, kTest, mv, other_overload)));
     const SanitizedSchemaName no_overload = sanitize_outside_name(H(0x61), "aten::add");
-    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(
-                                    t, kTest, ::foundation::effects::testing::test().alloc, mv, no_overload)));
+    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name_in(t, kTest, mv, no_overload)));
     ::fixy::check::pass(kTest, "  test_internal_name_of_two_parts: PASSED\n");
 }
 
@@ -489,15 +479,11 @@ static void test_write_after_seal_through_an_older_view_is_refused() {
     const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x10), "aten::before"));
     t.seal(kTest);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_sealed_refusal(register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv,
-                                                         S(H(0x20), "aten::after"))));
+    CRUCIBLE_TEST_ASSERT(kTest, is_sealed_refusal(register_schema_name_in(t, kTest, mv, S(H(0x20), "aten::after"))));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, missing(t.lookup(H(0x20))));
     // A write to an existing hash is refused too, and keeps the old name.
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_sealed_refusal(register_schema_name_in(t, kTest, ::foundation::effects::testing::test().alloc, mv,
-                                                         S(H(0x10), "aten::renamed"))));
+    CRUCIBLE_TEST_ASSERT(kTest, is_sealed_refusal(register_schema_name_in(t, kTest, mv, S(H(0x10), "aten::renamed"))));
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0x10)), "aten::before"));
     ::fixy::check::pass(kTest, "  test_write_after_seal_refused:  PASSED\n");
 }
@@ -549,15 +535,11 @@ static void test_lookup_works_post_seal() {
 static void test_sole_writer_registers_with_one_exchange() {
     SchemaTable t;
     const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         register_schema_name_in(t, kVigilForeground, ::foundation::effects::testing::test().alloc, mv,
-                                                 S(H(0x51), "aten::sole"))
-                             .is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, kVigilForeground, mv, S(H(0x51), "aten::sole")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(0x51)), "aten::sole"));
     t.seal(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest, is_sealed_refusal(register_schema_name_in(t, kVigilForeground,
-                                                                          ::foundation::effects::testing::test().alloc,
-                                                                          mv, S(H(0x52), "aten::late"))));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_sealed_refusal(register_schema_name_in(t, kVigilForeground, mv, S(H(0x52), "aten::late"))));
     ::fixy::check::pass(kTest, "  test_sole_writer:               PASSED\n");
 }
 
@@ -598,8 +580,7 @@ static void register_through_a_moved_section() noexcept {
         [&table, &view](WriteSection<SchemaTable> section) noexcept {
             take_section_away(section);
             CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[register-moved-section]: a writer door refuses a section that a move emptied")
-            bool const is_registered =
-                table.register_name(section, test_ctx().alloc, view, S(H(0x61), "aten::moved")).is_ok();
+            bool const is_registered = table.register_name(section, view, S(H(0x61), "aten::moved")).is_ok();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return is_registered;
         },
@@ -678,7 +659,7 @@ static SchemaRegistration register_walk(SchemaTable& t, SchemaTable::MutableView
     };
     return t.try_enter_write_section(kTest).match(
         [&t, &view, &walk_names](WriteSection<SchemaTable> section) {
-            return t.register_names(section, ::foundation::effects::testing::test().alloc, view, walk_names);
+            return t.register_names(section, view, walk_names);
         },
         [] { return SchemaRegistration{::fixy::err(SchemaRefusal::sealed)}; });
 }
@@ -741,9 +722,8 @@ static void test_late_table_holds_many_names() {
     ::fixy::Option<InternedSchemaName> first = ::fixy::none;
     for (uint32_t i = 0; i < kNames; ++i) {
         const ::fixy::FixedText<16> name = op_name(i);
-        const bool was_registered = register_schema_name_in(late, kTest, ::foundation::effects::testing::test().alloc,
-                                                            view, sanitize_outside_name(hash_at(i), name.view()))
-                                        .is_ok();
+        const bool was_registered =
+            register_schema_name_in(late, kTest, view, sanitize_outside_name(hash_at(i), name.view())).is_ok();
         CRUCIBLE_TEST_ASSERT(kTest, was_registered);
         if (i == 0) first = late.lookup(hash_at(0));
     }
@@ -759,12 +739,12 @@ static void test_late_table_holds_many_names() {
     ::fixy::check::pass(kTest, "  test_late_table_holds_many:     PASSED\n");
 }
 
-// The late table holds at most SCHEMA_NAME_BYTES_MAX bytes of names, each
-// name with its zero, and names from outside stop at that bound minus the
-// room of internal names.  Names of SCHEMA_NAME_MAX characters reach it far
-// below the capacity of the table.  Then a new name from outside, long or
-// short, gets full, the table keeps each name that it holds, and an internal
-// name still finds a place.
+// The late table holds at most the bytes of its pool, each name with its
+// zero, and names from outside stop at that bound minus the room of internal
+// names.  Names of SCHEMA_NAME_MAX characters reach it far below the capacity
+// of the table.  Then a new name from outside, long or short, gets full, the
+// table keeps each name that it holds, and an internal name still finds a
+// place.
 static void test_late_table_refuses_names_past_its_bytes() {
     LateSchemaTable& late = late_schema_table();
     clear_table(late);
@@ -773,30 +753,145 @@ static void test_late_table_refuses_names_past_its_bytes() {
     for (std::size_t character = 0; character < SCHEMA_NAME_MAX; ++character) {
         CRUCIBLE_TEST_ASSERT(kTest, longest.append('n').is_ok());
     }
-    const ::foundation::effects::Alloc allocation = ::foundation::effects::testing::test().alloc;
     uint32_t registered = 0;
     for (; registered < LATE_SCHEMA_TABLE_CAP; ++registered) {
         const SchemaHash hash = filler_hash(registered);
-        if (!register_schema_name_in(late, kTest, allocation, view, sanitize_outside_name(hash, longest.view()))
-                 .is_ok())
-            break;
+        if (!register_schema_name_in(late, kTest, view, sanitize_outside_name(hash, longest.view())).is_ok()) break;
     }
     constexpr std::size_t kStoredBytes = SCHEMA_NAME_MAX + 1;
     CRUCIBLE_TEST_ASSERT(
-        kTest, registered == (SCHEMA_NAME_BYTES_MAX.raw() - LateSchemaTable::kInternalRoomBytes.raw()) / kStoredBytes);
+        kTest,
+        registered == (LateSchemaTable::kPoolBytes.raw() - LateSchemaTable::kInternalRoomBytes.raw()) / kStoredBytes);
     CRUCIBLE_TEST_ASSERT(kTest, late.name_bytes() == ::fixy::ByteCount{registered * kStoredBytes});
     const SchemaHash next = filler_hash(registered);
-    CRUCIBLE_TEST_ASSERT(kTest, is_full(register_schema_name_in(late, kTest, allocation, view,
-                                                                sanitize_outside_name(next, longest.view()))));
-    CRUCIBLE_TEST_ASSERT(kTest, is_full(register_schema_name_in(late, kTest, allocation, view,
-                                                                sanitize_outside_name(H(1), "aten::short"))));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_full(register_schema_name_in(late, kTest, view, sanitize_outside_name(next, longest.view()))));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_full(register_schema_name_in(late, kTest, view, sanitize_outside_name(H(1), "aten::short"))));
     CRUCIBLE_TEST_ASSERT(kTest, late.count() == registered && missing(late.lookup(H(1))));
     CRUCIBLE_TEST_ASSERT(kTest, eq(late.lookup(filler_hash(0)), longest.view()));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         register_schema_name_in(late, kTest, allocation, view, S(H(2), "aten::internal")).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(late, kTest, view, S(H(2), "aten::internal")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, eq(late.lookup(H(2)), "aten::internal"));
     clear_table(late);
     ::fixy::check::pass(kTest, "  test_late_table_bytes_bound:    PASSED\n");
+}
+
+// The global table holds at most the bytes of its pool, as the late table
+// does.  Names of 4095 characters fill the pool to the bound of names from
+// outside far below the 512 places of the table.  Then a new name from
+// outside gets full, and an internal name still finds a place in the room.
+static void test_global_table_refuses_names_past_its_pool() {
+    SchemaTable t;
+    const auto view = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    constexpr std::size_t kLength = 4095;
+    ::fixy::FixedText<kLength> name{};
+    for (std::size_t character = 0; character < kLength; ++character) {
+        CRUCIBLE_TEST_ASSERT(kTest, name.append('g').is_ok());
+    }
+    uint32_t registered = 0;
+    for (; registered < SCHEMA_TABLE_CAP; ++registered) {
+        if (!register_schema_name_in(t, kTest, view, sanitize_outside_name(filler_hash(registered), name.view()))
+                 .is_ok())
+            break;
+    }
+    constexpr std::size_t kStoredBytes = kLength + 1;
+    CRUCIBLE_TEST_ASSERT(
+        kTest, registered == (SchemaTable::kPoolBytes.raw() - SchemaTable::kInternalRoomBytes.raw()) / kStoredBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, registered < SCHEMA_TABLE_CAP);
+    CRUCIBLE_TEST_ASSERT(kTest, t.name_bytes() == ::fixy::ByteCount{registered * kStoredBytes});
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_full(register_schema_name_in(t, kTest, view, sanitize_outside_name(H(1), "aten::short"))));
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name_in(t, kTest, view, S(H(2), "aten::internal")).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(H(2)), "aten::internal"));
+    ::fixy::check::pass(kTest, "  test_global_table_pool_bound:   PASSED\n");
+}
+
+// A name of SCHEMA_NAME_MAX characters, 2^16 - 1.  A copy of it with its zero
+// takes 64 KiB of a pool, and each pool holds a whole count of such copies.
+// Each append doubles the text, so the build of the constant takes 16
+// copies, not one append for each character.
+static constexpr ::fixy::FixedText<SCHEMA_NAME_MAX> kLongestName = [] {
+    ::fixy::FixedText<SCHEMA_NAME_MAX> text{"i"};
+    while (2 * text.size() <= SCHEMA_NAME_MAX)
+        text.append(text.view()).expect("the double fits the text");
+    const ::fixy::TextView rest =
+        text.view().window(0, SCHEMA_NAME_MAX - text.size()).expect("the rest is a part of the text");
+    text.append(rest).expect("the rest fills the text");
+    return text;
+}();
+
+// The count of copies of kLongestName that fill the pool of Table.
+template <class Table>
+inline constexpr uint32_t kLongestInPool = static_cast<uint32_t>(Table::kPoolBytes.raw() / (SCHEMA_NAME_MAX + 1));
+
+// Registers a copy of kLongestName on the filler hash of each position
+// from Position to kLongestInPool<Table> - 1.  The hash of an internal name is
+// a constant, so the walk is a recursion at compile time.
+template <class Table, uint32_t Position>
+static void register_longest_from(Table& table, typename Table::MutableView const& view) noexcept {
+    if constexpr (Position < kLongestInPool<Table>) {
+        const bool was_registered =
+            register_schema_name_in(table, kTest, view, S(filler_hash(Position), kLongestName.view())).is_ok();
+        CRUCIBLE_TEST_ASSERT(kTest, was_registered);
+        register_longest_from<Table, Position + 1>(table, view);
+    }
+}
+
+// Fills the pool of table to its last byte with copies of kLongestName,
+// each on its own hash, and then registers one more internal name.
+template <class Table>
+static void register_past_the_pool_of(Table& table) noexcept {
+    const auto view = table.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    register_longest_from<Table, 0>(table, view);
+    CRUCIBLE_TEST_ASSERT(kTest, table.name_bytes() == Table::kPoolBytes);
+    static_cast<void>(register_schema_name_in(table, kTest, view, S(H(1), "aten::past_the_pool")));
+}
+
+static void register_past_the_global_pool() noexcept {
+    SchemaTable t;
+    register_past_the_pool_of(t);
+}
+
+static void register_past_the_late_pool() noexcept {
+    clear_table(late_schema_table());
+    register_past_the_pool_of(late_schema_table());
+}
+
+// An internal name fills the pool of each table to its last byte, and then a
+// pool with no room for an internal name ends the process with the reason,
+// in a child process of expect_dies, as a table with no free place does.
+static void test_internal_name_past_each_pool_ends_the_process() {
+    const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
+    ::fixy::check::expect_dies(
+        test, register_past_the_global_pool,
+        ::fixy::TextView{"crucible: the schema table holds 2 of 512 names and 131072 of 131072 bytes of names, so it "
+                         "has no place for the schema aten::past_the_pool"});
+    ::fixy::check::expect_dies(
+        test, register_past_the_late_pool,
+        ::fixy::TextView{"crucible: the schema table holds 32 of 65536 names and 2097152 of 2097152 bytes of names, so "
+                         "it has no place for the schema aten::past_the_pool"});
+    ::fixy::check::pass(kTest, "  test_internal_name_past_pool:   PASSED\n");
+}
+
+// The part of the global pool for names from outside holds at least one name
+// of SCHEMA_NAME_MAX characters, because a trace file can hold such a name.
+// Such names fill that part to its bound, and then the next one gets full,
+// and the table keeps each name that it holds.
+static void test_global_table_takes_the_longest_outside_name() {
+    SchemaTable t;
+    const auto view = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
+    uint32_t registered = 0;
+    for (; registered < SCHEMA_TABLE_CAP; ++registered) {
+        const SanitizedSchemaName longest = sanitize_outside_name(filler_hash(registered), kLongestName.view());
+        if (!register_schema_name_in(t, kTest, view, longest).is_ok()) break;
+    }
+    constexpr std::size_t kStoredBytes = SCHEMA_NAME_MAX + 1;
+    CRUCIBLE_TEST_ASSERT(kTest, registered >= 1);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, registered == (SchemaTable::kPoolBytes.raw() - SchemaTable::kInternalRoomBytes.raw()) / kStoredBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, t.count() == registered && eq(t.lookup(filler_hash(0)), kLongestName.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, missing(t.lookup(filler_hash(registered))));
+    ::fixy::check::pass(kTest, "  test_global_takes_longest_name: PASSED\n");
 }
 
 // The sealed global table holds aten::global on a hash, and then an internal
@@ -807,8 +902,7 @@ static void register_other_internal_name_of_a_global_hash() noexcept {
     const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
     reg(global_schema_table(), gv, S(H(0x5A), "aten::global"));
     global_schema_table().seal(kTest);
-    static_cast<void>(register_schema_name(kVigilForeground, ::foundation::effects::testing::test().alloc,
-                                           S(H(0x5A), "aten::internal_other")));
+    static_cast<void>(register_schema_name(kVigilForeground, S(H(0x5A), "aten::internal_other")));
 }
 
 // A hash that the sealed global table holds keeps its name there.  A late
@@ -823,13 +917,11 @@ static void test_late_name_of_a_held_global_hash_is_a_collision() {
     const auto gv = global_schema_table().mint_mutable_view(kVigilForeground).expect("a cleared table is open");
     reg(global_schema_table(), gv, S(H(0x5A), "aten::global"));
     global_schema_table().seal(kTest);
-    const ::foundation::effects::Alloc allocation = ::foundation::effects::testing::test().alloc;
-    CRUCIBLE_TEST_ASSERT(kTest, is_collision(register_schema_name(kVigilForeground, allocation,
-                                                                  sanitize_outside_name(H(0x5A), "aten::other"))));
     CRUCIBLE_TEST_ASSERT(
-        kTest,
-        register_schema_name(kVigilForeground, allocation, sanitize_outside_name(H(0x5A), "aten::global")).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name(kVigilForeground, allocation, S(H(0x5A), "aten::global")).is_ok());
+        kTest, is_collision(register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::other"))));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, register_schema_name(kVigilForeground, sanitize_outside_name(H(0x5A), "aten::global")).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, register_schema_name(kVigilForeground, S(H(0x5A), "aten::global")).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, late_schema_table().count() == 0 && eq(schema_name(H(0x5A)), "aten::global"));
     clear_table(global_schema_table());
     ::fixy::check::expect_dies(
@@ -875,8 +967,11 @@ int main() {
     test_register_names_writes_each_name_or_none();
     test_late_table_holds_many_names();
     test_late_table_refuses_names_past_its_bytes();
+    test_global_table_refuses_names_past_its_pool();
+    test_internal_name_past_each_pool_ends_the_process();
+    test_global_table_takes_the_longest_outside_name();
     test_late_name_of_a_held_global_hash_is_a_collision();
     test_entry_has_no_padding_byte();
-    ::fixy::check::pass(kTest, "test_schema_table: 28 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_schema_table: 31 groups, all passed\n");
     return 0;
 }
