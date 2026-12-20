@@ -1,4 +1,4 @@
-# A planted ledger: clock_gettime of the library crucible with the mark of a door call of fixy.
+# A planted ledger: dlopen of the library crucible with the mark of a door call of fixy.
 format 1
 rule artifact-symbols
-@build/libcrucible.a | libc-allow | 1 | clock_gettime | -
+@build/libcrucible.a | libc-allow | 1 | dlopen | -

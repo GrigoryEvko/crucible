@@ -1,0 +1,2 @@
+#include <dlfcn.h>
+void* loader_entry(char const* path) { return dlopen(path, RTLD_NOW); }

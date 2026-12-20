@@ -2,6 +2,6 @@
 format 1
 rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | atexit | -
-@build/libfixy.a | libc-allow | 1 | clock_gettime | -
+@build/libfixy.a | libc-allow | 1 | dlopen | -
 @build/libfixy.a | libc-allow | 1 | pthread_self | -
 @build/libfixy.a | libc-allow | 1 | raise | -

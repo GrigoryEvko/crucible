@@ -537,9 +537,6 @@ TSAN_WORD = "tsan"
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
 #     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
 #     list of the fork handlers of the process, and runs them under its own lock around fork.
-#   * The read of the current CPU of fixy/os/Sched.h, in the member of the thread door, calls sched_getcpu.  The C
-#     library reads the CPU from the area of restartable sequences that it registers for each thread, with no system
-#     call, and it owns that area.
 #   * The signal door of fixy/os/Signal.h installs the handlers of the signals that end a process, and it sets the
 #     signal stack of a thread.  The C library keeps the signal actions of the process and the signal sets of its
 #     threads.
@@ -548,7 +545,6 @@ TSAN_WORD = "tsan"
 #   * The environment door of fixy/os/Environment.h, in the member of the exit hook door, reads each switch of the
 #     environment one time at the start of the process.  The C library owns environ.  A host process such as Python
 #     changes it before the dlopen of the vessel, so the initial block of the process does not give it.
-#   * The monotonic clock door of fixy/os/MonotonicClock.h reads the clock through the vDSO of the C library.
 #   * The loader door of fixy/os/Loader.h loads a library, finds its functions, closes it and reads the text of a
 #     failed call.  The C library owns the list of the loaded libraries, their constructors and destructors, and the
 #     lookup of their names.
@@ -578,7 +574,6 @@ DOOR_CALLS = (
             "pthread_attr_setschedparam",
             "pthread_self",
             "pthread_setname_np",
-            "sched_getcpu",
         )
     ),
     *(
@@ -593,7 +588,6 @@ DOOR_CALLS = (
     DoorCall("atexit", FIXY, "ExitHooks.cpp.o"),
     DoorCall("at_quick_exit", FIXY, "ExitHooks.cpp.o"),
     DoorCall("getenv", FIXY, "ExitHooks.cpp.o"),
-    DoorCall("clock_gettime", FIXY, "MonotonicClock.cpp.o"),
     *(DoorCall(symbol, FIXY, "Loader.cpp.o") for symbol in ("dlopen", "dlsym", "dlclose", "dlerror")),
 )
 # The door of each door call.  A call has one door.
