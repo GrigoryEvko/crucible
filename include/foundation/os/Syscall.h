@@ -30,10 +30,13 @@
 //   program break and the exits.  The enumeration names none of them: the
 //   check file of this header refuses an enumerator with the name of one, so
 //   no door of raw_syscall issues one.  The rule syscalls refuses a call of
-//   syscall() with the number of one (denied-syscall).  The one
-//   exception is the block of SIGPIPE of foundation/os/PipeSignal.h: the door
-//   file issues rt_sigprocmask and rt_sigtimedwait with a set that holds only
-//   SIGPIPE, and with no enumerator.
+//   syscall() with the number of one (denied-syscall).  The one stated
+//   exception is the door file src/foundation/os/Syscall.cpp, which issues
+//   such calls with no enumerator for two floors: the block of SIGPIPE of
+//   foundation/os/PipeSignal.h, which issues rt_sigprocmask and
+//   rt_sigtimedwait with a set that holds only SIGPIPE, and the signal door of
+//   foundation/os/SignalWords.h, which issues rt_sigaction, rt_sigprocmask,
+//   sigaltstack, tgkill and kill only with a SignalKey.
 //
 // Sanitizers
 //   ThreadSanitizer delivers a signal only inside a call that it intercepts,

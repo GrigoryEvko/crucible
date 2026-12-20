@@ -2082,6 +2082,16 @@
       "constructor": "(?<!~)\\bRootSetRef\\("
     },
     {
+      "name": "neg_witness_os_signalkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSignalKey\\("
+    },
+    {
+      "name": "neg_witness_os_signaltestdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bSignalTestDoor\\("
+    },
+    {
       "name": "neg_witness_os_spancensus_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSpanCensus\\("
@@ -2895,6 +2905,14 @@
     {
       "type": "foundation::os::VdsoClockPlantDoor",
       "header": "fixy/os/ClockPlant.h"
+    },
+    {
+      "type": "foundation::os::SignalKey",
+      "header": "foundation/os/SignalWords.h"
+    },
+    {
+      "type": "foundation::os::SignalTestDoor",
+      "header": "fixy/os/SignalTesting.h"
     },
     {
       "type": "foundation::alloc::ChunkSourceTestingDoor",

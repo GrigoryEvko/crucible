@@ -1,6 +1,7 @@
 // The door of the raw system call primitive (foundation/os/Syscall.h), of
-// the kernel floor (foundation/os/KernelFloor.h) and of the block of SIGPIPE
-// (foundation/os/PipeSignal.h).
+// the kernel floor (foundation/os/KernelFloor.h), of the block of SIGPIPE
+// (foundation/os/PipeSignal.h) and of the floor of the signal door
+// (foundation/os/SignalWords.h), with the restorer of a handler on x86_64.
 //
 // This file is the one place of the base with the system call instruction,
 // and the one includer of <asm/unistd.h>, <asm-generic/errno-base.h>,
@@ -26,6 +27,7 @@
 #include <foundation/os/PipeSignal.h>
 #include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/SignalWords.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/reflect/EnumName.h>
 
@@ -259,7 +261,60 @@ public:
     }
 };
 
+#if defined(__x86_64__)
+// The restorer of the actions of the signal door (foundation/os/SignalWords.h),
+// which the top-level assembly below defines.  The label is hidden, so no
+// other library binds to it.
+void return_from_signal_() noexcept __asm__("crucible_return_from_signal");
+#endif
+
 }  // namespace detail
+
+// The records of the signal calls (foundation/os/SignalWords.h).  Each one is
+// the record of the kernel on x86_64 and on aarch64: four words of an action,
+// three fields of a stack, and the 128 bytes of a siginfo_t with the number,
+// the error and the code first.  This file cannot include <asm/signal.h>
+// beside the C library, so test_os_signal_door compares the words with
+// <signal.h>.
+static_assert(sizeof(KernelSignalAction) == 32, "KernelSignalAction is not the struct sigaction of the kernel");
+static_assert(offsetof(KernelSignalAction, flags) == 8, "the flags of KernelSignalAction are not at byte 8");
+static_assert(offsetof(KernelSignalAction, restorer) == 16, "the restorer of KernelSignalAction is not at byte 16");
+static_assert(offsetof(KernelSignalAction, mask) == 24, "the mask of KernelSignalAction is not at byte 24");
+static_assert(sizeof(KernelSignalStack) == 24, "KernelSignalStack is not the stack_t of the kernel");
+static_assert(offsetof(KernelSignalStack, flags) == 8, "the flags of KernelSignalStack are not at byte 8");
+static_assert(offsetof(KernelSignalStack, bytes) == 16, "the size of KernelSignalStack is not at byte 16");
+static_assert(sizeof(SignalInfo) == 128, "SignalInfo is not the siginfo_t of the kernel");
+static_assert(offsetof(SignalInfo, code) == 8, "the code of SignalInfo is not at byte 8");
+
+}  // namespace foundation::os
+
+#if defined(__x86_64__)
+static_assert(__NR_rt_sigreturn == 15, "the restorer issues the call 15, and rt_sigreturn has another number");
+
+// The restorer: mov $15, %rax and syscall, with the bytes 48 c7 c0 0f 00 00 00
+// 0f 05.  The unwinder of libgcc (MD_FALLBACK_FRAME_STATE_FOR of its
+// linux-unwind.h) and gdb find the frame of a signal only by these bytes, and
+// only where no FDE covers the address.  So the restorer is top-level assembly
+// with no directive of a call frame, as the restorer of musl is.  The
+// unwinder looks up the FDE of the frame of a handler one byte below the
+// return address, which is the restorer.  So a nop of this section stands
+// before the restorer, and the FDE of the function before the section cannot
+// cover that byte.  The kernel reaches the restorer through the return of the
+// handler, which IBT does not check, so it needs no endbr64.
+__asm__(".pushsection .text.crucible_return_from_signal,\"ax\",@progbits\n"
+        ".balign 16\n"
+        "\tnop\n"
+        ".globl crucible_return_from_signal\n"
+        ".hidden crucible_return_from_signal\n"
+        ".type crucible_return_from_signal,@function\n"
+        "crucible_return_from_signal:\n"
+        "\tmovq $15, %rax\n"
+        "\tsyscall\n"
+        ".size crucible_return_from_signal,.-crucible_return_from_signal\n"
+        ".popsection\n");
+#endif
+
+namespace foundation::os {
 
 namespace {
 
@@ -587,6 +642,31 @@ void refuse_a_failed_mask_change(long word) noexcept {
     if (word != 0) {
         __builtin_trap();
     }
+}
+
+// Signal door (foundation/os/SignalWords.h).  The change SIG_SETMASK is 2 on
+// the two architectures.  The C library keeps the signals 32 and 33 for its
+// threads (SIGCANCEL and SIGSETXID), so the block of a send to the calling
+// thread leaves them out, as raise of the C library does.
+constexpr std::uint64_t kSignalReplaceMask = 2;
+constexpr std::uint64_t kLibraryKeptSignals = (std::uint64_t{1} << 31) | (std::uint64_t{1} << 32);
+constexpr std::uint64_t kApplicationSignals = ~kLibraryKeptSignals;
+
+// The word of a signal number for a call of the kernel.
+[[nodiscard]] std::uint64_t signal_word(SignalNumber number) noexcept { return static_cast<std::uint8_t>(number); }
+
+// NEXT with the restorer of this file, on x86_64, when NEXT calls a handler
+// and names no restorer of its own (the restorer of
+// foundation/os/SignalWords.h).
+[[nodiscard]] KernelSignalAction with_restorer(KernelSignalAction next) noexcept {
+#if defined(__x86_64__)
+    bool const has_handler = !is_default_action(next) && !is_ignored_action(next);
+    if (has_handler && (next.flags & kSignalRestorerFlag) == 0) {
+        next.flags |= kSignalRestorerFlag;
+        next.restorer = __builtin_bit_cast(std::uint64_t, &detail::return_from_signal_);
+    }
+#endif
+    return next;
 }
 
 // Kernel floor.  The first release of each architecture: x86_64 has each
@@ -965,7 +1045,67 @@ void release_pipe_signal_(bool was_blocked, bool has_broken_pipe) noexcept {
         issue(__NR_rt_sigprocmask, kSignalUnblock, word_of(&pipe), 0, kKernelSignalSetBytes, 0, 0));
 }
 
+long exchange_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction const& next,
+                             KernelSignalAction& previous) noexcept {
+    KernelSignalAction const given = with_restorer(next);
+    return issue(__NR_rt_sigaction, signal_word(number), word_of(&given), word_of(&previous), kKernelSignalSetBytes, 0,
+                 0);
+}
+
+long read_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction& current) noexcept {
+    return issue(__NR_rt_sigaction, signal_word(number), 0, word_of(&current), kKernelSignalSetBytes, 0, 0);
+}
+
+long change_signal_mask_(SignalKey /*key*/, SignalMaskChange change, SignalMask mask,
+                         KernelSignalSet& previous) noexcept {
+    KernelSignalSet const set = mask.set();
+    return issue(__NR_rt_sigprocmask, static_cast<std::uint8_t>(change), word_of(&set), word_of(&previous),
+                 kKernelSignalSetBytes, 0, 0);
+}
+
+long exchange_alternate_stack_(SignalKey /*key*/, KernelSignalStack const& next, KernelSignalStack& previous) noexcept {
+    return issue(__NR_sigaltstack, word_of(&next), word_of(&previous), 0, 0, 0, 0);
+}
+
+long read_alternate_stack_(SignalKey /*key*/, KernelSignalStack& current) noexcept {
+    return issue(__NR_sigaltstack, 0, word_of(&current), 0, 0, 0, 0);
+}
+
+long send_signal_to_calling_thread_(SignalKey /*key*/, SignalNumber number) noexcept {
+    std::uint64_t const blocked = kApplicationSignals;
+    std::uint64_t previous = 0;
+    long const block =
+        issue(__NR_rt_sigprocmask, kSignalBlock, word_of(&blocked), word_of(&previous), kKernelSignalSetBytes, 0, 0);
+    if (block != 0) return block;
+    long const process = issue(__NR_getpid, 0, 0, 0, 0, 0, 0);
+    long const thread = issue(__NR_gettid, 0, 0, 0, 0, 0, 0);
+    long const sent = issue(__NR_tgkill, __builtin_bit_cast(std::uint64_t, process),
+                            __builtin_bit_cast(std::uint64_t, thread), signal_word(number), 0, 0, 0);
+    // The mask of the thread comes back, and the signal arrives here.  A
+    // failed restore leaves the thread with each signal blocked, which is a
+    // defect of this file, and the process ends.
+    refuse_a_failed_mask_change(
+        issue(__NR_rt_sigprocmask, kSignalReplaceMask, word_of(&previous), 0, kKernelSignalSetBytes, 0, 0));
+    return sent;
+}
+
+long send_signal_to_process_(SignalKey /*key*/, std::int32_t process, SignalNumber number) noexcept {
+    // The id zero names the process group, and a negative id names a group or
+    // each process that the user can signal.  The door sends only to one
+    // process.
+    if (process <= 0) return -EINVAL;
+    return issue(__NR_kill, __builtin_bit_cast(std::uint32_t, process), signal_word(number), 0, 0, 0, 0);
+}
+
 }  // namespace detail
+
+std::uint64_t signal_restorer_address() noexcept {
+#if defined(__x86_64__)
+    return __builtin_bit_cast(std::uint64_t, &detail::return_from_signal_);
+#else
+    return 0;
+#endif
+}
 
 long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word third, Word fourth, Word fifth,
                                    Word sixth) noexcept {

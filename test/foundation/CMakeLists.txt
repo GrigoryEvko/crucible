@@ -9065,6 +9065,15 @@ foundation_test(test_os_hypervisor)
 foundation_test(test_os_vdso)
 target_link_libraries(test_os_vdso PRIVATE fixy)
 
+# The signal door of foundation/os/SignalDoor.h: a handler that returns, a
+# blocked signal, the alternate stack and a send to one process.  Against the
+# C library and libgcc: the words of <signal.h>, the bytes of the restorer, a
+# backtrace through the frame of a signal, and an action of the C library
+# that comes back.  The key comes from the test door of
+# fixy/os/SignalTesting.h, so the test links fixy.
+foundation_test(test_os_signal_door)
+target_link_libraries(test_os_signal_door PRIVATE fixy)
+
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of
 # a child for a number out of the range, so the test links fixy.
