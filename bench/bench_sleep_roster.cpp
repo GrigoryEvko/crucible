@@ -6,12 +6,13 @@
 //   a worker, read by the main thread.
 //     searching  the post comes right after the take of the job before, so
 //                the workers still search, and a post makes no futex wake
-//     parked     the post comes when each worker parks, so a post wakes one
-//                worker through its slot
+//     parked     the post comes when each worker counts as sleeping and its
+//                thread sleeps in the kernel (the state S of procfs), so a
+//                post wakes one worker through its slot
 //   Each line gives the p50, the p99 and the most time of the samples in
 //   nanoseconds, and the futex wakes of the row for its posts.  A storm of
-//   wakes shows as more wakes than posts: the protocol wakes at most one
-//   worker for each post.
+//   wakes shows as more wakes than posts: a post of one job into an empty
+//   queue wakes at most one worker.
 //
 // Places
 //   Worker k runs on the CPU of slot k + 1 of the spread of the run (the
@@ -31,8 +32,11 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/SleepRoster.h>
 #include <fixy/os/Args.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/File.h>
+#include <foundation/os/PathText.h>
 
 #include <cstdint>
 #include <utility>
@@ -70,12 +74,47 @@ enum class PostMoment : std::uint8_t {
     parked,
 };
 
-// The jobs of a row and its end, which the workers and the poster share.
+// The jobs of a row and its end, which the workers and the poster share, and
+// the thread id of each worker, which the poster reads to see a worker asleep
+// in the kernel.  A worker that did not store its id yet holds 0.
 struct Board {
     ::fixy::Atomic<std::uint64_t> available{0};
     ::fixy::Atomic<std::uint64_t> taken{0};
     ::fixy::Atomic<bool> is_stopped{false};
+    ::fixy::FixedArray<::fixy::Atomic<std::uint32_t>, kMostWorkers> threads{};
 };
+
+// True when the thread sleeps in the kernel: the state field of
+// /proc/self/task/TID/stat is S, as for a thread that waits on a futex.  The
+// count sleeping of a roster also counts a worker that marked its slot and has
+// not reached its futex wait yet, so that count alone reads no sleep in the
+// kernel.  Complexity: one read of a file of procfs.
+[[nodiscard]] bool is_thread_asleep(std::uint32_t thread) noexcept {
+    if (thread == 0) return false;
+    ::fixy::FixedText<24> digits{};
+    static_cast<void>(::fixy::format(digits, "{}", thread).expect("an id fits 24 characters"));
+    ::foundation::os::PathText<64> path{};
+    path.append(::fixy::TextView{"/proc/self/task/"}).expect("a path of procfs fits 64 characters");
+    path.append(digits.view()).expect("a path of procfs fits 64 characters");
+    path.append(::fixy::TextView{"/stat"}).expect("a path of procfs fits 64 characters");
+    ::fixy::FixedText<1024> stat{};
+    bool const is_read = ::foundation::os::mint_absolute_path_text(path).match(
+        [&stat](auto absolute) noexcept {
+            return ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                               absolute.c_text(), stat)
+                .is_ok();
+        },
+        [](::foundation::os::Errno) noexcept { return false; });
+    if (!is_read) return false;
+    // The state is the first field after the name, which ends at the last ')'.
+    std::size_t position = 0;
+    std::size_t name_end = stat.size();
+    for (char const character : stat.view()) {
+        if (character == ')') name_end = position;
+        ++position;
+    }
+    return stat.view().suffix_after(name_end + 2).prefix_up_to(1) == ::fixy::TextView{"S"};
+}
 
 // The samples of a row and its futex wakes.
 struct RowResult {
@@ -132,6 +171,11 @@ template <class Pred>
             spread.of_slot(bench::ThreadSlot{index.raw() + 1}).expect("a row has at most the slots of the spread");
         bench::pin_calling_thread_to(cpu).expect("the pin of a worker to the CPU of its slot");
         RosterCtx const ctx{eff::testing::bg()};
+        board.threads.with_element(
+            ::fixy::Index<kMostWorkers>::check(index.raw()).expect("a row has at most kMostWorkers workers"),
+            [&ctx](::fixy::Atomic<std::uint32_t>& thread) noexcept {
+                thread.store_release(static_cast<std::uint32_t>(::fixy::process::current_thread(ctx)));
+            });
         Roster::Seat seat = roster.claim_seat(cc::RosterWorker{index.raw()});
         while (true) {
             bool const is_stop = seat.find_work(ctx,
@@ -158,15 +202,23 @@ template <class Pred>
         // Post 0 warms the workers, which start and pin themselves, and the
         // row times the posts after it.
         for (std::uint64_t post = 0; post <= kSamples && !result.has_lost_a_job; ++post) {
-            auto const is_each_parked = [&roster, count]() noexcept {
-                return roster.counts(kSnapshot).sleeping == count.raw();
+            // Each worker counts as sleeping and sleeps in the kernel, so the
+            // post meets workers that wait on their futex words.
+            auto const is_each_parked = [&roster, &board, count]() noexcept {
+                if (roster.counts(kSnapshot).sleeping != count.raw()) return false;
+                for (std::uint32_t index = 0; index < count.raw(); ++index) {
+                    std::uint32_t const thread =
+                        board.threads.view().get(index).expect("a worker of the row")->load_acquire();
+                    if (!is_thread_asleep(thread)) return false;
+                }
+                return true;
             };
             auto const is_taken = [&board, post]() noexcept { return board.taken.load_acquire() == post + 1; };
             if (moment == PostMoment::parked) result.has_lost_a_job = !wait_until(is_each_parked);
             if (post == 1) wakes_before = roster.count_wakes(kSnapshot);
             std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
             static_cast<void>(board.available.fetch_add_acq_rel(1));
-            roster.post(ctx, ::fixy::none);
+            roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
             if (!wait_until(is_taken)) result.has_lost_a_job = true;
             std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
             if (post == 0) continue;

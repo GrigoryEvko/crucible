@@ -2648,6 +2648,7 @@ inline constexpr StatedZero kZeros[] = {
      "the L3 group and the node of a worker of a roster: a plain value that makes no claim"},
     {^^::fixy::concurrent::RosterCounts, "a snapshot of the counts of a roster: a plain value that makes no claim"},
     {^^::fixy::concurrent::RosterWorkerTag, "the tag of the index of a worker of a roster: it holds no value"},
+    {^^::fixy::concurrent::PostedJobsTag, "the tag of the count of the jobs of a post of a roster: it holds no value"},
     {^^::fixy::concurrent::PlaceGroupTag, "the tag of the group of a worker place: it holds no value"},
     {^^::fixy::concurrent::PlaceNodeTag, "the tag of the node of a worker place: it holds no value"},
     {^^::fixy::concurrent::PairLatch,

@@ -3,14 +3,16 @@
 // Each test runs the workers of a roster through run_beside_each, and the
 // continuation on the calling thread posts the jobs.  A job is one unit of a
 // shared count, which a search takes with a compare-and-swap.  A wait of the
-// poster for a taken job has a bound of pauses, so a lost wake ends the wait
-// with a count of the lost jobs and does not hang the test.
+// poster for a taken job has a bound of time of the monotonic clock, so a lost
+// wake ends the wait with a count of the lost jobs and does not hang the test.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -37,9 +39,11 @@ using RosterCtx =
 constexpr std::size_t kMostWorkers = 16;
 using Roster = cc::SleepRoster<kMostWorkers>;
 
-// The most pauses of a wait of the poster: far above the wake of a parked
-// worker, which takes some microseconds.
-constexpr std::uint64_t kWaitMost = std::uint64_t{1} << 24;
+// The longest wait of the poster in nanoseconds of the monotonic clock: far
+// above the wake of a parked worker, which takes some microseconds, also on a
+// busy host, and far below the timeout of the test.  A bound of time and not
+// of pauses, because a pause takes a time that changes with the host.
+constexpr std::uint64_t kWaitMostNanos = std::uint64_t{2} * 1000 * 1000 * 1000;
 
 // What a search took.
 enum class Took : std::uint8_t {
@@ -77,14 +81,25 @@ struct Board {
     }
 };
 
-// Waits until pred holds, for at most kWaitMost pauses.  True when it held.
+// Waits until pred holds, for at most kWaitMostNanos of the monotonic clock.
+// True when it held.
 template <class Pred>
 [[nodiscard]] bool wait_until(Pred const& pred) noexcept {
-    for (std::uint64_t pause = 0; pause < kWaitMost; ++pause) {
-        if (pred()) return true;
+    RosterCtx const ctx{eff::testing::bg()};
+    eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
+    std::uint64_t const end = ::fixy::futex::Deadline::after(clock, nondet, kWaitMostNanos)
+                                  .expect("the monotonic clock gives a reading")
+                                  .nanoseconds();
+    auto const is_before_end = [&clock, nondet, end]() noexcept {
+        return clock.read(nondet).match([end](auto reading) noexcept { return reading.peek() < end; },
+                                        [](::foundation::os::Errno) noexcept { return false; });
+    };
+    while (!pred()) {
+        if (!is_before_end()) return pred();
         CRUCIBLE_SPIN_PAUSE;
     }
-    return pred();
+    return true;
 }
 
 // Runs count workers of roster on board, and gives the value of the poster,
@@ -158,7 +173,9 @@ enum class PostRule : std::uint8_t {
                 CRUCIBLE_SPIN_PAUSE;
             cc::RosterCounts const seen = roster.counts(kSnapshot);
             static_cast<void>(board.available.fetch_add_acq_rel(1));
-            if (rule == PostRule::publish_then_post || seen.searching == 0) roster.post(ctx, ::fixy::none);
+            if (rule == PostRule::publish_then_post || seen.searching == 0) {
+                roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
+            }
             if (!wait_until([&board, job]() noexcept { return board.taken.load_acquire() == job + 1; })) ++lost;
         }
         return lost;
@@ -215,12 +232,12 @@ void test_a_post_wakes_one_sleeper_of_the_group_of_the_poster() {
         auto const are_all_asleep = [&roster]() noexcept { return roster.counts(kSnapshot).sleeping == kMostWorkers; };
         takers.has_slept = wait_until(are_all_asleep);
         static_cast<void>(board.available.fetch_add_acq_rel(1));
-        roster.post(ctx, ::fixy::some(cc::RosterWorker{12}));
+        roster.post(ctx, ::fixy::some(cc::RosterWorker{12}), cc::PostedJobs{1}, cc::QueueBefore::empty);
         static_cast<void>(wait_until([&board]() noexcept { return board.taken.load_acquire() == 1; }));
         takers.second_group = board.taker.load_acquire();
         takers.has_slept = takers.has_slept && wait_until(are_all_asleep);
         static_cast<void>(board.available.fetch_add_acq_rel(1));
-        roster.post(ctx, ::fixy::some(cc::RosterWorker{3}));
+        roster.post(ctx, ::fixy::some(cc::RosterWorker{3}), cc::PostedJobs{1}, cc::QueueBefore::empty);
         static_cast<void>(wait_until([&board]() noexcept { return board.taken.load_acquire() == 2; }));
         takers.first_group = board.taker.load_acquire();
         takers.wakes = roster.count_wakes(kSnapshot);
@@ -234,8 +251,9 @@ void test_a_post_wakes_one_sleeper_of_the_group_of_the_poster() {
     ::fixy::check::pass(kTestRunner, "  two posts into 16 sleepers wake one worker of the group of each poster\n");
 }
 
-// A post while a worker searches makes no futex call: the searcher takes the
-// job.  late_start delays worker 0, as a loaded host starts a thread late.
+// A post of one job into an empty queue while a worker searches makes no
+// futex call: the searcher takes the job.  late_start delays worker 0, as a
+// loaded host starts a thread late.
 [[nodiscard]] bool post_while_worker_zero_searches(std::uint64_t late_start) {
     auto const places = one_group<4>();
     Roster roster{places.view()};
@@ -252,7 +270,7 @@ void test_a_post_wakes_one_sleeper_of_the_group_of_the_poster() {
             return counts.sleeping == 3 && counts.searching == 1;
         });
         static_cast<void>(board.available.fetch_add_acq_rel(1));
-        roster.post(ctx, ::fixy::none);
+        roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
         std::uint64_t const wakes_at_post = roster.count_wakes(kSnapshot);
         board.is_held.store_release(false);
         bool const was_taken = wait_until([&board]() noexcept { return board.taken.load_acquire() == 1; });
@@ -267,6 +285,43 @@ void test_a_post_while_a_worker_searches_makes_no_wake() {
     CRUCIBLE_FATAL_INVARIANT(post_while_worker_zero_searches(std::uint64_t{1} << 22));
     ::fixy::check::pass(kTestRunner,
                         "  a post while a worker searches makes no futex wake, also when it starts late\n");
+}
+
+// Worker 0 searches but the test holds it, as a searcher that lost its CPU.
+// A post of jobs into a queue that held work, or of more jobs than the
+// searchers, wakes sleepers, so the jobs end while worker 0 is held.  Gives
+// true when each job ended with worker 0 held, with the wakes of the rule.
+[[nodiscard]] bool post_past_a_held_searcher(cc::PostedJobs jobs, cc::QueueBefore before,
+                                             std::uint64_t expected_wakes) {
+    auto const places = one_group<4>();
+    Roster roster{places.view()};
+    Board board{};
+    board.is_held.store_release(true);
+    auto const poster = [&roster, &board, jobs, before](RosterCtx const& ctx) noexcept {
+        bool const have_three_slept = wait_until([&roster]() noexcept {
+            cc::RosterCounts const counts = roster.counts(kSnapshot);
+            return counts.sleeping == 3 && counts.searching == 1;
+        });
+        static_cast<void>(board.available.fetch_add_acq_rel(jobs.raw()));
+        roster.post(ctx, ::fixy::none, jobs, before);
+        bool const was_taken =
+            wait_until([&board, jobs]() noexcept { return board.taken.load_acquire() == jobs.raw(); });
+        bool const is_held_still = board.is_held.load_acquire();
+        std::uint64_t const wakes = roster.count_wakes(kSnapshot);
+        board.is_held.store_release(false);
+        return ::fixy::Record{have_three_slept && was_taken && is_held_still, wakes};
+    };
+    auto const [has_ended, wakes] = run_workers<4>(roster, board, poster);
+    return has_ended && wakes == expected_wakes;
+}
+
+void test_a_post_past_the_searchers_wakes_a_sleeper() {
+    CRUCIBLE_FATAL_INVARIANT(post_past_a_held_searcher(cc::PostedJobs{1}, cc::QueueBefore::holding, 1));
+    CRUCIBLE_FATAL_INVARIANT(post_past_a_held_searcher(cc::PostedJobs{2}, cc::QueueBefore::empty, 1));
+    CRUCIBLE_FATAL_INVARIANT(post_past_a_held_searcher(cc::PostedJobs{3}, cc::QueueBefore::holding, 3));
+    ::fixy::check::pass(kTestRunner,
+                        "  a post into a queue that held work, or past the searchers, wakes sleepers while a searcher "
+                        "is held\n");
 }
 
 // Raises jobs for the one worker of a roster one at a time, with a delay of a
@@ -397,6 +452,7 @@ int main() {
     test_the_race_sees_a_lost_wake();
     test_a_post_wakes_one_sleeper_of_the_group_of_the_poster();
     test_a_post_while_a_worker_searches_makes_no_wake();
+    test_a_post_past_the_searchers_wakes_a_sleeper();
     test_no_wake_of_one_slot_is_lost();
     test_a_wake_of_one_slot_wakes_its_worker_while_another_searches();
     test_a_worker_has_one_live_seat();

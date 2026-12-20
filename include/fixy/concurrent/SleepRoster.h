@@ -1,10 +1,10 @@
 #pragma once
 
 // The sleep and the wake of the workers of a pool: a worker with no work
-// searches, then parks on a slot of its own, and a post of work wakes at most
-// one parked worker, near the poster, and only when no worker searches.  The
-// protocol is the sleep of rayon (RFC 5, rayon-core/src/sleep), with the wake
-// of one sleeper of the group of the poster first.
+// searches, then parks on a slot of its own, and a post of work wakes the
+// parked workers that its jobs need, near the poster.  The protocol is the
+// sleep of rayon (RFC 5, rayon-core/src/sleep), with the wake of a sleeper of
+// the group of the poster first.
 //
 // State
 //   One word on its own cache line holds three counts:
@@ -47,15 +47,19 @@
 //   count.
 //
 // Post
-//   post(ctx, poster) runs after the caller published its work, such as a
-//   push into a deque.  It runs a seq_cst fence, and an odd events counter
-//   becomes even, so each sleepy worker fails its CAS of step 4.  When no
-//   worker searches and a worker sleeps, the post claims one bit of the
-//   sleeper map and wakes that slot: first in the group of the poster, then in
-//   its node, then in the roster.  So a post makes at most one futex wake, and
-//   a post while a worker searches makes none.  A worker that splits a range
-//   posts the half that it leaves, so the wakes of a parallel loop double in
-//   each round.
+//   post(ctx, poster, jobs, before) runs after the caller published its jobs,
+//   such as a push into a deque, with the state of the queue of the poster
+//   before the push.  It runs a seq_cst fence, and an odd events counter
+//   becomes even, so each sleepy worker fails its CAS of step 4.  The count
+//   of its wakes is the rule of new_jobs of rayon (wakes_of_post): when the
+//   queue held work before the push, the searchers did not take that work,
+//   so each job wakes a sleeper.  Else only the jobs past the searchers wake
+//   sleepers.  A searcher that lost its CPU takes no job, so a count of
+//   searchers never keeps a full queue from a sleeper.  Each wake claims one
+//   bit of the sleeper map and wakes that slot: first in the group of the
+//   poster, then in its node, then in the roster.  A worker that splits a
+//   range posts the half that it leaves, so the wakes of a parallel loop
+//   double in each round.
 //
 // Wake of one slot
 //   wake_one(ctx, worker) runs after the caller published an event that one
@@ -135,6 +139,30 @@ struct WorkerPlace {
     PlaceGroup group{0};
     PlaceNode node{0};
 };
+
+// The count of the jobs that one post publishes, at least one (the post).
+using PostedJobs = ::foundation::core::Id<struct PostedJobsTag, std::uint32_t>;
+
+// The queue of the poster before its push (the post): empty, or holding work
+// that no worker took.
+enum class QueueBefore : std::uint8_t {
+    empty = 0,
+    holding = 1,
+};
+
+// The count of the sleepers that one post wakes (the post): each job, up to
+// the sleepers, when the queue of the poster held work before its push,
+// because the workers that search did not take that work.  Else each job
+// past the searchers, up to the sleepers.  A searcher that lost its CPU
+// takes no job, so a count of searchers never stands for each job of a
+// queue.  This is the rule of new_jobs of the sleep of rayon.
+[[nodiscard]] constexpr std::uint32_t wakes_of_post(PostedJobs jobs, QueueBefore before, std::uint32_t searching,
+                                                    std::uint32_t sleeping) noexcept {
+    std::uint32_t const count = jobs.raw();
+    if (before == QueueBefore::holding) return count < sleeping ? count : sleeping;
+    if (searching >= count) return 0;
+    return count - searching < sleeping ? count - searching : sleeping;
+}
 
 // A snapshot of the counts of a roster.  The counts change with the threads.
 struct RosterCounts {
@@ -249,20 +277,28 @@ public:
     // door of it ends the process, and only the drop door ends it.
     [[nodiscard]] Seat make_empty_seat() noexcept { return Seat{*this}; }
 
-    // After the caller published work: wakes at most one sleeper, near the
-    // poster, when no worker searches (the post).  A post from a thread that
-    // is no worker gives no poster.  Complexity: one fence and one load, and
-    // a scan of the sleeper map only when it wakes.
+    // After the caller published jobs: wakes the sleepers of wakes_of_post,
+    // near the poster (the post).  A post from a thread that is no worker
+    // gives no poster.  Complexity: one fence and one load, and a scan of the
+    // sleeper map for each wake.
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
-    void post(Ctx const& ctx, ::foundation::core::Option<RosterWorker> poster) noexcept {
-        post(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), std::move(poster));
+    void post(Ctx const& ctx, ::foundation::core::Option<RosterWorker> poster, PostedJobs jobs,
+              QueueBefore before) noexcept {
+        post(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), std::move(poster), jobs, before);
     }
-    void post(::fixy::futex::FutexKey key, ::foundation::core::Option<RosterWorker> poster) noexcept {
+    void post(::fixy::futex::FutexKey key, ::foundation::core::Option<RosterWorker> poster, PostedJobs jobs,
+              QueueBefore before) noexcept {
+        CRUCIBLE_PRE(jobs.raw() >= 1);
         ::foundation::core::fence_seq_cst();
         std::uint64_t const state = move_odd_events_();
-        if (searching_of_(state) == 0 && sleeping_of_(state) != 0) [[unlikely]]
-            static_cast<void>(wake_near_(key, std::move(poster)));
+        std::uint32_t const sleeping = sleeping_of_(state);
+        if (sleeping == 0) [[likely]]
+            return;
+        std::uint32_t const wakes = wakes_of_post(jobs, before, searching_of_(state), sleeping);
+        for (std::uint32_t wake = 0; wake < wakes; ++wake) {
+            if (!wake_near_(key, ::foundation::core::Option<RosterWorker>{poster})) break;
+        }
     }
 
     // After the caller published the event that one worker waits for, such

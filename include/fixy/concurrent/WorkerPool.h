@@ -605,9 +605,12 @@ private:
         FrameDepth const depth = FrameDepth::mask(depth_);
         pool_.publish_job(*this, depth, b);
         ++depth_;
+        // A deque that held a job before the push means the searchers did not
+        // take it, so the post wakes a sleeper (wakes_of_post).
+        QueueBefore const before = end_.empty_approx(nondet_) ? QueueBefore::empty : QueueBefore::holding;
         if (end_.push_bottom(TaskIndex{static_cast<std::uint32_t>(depth.raw())}).is_err()) [[unlikely]]
             ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
-        pool_.post_from(*this);
+        pool_.post_from(*this, before);
         ::foundation::linear::call_lent(a, *this);
         bool const is_own = end_.pop_bottom().match(
             [depth](TaskIndex popped) noexcept {
@@ -784,7 +787,8 @@ public:
     // The doors of a join of a worker (the join).  publish_job puts the job of
     // the frame of a depth of the worker, on the thread of the worker, which
     // owns the deque of the frame.  post_from posts the push of the worker to
-    // the roster.  wait_stolen helps and waits until the thief of the frame
+    // the roster, with the state of its deque before the push (wakes_of_post
+    // of fixy/concurrent/SleepRoster.h).  wait_stolen helps and waits until the thief of the frame
     // opened its latch (the wait of a joiner), then rearms the latch.  Each
     // door takes the worker of its caller, which only the pool builds, and
     // reads the index of the worker from it (the doors of the pool).  The
@@ -796,8 +800,9 @@ public:
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
         frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body);
     }
-    void post_from(Worker const& self) const noexcept {
-        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}));
+    void post_from(Worker const& self, QueueBefore before) const noexcept {
+        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}), PostedJobs{1},
+                     before);
     }
     void wait_stolen(Worker& self, FrameDepth depth) const noexcept {
         JobFrame const& frame = frame_(self.index_, depth);
