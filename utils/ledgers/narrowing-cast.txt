@@ -14,7 +14,7 @@ include/crucible/forge/Ir001/ | sign-change | 5 | - | the product headers pack h
 include/crucible/forge/recipes/ | width-cut | 1 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/observe/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/observe/ | sign-change | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
-include/crucible/observe/ | width-cut | 6 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
+include/crucible/observe/ | width-cut | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/perf/detail/ | width-cut | 1 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
@@ -26,7 +26,6 @@ include/fixy/fp/ | float-to-integer | 3 | - | the wrappers convert between the s
 include/fixy/fp/ | sign-change | 12 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/os/ | sign-change | 9 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/os/ | width-cut | 1 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | sign-change | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | width-cut | 10 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/foundation/algebra/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
@@ -37,7 +36,7 @@ include/foundation/alloc/ | sign-change | 1 | - | the core computes wrapped, che
 include/foundation/alloc/ | width-cut | 8 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/core/ | float-to-integer | 2 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/core/ | sign-change | 95 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
-include/foundation/core/ | width-cut | 148 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
+include/foundation/core/ | width-cut | 147 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/diag/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/os/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/os/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
