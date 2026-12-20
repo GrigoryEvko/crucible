@@ -10623,13 +10623,13 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_no_coupling
 # names a region.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_consumes_shard
   "static assertion failed: a body that consumes its shard must be refused"
-  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, foundation::permissions::Slice<Whole, 0, N, foundation::permissions::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::ConsumingBody")
+  "LentNothrowCall<Body&, typename fixy::spawn::detail::shard_run<T, foundation::permissions::Slice<Whole, 0, N, foundation::permissions::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, fixy::spawn::read_run_t<Inputs>& \\.\\.\\.>. \\[with Body = <unnamed>::ConsumingBody")
 # The body of the old form takes the region of its shard by reference, and
 # the gate refuses it: a body that held the region could open a second door
 # of its run.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_takes_region
   "no matching function for call to .mint_parallel_for<2>\\(.*RegionBody\\)"
-  "is_nothrow_invocable_v<Body&, typename fixy::spawn::detail::shard_run<T, foundation::permissions::Slice<Whole, 0, N, foundation::permissions::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, const decltype\\(fixy::spawn::detail::run_of_input_\\(.*\\)&\\.\\.\\.> \\[with Body = <unnamed>::RegionBody")
+  "LentNothrowCall<Body&, typename fixy::spawn::detail::shard_run<T, foundation::permissions::Slice<Whole, 0, N, foundation::permissions::Unsplit>, is_const_v<T> >::type, fixy::spawn::ShardPlace<N>, fixy::spawn::read_run_t<Inputs>& \\.\\.\\.>. \\[with Body = <unnamed>::RegionBody")
 
 # The fan-out of mint_parallel_for is a private member of
 # ParallelForRunner, and the mint is its only friend: no other scope calls

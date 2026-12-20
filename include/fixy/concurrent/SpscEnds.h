@@ -406,7 +406,8 @@ concept SpscFrameValue =
 // the caller write the side after the frame, beside the next holder of the
 // side.  Each body concept below states the same gates last.
 template <class Body, class End, class Token>
-concept SpscEndBody = std::is_nothrow_invocable_v<Body&&, End&> && SpscFrameValue<std::invoke_result_t<Body&&, End&>>
+concept SpscEndBody = ::foundation::linear::LentNothrowCall<Body&&, End&>
+                   && SpscFrameValue<::foundation::linear::lent_result_t<Body&&, End&>>
                    && ReachesNoSideToken<Body, Token> && ::foundation::core::FrameGates<Body>;
 
 // The body of the frame door of the two ends of a split: it takes the two
@@ -414,10 +415,11 @@ concept SpscEndBody = std::is_nothrow_invocable_v<Body&&, End&> && SpscFrameValu
 // either side, it holds no linear value by value, and it stores no borrow
 // outside the frame.
 template <class Body, class Producer, class Consumer, class ProducerToken, class ConsumerToken>
-concept SpscEndsBody = std::is_nothrow_invocable_v<Body&&, Producer&, Consumer&>
-                    && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Producer&, Consumer&>>
-                    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
-                    && ::foundation::core::FrameGates<Body>;
+concept SpscEndsBody =
+    ::foundation::linear::LentNothrowCall<Body&&, Producer&, Consumer&>
+    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Producer&, Consumer&>>
+    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
+    && ::foundation::core::FrameGates<Body>;
 
 template <class Owner>
 class SpscEndPair;
@@ -425,29 +427,31 @@ class SpscEndPair;
 // The body of the frame door of the pair of ends: the rules of the body of the
 // two ends, with the pair in place of the two ends.
 template <class Body, class Owner, class ProducerToken, class ConsumerToken>
-concept SpscEndPairBody = std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
-                       && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, SpscEndPair<Owner>&>>
-                       && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
-                       && ::foundation::core::FrameGates<Body>;
+concept SpscEndPairBody =
+    ::foundation::linear::LentNothrowCall<Body&&, SpscEndPair<Owner>&>
+    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>>
+    && ReachesNoSideToken<Body, ProducerToken> && ReachesNoSideToken<Body, ConsumerToken>
+    && ::foundation::core::FrameGates<Body>;
 
 // The body of a read of the owner: it takes the owner as const with no throw,
 // its result holds no borrow, it holds no linear value by value, and it stores
 // no borrow outside the frame.
 template <class Body, class Owner>
-concept SpscOwnerBody = std::is_nothrow_invocable_v<Body&&, Owner const&>
-                     && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, Owner const&>>
+concept SpscOwnerBody = ::foundation::linear::LentNothrowCall<Body&&, Owner const&>
+                     && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Owner const&>>
                      && ::foundation::core::FrameGates<Body>;
 
 // A body of a frame door of one end that reaches no token of the side and
 // holds a linear value by value: the linear twin of the door binds to it.
+// The test reads no call, as the twin of call_lent does.
 template <class Body, class End, class Token>
-concept SpscLinearEndBody =
-    ::foundation::core::LinearBody<Body> && std::is_invocable_v<Body&&, End&> && ReachesNoSideToken<Body, Token>;
+concept SpscLinearEndBody = ::foundation::core::LinearBody<Body> && ReachesNoSideToken<Body, Token>;
 
 // A body of a frame door of one end that reaches the token of the side: the
-// refused twin of the door binds to it.
+// refused twin of the door binds to it, also when the body holds a linear
+// value.  The test reads no call, as the twin of call_lent does.
 template <class Body, class End, class Token>
-concept SpscTokenReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && !ReachesNoSideToken<Body, Token>;
+concept SpscTokenReachingBody = !ReachesNoSideToken<Body, Token>;
 
 // The reason of the token twin of each door of a side of a split
 // (SpscTokenReachingBody).
@@ -461,23 +465,23 @@ concept SpscTokenReachingBody = std::is_nothrow_invocable_v<Body&&, End&> && !Re
 // a body that reaches a side of a held split state the same.
 template <class Body, class End>
 concept SpscBorrowGivingBody =
-    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, End&>
-    && !std::is_void_v<std::invoke_result_t<Body&&, End&>>
-    && !::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, End&>>;
+    ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, End&>
+    && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, End&>>
+    && !::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, End&>>;
 
 // The result of a call of a store twin of a door of one end: void, or a value
 // that holds no borrow.  A body whose result holds a borrow binds to the twin
 // of the result, so one twin gives the refusal.
 template <class Body, class End>
-concept SpscGivesNoBorrow = std::is_void_v<std::invoke_result_t<Body&&, End&>>
-                         || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, End&>>;
+concept SpscGivesNoBorrow = std::is_void_v<::foundation::linear::lent_result_t<Body&&, End&>>
+                         || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, End&>>;
 
 // A body of a frame door of one end that stores a borrow outside the frame
 // (StoringBody of foundation/core/DoorGates.h) and reaches no token of the
 // side: the store twin of the door binds to it.  The twin reads the capture
 // facts before the call, so it reads no call of an admitted body.
 template <class Body, class End, class Token>
-concept SpscStoringEndBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, End&>
+concept SpscStoringEndBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, End&>
                           && ReachesNoSideToken<Body, Token> && SpscGivesNoBorrow<Body, End>;
 
 // True when the body reaches a side of the proof through a borrow, also through
@@ -495,21 +499,22 @@ concept SpscReachesHeldSide =
 // the proof through a borrow, it holds no linear value by value, and it stores
 // no borrow outside the frame.
 template <class Body, class End, class Proof>
-concept SpscHeldEndBody =
-    std::is_nothrow_invocable_v<Body&&, End&> && SpscFrameValue<std::invoke_result_t<Body&&, End&>>
-    && !SpscReachesHeldSide<Body, Proof> && ::foundation::core::FrameGates<Body>;
+concept SpscHeldEndBody = ::foundation::linear::LentNothrowCall<Body&&, End&>
+                       && SpscFrameValue<::foundation::linear::lent_result_t<Body&&, End&>>
+                       && !SpscReachesHeldSide<Body, Proof> && ::foundation::core::FrameGates<Body>;
 
 // A body of the door of a side that reaches a side of the proof through a
 // borrow: the refused twin of the door binds to it.
 template <class Body, class End, class Proof>
-concept SpscHeldSideReachingBody = ::foundation::linear::HoldsNoLinearValue<Body>
-                                && std::is_nothrow_invocable_v<Body&&, End&> && SpscReachesHeldSide<Body, Proof>;
+concept SpscHeldSideReachingBody =
+    ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, End&>
+    && SpscReachesHeldSide<Body, Proof>;
 
 // A body of the door of a side that stores a borrow outside the frame and
 // reaches no side of the proof: the store twin of the door binds to it, as
 // SpscStoringEndBody does for a door of a split.
 template <class Body, class End, class Proof>
-concept SpscHeldStoringEndBody = ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, End&>
+concept SpscHeldStoringEndBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, End&>
                               && !SpscReachesHeldSide<Body, Proof> && SpscGivesNoBorrow<Body, End>;
 
 // The body of the door of two held sides: it takes the two ends with no
@@ -517,24 +522,24 @@ concept SpscHeldStoringEndBody = ::foundation::core::StoringBody<Body> && std::i
 // either proof through a borrow, it holds no linear value by value, and it
 // stores no borrow outside the frame.
 template <class Body, class FirstEnd, class SecondEnd, class FirstProof, class SecondProof>
-concept SpscHeldEndsBody =
-    std::is_nothrow_invocable_v<Body&&, FirstEnd&, SecondEnd&>
-    && SpscFrameValue<std::invoke_result_t<Body&&, FirstEnd&, SecondEnd&>> && !SpscReachesHeldSide<Body, FirstProof>
-    && !SpscReachesHeldSide<Body, SecondProof> && ::foundation::core::FrameGates<Body>;
+concept SpscHeldEndsBody = ::foundation::linear::LentNothrowCall<Body&&, FirstEnd&, SecondEnd&>
+                        && SpscFrameValue<::foundation::linear::lent_result_t<Body&&, FirstEnd&, SecondEnd&>>
+                        && !SpscReachesHeldSide<Body, FirstProof> && !SpscReachesHeldSide<Body, SecondProof>
+                        && ::foundation::core::FrameGates<Body>;
 
 // The body of the pair door of a held split: the rules of the body of two held
 // sides, with the pair in place of the two ends.
 template <class Body, class Owner, class ProducerProof, class ConsumerProof>
-concept SpscHeldEndPairBody =
-    std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
-    && SpscFrameValue<std::invoke_result_t<Body&&, SpscEndPair<Owner>&>> && !SpscReachesHeldSide<Body, ProducerProof>
-    && !SpscReachesHeldSide<Body, ConsumerProof> && ::foundation::core::FrameGates<Body>;
+concept SpscHeldEndPairBody = ::foundation::linear::LentNothrowCall<Body&&, SpscEndPair<Owner>&>
+                           && SpscFrameValue<::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>>
+                           && !SpscReachesHeldSide<Body, ProducerProof> && !SpscReachesHeldSide<Body, ConsumerProof>
+                           && ::foundation::core::FrameGates<Body>;
 
 // A body of the pair door of a held split that reaches a side of either proof
 // through a borrow: the refused twin of the door binds to it.
 template <class Body, class Owner, class ProducerProof, class ConsumerProof>
 concept SpscHeldPairReachingBody =
-    ::foundation::linear::HoldsNoLinearValue<Body> && std::is_nothrow_invocable_v<Body&&, SpscEndPair<Owner>&>
+    ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentNothrowCall<Body&&, SpscEndPair<Owner>&>
     && (SpscReachesHeldSide<Body, ProducerProof> || SpscReachesHeldSide<Body, ConsumerProof>);
 
 // A body of the pair door of a held split that stores a borrow outside the
@@ -542,7 +547,7 @@ concept SpscHeldPairReachingBody =
 // to it.
 template <class Body, class Owner, class ProducerProof, class ConsumerProof>
 concept SpscHeldStoringPairBody =
-    ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, SpscEndPair<Owner>&>
+    ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, SpscEndPair<Owner>&>
     && !SpscReachesHeldSide<Body, ProducerProof> && !SpscReachesHeldSide<Body, ConsumerProof>;
 
 // Two held sides of two types.  One type names one owner type, one side and
@@ -560,7 +565,7 @@ template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOw
 constexpr auto with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& first_proof,
                               SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second,
                               SecondProof const& second_proof, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>;
+    -> ::foundation::linear::lent_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>;
 
 // The key of the build of a split.  Only the door of the mint builds one, so
 // only mint_spsc_split builds a split.  The door is no friend of the split:
@@ -719,7 +724,7 @@ template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
 [[nodiscard]] constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
                                            Body&& body) noexcept
-    -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ProducerEnd<Owner>&>,
+    -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&>,
                                                   ProducerToken<Owner, Brand>>;
 
 // Producer door, the borrow form: the token stays with the caller, and the
@@ -727,20 +732,20 @@ template <class Owner, class Brand, class Body>
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
 constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&>;
+    -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&>;
 
 // Consumer door, in the two forms of the producer door.
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 [[nodiscard]] constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token,
                                            Body&& body) noexcept
-    -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>,
+    -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&>,
                                                   ConsumerToken<Owner, Brand>>;
 
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>;
+    -> ::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&>;
 
 // Door of the two ends: body gets the producer end and the consumer end, and
 // the door borrows the two tokens for the call.  The two ends are two
@@ -751,7 +756,7 @@ template <class Owner, class Brand, class Body>
                           ConsumerToken<Owner, Brand>>
 constexpr auto with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                          ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>;
+    -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>;
 
 // Door of the pair of ends: body gets the two ends of the split as one pair,
 // and the door borrows the two tokens for the call.  The door compares the
@@ -764,7 +769,7 @@ template <class Owner, class Brand, class Body>
     requires SpscEndPairBody<Body, Owner, ProducerToken<Owner, Brand>, ConsumerToken<Owner, Brand>>
 constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                              ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, SpscEndPair<Owner>&>;
+    -> ::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>;
 
 // The two ends of one split, as one object of one frame.  Only the pair door
 // of a split (with_end_pair) and the pair door of a held split build a pair,
@@ -790,7 +795,7 @@ private:
     friend constexpr auto with_end_pair(SpscSplit<PairOwner, Brand>& split,
                                         ProducerToken<PairOwner, Brand>& producer_token,
                                         ConsumerToken<PairOwner, Brand>& consumer_token, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, SpscEndPair<PairOwner>&>;
+        -> ::foundation::linear::lent_result_t<Body&&, SpscEndPair<PairOwner>&>;
     template <class, class>
     friend class SpscHeldSplit;
 
@@ -808,7 +813,7 @@ private:
 template <class Owner, class Brand, class Body>
     requires SpscOwnerBody<Body, Owner>
 constexpr auto with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, Owner const&>;
+    -> ::foundation::linear::lent_result_t<Body&&, Owner const&>;
 
 // The key of the member doors of a split (the declaration above).  Its
 // constructor is private, and its friends are the frame doors, so no other
@@ -822,37 +827,39 @@ class SpscFrameKey final {
         requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
     friend constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token,
                                         Body&& body) noexcept
-        -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ProducerEnd<Owner>&>,
+        -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&>,
                                                       ProducerToken<Owner, Brand>>;
     template <class Owner, class Brand, class Body>
         requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
     friend constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token,
-                                        Body&& body) noexcept -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&>;
+                                        Body&& body) noexcept
+        -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&>;
     template <class Owner, class Brand, class Body>
         requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
     friend constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token,
                                         Body&& body) noexcept
-        -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>,
+        -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&>,
                                                       ConsumerToken<Owner, Brand>>;
     template <class Owner, class Brand, class Body>
         requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
     friend constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
-                                        Body&& body) noexcept -> std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>;
+                                        Body&& body) noexcept
+        -> ::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&>;
     template <class Owner, class Brand, class Body>
         requires SpscEndsBody<Body, ProducerEnd<Owner>, ConsumerEnd<Owner>, ProducerToken<Owner, Brand>,
                               ConsumerToken<Owner, Brand>>
     friend constexpr auto with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                                     ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>;
+        -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>;
     template <class Owner, class Brand, class Body>
         requires SpscEndPairBody<Body, Owner, ProducerToken<Owner, Brand>, ConsumerToken<Owner, Brand>>
     friend constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                                         ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, SpscEndPair<Owner>&>;
+        -> ::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&>;
     template <class Owner, class Brand, class Body>
         requires SpscOwnerBody<Body, Owner>
     friend constexpr auto with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, Owner const&>;
+        -> ::foundation::linear::lent_result_t<Body&&, Owner const&>;
 
     // The body of the move form of the door of each side (with_producer and
     // with_consumer): the frame holds the token while the body runs, so no
@@ -861,10 +868,10 @@ class SpscFrameKey final {
     template <SpscSide Side, class Owner, class Brand, class Body>
     [[gnu::always_inline]] static constexpr auto
     lend_end_moved_(SpscSplit<Owner, Brand>& split, SpscSideToken<Owner, Brand, Side>&& token, Body&& body) noexcept
-        -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&>,
-                                                      SpscSideToken<Owner, Brand, Side>> {
+        -> ::foundation::core::detail::frame_return_t<
+            ::foundation::linear::lent_result_t<Body&&, SpscEnd<Owner, Side>&>, SpscSideToken<Owner, Brand, Side>> {
         using Token = SpscSideToken<Owner, Brand, Side>;
-        using Given = std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&>;
+        using Given = ::foundation::linear::lent_result_t<Body&&, SpscEnd<Owner, Side>&>;
         SpscFrameKey const key{};
         Token held{std::move(token)};
         SpscEnd<Owner, Side>& end = split.end_(key, held);
@@ -882,7 +889,7 @@ class SpscFrameKey final {
     template <SpscSide Side, class Owner, class Brand, class Body>
     [[gnu::always_inline]] static constexpr auto
     lend_end_(SpscSplit<Owner, Brand>& split, SpscSideToken<Owner, Brand, Side>& token, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&> {
+        -> ::foundation::linear::lent_result_t<Body&&, SpscEnd<Owner, Side>&> {
         SpscFrameKey const key{};
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.end_(key, token));
     }
@@ -896,7 +903,7 @@ public:
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
 constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>&& token, Body&& body) noexcept
-    -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ProducerEnd<Owner>&>,
+    -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&>,
                                                   ProducerToken<Owner, Brand>> {
     return SpscFrameKey::lend_end_moved_<SpscSide::producer>(split, std::move(token), static_cast<Body&&>(body));
 }
@@ -904,14 +911,14 @@ constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ProducerEnd<Owner>, ProducerToken<Owner, Brand>>
 constexpr auto with_producer(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&> {
+    -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&> {
     return SpscFrameKey::lend_end_<SpscSide::producer>(split, token, static_cast<Body&&>(body));
 }
 
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>&& token, Body&& body) noexcept
-    -> ::foundation::core::detail::frame_return_t<std::invoke_result_t<Body&&, ConsumerEnd<Owner>&>,
+    -> ::foundation::core::detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&>,
                                                   ConsumerToken<Owner, Brand>> {
     return SpscFrameKey::lend_end_moved_<SpscSide::consumer>(split, std::move(token), static_cast<Body&&>(body));
 }
@@ -919,7 +926,7 @@ constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner
 template <class Owner, class Brand, class Body>
     requires SpscEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 constexpr auto with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ConsumerEnd<Owner>&> {
+    -> ::foundation::linear::lent_result_t<Body&&, ConsumerEnd<Owner>&> {
     return SpscFrameKey::lend_end_<SpscSide::consumer>(split, token, static_cast<Body&&>(body));
 }
 
@@ -928,7 +935,7 @@ template <class Owner, class Brand, class Body>
                           ConsumerToken<Owner, Brand>>
 constexpr auto with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                          ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&> {
+    -> ::foundation::linear::lent_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&> {
     SpscFrameKey const key{};
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.end_(key, producer_token),
                                            split.end_(key, consumer_token));
@@ -938,7 +945,7 @@ template <class Owner, class Brand, class Body>
     requires SpscEndPairBody<Body, Owner, ProducerToken<Owner, Brand>, ConsumerToken<Owner, Brand>>
 constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                              ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, SpscEndPair<Owner>&> {
+    -> ::foundation::linear::lent_result_t<Body&&, SpscEndPair<Owner>&> {
     SpscFrameKey const key{};
     SpscEndPair<Owner> pair{split.end_(key, producer_token), split.end_(key, consumer_token)};
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), pair);
@@ -947,7 +954,7 @@ constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner
 template <class Owner, class Brand, class Body>
     requires SpscOwnerBody<Body, Owner>
 constexpr auto with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, Owner const&> {
+    -> ::foundation::linear::lent_result_t<Body&&, Owner const&> {
     SpscFrameKey const key{};
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.owner_of_(key));
 }
@@ -970,17 +977,18 @@ template <class Owner, class Brand, class Body>
     requires SpscLinearEndBody<Body, ConsumerEnd<Owner>, ConsumerToken<Owner, Brand>>
 void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& token,
                    Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+// The twins below of a linear body test no call, as the twin of call_lent
+// does: the lent call test of each door refuses a linear body.
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>
-              && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                    ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that stores a borrow outside the frame binds to these overloads, so
@@ -1003,26 +1011,25 @@ void with_consumer(SpscSplit<Owner, Brand>& split, ConsumerToken<Owner, Brand>& 
                    Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
     requires ::foundation::core::StoringBody<Body>
-              && std::is_invocable_v<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>
+              && ::foundation::linear::LentCall<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&>
 void with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, SpscEndPair<Owner>&>
+    requires ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, SpscEndPair<Owner>&>
 void with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Brand>& producer_token,
                    ConsumerToken<Owner, Brand>& consumer_token, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class Owner, class Brand, class Body>
-    requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+    requires ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Owner const&>
 void with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A door with no token binds to these overloads, so the refusal gives its
-// reason.
+// reason.  No door takes such a call, so the twins test no call and refuse
+// each body.
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, ProducerEnd<Owner>&>
 void with_producer(SpscSplit<Owner, Brand>& split, Body&& body) =
     delete("a split lends its producer end only with the producer token of its mint: call "
            "with_producer(split, token, body)");
 template <class Owner, class Brand, class Body>
-    requires std::is_invocable_v<Body&&, ConsumerEnd<Owner>&>
 void with_consumer(SpscSplit<Owner, Brand>& split, Body&& body) =
     delete("a split lends its consumer end only with the consumer token of its mint: call "
            "with_consumer(split, token, body)");
@@ -1167,9 +1174,9 @@ public:
              "could read a part that the producer still writes");
 
     // A door with no proof binds to this overload, so the refusal gives its
-    // reason.
+    // reason.  No door takes such a call, so the twin tests no call and
+    // refuses each body.
     template <class Body>
-        requires std::is_invocable_v<Body&&, end_type&>
     void with_end(Body&& body) & = delete("a side of a held split lends its end only with the proof of the side: "
                                           "call with_end(proof, body)");
 
@@ -1185,10 +1192,10 @@ public:
         requires SpscBorrowGivingBody<Body, end_type>
     void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
     template <class Body>
-        requires std::is_invocable_v<Body&&, end_type&> && ::foundation::core::LinearBody<Body>
+        requires ::foundation::core::LinearBody<Body>
     void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
+        requires ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A body that stores a borrow outside the frame binds to these overloads,
@@ -1197,7 +1204,7 @@ public:
         requires SpscHeldStoringEndBody<Body, end_type, Proof>
     void with_end(Proof const& proof, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
-        requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+        requires ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Owner const&>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:
@@ -1214,7 +1221,8 @@ private:
                                          FirstProof const& first_proof,
                                          SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second,
                                          SecondProof const& second_proof, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>;
+        -> ::foundation::linear::lent_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&,
+                                               SpscEnd<SecondOwner, SecondSide>&>;
 
     constexpr SpscHeldSide(SpscEndKey<Owner> const& key, owner_ref ref) noexcept : end_{key, ref} {}
 
@@ -1246,7 +1254,7 @@ template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOw
 constexpr auto with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& /*first_proof*/,
                               SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second,
                               SecondProof const& /*second_proof*/, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&> {
+    -> ::foundation::linear::lent_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&> {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), first.end_, second.end_);
 }
 
@@ -1260,18 +1268,19 @@ void with_held_ends(SpscHeldSide<Owner, Side, Proof>& first, Proof const& first_
            "hold two writers of one end: give two sides of two types");
 
 // A body that holds a linear value by value, or that stores a borrow outside
-// the frame, binds to these overloads, so the refusal gives its reason.
+// the frame, binds to these overloads, so the refusal gives its reason.  The
+// first overload tests no call, as the twin of call_lent does.
 template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOwner, SpscSide SecondSide,
           class SecondProof, class Body>
-    requires std::is_invocable_v<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>
-              && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& first_proof,
                     SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second, SecondProof const& second_proof,
                     Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class FirstOwner, SpscSide FirstSide, class FirstProof, class SecondOwner, SpscSide SecondSide,
           class SecondProof, class Body>
     requires ::foundation::core::StoringBody<Body>
-              && std::is_invocable_v<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&>
+              && ::foundation::linear::LentCall<Body&&, SpscEnd<FirstOwner, FirstSide>&,
+                                                SpscEnd<SecondOwner, SecondSide>&>
 void with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, FirstProof const& first_proof,
                     SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second, SecondProof const& second_proof,
                     Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -1330,7 +1339,7 @@ public:
         delete("a body of the pair door of a held split reaches a side of its proofs through a borrow, so code in "
                "the body could open a second frame of that side: capture only what the body reads");
     template <class Body>
-        requires std::is_invocable_v<Body&&, SpscEndPair<Owner>&> && ::foundation::core::LinearBody<Body>
+        requires ::foundation::core::LinearBody<Body>
     void with_end_pair(typename Brand::producer_proof const& producer_proof,
                        typename Brand::consumer_proof const& consumer_proof,
                        Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1349,10 +1358,10 @@ public:
         return producer_.with_owner(static_cast<Body&&>(body));
     }
     template <class Body>
-        requires std::is_invocable_v<Body&&, Owner const&> && ::foundation::core::LinearBody<Body>
+        requires ::foundation::core::LinearBody<Body>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires ::foundation::core::StoringBody<Body> && std::is_invocable_v<Body&&, Owner const&>
+        requires ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Owner const&>
     void with_owner(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:

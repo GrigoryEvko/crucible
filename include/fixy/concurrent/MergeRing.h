@@ -191,12 +191,12 @@ namespace fixy::concurrent {
 // and does not throw.  The order of the drain reads the claims of the lanes,
 // so the drop holds no state.
 template <class Drop, class T>
-concept MergeDrainDrop = std::is_empty_v<std::remove_cvref_t<Drop>> && std::is_nothrow_invocable_v<Drop&, T>;
+concept MergeDrainDrop = std::is_empty_v<std::remove_cvref_t<Drop>> && ::foundation::linear::LentNothrowCall<Drop&, T>;
 
 // A callable that the consumer gives for the lanes whose tail it publishes
 // (the room): it takes the index of the lane and does not throw.
 template <class Freed, class Index>
-concept MergeFreedCall = std::is_nothrow_invocable_v<Freed&, Index>;
+concept MergeFreedCall = ::foundation::linear::LentNothrowCall<Freed&, Index>;
 
 template <RingValue T, LaneCells Cells, LaneCount Lanes, class Owner, LaneQuota Quota = LaneQuota{256}>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] MergeRing

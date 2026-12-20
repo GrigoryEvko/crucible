@@ -105,12 +105,13 @@ template <class Swmr, class Scope>
 using reader_handle_of_t = typename Swmr::template reader_handle<Scope>;
 
 // The result of the writer door, and of the reader door: the result of the
-// body, in the result of a lend for the reader door.
+// body, in the result of a lend for the reader door.  The doors call the body
+// through the once door (once_result_t of foundation/Linear.h).
 template <class Body, class Swmr, class Scope>
-using writer_body_result_t = std::invoke_result_t<Body&&, writer_handle_of_t<Swmr, Scope>>;
+using writer_body_result_t = ::foundation::linear::once_result_t<Body, writer_handle_of_t<Swmr, Scope>>;
 template <class Body, class Swmr, class Scope>
-using reader_lend_result_t =
-    ::fixy::concurrent::detail::lend_result_t<Body, std::invoke_result_t<Body&&, reader_handle_of_t<Swmr, Scope>>>;
+using reader_lend_result_t = ::fixy::concurrent::detail::lend_result_t<
+    Body, ::foundation::linear::once_result_t<Body, reader_handle_of_t<Swmr, Scope>>>;
 
 }  // namespace detail
 
@@ -587,7 +588,7 @@ template <class... Refused, class Ctx, class Swmr, class Body, ::foundation::bra
 auto with_reader(Ctx const& ctx, Swmr& session, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<Scope, detail::reader_lend_result_t<Body, Swmr, Scope>> {
     using handle_type = detail::reader_handle_of_t<Swmr, Scope>;
-    using result_type = std::invoke_result_t<Body&&, handle_type>;
+    using result_type = ::foundation::linear::once_result_t<Body, handle_type>;
     SwmrFrameKey const key{};
     CRUCIBLE_LET_ELSE(lent, session.reader(key, ctx),
                       ::fixy::concurrent::detail::refuse_lend_<Body, result_type>(static_cast<Body&&>(body)));

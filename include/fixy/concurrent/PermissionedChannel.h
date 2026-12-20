@@ -1032,15 +1032,18 @@ template <class Token, class Body, class Given>
 
 // The result of the body of a frame door: with the producer handle, with the
 // producer handle of a lane, with the consumer handle, and with the two ends.
+// The door calls the body through the once door, so the result is the result
+// of that call (once_result_t of foundation/Linear.h).
 template <class Body, class Channel, class Scope>
-using producer_body_result_t = std::invoke_result_t<Body&&, producer_handle_of_t<Channel, Scope>>;
+using producer_body_result_t = ::foundation::linear::once_result_t<Body, producer_handle_of_t<Channel, Scope>>;
 template <class Body, class Token, class Scope>
-using lane_body_result_t = std::invoke_result_t<Body&&, producer_handle_of_t<typename Token::channel_type, Scope>>;
+using lane_body_result_t =
+    ::foundation::linear::once_result_t<Body, producer_handle_of_t<typename Token::channel_type, Scope>>;
 template <class Body, class Channel, class Scope>
-using consumer_body_result_t = std::invoke_result_t<Body&&, consumer_handle_of_t<Channel, Scope>>;
+using consumer_body_result_t = ::foundation::linear::once_result_t<Body, consumer_handle_of_t<Channel, Scope>>;
 template <class Body, class Channel, class Scope>
-using ends_body_result_t =
-    std::invoke_result_t<Body&&, producer_handle_of_t<Channel, Scope>, consumer_handle_of_t<Channel, Scope>>;
+using ends_body_result_t = ::foundation::linear::once_result_t<Body, producer_handle_of_t<Channel, Scope>,
+                                                               consumer_handle_of_t<Channel, Scope>>;
 
 }  // namespace detail
 
@@ -1184,9 +1187,9 @@ void with_ends(Channel& channel,
 template <class Drop, class T, ChannelForm Form>
 concept ChannelDrainDrop =
     ((Form != ChannelForm::merge && Form != ChannelForm::pool) || __is_empty(__remove_cvref(Drop)))
-    && std::is_nothrow_invocable_v<Drop&, T>;
+    && ::foundation::linear::LentNothrowCall<Drop&, T>;
 template <class Body, class Ring>
-concept RecombinedAccessBody = std::is_invocable_v<Body, Ring&>;
+concept RecombinedAccessBody = ::foundation::linear::LentCall<Body, Ring&>;
 
 // The key of the claim doors of a channel (frame doors).  Its constructor is
 // private, and its only friends are the frame doors, so only a frame door
@@ -2165,7 +2168,7 @@ public:
         requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
     [[nodiscard]] recombined_token
     with_recombined_access(recombined_token&& token,
-                           Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+                           Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, RecombinedRing&>) {
         recombined_access_(std::forward<Body>(body));
         return std::move(token);
     }
@@ -2341,7 +2344,7 @@ public:
             requires RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
         [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand>
         with_recombined_access(::foundation::permissions::Permission<consumer_tag, Brand>&& consumer,
-                               Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+                               Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, RecombinedRing&>) {
             ::foundation::linear::lend_kept(body);
             channel_of_().recombined_access_(std::forward<Body>(body));
             return std::move(consumer);
@@ -2354,7 +2357,8 @@ public:
         template <typename Body>
             requires(is_consumer_pooled)
                  && RecombinedAccessBody<Body, RecombinedRing> && ::foundation::core::FrameGates<Body>
-        void with_recombined_access(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+        void
+        with_recombined_access(Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, RecombinedRing&>) {
             ::foundation::linear::lend_kept(body);
             channel_of_().recombined_access_(std::forward<Body>(body));
         }
@@ -2463,7 +2467,7 @@ private:
     // it can fill the ring before the first session.  The drain empties what
     // the last session left.
     template <typename Body>
-    void recombined_access_(Body&& body) noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+    void recombined_access_(Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, RecombinedRing&>) {
         producer_claim_.take(parts::access_text);
         consumer_root_slot root =
             take_consumer_side_("recombined access to a channel while its consumer handle lives.");
@@ -2835,7 +2839,7 @@ auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, 
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>> {
     using handle_type = detail::producer_handle_of_t<Channel, Scope>;
-    using result_type = std::invoke_result_t<Body&&, handle_type>;
+    using result_type = ::foundation::linear::once_result_t<Body, handle_type>;
     ChannelFrameKey const key{};
     CRUCIBLE_LET_ELSE(lent, channel.producer(key, nondet),
                       detail::refuse_lend_<Body, result_type>(static_cast<Body&&>(body)));
@@ -2858,7 +2862,7 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
         Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>> {
     using Channel = typename Token::channel_type;
     using handle_type = detail::producer_handle_of_t<Channel, Scope>;
-    using result_type = std::invoke_result_t<Body&&, handle_type>;
+    using result_type = ::foundation::linear::once_result_t<Body, handle_type>;
     using lend_result = detail::lane_lend_result_t<Token, Body, result_type>;
     ChannelFrameKey const key{};
     CRUCIBLE_LET_ELSE(
@@ -2908,7 +2912,7 @@ auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, 
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>> {
     using handle_type = detail::consumer_handle_of_t<Channel, Scope>;
-    using result_type = std::invoke_result_t<Body&&, handle_type>;
+    using result_type = ::foundation::linear::once_result_t<Body, handle_type>;
     ChannelFrameKey const key{};
     CRUCIBLE_LET_ELSE(lent, channel.consumer(key, nondet),
                       detail::refuse_lend_<Body, result_type>(static_cast<Body&&>(body)));

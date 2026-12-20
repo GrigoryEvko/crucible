@@ -75,9 +75,15 @@ namespace fixy::session {
 // out of a reference.  A linear payload with the reference shape is no trying
 // write.  A plain send and a recorded send refuse it with [Transport_Shape],
 // and a crash send refuses it with [Crash_Write_Must_Try].
+//
+// Each shape below reads the call alone, as a requires-expression, as
+// StepStop and TryWriteByMove do.  WriteTransport and ReadTransport add the
+// gates of a body (FrameGates), so a transport that holds a linear value
+// meets the gates, and no twin of a shape refuses it with a reason of a shape.
 template <typename F, typename Resource, typename T>
-concept TryWriteByReference =
-    std::is_invocable_v<F&, Resource&, T&> && std::same_as<std::invoke_result_t<F&, Resource&, T&>, bool>;
+concept TryWriteByReference = requires(F& write, Resource& resource, T& value) {
+    { write(resource, value) } -> std::same_as<bool>;
+};
 
 // The write of the move shape is a class with a call operator, such as a
 // closure, and the doors call it as a plain call.  So the call names the body
@@ -93,8 +99,10 @@ concept TryWrite = (::foundation::linear::LinearValue<T> && TryWriteByMove<F, Re
                 || (!::foundation::linear::LinearValue<T> && TryWriteByReference<F, Resource, T>);
 
 template <typename F, typename Resource, typename T>
-concept DeclaredWrite = !TryWrite<F, Resource, T> && std::is_invocable_v<F&, Resource&, T&&, watch::wait_scope&>
-                     && std::is_void_v<std::invoke_result_t<F&, Resource&, T&&, watch::wait_scope&>>;
+concept DeclaredWrite =
+    !TryWrite<F, Resource, T> && requires(F& write, Resource& resource, T&& value, watch::wait_scope& scope) {
+        { write(resource, static_cast<T&&>(value), scope) } -> std::same_as<void>;
+    };
 
 // A write of one of the two shapes.  A door refuses a write of another shape
 // with [Transport_Shape].
@@ -133,12 +141,14 @@ concept CallableTryWrite =
        });
 
 template <typename F, typename Resource, typename T>
-concept PollRead =
-    std::is_invocable_v<F&, Resource&> && std::same_as<std::invoke_result_t<F&, Resource&>, ::fixy::Option<T>>;
+concept PollRead = requires(F& read, Resource& resource) {
+    { read(resource) } -> std::same_as<::fixy::Option<T>>;
+};
 
 template <typename F, typename Resource, typename T>
-concept DeclaredRead = !PollRead<F, Resource, T> && std::is_invocable_v<F&, Resource&, watch::wait_scope&>
-                    && std::same_as<std::invoke_result_t<F&, Resource&, watch::wait_scope&>, T>;
+concept DeclaredRead = !PollRead<F, Resource, T> && requires(F& read, Resource& resource, watch::wait_scope& scope) {
+    { read(resource, scope) } -> std::same_as<T>;
+};
 
 // A read of one of the two shapes.  A door refuses a read of another shape
 // with [Transport_Shape].
@@ -167,20 +177,20 @@ namespace detail {
 template <typename F, typename Resource, typename T>
 consteval bool write_is_nothrow() noexcept {
     if constexpr (TryWrite<F, Resource, T> && ::foundation::linear::LinearValue<T>) {
-        return std::is_nothrow_invocable_v<F&, Resource&, T&&> && std::is_nothrow_move_constructible_v<T>;
+        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&&> && std::is_nothrow_move_constructible_v<T>;
     } else if constexpr (TryWrite<F, Resource, T>) {
-        return std::is_nothrow_invocable_v<F&, Resource&, T&>;
+        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&>;
     } else {
-        return std::is_nothrow_invocable_v<F&, Resource&, T&&, watch::wait_scope&>;
+        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&&, watch::wait_scope&>;
     }
 }
 
 template <typename F, typename Resource, typename T>
 consteval bool read_is_nothrow() noexcept {
     if constexpr (PollRead<F, Resource, T>) {
-        return std::is_nothrow_invocable_v<F&, Resource&> && std::is_nothrow_move_constructible_v<T>;
+        return ::foundation::linear::LentNothrowCall<F&, Resource&> && std::is_nothrow_move_constructible_v<T>;
     } else {
-        return std::is_nothrow_invocable_v<F&, Resource&, watch::wait_scope&>;
+        return ::foundation::linear::LentNothrowCall<F&, Resource&, watch::wait_scope&>;
     }
 }
 
@@ -202,7 +212,7 @@ template <typename T, typename Transport, typename Stop, typename Resource>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
                  watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
-                                                       && std::is_nothrow_invocable_v<Stop&>) {
+                                                       && ::foundation::linear::LentNothrowCall<Stop&>) {
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
@@ -229,7 +239,7 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
 template <typename Transport, typename Stop, typename Resource, typename T>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
-    std::is_nothrow_invocable_v<Transport&, Resource&, T&> && std::is_nothrow_invocable_v<Stop&>
+    ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&> && ::foundation::linear::LentNothrowCall<Stop&>
     && (std::is_same_v<Stop, no_stop> || std::is_nothrow_move_constructible_v<T>)) {
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
@@ -263,11 +273,11 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
 // `back` is returned at one return only, so it is no return slot that the
 // stop test can reach, and the compiler keeps its fill in view.
 template <typename Transport, typename Stop, typename Resource, typename T>
-[[gnu::cold, gnu::noinline, gnu::flatten]] auto
-wait_for_room_moved(Transport& transport, Stop& stop, Resource& resource, T value,
-                    watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&&>
-                                                          && std::is_nothrow_invocable_v<Stop&>
-                                                          && std::is_nothrow_move_constructible_v<T>) {
+[[gnu::cold, gnu::noinline, gnu::flatten]] auto wait_for_room_moved(
+    Transport& transport, Stop& stop, Resource& resource, T value,
+    watch::endpoint_id endpoint) noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, T&&>
+                                          && ::foundation::linear::LentNothrowCall<Stop&>
+                                          && std::is_nothrow_move_constructible_v<T>) {
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
@@ -298,7 +308,7 @@ template <typename T, typename Transport, typename Stop, typename Resource>
 [[nodiscard]] constexpr ::fixy::Option<T>
 write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()
-                                                   && std::is_nothrow_invocable_v<Stop&>
+                                                   && ::foundation::linear::LentNothrowCall<Stop&>
                                                    && std::is_nothrow_move_constructible_v<T>) {
     if (::foundation::linear::call_lent(stop)) [[unlikely]]
         return ::fixy::Option<T>::some(std::move(value));
@@ -377,7 +387,7 @@ template <typename T, typename Transport, typename Stop, typename Resource>
 [[nodiscard]] constexpr ::fixy::Option<T>
 read_unless(Transport& transport, Stop& stop, Resource& resource,
             watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
-                                                  && std::is_nothrow_invocable_v<Stop&>) {
+                                                  && ::foundation::linear::LentNothrowCall<Stop&>) {
     if (::foundation::linear::call_lent(stop)) [[unlikely]]
         return ::fixy::Option<T>{};
     ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);

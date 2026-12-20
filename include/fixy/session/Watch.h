@@ -399,7 +399,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 // leaves the call.  An index outside [1, endpoint_capacity] ends the process
 // in each build.
 template <class Body>
-    requires ::foundation::core::BorrowsNoPart<std::invoke_result_t<Body&&, endpoint_record&>, endpoint_record>
+    requires ::foundation::core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&&, endpoint_record&>,
+                                               endpoint_record>
 inline auto with_record_(std::uint32_t one_based, Body&& body) noexcept {
     const ::foundation::core::Index<endpoint_capacity> index =
         ::foundation::core::Index<endpoint_capacity>::check(one_based - 1U)
@@ -411,7 +412,8 @@ inline auto with_record_(std::uint32_t one_based, Body&& body) noexcept {
 // lends an endpoint record.  A slot outside [1, thread_capacity] ends the
 // process in each build.
 template <class Body>
-    requires ::foundation::core::BorrowsNoPart<std::invoke_result_t<Body&&, thread_record&>, thread_record>
+    requires ::foundation::core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&&, thread_record&>,
+                                               thread_record>
 inline auto with_thread_(std::uint32_t one_based, Body&& body) noexcept {
     const ::foundation::core::Index<thread_capacity> index =
         ::foundation::core::Index<thread_capacity>::check(one_based - 1U)

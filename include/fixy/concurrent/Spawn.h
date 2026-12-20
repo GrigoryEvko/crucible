@@ -1033,8 +1033,8 @@ template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whol
           typename... Inputs>
 concept ParallelForCall = (N > 0) && CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx>
                        && (ReadInputBeside<Inputs, Whole> && ...)
-                       && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>, ShardPlace<N>,
-                                                      read_run_t<Inputs> const&...>;
+                       && ::foundation::linear::LentNothrowCall<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>,
+                                                                ShardPlace<N>, read_run_t<Inputs> const&...>;
 
 // The gate of mint_parallel_for: the call above, and a body that holds no
 // linear value by value (HoldsNoLinearValue of foundation/Linear.h), because
@@ -1132,8 +1132,8 @@ struct ShardProbe final {};
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
 concept ParallelForNCall =
     CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
-    && std::is_nothrow_invocable_v<Body&, shard_run_t<T, detail::ShardProbe>, ShardSpot<detail::ShardProbe>,
-                                   read_run_t<Inputs> const&...>;
+    && ::foundation::linear::LentNothrowCall<Body&, shard_run_t<T, detail::ShardProbe>, ShardSpot<detail::ShardProbe>,
+                                             read_run_t<Inputs> const&...>;
 
 // The gate of mint_parallel_for_n: the call above, and a body that holds no
 // linear value by value and copies, because a member of the loop calls a copy
@@ -1351,7 +1351,7 @@ template <class In, CutOutput Out>
 // cut output by value, and the part of each window by a const reference or by
 // value.
 template <typename Ctx, typename Parts, typename Body, typename... Pieces>
-concept CutLoopCall = CtxRunsParts<Parts, Ctx> && std::is_nothrow_invocable_v<Body&, Pieces...>;
+concept CutLoopCall = CtxRunsParts<Parts, Ctx> && ::foundation::linear::LentNothrowCall<Body&, Pieces...>;
 
 // The gate of for_each_cut: the call above, and a body that holds no linear
 // value by value and copies, because a member of the loop calls a copy of the
@@ -1371,10 +1371,10 @@ for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
 // slots, and the part of each cut output beside it.
 template <std::size_t Grain, class T, class SlotBrand, class Body, class... Outs>
 concept RunGrainBody =
-    std::is_nothrow_invocable_v<Body&,
-                                ::foundation::core::GrainRange<::foundation::core::GrainInputs::Run, Grain, T,
-                                                               ::foundation::core::ViewMut<T, SlotBrand>>,
-                                cut_part_t<Outs>...>;
+    ::foundation::linear::LentNothrowCall<Body&,
+                                          ::foundation::core::GrainRange<::foundation::core::GrainInputs::Run, Grain, T,
+                                                                         ::foundation::core::ViewMut<T, SlotBrand>>,
+                                          cut_part_t<Outs>...>;
 
 // A body of a RunAndCarries plan with the cut output Out of the elements T: it
 // takes the range of its grains, which reads the slots of its grains as their
@@ -1382,8 +1382,9 @@ concept RunGrainBody =
 template <std::size_t Grain, class T, class Body, class Out>
 concept ScanGrainBody =
     std::same_as<typename Out::element_type, T>
-    && std::is_nothrow_invocable_v<Body&, ::foundation::core::GrainRange<::foundation::core::GrainInputs::RunAndCarries,
-                                                                         Grain, T, cut_part_t<Out>>>;
+    && ::foundation::linear::LentNothrowCall<
+        Body&,
+        ::foundation::core::GrainRange<::foundation::core::GrainInputs::RunAndCarries, Grain, T, cut_part_t<Out>>>;
 
 // The call of a grain loop (design note 7): a context that runs the parts of
 // the loop (CtxRunsParts), and a body that takes the range of its kind by
@@ -2339,10 +2340,12 @@ mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget bu
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does: ParallelForCall
+// refuses a linear body.  The twins of the other loops below do the same.
 template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
           typename Body>
-    requires ParallelForCall<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
                        Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -2372,7 +2375,7 @@ mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body>
-    requires ParallelForNCall<Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                          ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
                          Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -2404,8 +2407,7 @@ template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ct
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
           typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires GrainLoopCall<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
-              && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                           ::foundation::core::GrainPlan<Grain> plan,
                           std::type_identity_t<::foundation::core::View<T const>> run,
@@ -2433,7 +2435,7 @@ for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
-    requires CutLoopCall<Ctx, Parts, Body, cut_part_t<Outs>..., Ins const&...> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                   ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
                   Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

@@ -570,16 +570,16 @@ public:
     // integer, then each element from element.  The list moves toward fewer
     // elements as the length word moves toward zero.
     template <std::size_t Capacity, typename Element>
-        requires ::foundation::core::IndexCount<Capacity> && std::is_nothrow_invocable_v<Element&, Draw&>
+        requires ::foundation::core::IndexCount<Capacity> && ::foundation::linear::LentNothrowCall<Element&, Draw&>
               && ::foundation::linear::HoldsNoLinearValue<Element>
-    [[nodiscard]] ::foundation::core::FixedList<std::invoke_result_t<Element&, Draw&>, Capacity>
+    [[nodiscard]] ::foundation::core::FixedList<::foundation::linear::lent_result_t<Element&, Draw&>, Capacity>
     list(Element&& element) noexcept {
         std::size_t const length_position = position_;
         ++hidden_depth_;
         std::size_t const length = integer<std::size_t>(0, Capacity);
         --hidden_depth_;
         show_(detail::ShownKind::list_open, 0);
-        ::foundation::core::FixedList<std::invoke_result_t<Element&, Draw&>, Capacity> items{};
+        ::foundation::core::FixedList<::foundation::linear::lent_result_t<Element&, Draw&>, Capacity> items{};
         for (std::size_t index = 0; index < length; ++index) {
             std::size_t const start = position_;
             static_cast<void>(items.append(::foundation::linear::call_lent(element, *this))
@@ -620,14 +620,16 @@ public:
     // draws).  An index word picks the arm, and the word zero picks the
     // first arm.  The gate of OneOf refuses two arms of one result type.
     template <typename... Arms>
-        requires(sizeof...(Arms) >= 2) && (std::is_nothrow_invocable_v<Arms&, Draw&> && ...)
+        requires(sizeof...(Arms) >= 2) && (::foundation::linear::LentNothrowCall<Arms&, Draw&> && ...)
              && (::foundation::linear::HoldsNoLinearValue<Arms> && ...)
-    [[nodiscard]] ::foundation::core::OneOf<std::invoke_result_t<Arms&, Draw&>...> one_of(Arms&&... arms) noexcept {
+    [[nodiscard]] ::foundation::core::OneOf<::foundation::linear::lent_result_t<Arms&, Draw&>...>
+    one_of(Arms&&... arms) noexcept {
         ++hidden_depth_;
         std::size_t const index = integer<std::size_t>(0, sizeof...(Arms) - 1);
         --hidden_depth_;
         show_(detail::ShownKind::alternative, index);
-        return call_arm_<::foundation::core::OneOf<std::invoke_result_t<Arms&, Draw&>...>, 0>(index, arms...);
+        return call_arm_<::foundation::core::OneOf<::foundation::linear::lent_result_t<Arms&, Draw&>...>, 0>(index,
+                                                                                                             arms...);
     }
 
     // The source of the words of run RUN of the key SEED (the key and
@@ -955,7 +957,7 @@ inline std::uint64_t ChoiceWords::word_at_(std::size_t position) const noexcept 
 // A body of a property: it takes a Draw, gives true when the property holds,
 // and does not throw.
 template <typename Body>
-concept PropertyBody = std::is_nothrow_invocable_r_v<bool, Body&, Draw&>;
+concept PropertyBody = ::foundation::linear::LentNothrowCallTo<bool, Body&, Draw&>;
 
 // A context that runs a property: it owns the Test capability, and the
 // Alloc capability for the words of a failed run.
@@ -1211,9 +1213,11 @@ void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::Tex
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does: PropertyBody refuses
+// a linear body.
 template <PropertyContext Ctx, typename Body>
-    requires PropertyBody<Body> && ::foundation::core::LinearBody<Body>
+    requires ::foundation::core::LinearBody<Body>
 void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count, Body&& body,
               ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -1221,11 +1225,14 @@ void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::Tex
 // that generate draws (the oracle).  The door calls the three for each run
 // with no consume, so none holds a linear value by value.
 template <PropertyContext Ctx, typename Generate, typename Family, typename Model>
-    requires std::is_nothrow_invocable_v<Generate&, Draw&>
-          && std::is_nothrow_invocable_v<Family&, std::invoke_result_t<Generate&, Draw&> const&>
-          && std::is_nothrow_invocable_v<Model&, std::invoke_result_t<Generate&, Draw&> const&>
-          && std::equality_comparable_with<std::invoke_result_t<Family&, std::invoke_result_t<Generate&, Draw&> const&>,
-                                           std::invoke_result_t<Model&, std::invoke_result_t<Generate&, Draw&> const&>>
+    requires ::foundation::linear::LentNothrowCall<Generate&, Draw&>
+          && ::foundation::linear::LentNothrowCall<Family&,
+                                                   ::foundation::linear::lent_result_t<Generate&, Draw&> const&>
+          && ::foundation::linear::LentNothrowCall<Model&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>
+          && std::equality_comparable_with<::foundation::linear::lent_result_t<
+                                               Family&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>,
+                                           ::foundation::linear::lent_result_t<
+                                               Model&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>>
           && ::foundation::linear::HoldsNoLinearValue<Generate> && ::foundation::linear::HoldsNoLinearValue<Family>
           && ::foundation::linear::HoldsNoLinearValue<Model>
 void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count,
@@ -1241,11 +1248,11 @@ void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextV
 }
 
 // A generate, a family or a model that holds a linear value by value binds to
-// this overload, so the refusal gives its reason.
+// this overload, so the refusal gives its reason.  The overload tests no call,
+// as the twin of call_lent does.
 template <PropertyContext Ctx, typename Generate, typename Family, typename Model>
-    requires std::is_nothrow_invocable_v<Generate&, Draw&>
-              && (::foundation::core::LinearBody<Generate> || ::foundation::core::LinearBody<Family>
-                  || ::foundation::core::LinearBody<Model>)
+    requires(::foundation::core::LinearBody<Generate> || ::foundation::core::LinearBody<Family>
+             || ::foundation::core::LinearBody<Model>)
 void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count,
             Generate&& generate, Family&& family, Model&& model,
             ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

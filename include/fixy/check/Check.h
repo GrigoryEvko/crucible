@@ -213,7 +213,7 @@ fail_assertion(Ctx const& /*test*/, char const (&condition)[Length], char const*
 // clock keys of a wait with a limit.  Complexity: one child process, and O(n)
 // in the bytes of its output.
 template <TestContext Ctx, typename Body>
-    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
 void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expected,
                  ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     namespace core = ::foundation::core;
@@ -246,7 +246,7 @@ void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expe
 // The context also admits the rows of the clock, as for expect_dies.
 // Complexity: one child process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
-    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && ::fixy::process::ChildBodyTakesNothing<Body>
 void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fatal_signal,
                     ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     namespace core = ::foundation::core;
@@ -302,8 +302,8 @@ namespace detail {
 // back, it holds no linear value and stores no borrow outside its frame, and
 // it does not throw.
 template <class Body>
-concept TallyBody = ::foundation::core::FrameGates<Body> && std::is_nothrow_invocable_v<Body&, Tally&>
-                 && std::is_void_v<std::invoke_result_t<Body&, Tally&>>;
+concept TallyBody = ::foundation::core::FrameGates<Body> && ::foundation::linear::LentNothrowCall<Body&, Tally&>
+                 && std::is_void_v<::foundation::linear::lent_result_t<Body&, Tally&>>;
 
 template <TestContext Ctx, TallyBody Body>
 void run_counted_checks(Ctx const& test, ::foundation::core::TextView name, Body&& body) noexcept;

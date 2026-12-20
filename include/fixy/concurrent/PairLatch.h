@@ -71,9 +71,11 @@
 namespace fixy::concurrent {
 
 // A poll of a waiter: a call with no argument that does not throw.  Its
-// value, when it gives one, is not read.
+// value, when it gives one, is not read.  The wait calls it many times with
+// no consume, so it holds no linear value by value (LentCall of
+// foundation/Linear.h).
 template <class Poll>
-concept LatchPoll = std::is_nothrow_invocable_v<Poll&>;
+concept LatchPoll = ::foundation::linear::LentNothrowCall<Poll&>;
 
 class alignas(64) PairLatch : ::foundation::Pinned<PairLatch> {
 public:

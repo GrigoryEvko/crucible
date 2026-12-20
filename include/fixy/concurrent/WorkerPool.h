@@ -419,16 +419,17 @@ concept CtxVisitsPool = ::foundation::effects::IsCtx<Ctx>
 // A body of a join half: it takes the worker that runs it, and it gives no
 // value, because a join gives no value and would drop it.
 template <class Body, class Worker>
-concept JoinBody = std::is_nothrow_invocable_v<Body&, Worker&> && std::is_void_v<std::invoke_result_t<Body&, Worker&>>;
+concept JoinBody = ::foundation::linear::LentNothrowCall<Body&, Worker&>
+                && std::is_void_v<::foundation::linear::lent_result_t<Body&, Worker&>>;
 
 // A body of a run of a pool: it takes the worker that runs it, and its value
 // is a FrameResult of foundation/core/Choice.h, no value or a value that
 // holds no borrow.  The worker is a local of the run, so a Ref of it in the
 // value would dangle after the run.
 template <class Body, class Worker>
-concept PoolRunBody =
-    std::is_nothrow_invocable_v<Body&, Worker&>
-    && ::foundation::core::FrameResult<std::invoke_result_t<Body&, Worker&>, ::foundation::brand::DefaultBrand>;
+concept PoolRunBody = ::foundation::linear::LentNothrowCall<Body&, Worker&>
+                   && ::foundation::core::FrameResult<::foundation::linear::lent_result_t<Body&, Worker&>,
+                                                      ::foundation::brand::DefaultBrand>;
 
 // A body of a grain: it takes the worker that runs the grain and the GrainId
 // of the grain (foundation/core/Reduce.h), and it gives no value, because the
@@ -436,14 +437,15 @@ concept PoolRunBody =
 // through that worker, with its join and its loops, and claims no caller
 // slot.  A grain that gives a value is a map of reduce_grains.
 template <class Body, class Worker>
-concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, ::foundation::core::GrainId>
-                 && std::is_void_v<std::invoke_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
+concept GrainBody =
+    ::foundation::linear::LentNothrowCall<Body const&, Worker&, ::foundation::core::GrainId>
+    && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
 
 // A body of a span: it takes the worker that runs the span and the GrainSpan
 // of fixy/concurrent/RangeCall.h, and it gives no value, as a body of a grain.
 template <class Body, class Worker>
-concept SpanBody = std::is_nothrow_invocable_v<Body const&, Worker&, GrainSpan>
-                && std::is_void_v<std::invoke_result_t<Body const&, Worker&, GrainSpan>>;
+concept SpanBody = ::foundation::linear::LentNothrowCall<Body const&, Worker&, GrainSpan>
+                && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Worker&, GrainSpan>>;
 
 // The most ranges of a call that asks for no fewer: one for each member that
 // can take one.
@@ -543,11 +545,12 @@ public:
     // 4 or 8 bytes: each grain stores its slot with release order, and the join
     // of the loop orders the stores before the reads of the caller.
     template <std::size_t MaxGrains, std::size_t Grain, class Map, class Combine>
-        requires std::is_nothrow_invocable_v<Map const&, ::foundation::core::GrainId>
-              && GrainValue<std::remove_cvref_t<std::invoke_result_t<Map const&, ::foundation::core::GrainId>>>
+        requires ::foundation::linear::LentNothrowCall<Map const&, ::foundation::core::GrainId>
+              && GrainValue<
+                     std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>>
     [[nodiscard]] auto reduce_grains(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
                                      Combine combine) noexcept {
-        using Value = std::remove_cvref_t<std::invoke_result_t<Map const&, ::foundation::core::GrainId>>;
+        using Value = std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>;
         using Word = GrainWord<Value>;
         using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
         ::foundation::linear::lend_kept(map);

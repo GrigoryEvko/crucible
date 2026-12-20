@@ -151,7 +151,7 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
     requires CtxFitsSessionBody<Ctx, Proto, Resource, Policy, Body>
 [[nodiscard]] constexpr Resource
 with_session(Ctx const& ctx, Resource resource, Body body, MintSite site = {}) noexcept(
-    std::is_nothrow_invocable_v<
+    ::foundation::linear::OnceNothrowClosure<
         Body, detail::owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>>) {
     return SessionMintDoor::run<Proto, Policy, Ctx, Resource>(ctx, std::forward<Resource>(resource), std::move(body),
                                                               site);

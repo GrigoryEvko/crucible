@@ -13,6 +13,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -40,14 +41,18 @@ constexpr auto add_ticks = [](auto& lease, int& value) noexcept {
 using Bridge = s::SessionFromMachine<Ticks, Twice>;
 
 // A body with no state passes the gate, and a body that captures does not.
+// with_view takes its body by value, so the gate reads the closure type with
+// no const, as the door deduces it.
 constexpr auto plain_body = [](auto head) noexcept { return std::move(head).send(2, add_ticks).send(3, add_ticks); };
-static_assert(s::CtxFitsMachineView<::fixy::TestRunnerCtx, Twice, Bridge::lease_type, decltype(plain_body)>);
+using PlainBody = std::remove_const_t<decltype(plain_body)>;
+static_assert(s::CtxFitsMachineView<::fixy::TestRunnerCtx, Twice, Bridge::lease_type, PlainBody>);
 constexpr int kExtra = 1;
 constexpr auto capturing_body = [extra = kExtra](auto head) noexcept {
     int first = 2 + extra;
     return std::move(head).send(first, add_ticks).send(3, add_ticks);
 };
-static_assert(!s::CtxFitsMachineView<::fixy::TestRunnerCtx, Twice, Bridge::lease_type, decltype(capturing_body)>,
+using CapturingBody = std::remove_const_t<decltype(capturing_body)>;
+static_assert(!s::CtxFitsMachineView<::fixy::TestRunnerCtx, Twice, Bridge::lease_type, CapturingBody>,
               "a body that captures holds state of its caller");
 
 // Two views drive the machine in turn, and the state stays in the bridge

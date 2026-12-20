@@ -978,7 +978,8 @@ namespace detail {
 // over the same Resource, at the position where the body stops.
 template <typename Body, typename Pinned>
 concept PinBodyGivesAPinnedHandle =
-    std::is_invocable_v<Body, Pinned> && is_a_handle_of_the_pin(^^std::invoke_result_t<Body, Pinned>, ^^Pinned);
+    ::foundation::linear::LentCall<Body, Pinned>
+    && is_a_handle_of_the_pin(^^::foundation::linear::lent_result_t<Body, Pinned>, ^^Pinned);
 
 }  // namespace detail
 
@@ -1352,7 +1353,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     send_value_(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
                 Transport transport,
                 [[maybe_unused]] Stop stop) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
-                                                     && std::is_nothrow_invocable_v<Stop&>
+                                                     && ::foundation::linear::LentNothrowCall<Stop&>
                                                      && std::is_nothrow_move_constructible_v<Resource>
                                                      && std::is_nothrow_move_constructible_v<T>) {
         static_assert(PayloadTransfers<T>,
@@ -1423,7 +1424,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     template <typename T, typename Resource, typename Source, typename Stop>
     [[nodiscard]] static constexpr ::fixy::Option<T>
     read_value_unless_(Resource& resource, Source&& source, Stop& stop, watch::endpoint_id endpoint) noexcept(
-        std::is_nothrow_invocable_v<Stop&>
+        ::foundation::linear::LentNothrowCall<Stop&>
         && (ChannelPole<Resource>
             || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
                 && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
@@ -1654,8 +1655,8 @@ public:
     [[nodiscard]] static constexpr auto
     pin(Ctx const& ctx, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&& handle,
         Body&& body) noexcept(std::is_nothrow_move_constructible_v<Resource>
-                              && std::is_nothrow_invocable_v<Body,
-                                                             pinned_at_t<Ctx, Proto, Resource, LoopCtx, Action, PS>>) {
+                              && ::foundation::linear::LentNothrowCall<
+                                  Body, pinned_at_t<Ctx, Proto, Resource, LoopCtx, Action, PS>>) {
         return release(ctx, ::foundation::linear::call_lent(std::forward<Body>(body), bind(ctx, std::move(handle))));
     }
 
@@ -1764,7 +1765,7 @@ public:
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
          Transport transport, Stop stop = Stop{}) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
-                                                           && std::is_nothrow_invocable_v<Stop&>
+                                                           && ::foundation::linear::LentNothrowCall<Stop&>
                                                            && std::is_nothrow_move_constructible_v<Resource>
                                                            && std::is_nothrow_move_constructible_v<T>) {
         return send_value_<T, R, Resource, LoopCtx, Policy, PS>(std::move(handle), std::move(value),
@@ -3647,11 +3648,15 @@ using owned_head_t = first_handle_t<Proto, Resource, check::detail::owned_policy
 
 }  // namespace detail
 
+// The body of an owning entry point: the door gives it up to the once door
+// (OnceClosure of foundation/Linear.h), so it can hold a linear value, and
+// the session that it gives back closes in its session.
 template <typename Body, typename Proto, typename Resource, typename Policy, typename ThreadBrand>
 concept SessionBody =
-    std::is_invocable_v<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>
-    && ClosesInSessionOf<std::invoke_result_t<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>,
-                         Resource, Body>;
+    ::foundation::linear::OnceClosure<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>
+    && ClosesInSessionOf<
+        ::foundation::linear::once_result_t<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>,
+        Resource, Body>;
 
 namespace detail {
 
@@ -3666,11 +3671,12 @@ using forked_head_t = owned_head_t<Proto, Resource, Policy, Body, ::foundation::
 // and gives back its endpoint at the end of the session.
 template <typename Body, typename Proto, typename Resource, typename Policy, typename Tag, typename Brand, typename Ctx>
 concept ForkedEndpointCall =
-    std::is_nothrow_invocable_v<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
-                                ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>
-    && ClosesInSessionOf<std::invoke_result_t<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
-                                              ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>,
-                         Resource, Body>;
+    ::foundation::linear::LentNothrowCall<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
+                                          ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>
+    && ClosesInSessionOf<
+        ::foundation::linear::lent_result_t<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
+                                            ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>,
+        Resource, Body>;
 
 // A body of one side of a forked channel: the call above, and the two gates
 // of a body (FrameGates of foundation/core/DoorGates.h).  The threads fork of
@@ -3857,7 +3863,7 @@ public:
               && SessionBody<Body, Proto, Resource, Policy, ::foundation::effects::brand_of_t<Ctx>>
               && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr Resource run(Ctx const&, Resource r, Body body, MintSite site) noexcept(
-        std::is_nothrow_invocable_v<
+        ::foundation::linear::OnceNothrowClosure<
             Body, detail::owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>>) {
         auto at_end = ::foundation::linear::call_once(
             std::move(body), open_end_<Proto, detail::one_end_peer, Resource, Resource,

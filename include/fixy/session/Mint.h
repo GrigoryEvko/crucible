@@ -129,16 +129,14 @@ mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
-// thread of a side calls its body with no consume.
+// thread of a side calls its body with no consume.  The overload tests no
+// call of a body, as the twin of call_lent does: ForkedEndpointCall refuses a
+// linear body.
 template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
           typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
           typename SelfBody, typename PeerBody>
     requires CtxFitsForkedEnds<Ctx, Proto, dual_of_t<Proto>, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
-              && detail::ForkedEndpointCall<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand,
-                                            ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
-              && detail::ForkedEndpointCall<PeerBody, dual_of_t<Proto>, ResourcePeer, Policy, PeerTag, Brand,
-                                            ::fixy::concurrent::fork_child_context_t<Ctx, 1>>
 void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                          ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                          MintSite site = {}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);

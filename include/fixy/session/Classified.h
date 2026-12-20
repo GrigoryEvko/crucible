@@ -120,7 +120,8 @@ public:
     // Secret builds its payload.  So no parameter holds a copy of the value
     // that nothing clears.
     template <class Make>
-        requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
+        requires ::foundation::linear::LentNothrowCall<Make&&>
+              && std::same_as<::foundation::linear::lent_result_t<Make&&>, T>
               && ::foundation::linear::HoldsNoLinearValue<Make>
     constexpr explicit CTPayload(Make&& make) noexcept
         : value_(::foundation::linear::call_lent(static_cast<Make&&>(make))) {}
@@ -129,10 +130,12 @@ public:
     // this constructor with no consume.  The deleted twin gives the reason
     // (LinearBody of foundation/core/DoorGates.h).  The parse kit reads no
     // macro in the reason of a deleted constructor, so the reason is the
-    // text of CRUCIBLE_LINEAR_BODY_REFUSAL.
+    // text of CRUCIBLE_LINEAR_BODY_REFUSAL.  The twin tests no lent call, as
+    // the twin of call_lent does.  The constructor takes no tag, so the twin
+    // keeps the shape of a call with no argument (OnceClosure of
+    // foundation/Linear.h), and no other construction binds to it.
     template <class Make>
-        requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
-                  && ::foundation::core::LinearBody<Make>
+        requires ::foundation::linear::OnceClosure<std::remove_cvref_t<Make>> && ::foundation::core::LinearBody<Make>
     explicit CTPayload(Make&& make) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
                "a local of the caller, and let the body capture it by const reference or take it as a parameter.  A "

@@ -848,7 +848,8 @@ template <typename Resource, typename Transport>
     return
         [receiver_cell, transport = std::move(transport), &is_written](
             Resource& resource,
-            LabelWord& word) mutable noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, LabelWord&>) -> bool {
+            LabelWord& word) mutable noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, LabelWord&>)
+            -> bool {
             if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
             is_written = ::foundation::linear::call_lent(transport, resource, word);
             return is_written;
@@ -1008,12 +1009,12 @@ public:
         auto write = [transport = std::move(transport)]() mutable noexcept {
             if constexpr (::foundation::linear::LinearValue<T>) {
                 return [transport = std::move(transport)](Resource& resource, T&& payload) mutable noexcept(
-                           std::is_nothrow_invocable_v<Transport&, Resource&, T&&>) -> ::fixy::Option<T> {
+                           ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&&>) -> ::fixy::Option<T> {
                     return ::foundation::linear::call_lent(transport, resource, std::move(payload));
                 };
             } else {
                 return [transport = std::move(transport)](Resource& resource, T& payload) mutable noexcept(
-                           std::is_nothrow_invocable_v<Transport&, Resource&, T&>) -> bool {
+                           ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&>) -> bool {
                     return ::foundation::linear::call_lent(transport, resource, payload);
                 };
             }
