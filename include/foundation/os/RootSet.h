@@ -54,6 +54,7 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
@@ -240,8 +241,15 @@ private:
     mutable RootLends lends_{};
 };
 
-// The borrow of a set (the borrow).
-class RootSetRef final {
+// The borrow of a set (the borrow).  A borrow moves to another thread, and two
+// threads read one borrow at the same time (foundation/Transfer.h).  The walk
+// alone refuses both, because the lend refers to the word of the count.  The
+// statement rests on three facts, each with its check in the check file of
+// this header:
+//   1. No thread writes a field of the set after its make.
+//   2. The lend count takes atomic steps.
+//   3. The end of the set refuses an open lend.
+class[[= ::foundation::transfer::sendable{}]][[= ::foundation::transfer::shareable{}]] RootSetRef final {
 public:
     // A copy opens a lend of its own on the same set.
     RootSetRef(RootSetRef const& other) noexcept : set_{other.set_}, lend_{set_->lends_.lend()} {}

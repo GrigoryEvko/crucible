@@ -186,6 +186,7 @@ foundation/effects/ThreadClaim.cpp | unmeasured | ::foundation::transfer::door_p
 foundation/heap/HeapScope.cpp | unmeasured | ::foundation::permissions::permission_rows
 foundation/os/Directory.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/File.cpp | unmeasured | ::foundation::os
+foundation/os/RootSet.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WakeWord.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WipeOnForkBox.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
