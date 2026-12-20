@@ -566,6 +566,11 @@ PROBES: tuple[Probe, ...] = (
         "removes the check of the empty word of the full Option",
     ),
     Probe(
+        "size_class_some",
+        "some of a size class is the byte of the class, because the niche of a class states that no door builds the "
+        "byte zero, so the storage of a full Option tests no payload",
+    ),
+    Probe(
         "ref_option_load",
         "load_acquire of a cell of an Option of a Ref is the acquire load of the pointer, because the null pointer is "
         "the empty word and the empty value of the niche, and the optimizer removes the test of the empty word",

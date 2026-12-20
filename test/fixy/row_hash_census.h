@@ -1178,6 +1178,8 @@ inline constexpr StatedZero kZeros[] = {
      "the proof that the storage of an Option reads a niche: it lives for one call, and holds nothing"},
     {^^::foundation::core::niche_statement,
      "the mark of a niche statement: a static member of a niche or of a payload, and never a value in a signature"},
+    {^^::foundation::core::niche_builders,
+     "the list of the builders of a niche: a static member of a payload, empty, and never a value in a signature"},
     {^^::foundation::core::total_order_statement,
      "the mark of a less function that orders floats totally: a static member of its class, and it holds nothing"},
     {^^::foundation::core::NicheStatementPlace,

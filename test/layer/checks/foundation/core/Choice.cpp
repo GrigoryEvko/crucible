@@ -1863,6 +1863,126 @@ static_assert(WritesNoEmptyValue<TrustedSlot> && WritesNoEmptyValue<TrustedMembe
 static_assert(!StatedInBase<TrustedSlot> && !StatedInBase<TrustedMemberSlot>);
 static_assert(!ChoicePayload<TrustedSlot> && !ChoicePayload<TrustedMemberSlot>);
 
+// The list of builders.  A slot that lists its static door from a byte and
+// its constant template.  The walk of the doors admits each listed builder
+// with no voucher, and the walk of the members admits the listed static
+// template.  The same slot with no list fails both walks.
+class ListedSlot {
+    std::uint32_t raw_ = 1;
+    constexpr explicit ListedSlot(std::uint32_t raw) noexcept : raw_{raw} {}
+
+public:
+    [[nodiscard]] static constexpr ListedSlot of_byte(std::uint8_t byte) noexcept {
+        return ListedSlot{std::uint32_t{byte} + 1};
+    }
+    template <std::uint32_t Raw>
+        requires(Raw != 0)
+    [[nodiscard]] static consteval ListedSlot constant() noexcept {
+        return ListedSlot{Raw};
+    }
+    static constexpr niche_statement is_niche_empty_never_built{};
+    static constexpr niche_builders<^^of_byte, ^^constant> niche_built_by{};
+    [[nodiscard]] static constexpr ListedSlot niche_empty(niche_key<ListedSlot> const&) noexcept {
+        return ListedSlot{0};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<ListedSlot> const&) const noexcept { return raw_ == 0; }
+};
+class UnlistedSlot {
+    std::uint32_t raw_ = 1;
+    constexpr explicit UnlistedSlot(std::uint32_t raw) noexcept : raw_{raw} {}
+
+public:
+    [[nodiscard]] static constexpr UnlistedSlot of_byte(std::uint8_t byte) noexcept {
+        return UnlistedSlot{std::uint32_t{byte} + 1};
+    }
+    template <std::uint32_t Raw>
+        requires(Raw != 0)
+    [[nodiscard]] static consteval UnlistedSlot constant() noexcept {
+        return UnlistedSlot{Raw};
+    }
+    static constexpr niche_statement is_niche_empty_never_built{};
+};
+static_assert(vouches_each_door(^^ListedSlot) && writes_no_payload(^^ListedSlot));
+static_assert(BuildsNoEmptyValue<ListedSlot> && WritesNoEmptyValue<ListedSlot>);
+static_assert(!vouches_each_door(^^UnlistedSlot) && !writes_no_payload(^^UnlistedSlot));
+
+// A structural slot: its public members are a const byte and an empty seal,
+// which hold no state that a write changes.  A public byte that is not
+// const, a public const field of a class with state, and a public mutable
+// field each fail the walk of the members.
+struct StatefulField {
+    std::uint8_t value = 1;
+};
+class StructuralSlot {
+public:
+    std::uint8_t const number;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+
+    [[nodiscard]] static constexpr StructuralSlot of_byte(std::uint8_t byte) noexcept {
+        return StructuralSlot{byte == 0 ? std::uint8_t{1} : byte};
+    }
+    static constexpr niche_builders<^^of_byte> niche_built_by{};
+
+private:
+    constexpr explicit StructuralSlot(std::uint8_t raw) noexcept : number{raw} {}
+};
+class OpenByteSlot {
+public:
+    std::uint8_t number = 1;
+};
+class ConstStateSlot {
+public:
+    StatefulField const held{};
+};
+class MutableByteSlot {
+public:
+    mutable std::uint8_t number = 1;
+};
+static_assert(writes_no_payload(^^StructuralSlot) && vouches_each_door(^^StructuralSlot));
+static_assert(!writes_no_payload(^^OpenByteSlot) && !writes_no_payload(^^ConstStateSlot));
+static_assert(!writes_no_payload(^^MutableByteSlot));
+
+// A list admits only the static members of its own class that it names.  A
+// list that names a builder of a different class leaves the own raw door
+// refused, and a list that names a member function template that is not
+// static leaves that template refused.  A member of the name niche_built_by
+// that is no niche_builders lists nothing.
+class ForeignListSlot {
+    std::uint32_t raw_ = 1;
+    constexpr explicit ForeignListSlot(std::uint32_t raw) noexcept : raw_{raw} {}
+
+public:
+    [[nodiscard]] static constexpr ForeignListSlot of_byte(std::uint8_t byte) noexcept {
+        return ForeignListSlot{std::uint32_t{byte} + 1};
+    }
+    static constexpr niche_builders<^^ListedSlot::of_byte> niche_built_by{};
+};
+class MemberTemplateListSlot {
+    std::uint32_t raw_ = 1;
+
+public:
+    template <std::uint32_t Step>
+    [[nodiscard]] constexpr MemberTemplateListSlot widened() const noexcept {
+        return MemberTemplateListSlot{};
+    }
+    static constexpr niche_builders<^^widened> niche_built_by{};
+};
+class WrongListSlot {
+    std::uint32_t raw_ = 1;
+    constexpr explicit WrongListSlot(std::uint32_t raw) noexcept : raw_{raw} {}
+
+public:
+    [[nodiscard]] static constexpr WrongListSlot of_byte(std::uint8_t byte) noexcept {
+        return WrongListSlot{std::uint32_t{byte} + 1};
+    }
+    static constexpr bool niche_built_by = true;
+};
+static_assert(!vouches_each_door(^^ForeignListSlot));
+static_assert(!writes_no_payload(^^MemberTemplateListSlot));
+static_assert(!vouches_each_door(^^WrongListSlot));
+static_assert(builder_list_of(^^WrongListSlot) == std::meta::info{}
+              && builder_list_of(^^ListedSlot) != std::meta::info{});
+
 // The walk of the constructors (1 of the check of the statement).  Each
 // constructor other than copy and move takes a voucher.  A key has no
 // constructor that a class outside can call, so a public class that only

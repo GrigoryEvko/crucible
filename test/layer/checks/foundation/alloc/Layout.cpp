@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::alloc {
 
@@ -252,6 +253,26 @@ static_assert([] consteval {
     return true;
 }());
 static_assert(core::Option<SizeClass>{core::none}.is_none() && core::Option<SizeClass>{}.is_none());
+
+// The niche of a class states that no door builds the byte zero, and it
+// lists the three builders that take a raw value (the list of builders of
+// foundation/core/Choice.h).  The gate holds the checks of the statement, so
+// the storage of a full Option tests no class.  Each builder refuses the
+// byte zero over its whole domain: check over each byte, of_key over each
+// key above, and constant over each number that its constraint takes.
+static_assert(core::detail::NicheRead<SizeClass>::is_empty_never_built());
+static_assert(core::detail::CheckedStatement<SizeClass>);
+static_assert([] consteval {
+    for (std::uint32_t raw = 0; raw <= 255; ++raw) {
+        for (SizeClass const built : SizeClass::check(core::wrapping_narrow<std::uint8_t>(raw))) {
+            if (core::detail::NicheRead<SizeClass>::holds_empty(built)) return false;
+        }
+    }
+    return true;
+}());
+static_assert([]<std::size_t... Offsets>(std::index_sequence<Offsets...>) consteval {
+    return (... && !core::detail::NicheRead<SizeClass>::holds_empty(SizeClass::constant<Offsets + 1>()));
+}(std::make_index_sequence<kSizeClassCount>{}));
 
 // The slabs and the bins of the classes at the bounds of each kind.
 static_assert(slab_kind_of(SizeClass::constant<32>()) == SlabKind::small);

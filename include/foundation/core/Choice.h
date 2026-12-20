@@ -276,6 +276,23 @@ private:
     bool is_in_base_ = false;
 };
 
+// The builders of a class that states its niche and that builds a value from
+// a raw value in a static member (the list of builders).  The class names
+// each such member in an own public static member of the list:
+//
+//   static constexpr niche_builders<^^check, ^^constant> niche_built_by{};
+//
+// The walk of the statement admits a static member function or a static
+// member function template of the class that the list names, with no
+// voucher, as a door and as a member (the check of the statement).  The list
+// states that each builder refuses the empty value of the niche, and the
+// check file of the header of the class proves it for each builder: over
+// each raw value of a finite domain, or by the constraint of a template.  A
+// name of the list that is no static member of the class admits nothing.
+// The list holds no state: the statement beside it stands in the base.
+template <std::meta::info... Builders>
+class niche_builders final {};
+
 // The key of the niche protocol.  The empty value of a niche is a value that
 // no valid T holds, such as a Ref that holds the null pointer, so only the
 // storage of an Option reads it.  Each member of the protocol takes the key,
@@ -533,16 +550,22 @@ public:
 //        reflection reads no parameter of a template.  T builds no value
 //        from std::nullptr_t, a pointer, an int or an unsigned long long at
 //        all.
+//      - A static member function or a static member function template that
+//        the list of builders of T names is admitted with no voucher.  The
+//        check file of the header of T proves that each such builder refuses
+//        the empty value (the list of builders).
 //   2. No member that is not private writes the payload
 //      (WritesNoEmptyValue).  The frame door with_mut gives the payload in
 //      place, and a local can change before some(), so a member that writes
-//      a T could write the empty value.  T has no base class, no non-static
-//      data member that is not private, no mutable member, no member
-//      function that is not const other than a constructor and a special
-//      member, and no static member function with a parameter that can
-//      write.  GCC 16 reflection gives no const qualifier of a member
-//      function template, so T has no member function template other than a
-//      constructor template.
+//      a T could write the empty value.  T has no base class, no mutable
+//      member, no member function that is not const other than a constructor
+//      and a special member, and no static member function with a parameter
+//      that can write.  A non-static data member that is not private holds
+//      no state that a write changes: it is a const scalar, as the number of
+//      a structural class is, or an empty class, such as a byte_seal.  GCC
+//      16 reflection gives no const qualifier of a member function template,
+//      so T has no member function template other than a constructor
+//      template and a static builder of its list.
 //   3. The statement is of the base (StatedInBase).  The statement is a
 //      niche_statement, an own member of T, and its mark
 //      stands in a header of include/foundation or include/fixy.  A
@@ -860,6 +883,43 @@ consteval bool has_writable_parameter(std::meta::info function) {
     return false;
 }
 
+// The type of the list of builders of the class, or the null reflection when
+// the class lists none (the list of builders).  A list is an own public
+// static member niche_built_by of a niche_builders type.  A list of a base
+// class, or a member of that name of a different type, lists nothing.
+consteval std::meta::info builder_list_of(std::meta::info type) {
+    std::meta::info const list =
+        ::foundation::reflect::member_named_in(type, std::meta::access_context::unprivileged(), "niche_built_by");
+    if (list == std::meta::info{} || !std::meta::is_variable(list)) return std::meta::info{};
+    if (std::meta::parent_of(list) != type) return std::meta::info{};
+    std::meta::info const list_type = std::meta::remove_cv(std::meta::type_of(list));
+    if (!std::meta::has_template_arguments(list_type)) return std::meta::info{};
+    if (std::meta::template_of(list_type) != ^^::foundation::core::niche_builders) return std::meta::info{};
+    return list_type;
+}
+
+// True when the list of builders names the member, a static member of the
+// class.  The null reflection is the list of a class that lists none.
+// Complexity: linear in the list.
+consteval bool lists_builder(std::meta::info list_type, std::meta::info member) {
+    if (list_type == std::meta::info{} || !std::meta::is_static_member(member)) return false;
+    auto const builders = std::meta::template_arguments_of(list_type);
+    for (std::size_t index = 0; index < builders.size(); ++index) {
+        if (std::meta::extract<std::meta::info>(builders[index]) == member) return true;
+    }
+    return false;
+}
+
+// True when a non-static data member holds no state that a write changes (2
+// of the check of the statement): a const scalar, which no assignment
+// writes, or an empty class, such as a byte_seal of foundation/ByteSeal.h.
+// So a structural class keeps its public members.
+consteval bool holds_no_writable_state(std::meta::info field) {
+    std::meta::info const field_type = std::meta::type_of(field);
+    if (std::meta::is_const_type(field_type) && std::meta::is_scalar_type(field_type)) return true;
+    return std::meta::is_class_type(field_type) && std::meta::is_empty_type(field_type);
+}
+
 // The answer of one walk of the check of the statement.
 enum class WalkVerdict : unsigned char {
     refused,
@@ -898,30 +958,36 @@ struct StatementWalks final {
 //       walk cannot read its parameters before an instance.  A constructor
 //       that a family of the type needs, such as the widening of a Ref, is a
 //       constrained constructor that is not a template.
+//     - A static builder that the list of builders names is admitted with
+//       no voucher, and the walk reads no return type of it, so a builder
+//       whose return type a later body deduces stays open.
 //     A member function that is not static is no door: its object is a
 //     valid value of the type, so it is a voucher, with the trust of a
 //     constructor that takes a voucher.
 //   members (2 of the check of the statement): no member that is not private
-//   writes a value of the type in place.  The type has no base, no field
-//   that is not private and no mutable field, because a const member
-//   function writes a mutable field of each access.  A member function that
-//   is not const, and a static member function with a writable parameter,
-//   other than a constructor and a special member, are refused.  So is a
-//   member function template other than a constructor template.
+//   writes a value of the type in place.  The type has no base and no
+//   mutable field, because a const member function writes a mutable field of
+//   each access.  A field that is not private holds no writable state
+//   (holds_no_writable_state).  A member function that is not const, and a
+//   static member function with a writable parameter, other than a
+//   constructor and a special member, are refused.  So is a member function
+//   template other than a constructor template and a static builder of the
+//   list.
 // A deleted function builds and writes nothing.  Complexity: linear in the
 // members of the type and of its nested classes, and the parameters of their
 // doors, and the walks of their types.
 consteval StatementWalks walk_statement(std::meta::info type) {
     Side<side::HeldClass, std::meta::info> const held = side_as<side::HeldClass>(type);
     std::meta::access_context const each = std::meta::access_context::unchecked();
+    std::meta::info const builders = builder_list_of(type);
     bool is_door_admitted = true;
     bool is_member_admitted = std::meta::bases_of(type, each).size() == 0;
     auto const members = std::meta::members_of(type, each);
     for (std::size_t index = 0; index < members.size() && (is_door_admitted || is_member_admitted); ++index) {
         std::meta::info const member = members[index];
         if (std::meta::is_nonstatic_data_member(member)) {
-            is_member_admitted =
-                is_member_admitted && std::meta::is_private(member) && !std::meta::is_mutable_member(member);
+            bool const is_unwritable = std::meta::is_private(member) || holds_no_writable_state(member);
+            is_member_admitted = is_member_admitted && is_unwritable && !std::meta::is_mutable_member(member);
             continue;
         }
         if (std::meta::is_variable_template(member) || std::meta::is_class_template(member)) {
@@ -942,7 +1008,7 @@ consteval StatementWalks walk_statement(std::meta::info type) {
             continue;
         }
         if (std::meta::is_function_template(member)) {
-            is_member_admitted = false;
+            is_member_admitted = is_member_admitted && lists_builder(builders, member);
             continue;
         }
         if (!std::meta::is_function(member) || std::meta::is_deleted(member)) continue;
@@ -953,7 +1019,10 @@ consteval StatementWalks walk_statement(std::meta::info type) {
         }
         bool const is_special = std::meta::is_special_member_function(member);
         if (std::meta::is_static_member(member)) {
-            bool const is_door = holds_class(std::meta::return_type_of(member), held);
+            // A builder of the list needs no voucher, and its return type is
+            // not read.  It still writes through no parameter.
+            bool const is_listed = lists_builder(builders, member);
+            bool const is_door = !is_listed && holds_class(std::meta::return_type_of(member), held);
             is_door_admitted = is_door_admitted && !(is_door && !takes_voucher(member));
             is_member_admitted = is_member_admitted && (is_special || !has_writable_parameter(member));
         } else {

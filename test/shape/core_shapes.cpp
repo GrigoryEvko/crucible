@@ -339,6 +339,14 @@ public:
     cell.store_release(value);
 }
 
+// some of a size class is the byte of the class.  The niche of a class
+// states that no door builds the byte zero, so the storage of a full Option
+// tests no payload.
+[[gnu::used]] fixy::Option<foundation::alloc::SizeClass>
+size_class_some(foundation::alloc::SizeClass size_class) noexcept {
+    return fixy::Option<foundation::alloc::SizeClass>::some(size_class);
+}
+
 // The cell of an Option of a Ref holds the pointer of the object, and the
 // null pointer is the empty Option.
 using ShapeRefOption = fixy::Option<fixy::Ref<Payload, RefProbeBrand>>;
@@ -2146,6 +2154,10 @@ struct RawCycle {
 [[gnu::used]] void word_option_store_raw(std::atomic<std::uint32_t>& cell, std::uint32_t value) noexcept {
     cell.store(value, std::memory_order_release);
 }
+
+// The raw form of an Option of a size class is the byte of the class, with
+// zero for no class.
+[[gnu::used]] std::uint8_t size_class_some_raw(std::uint8_t number) noexcept { return number; }
 
 // The raw form of a cell of an Option of a Ref is a cell of a pointer, with
 // the null pointer for no object.

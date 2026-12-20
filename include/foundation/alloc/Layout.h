@@ -342,7 +342,13 @@ public:
     // The class of the number raw, or none for a number outside 1 to 64: the
     // decode of a byte of a record or of a key.  An Option<SizeClass>.  An
     // Option of a class reads the niche of the complete class, so the body
-    // comes after the class.
+    // comes after the class, and the body deduces the type.  The door is a
+    // template with no argument of its own: the gate of an Option of a class
+    // lists the members of the class (the check of the statement of
+    // foundation/core/Choice.h), and a list of members reads the type of
+    // each function, but no type of a function template.  So the list that
+    // the body of the door starts reads no type that the body still deduces.
+    template <int = 0>
     [[nodiscard]] static constexpr auto check(std::uint8_t raw) noexcept;
 
     // The class of the constant Number, which the type proves in 1 to 64.
@@ -356,6 +362,16 @@ public:
     [[nodiscard]] static constexpr SizeClass of_key(SizeClassKey key) noexcept {
         return SizeClass{::foundation::core::wrapping_narrow<std::uint8_t>(key.raw() + 1)};
     }
+
+    // The statement that no door builds the byte zero, and the list of the
+    // three builders that take a raw value (the niche protocol of
+    // foundation/core/Choice.h).  check refuses zero with its compare,
+    // constant<N> takes an N of 1 or more by its constraint, and of_key gives
+    // the key plus one.  The check file of this header proves each of the
+    // three over its whole domain.  So the storage of a full Option of a
+    // class tests no payload.
+    static constexpr ::foundation::core::niche_statement is_niche_empty_never_built{};
+    static constexpr ::foundation::core::niche_builders<^^check, ^^constant, ^^of_key> niche_built_by{};
 
     // The number of the class, 1 to 64.  The check runs once, at the door
     // that built the class (the doors above), and the type carries the
@@ -391,6 +407,7 @@ private:
     constexpr explicit SizeClass(std::uint8_t raw) noexcept : number{raw} {}
 };
 
+template <int>
 constexpr auto SizeClass::check(std::uint8_t raw) noexcept {
     using Result = ::foundation::core::Option<SizeClass>;
     if (static_cast<std::uint8_t>(raw - 1U) >= kSizeClassCount) return Result{::foundation::core::none};
