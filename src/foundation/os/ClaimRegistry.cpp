@@ -13,7 +13,6 @@
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
-#include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/os/WakeWord.h>
@@ -37,21 +36,13 @@ std::uint32_t claim_mark_after_arm() noexcept {
 
 void wait_for_claim_publish(::foundation::core::Atomic<std::uint32_t>& state, std::uint32_t mark) noexcept {
     auto has_left_claim = [&state, mark]() noexcept { return !is_claim_of(state.load_acquire(), mark); };
-    SpinArm const arm = spin_choice_of_process().plain;
-    BackOffTurns backoff = BackOffTurns::first();
-    for (std::uint32_t read = 0; read < kClaimSpinReads; ++read) {
-        for (std::int64_t turn = 0; turn < backoff.count().raw(); ++turn) {
-            spin_turn(arm);
-        }
-        if (has_left_claim()) return;
-        backoff = backoff.doubled();
-    }
     auto park_on_word = [&state, mark]() noexcept {
         static_cast<void>(state.cas_acq_rel(claiming_word(mark), claiming_waited_word(mark)));
         wait_word_while(state, claiming_waited_word(mark));
         return ParkOutcome::woke;
     };
-    WaitOutcome const outcome = WaitEngine::spin_then_park(WaitBudget::zero(), has_left_claim, park_on_word);
+    WaitOutcome const outcome =
+        WaitEngine::spin_then_park(process_wait_facts.read_budget(), has_left_claim, park_on_word);
     CRUCIBLE_FATAL_INVARIANT(outcome == WaitOutcome::held);
 }
 
