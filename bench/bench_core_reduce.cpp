@@ -639,9 +639,9 @@ void bench_parallel_segments(View<float const> all) {
     auto const parts = ::fixy::spawn::independent_parts(*host);
     auto const sum_in_parallel = [&] {
         parallel_sums = with_mut(std::move(parallel_sums), [&](auto out) noexcept {
-            bench::do_not_optimize(::fixy::concurrent::sum_segments_by_tree_in_parallel<16>(ctx, parts, elements,
-                                                                                            offset_view, std::move(out))
-                                       .is_ok());
+            bench::do_not_optimize(
+                ::fixy::concurrent::sum_segments_by_tree_in_parallel(ctx, parts, elements, offset_view, std::move(out))
+                    .is_ok());
         });
     };
     auto const sum_serially = [&] {

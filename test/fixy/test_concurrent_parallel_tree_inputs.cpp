@@ -130,10 +130,10 @@ void sum_segments_into_elements() {
         View<float const> const elements{out.view()};
         auto [sums, rest] = ::foundation::core::split_at(std::move(out), 2).expect("the cut fits the run");
         static_cast<void>(rest);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<2>(
-                        ctx, spawn::waiting_parts(), elements, View<std::size_t const>{offsets.view()}, std::move(sums))
-                        .is_ok()));
+        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel(
+                                         ctx, tree::waiting_ranges(2), elements,
+                                         View<std::size_t const>{offsets.view()}, std::move(sums))
+                                         .is_ok()));
     });
 }
 
@@ -174,8 +174,8 @@ void sum_segments_into_offsets() {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sum-segments-offsets]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     auto [summed, last] =
         ::foundation::with_mut_windows<double>(std::move(back), doubles, [&ctx, elements, offsets](auto sums) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<2>(
-                                             ctx, spawn::waiting_parts(), elements, offsets, std::move(sums))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel(
+                                             ctx, tree::waiting_ranges(2), elements, offsets, std::move(sums))
                                              .is_ok()));
         });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

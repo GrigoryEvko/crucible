@@ -582,6 +582,23 @@ template <class T, std::size_t Rank, class Brand>
 template <class T, std::size_t Rank, class Brand>
 [[nodiscard]] constexpr StridedViewMut<T, Rank, Brand> lent_view_mut_(StridedViewMut<T, Rank, Brand>& held) noexcept;
 
+// The doors of a frame that keeps a unique view and lends a part of it to one
+// body at a time, such as the runner of a loop of cuts of
+// fixy/concurrent/Spawn.h (the definitions below).  The key of a frame door
+// gates each one.  take_view_for_frame_ gives the plain view of whole, which
+// whole gives up, so the frame is its one holder.  frame_part_mut_ gives the
+// unique view of the positions [begin, end) of one axis of such a plain view,
+// for begin <= end <= the size of the axis, with no check: the frame lends
+// parts of positions that no other part holds, so no two lent parts share an
+// element.
+template <class T, std::size_t Rank, class Brand>
+[[nodiscard]] constexpr StridedView<T, Rank> take_view_for_frame_(FrameKey const& key,
+                                                                  StridedViewMut<T, Rank, Brand>&& whole) noexcept;
+template <class Brand, class T, std::size_t Rank>
+[[nodiscard]] constexpr StridedViewMut<T, Rank, Brand>
+frame_part_mut_(FrameKey const& key, StridedView<T, Rank> const& view, strided_axis_t<Rank> axis, std::size_t begin,
+                std::size_t end) noexcept;
+
 }  // namespace detail
 
 template <class T, std::size_t Rank>
@@ -1182,6 +1199,16 @@ class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]] StridedViewM
     friend constexpr StridedViewMut<U, OtherRank, OtherBrand>
     detail::lent_view_mut_(StridedViewMut<U, OtherRank, OtherBrand>& held) noexcept;
 
+    template <class U, std::size_t OtherRank, class OtherBrand>
+    friend constexpr StridedView<U, OtherRank>
+    detail::take_view_for_frame_(detail::FrameKey const& key,
+                                 StridedViewMut<U, OtherRank, OtherBrand>&& whole) noexcept;
+
+    template <class OtherBrand, class U, std::size_t OtherRank>
+    friend constexpr StridedViewMut<U, OtherRank, OtherBrand>
+    detail::frame_part_mut_(detail::FrameKey const& key, StridedView<U, OtherRank> const& view,
+                            detail::strided_axis_t<OtherRank> axis, std::size_t begin, std::size_t end) noexcept;
+
     template <std::size_t Parts, class U, std::size_t OtherRank, class OtherBrand, class Rule>
     friend constexpr auto detail::split_view_mut_by_(StridedViewMut<U, OtherRank, OtherBrand>&& whole,
                                                      detail::strided_axis_t<OtherRank> axis, Rule const& rule) noexcept;
@@ -1463,6 +1490,19 @@ namespace detail {
 template <class T, std::size_t Rank, class Brand>
 constexpr StridedViewMut<T, Rank, Brand> lent_view_mut_(StridedViewMut<T, Rank, Brand>& held) noexcept {
     return StridedViewMut<T, Rank, Brand>{held.view_};
+}
+
+template <class T, std::size_t Rank, class Brand>
+constexpr StridedView<T, Rank> take_view_for_frame_(FrameKey const& /*key*/,
+                                                    StridedViewMut<T, Rank, Brand>&& whole) noexcept {
+    return whole.take_view_();
+}
+
+template <class Brand, class T, std::size_t Rank>
+constexpr StridedViewMut<T, Rank, Brand> frame_part_mut_(FrameKey const& /*key*/, StridedView<T, Rank> const& view,
+                                                         strided_axis_t<Rank> axis, std::size_t begin,
+                                                         std::size_t end) noexcept {
+    return StridedViewMut<T, Rank, Brand>{strided_part_(view, axis, begin, end)};
 }
 
 }  // namespace detail

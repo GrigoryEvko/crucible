@@ -739,6 +739,37 @@ template <std::size_t Parts, class T, class Out, class Rule>
 
 }  // namespace detail
 
+// The parts of checked segments that a frame keeps, such as the runner of a
+// loop of cuts of fixy/concurrent/Spawn.h: the run of the elements, the start
+// of each segment, the end of the last segment, and the run of the output,
+// which the segments gave up.
+template <class T>
+struct FrameSegments {
+    View<T const> elements{};
+    View<std::size_t const> starts{};
+    std::size_t end = 0;
+    View<T> out{};
+};
+
+namespace detail {
+
+// The doors of a frame that keeps checked segments and lends a part of them
+// to one body at a time (the definitions below).  The key of a frame door
+// gates each one.  take_segments_for_frame_ gives the parts of whole, which
+// whole gives up, so the frame is the one holder of the output.
+// frame_segments_part_ gives the segments [first, end) of such parts, for
+// first <= end <= the count of the segments, with the part of the output as a
+// ViewMut of Brand: the frame lends parts of segments that no other part
+// holds, so no two lent parts share an element of the output.
+template <class T, class Out>
+[[nodiscard]] constexpr FrameSegments<T> take_segments_for_frame_(FrameKey const& key,
+                                                                  CheckedSegments<T, Out>&& whole) noexcept;
+template <class Brand, class T>
+[[nodiscard]] constexpr CheckedSegments<T, ViewMut<T, Brand>>
+frame_segments_part_(FrameKey const& key, FrameSegments<T> const& kept, std::size_t first, std::size_t end) noexcept;
+
+}  // namespace detail
+
 // The segments of a run of elements with the output of each segment: segment
 // s holds the elements [start(s), start(s + 1)) of the run, and the last
 // segment ends at end().  The starts do not decrease, the end is at least the
@@ -770,6 +801,13 @@ class [[nodiscard]] CheckedSegments final {
                                                 O&& outputs) noexcept -> Result<CheckedSegments<U, O>, SegmentError>;
     template <std::size_t Parts, class U, class O, class Rule>
     friend constexpr auto detail::split_segments_by_(CheckedSegments<U, O>&& whole, Rule rule) noexcept;
+    template <class U, class O>
+    friend constexpr FrameSegments<U> detail::take_segments_for_frame_(detail::FrameKey const& key,
+                                                                       CheckedSegments<U, O>&& whole) noexcept;
+    template <class OtherBrand, class U>
+    friend constexpr CheckedSegments<U, ViewMut<U, OtherBrand>>
+    detail::frame_segments_part_(detail::FrameKey const& key, FrameSegments<U> const& kept, std::size_t first,
+                                 std::size_t end) noexcept;
 
 public:
     using element_type = T;
@@ -862,6 +900,31 @@ template <std::size_t Parts, class T, class Out, class Rule>
 split_by(CheckedSegments<T, Out>&& whole, Rule const& rule) noexcept {
     return detail::split_segments_by_<Parts>(std::move(whole), rule);
 }
+
+namespace detail {
+
+template <class T, class Out>
+constexpr FrameSegments<T> take_segments_for_frame_(FrameKey const& /*key*/, CheckedSegments<T, Out>&& whole) noexcept {
+    return FrameSegments<T>{.elements = whole.elements_,
+                            .starts = whole.starts_,
+                            .end = whole.end_.raw(),
+                            .out = View<T>{take_run_(whole.out_)}};
+}
+
+// The part of segments [first, end) ends at the start of segment end, or at
+// the end of the last segment, as a part of split_by ends.
+template <class Brand, class T>
+constexpr CheckedSegments<T, ViewMut<T, Brand>> frame_segments_part_(FrameKey const& key, FrameSegments<T> const& kept,
+                                                                     std::size_t first, std::size_t end) noexcept {
+    std::size_t const count = end - first;
+    std::size_t const part_end = end < kept.starts.size() ? first_of_(BaseLayerRead{}, kept.starts)[end] : kept.end;
+    return CheckedSegments<T, ViewMut<T, Brand>>{
+        kept.elements, kept.starts.window(first, count).expect("the segments of a part lie in the segments"),
+        ElementCount{part_end},
+        ViewMut<T, Brand>{key, kept.out.window(first, count).expect("the outputs of a part lie in the output")}};
+}
+
+}  // namespace detail
 
 namespace detail {
 

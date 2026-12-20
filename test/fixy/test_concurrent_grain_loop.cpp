@@ -261,16 +261,15 @@ enum class WindowPlace : std::uint8_t {
     Shifted = 2,
 };
 
-// Runs a loop of cuts of kRows units in Ranges ranges.  The cut outputs are a
+// Runs a loop of cuts of kRows units in `ranges` ranges.  The cut outputs are a
 // strided view of the first kRows rows of a buffer and a run of mark_count
 // marks, each at kUnwritten.  The window holds window_rows rows at its place.
 // The body of each range writes two times each element of its window into
 // its rows, and 1 into each of its marks.  True when the loop gives the answer
 // expected, an error writes nothing, and a loop that ran writes each element
 // and each mark.
-template <std::size_t Ranges>
-[[nodiscard]] bool cut_loop_gives(std::size_t window_rows, std::size_t mark_count, WindowPlace place,
-                                  LoopAnswer expected) noexcept {
+[[nodiscard]] bool cut_loop_gives(std::uint32_t ranges, std::size_t window_rows, std::size_t mark_count,
+                                  WindowPlace place, LoopAnswer expected) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     constexpr std::size_t count = (kRows + 1) * kColumns;
     HeapArray<float> const source = tree::draw_floats(count, 0x6A410004u);
@@ -291,8 +290,8 @@ template <std::size_t Ranges>
             std::size_t const offset = place == WindowPlace::Shifted ? kColumns : 0;
             auto const window = core::mint_strided_view(window_run, window_sizes.view(), strides.view(), offset)
                                     .expect("the window fits its buffer");
-            auto const result = spawn::for_each_cut<Ranges>(
-                ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+            auto const result = spawn::for_each_cut(
+                ctx, tree::waiting_ranges(ranges), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
                 core::GrainPlan<1>{core::ElementCount{kRows}}, spawn::cuts(std::move(out), std::move(mark_run)),
                 spawn::windows(window), [](auto rows, auto part, auto const& read) noexcept {
                     static_cast<void>(::fixy::walk(
@@ -330,15 +329,15 @@ template <std::size_t Ranges>
 // rows, and PartialOverlap for a window one row past the output, each with no
 // write.
 void test_cut_loop_gives_each_error() {
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<1>(kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<2>(kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<8>(kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<16>(kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<8>(kRows, kRows, WindowPlace::InPlace, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(1, kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(2, kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(8, kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(16, kRows, kRows, WindowPlace::Apart, LoopAnswer::Ran));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(8, kRows, kRows, WindowPlace::InPlace, LoopAnswer::Ran));
     CRUCIBLE_TEST_ASSERT(kTest,
-                         cut_loop_gives<2>(kRows, kRows - 1, WindowPlace::Apart, LoopAnswer::OutputCountMismatch));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<2>(kRows + 1, kRows, WindowPlace::Apart, LoopAnswer::RunCountMismatch));
-    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives<2>(kRows, kRows, WindowPlace::Shifted, LoopAnswer::PartialOverlap));
+                         cut_loop_gives(2, kRows, kRows - 1, WindowPlace::Apart, LoopAnswer::OutputCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(2, kRows + 1, kRows, WindowPlace::Apart, LoopAnswer::RunCountMismatch));
+    CRUCIBLE_TEST_ASSERT(kTest, cut_loop_gives(2, kRows, kRows, WindowPlace::Shifted, LoopAnswer::PartialOverlap));
     ::fixy::check::pass(kTest, "test_concurrent_grain_loop: a loop of cuts gives each of its errors\n");
 }
 

@@ -43,8 +43,8 @@ bool shift_through_frames(BgCtx const& ctx, ::fixy::FixedArray<std::uint32_t, kC
                            .expect("the output fits the run");
             auto const in = ::fixy::mint_strided_view_mut(std::move(outer...[0]), sizes.view(), strides.view(), 1)
                                 .expect("the input fits the run");
-            return ::fixy::concurrent::write_pointwise_in_parallel<2>(ctx, ::fixy::spawn::waiting_parts(), out,
-                                                                      AddOne{}, in)
+            return ::fixy::concurrent::write_pointwise_in_parallel(
+                       ctx, ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{2}), out, AddOne{}, in)
                 .is_ok();
         }
     });

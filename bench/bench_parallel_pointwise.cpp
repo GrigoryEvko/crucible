@@ -204,13 +204,12 @@ struct Walk {
 };
 
 // The walk of one row on the parts.  Out is the unique view of a frame, so the
-// kernel is a template, and each instance is one symbol.
+// kernel is a template, and each instance of a count of shards is one symbol.
 template <std::size_t Shards, class Parts, class Out>
 [[gnu::noinline]] void parallel_add(Walk const& walk, Parts const& parts, Out& out) noexcept {
     BgCtx const ctx{eff::testing::bg()};
     bool const is_written =
-        ::fixy::concurrent::write_pointwise_in_parallel<Shards>(ctx, parts, out, AddOp{}, walk.left, walk.right)
-            .is_ok();
+        ::fixy::concurrent::write_pointwise_in_parallel(ctx, parts, out, AddOp{}, walk.left, walk.right).is_ok();
     if (!is_written) ::fixy::fatal("the three planes of the bench have one shape");
 }
 
@@ -229,8 +228,10 @@ template <std::size_t Shards, class Parts, class Out>
 template <std::size_t Shards, class Out>
 [[nodiscard]] bench::Report measure_waiting_shards(bench::Run run, Walk const& walk, Out& out) {
     ::fixy::TestRunnerCtx const test{eff::testing::test()};
-    return measure_shards<Shards>(
-        std::move(run), walk, ::fixy::spawn::waiting_parts_with_options(test, options_of<Shards>(walk.placement)), out);
+    return measure_shards<Shards>(std::move(run), walk,
+                                  ::fixy::spawn::waiting_parts_with_options(test, options_of<Shards>(walk.placement))
+                                      .with_ranges(::fixy::concurrent::RangeCount{Shards}),
+                                  out);
 }
 
 // The workers that the parallelism rule gives the 8 independent shards of a

@@ -10,7 +10,7 @@
 //   reduce_by_tree_in_parallel(ctx, parts, alloc, elements, combine)
 //   scan_sums_in_parallel(ctx, parts, kind, input, out, carries)
 //   scan_sums_in_parallel(ctx, parts, alloc, kind, input, out)
-//   sum_segments_by_tree_in_parallel<Shards>(ctx, parts, input, offsets, sums)
+//   sum_segments_by_tree_in_parallel(ctx, parts, input, offsets, sums)
 //
 // A form with a region takes its slots from the caller, for a caller that
 // keeps one region for many calls.  A form with the allocation capability
@@ -176,11 +176,6 @@ struct [[nodiscard]] TreeScanParts {
 namespace detail {
 
 namespace eff = ::foundation::effects;
-
-// A count of the shards of the segmented sum on for_each_cut: at least one,
-// and at most the cap of the factor of the parallelism rule.
-template <std::size_t Shards>
-concept TreeShards = (Shards > 0) && (Shards <= parallelism_rule_detail::kMaxFactor);
 
 // An input of a scan or of a segmented sum (the input of a scan): a View, or a
 // ViewMut through a const reference, of the elements T, with or without a
@@ -464,11 +459,10 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc all
 // segments at the segments of its ranges, and each range sums its part with
 // no second check.  The elements and the offsets share no byte with the sums
 // (the inputs of the ranges), else the process ends before any write.
-// Complexity: O(S) on the calling thread, and O(n + S) in Shards ranges.
-template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename SumBrand,
-          std::size_t SumExtent>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
-          && detail::TreeInput<In, T>
+// Complexity: O(S) on the calling thread, and O(n + S) in the spans of the
+// loop.
+template <typename Ctx, typename Parts, typename In, typename T, typename SumBrand, std::size_t SumExtent>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::SegmentError>
 sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
                                  ::foundation::core::View<std::size_t const> offsets,
@@ -478,9 +472,9 @@ sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
     std::size_t const count = sums.size();
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), count);
     CRUCIBLE_TRY(segments, core::mint_checked_segments(elements, offsets, std::move(sums)));
-    auto const looped = spawn::for_each_cut<Shards>(
-        ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}}, spawn::cuts(std::move(segments)),
-        spawn::windows(), [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
+    auto const looped = spawn::for_each_cut(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}},
+                                            spawn::cuts(std::move(segments)), spawn::windows(),
+                                            [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
     // The plan holds the count of the segments, so the one error of the loop
     // is PartialOverlap: elements or offsets that share a byte with the sums.
     // Each such route is a deliberate cut, such as sums cut from the run of

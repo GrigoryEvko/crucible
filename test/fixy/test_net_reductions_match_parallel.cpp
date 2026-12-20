@@ -350,8 +350,8 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<float> sums = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
         sums = ::fixy::with_mut(std::move(sums), [&](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Shards>(
-                                             ctx, parts, elements, checked, std::move(out))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel(ctx, parts, elements,
+                                                                                              checked, std::move(out))
                                              .is_ok()));
         });
         return has_same_run_bits(View<float const>{sums.view()}, View<float const>{from_plan.view()});
@@ -425,9 +425,9 @@ template <std::size_t Shards, class Parts>
             float_view
                 .window(0, *checked.get(kSegments).expect("a test reads an element at or past the count of its View"))
                 .expect("the segments fit the run");
-        CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Shards>(
-                                         ctx, parts, elements, checked, std::move(out))
-                                         .is_ok()));
+        CRUCIBLE_TEST_ASSERT(
+            kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel(ctx, parts, elements, checked, std::move(out))
+                        .is_ok()));
     });
     std::uint64_t const segments = fold_outputs(kFnvOffset, View<float const>{segment_sums.view()});
 

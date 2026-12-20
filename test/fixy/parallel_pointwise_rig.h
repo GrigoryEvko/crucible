@@ -131,7 +131,7 @@ struct Written {
 // The inputs are plain views that the test makes before it mints the unique
 // view of the output.  Each view has the static rank of the case.  The
 // parallel form runs on the parts, and the form of one thread reads no part.
-template <Form Under, std::size_t Shards, class E, std::size_t Rank, class Op, class Parts, std::size_t... Is>
+template <Form Under, class E, std::size_t Rank, class Op, class Parts, std::size_t... Is>
 [[nodiscard]] Written<E> write_case(BgCtx const& ctx, Parts const& parts, Case<Rank, sizeof...(Is)> const& drawn, Op op,
                                     ::fixy::HeapArray<E> run, std::index_sequence<Is...> /*inputs*/) noexcept {
     auto [is_written, written] = ::fixy::with_mut(std::move(run), [&](auto frame_run) noexcept {
@@ -145,8 +145,7 @@ template <Form Under, std::size_t Shards, class E, std::size_t Rank, class Op, c
                                                  drawn.out.offset)
                        .expect("the output has no overlap");
         if constexpr (Under == Form::Parallel) {
-            return ::fixy::concurrent::write_pointwise_in_parallel<Shards>(ctx, parts, out, op, input_of(Is)...)
-                .is_ok();
+            return ::fixy::concurrent::write_pointwise_in_parallel(ctx, parts, out, op, input_of(Is)...).is_ok();
         } else {
             static_cast<void>(ctx);
             static_cast<void>(parts);
@@ -156,34 +155,43 @@ template <Form Under, std::size_t Shards, class E, std::size_t Rank, class Op, c
     return Written<E>{std::move(written), is_written};
 }
 
-// True when the parallel form with Shards shards writes the bits that
+// True when the parallel form on the parts writes the bits that
 // write_pointwise writes on the calling thread, over the views of a case.
-template <std::size_t Shards, class E, std::size_t Rank, std::size_t Inputs, class Op, class Parts>
+template <class E, std::size_t Rank, std::size_t Inputs, class Op, class Parts>
 [[nodiscard]] bool parallel_agrees(BgCtx const& ctx, Parts const& parts, Case<Rank, Inputs> const& drawn,
                                    Op op) noexcept {
     auto const alloc = eff::testing::test().alloc;
     auto const fill = [](std::size_t position) noexcept { return value_at<E>(position); };
     using Sequence = std::make_index_sequence<Inputs>;
-    Written<E> const expected = write_case<Form::OneThread, Shards>(
+    Written<E> const expected = write_case<Form::OneThread>(
         ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
         Sequence{});
-    Written<E> const parallel = write_case<Form::Parallel, Shards>(
+    Written<E> const parallel = write_case<Form::Parallel>(
         ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
         Sequence{});
     return expected.is_written && parallel.is_written
         && same_bits(::fixy::View<E const>{parallel.run.view()}, ::fixy::View<E const>{expected.run.view()});
 }
 
-// True when each count of shards agrees on the case: the waiting parts with
-// 1, 2, 3, 8 and 16 shards, and four independent parts on the host.
+// The waiting parts of a loop of count ranges, each on a thread of its own.
+[[nodiscard]] inline ::fixy::spawn::WaitingParts waiting_ranges(std::uint32_t count) noexcept {
+    return ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{count});
+}
+
+// True when each count of ranges agrees on the case: the waiting parts with
+// 1, 2, 3, 8 and 16 ranges, and four independent ranges on the host.
 template <class E, std::size_t Rank, std::size_t Inputs, class Op>
 [[nodiscard]] bool each_split_agrees(BgCtx const& ctx, Host const& host, Case<Rank, Inputs> const& drawn,
                                      Op op) noexcept {
-    auto const waiting = ::fixy::spawn::waiting_parts();
-    return parallel_agrees<1, E>(ctx, waiting, drawn, op) && parallel_agrees<2, E>(ctx, waiting, drawn, op)
-        && parallel_agrees<3, E>(ctx, waiting, drawn, op) && parallel_agrees<8, E>(ctx, waiting, drawn, op)
-        && parallel_agrees<16, E>(ctx, waiting, drawn, op)
-        && parallel_agrees<4, E>(ctx, ::fixy::spawn::independent_parts(host), drawn, op);
+    return parallel_agrees<E>(ctx, waiting_ranges(1), drawn, op)
+        && parallel_agrees<E>(ctx, waiting_ranges(2), drawn, op)
+        && parallel_agrees<E>(ctx, waiting_ranges(3), drawn, op)
+        && parallel_agrees<E>(ctx, waiting_ranges(8), drawn, op)
+        && parallel_agrees<E>(ctx, waiting_ranges(16), drawn, op)
+        && parallel_agrees<E>(ctx,
+                              ::fixy::spawn::independent_parts_of_ranges(::fixy::TestRunnerCtx{eff::testing::test()},
+                                                                         host, ::fixy::concurrent::RangeCount{4}),
+                              drawn, op);
 }
 
 using Plane = Layout<2>;

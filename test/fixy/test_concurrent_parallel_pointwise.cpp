@@ -115,8 +115,8 @@ void shape_mismatch(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcep
         auto out = ::fixy::mint_strided_view_mut(std::move(frame_run), out_layout.sizes.view(),
                                                  out_layout.strides.view(), out_layout.offset)
                        .expect("the output has no overlap");
-        return ::fixy::concurrent::write_pointwise_in_parallel<4>(ctx, ::fixy::spawn::waiting_parts(), out, Negate{},
-                                                                  input)
+        return ::fixy::concurrent::write_pointwise_in_parallel(ctx, test_parallel_pointwise::waiting_ranges(4), out,
+                                                               Negate{}, input)
             .is_err();
     });
     CRUCIBLE_TEST_ASSERT(test, is_refused);
@@ -133,7 +133,7 @@ void writing_input(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
     auto const fill = [](std::size_t position) noexcept { return value_at<float>(position); };
     Plane const layout{.sizes = {64, 96}, .strides = {96, 1}, .offset = 0};
     std::size_t const total = 64 * 96;
-    auto const waiting = ::fixy::spawn::waiting_parts();
+    auto const waiting = test_parallel_pointwise::waiting_ranges(4);
     auto [is_same, source] = ::fixy::with_mut(
         ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{total}, fill), [&](auto source_run) noexcept {
             auto input = ::fixy::mint_strided_view_mut(std::move(source_run), layout.sizes.view(),
@@ -147,8 +147,7 @@ void writing_input(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
                                                                  layout.strides.view(), layout.offset)
                                        .expect("the output has no overlap");
                         if (is_parallel) {
-                            return ::fixy::concurrent::write_pointwise_in_parallel<4>(ctx, waiting, out, Negate{},
-                                                                                      input)
+                            return ::fixy::concurrent::write_pointwise_in_parallel(ctx, waiting, out, Negate{}, input)
                                 .is_ok();
                         }
                         return ::foundation::core::write_pointwise(out, Negate{}, input).is_ok();
@@ -175,10 +174,10 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
                            {Plane{.sizes = {64, 96}, .strides = {1, 64}, .offset = 6144},
                             Plane{.sizes = {64, 96}, .strides = {96, 1}, .offset = 12288}},
                            18432};
-    Written<float> const expected = write_case<Form::OneThread, 4>(
-        ctx, ::fixy::spawn::waiting_parts(), dense, Add{},
-        ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
-        std::make_index_sequence<2>{});
+    Written<float> const expected =
+        write_case<Form::OneThread>(ctx, test_parallel_pointwise::waiting_ranges(4), dense, Add{},
+                                    ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
+                                    std::make_index_sequence<2>{});
     ::fixy::thread::ThreadOptions const options{
         .affinity =
             ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
@@ -196,9 +195,11 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
             auto out = ::fixy::mint_strided_view_mut(std::move(frame_run), dense.out.sizes.view(),
                                                      dense.out.strides.view(), dense.out.offset)
                            .expect("the output has no overlap");
-            return ::fixy::concurrent::write_pointwise_in_parallel<4>(
-                       ctx, ::fixy::spawn::waiting_parts_with_options(test, options), out, Add{}, input_of(0),
-                       input_of(1))
+            return ::fixy::concurrent::write_pointwise_in_parallel(
+                       ctx,
+                       ::fixy::spawn::waiting_parts_with_options(test, options)
+                           .with_ranges(::fixy::concurrent::RangeCount{4}),
+                       out, Add{}, input_of(0), input_of(1))
                 .is_ok();
         });
     CRUCIBLE_TEST_ASSERT(test, expected.is_written && is_written);
