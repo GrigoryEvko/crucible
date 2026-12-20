@@ -158,7 +158,7 @@ int check_each_forged_bit() {
     Secret<SipKeyBytes> key = mint_secret<SipKeyBytes>(reference_key());
     for (std::size_t bit = 0; bit < fc::sip_tag_bytes * 8; ++bit) {
         SipTag forged = good;
-        std::byte const flip = static_cast<std::byte>(1U << (bit % 8));
+        std::byte const flip = fc::bit_cast<std::byte>(fc::wrapping_narrow<std::uint8_t>(1U << (bit % 8)));
         auto const slot = fc::Index<fc::sip_tag_bytes>::check(bit / 8).expect("a byte of the tag");
         forged.set(slot, forged.at(slot) ^ flip);
         auto [kept, accepted] = sh::verify(std::move(key), longest, forged);

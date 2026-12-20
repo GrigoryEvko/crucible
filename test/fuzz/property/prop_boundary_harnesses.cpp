@@ -103,7 +103,8 @@ Input edited_seed(crucible::fuzz::prop::Draw& draw) noexcept {
         switch (draw.integer<std::uint32_t>(0, 4)) {
             case 0:
                 if (!bytes.is_empty())
-                    bytes.xor_at(at, static_cast<std::byte>(1U << draw.integer<std::uint32_t>(0, 7)));
+                    bytes.xor_at(at, ::fixy::bit_cast<std::byte>(::fixy::wrapping_narrow<std::uint8_t>(
+                                         1U << draw.integer<std::uint32_t>(0, 7))));
                 break;
             case 1:
                 if (!bytes.is_empty()) {
