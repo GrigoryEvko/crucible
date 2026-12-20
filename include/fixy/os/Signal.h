@@ -154,10 +154,15 @@ install_fatal_handlers(Ctx const& /*init*/, FatalReport report) noexcept {
 
 // The alternate signal stack of the calling thread, for the life of the
 // object (the alternate stack).  The destructor puts back the stack that the
-// thread had before, and then it unmaps the stack of the object.  The object
-// lives on the stack of its thread: it does not copy or move, and new
-// refuses it.  A failed map ends the process, as each failed allocation of
-// the tree does.
+// thread had before with sigaltstack, and only then the member region_
+// unmaps the stack of the object.  A thread of the thread door starts with no
+// alternate stack, because the kernel clears it for a thread of a clone with
+// CLONE_VM, so the put back is sigaltstack with SS_DISABLE before the unmap.
+// A signal after the end then runs on the stack of the thread, and no signal
+// meets the unmapped stack.  A thread whose sanitizer gave it an alternate
+// stack gets that stack back, which stays mapped.  The object lives on the
+// stack of its thread: it does not copy or move, and new refuses it.  A
+// failed map ends the process, as each failed allocation of the tree does.
 class ThreadSignalStack final {
 public:
     [[nodiscard]] static ThreadSignalStack install_on_calling_thread() noexcept { return ThreadSignalStack{}; }

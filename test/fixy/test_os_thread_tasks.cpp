@@ -1,14 +1,16 @@
 // Tests of the thread door of fixy/os/ThreadTasks.h.  Each test starts
 // threads through run_joined, run_beside or the run of a pipeline, and reads
 // back, on the started thread, what the C library reports for that thread:
-// the stack, the guard area, the name and the CPUs.  The tsan preset runs the
-// same binary.
+// the stack, the guard area, the name and the CPUs.  A thread also takes a
+// signal after the end of a ThreadSignalStack, and the handler runs on the
+// stack of the thread.  The tsan preset runs the same binary.
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/Signal.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ByteSeal.h>
@@ -107,6 +109,91 @@ namespace {
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[signal-after-stack-end]: the test reads sigaltstack and raises a signal on the stack of the thread, to show that the end of a thread signal stack leaves no alternate stack")
+#include <signal.h>
+
+namespace {
+
+// The frame address of the handler of the test signal, and whether the
+// alternate stack is off in the handler.  The handler runs on the thread that
+// raises the signal, before the raise returns.
+constinit ::foundation::core::Atomic<std::uintptr_t> handler_frame{0};
+constinit ::foundation::core::Atomic<bool> is_off_in_handler{false};
+
+void record_handler_stack(int /*signal*/) noexcept {
+    // The frame address of the machine, not the address of a local, which a
+    // sanitizer can move onto a stack of its own.
+    handler_frame.store_release(__builtin_bit_cast(std::uintptr_t, __builtin_frame_address(0)));
+    ::stack_t current{};
+    if (::sigaltstack(nullptr, &current) == 0) is_off_in_handler.store_release((current.ss_flags & SS_DISABLE) != 0);
+}
+
+// What the calling thread reads after the end of a ThreadSignalStack: the
+// range of the ended stack, the range of the stack of the thread, whether the
+// alternate stack is off after the end and in the handler of a signal after
+// the end, and the frame of that handler.
+struct SignalAfterStackEnd {
+    std::uintptr_t ended_first = 0;
+    std::uintptr_t ended_last = 0;
+    std::uintptr_t stack_first = 0;
+    std::uintptr_t stack_last = 0;
+    std::uintptr_t frame = 0;
+    bool is_off_after_end = false;
+    bool is_off_in_handler = false;
+    // The bytes after the two flags, so the facts hold no padding byte.
+    std::uint16_t rest_half = 0;
+    std::uint32_t rest_word = 0;
+};
+
+// Ends a ThreadSignalStack on a thread with no alternate stack, as a thread
+// of the door has at its start, and raises SIGUSR1 with a handler that asks
+// the alternate stack.  The current alternate stack, the one of the door or
+// of a sanitizer, is off for the probe and comes back after it.
+[[nodiscard]] SignalAfterStackEnd take_signal_after_stack_end() noexcept {
+    SignalAfterStackEnd facts{};
+    ::stack_t kept{};
+    static_cast<void>(::sigaltstack(nullptr, &kept));
+    kept.ss_flags &= ~SS_ONSTACK;
+    ::stack_t off{};
+    off.ss_flags = SS_DISABLE;
+    static_cast<void>(::sigaltstack(&off, nullptr));
+    {
+        [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
+            ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
+        ::stack_t inside{};
+        static_cast<void>(::sigaltstack(nullptr, &inside));
+        facts.ended_first = __builtin_bit_cast(std::uintptr_t, inside.ss_sp);
+        facts.ended_last = facts.ended_first + inside.ss_size;
+    }
+    ::stack_t after{};
+    static_cast<void>(::sigaltstack(nullptr, &after));
+    facts.is_off_after_end = (after.ss_flags & SS_DISABLE) != 0;
+    struct ::sigaction action{};
+    struct ::sigaction previous{};
+    action.sa_handler = &record_handler_stack;
+    action.sa_flags = SA_ONSTACK;
+    static_cast<void>(::sigemptyset(&action.sa_mask));
+    static_cast<void>(::sigaction(SIGUSR1, &action, &previous));
+    static_cast<void>(::pthread_kill(::pthread_self(), SIGUSR1));
+    static_cast<void>(::sigaction(SIGUSR1, &previous, nullptr));
+    facts.frame = handler_frame.load_acquire();
+    facts.is_off_in_handler = is_off_in_handler.load_acquire();
+    ::pthread_attr_t attributes{};
+    if (::pthread_getattr_np(::pthread_self(), &attributes) == 0) {
+        void* first = nullptr;
+        std::size_t bytes = 0;
+        static_cast<void>(::pthread_attr_getstack(&attributes, &first, &bytes));
+        static_cast<void>(::pthread_attr_destroy(&attributes));
+        facts.stack_first = __builtin_bit_cast(std::uintptr_t, first);
+        facts.stack_last = facts.stack_first + bytes;
+    }
+    static_cast<void>(::sigaltstack(&kept, nullptr));
+    return facts;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 namespace {
 
 namespace eff = ::foundation::effects;
@@ -132,6 +219,21 @@ constinit thread_local bool is_main_thread = false;
 
 [[nodiscard]] bool have_same_name(ThreadFacts const& left, ThreadFacts const& right) noexcept {
     return left.name_low == right.name_low && left.name_high == right.name_high;
+}
+
+// The end of a thread signal stack leaves the thread with no alternate stack,
+// so a signal after the end runs on the stack of the thread, outside the
+// unmapped stack.  The thread door ends its signal stack so, after the body
+// and before the end of the thread.
+void test_a_signal_after_the_end_of_a_signal_stack_runs_on_the_thread_stack() {
+    auto [facts] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {
+                       return take_signal_after_stack_end();
+                   }).expect("the host starts the thread of the probe");
+    CRUCIBLE_FATAL_INVARIANT(facts.ended_first != 0 && facts.ended_last > facts.ended_first);
+    CRUCIBLE_FATAL_INVARIANT(facts.is_off_after_end && facts.is_off_in_handler);
+    CRUCIBLE_FATAL_INVARIANT(facts.frame != 0);
+    CRUCIBLE_FATAL_INVARIANT(facts.frame >= facts.stack_first && facts.frame < facts.stack_last);
+    CRUCIBLE_FATAL_INVARIANT(facts.frame < facts.ended_first || facts.frame >= facts.ended_last);
 }
 
 // Two bodies that wait on each other end only if they run at the same
@@ -788,5 +890,6 @@ int main() {
     test_the_start_policy_of_each_starter_policy();
     test_a_real_time_starter_starts_ordinary_threads();
     test_an_ordinary_starter_keeps_its_policy();
+    test_a_signal_after_the_end_of_a_signal_stack_runs_on_the_thread_stack();
     return 0;
 }
