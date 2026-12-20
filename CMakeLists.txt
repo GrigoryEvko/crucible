@@ -472,6 +472,7 @@ add_library(foundation STATIC
   src/foundation/os/SpinHint.cpp
   src/foundation/os/Syscall.cpp
   src/foundation/os/ThreadExit.cpp
+  src/foundation/os/Vdso.cpp
   src/foundation/os/WaitBudget.cpp
   src/foundation/os/WaitEngine.cpp
   src/foundation/os/WakeWord.cpp

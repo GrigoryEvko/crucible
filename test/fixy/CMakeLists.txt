@@ -2579,6 +2579,14 @@ fixy_neg_compile_test(neg_os_refuse_decommits_context_not_test
 fixy_neg_compile_test(neg_os_refuse_decommits_without_key
   "no matching function for call to .foundation::os::Reservation::refuse_decommits\\(\\)."
   "candidate expects 1 argument, 0 provided")
+# The test door of a planted clock takes a context that owns Test, and the
+# vDSO door plants a clock only with the key of that door.
+fixy_neg_compile_test(neg_os_plant_clock_context_not_test
+  "no matching function for call to .plant_clock\\("
+  "required for the satisfaction of .CtxPlantsClock<Ctx>.")
+fixy_neg_compile_test(neg_os_plant_vdso_clock_without_key
+  "could not convert .foundation::core::none. from .const foundation::core::NoValue."
+  "to .foundation::os::VdsoClockPlantKey.")
 # The mint of the purger of the host takes a context that admits madvise and
 # owns Alloc, and a decay time of the type of nanoseconds.
 fixy_neg_compile_test(neg_os_chunk_purger_mint_on_foreground

@@ -9041,6 +9041,13 @@ foundation_test(test_os_file_reads)
 # live read, whose facts agree with its presence.
 foundation_test(test_os_hypervisor)
 
+# The vDSO door: the parse of ELF images that the test builds with the records
+# of <elf.h>, with the refusal of each broken image, the parse of the vDSO of
+# the process, a clock read of the vDSO between two reads of the system call,
+# and the CPU of a pinned thread through the vDSO and through the system call.
+foundation_test(test_os_vdso)
+target_link_libraries(test_os_vdso PRIVATE fixy)
+
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of
 # a child for a number out of the range, so the test links fixy.
