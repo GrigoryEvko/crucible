@@ -193,8 +193,9 @@ struct {
     __type(value, __u64);
 } switch_ts SEC(".maps");
 
-/* Userspace fills this map with the tids of the target process, at load time
- * for the main thread and again as threads are created. */
+/* The load puts one tid in this map, the tid of the thread that loads the
+ * hub, and no later thread enters it.  So each count that reads this map
+ * covers that one thread. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);

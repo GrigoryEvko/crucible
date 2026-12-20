@@ -3187,6 +3187,7 @@ struct BpfField {
 // touched (memory → sync → I/O → thread mgmt), finally reliability.
 inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
     // Scheduling interference.
+    // preempt and voluntary count the switches of one thread, the thread that loaded the sense hub.
     BpfField{"preempt", ::crucible::perf::SCHED_CTX_INVOL, BpfUnit::Count},
     BpfField{"voluntary", ::crucible::perf::SCHED_CTX_VOL, BpfUnit::Count},
     BpfField{"migrate", ::crucible::perf::SCHED_MIGRATIONS, BpfUnit::Count},
