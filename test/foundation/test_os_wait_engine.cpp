@@ -201,6 +201,40 @@ void test_the_core_counter_wait(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, parks == 1);
 }
 
+// The object that the lent wait gives to each call: the reads of the
+// predicate, the parks, and the flag that a park sets.
+struct LentTurns {
+    std::uint64_t reads = 0;
+    std::uint64_t parks = 0;
+    bool is_set = false;
+};
+
+// The lent wait gives the object of the caller to each call of the predicate
+// and of the park.  At the zero budget it reads the predicate, parks once,
+// and reads the predicate again, and a predicate that holds at once parks
+// never.
+void test_the_lent_wait(TestRunnerCtx const& test) {
+    auto const reads_the_flag = [](LentTurns& turns) noexcept {
+        ++turns.reads;
+        return turns.is_set;
+    };
+    auto const sets_in_a_park = [](LentTurns& turns) noexcept {
+        ++turns.parks;
+        turns.is_set = true;
+        return os::ParkOutcome::woke;
+    };
+    LentTurns parked{};
+    CRUCIBLE_TEST_ASSERT(
+        test, os::WaitEngine::spin_then_park_lent(os::WaitBudget::zero(), parked, reads_the_flag, sets_in_a_park)
+                  == os::WaitOutcome::held);
+    CRUCIBLE_TEST_ASSERT(test, parked.reads == 2 && parked.parks == 1);
+    LentTurns held{.reads = 0, .parks = 0, .is_set = true};
+    CRUCIBLE_TEST_ASSERT(test,
+                         os::WaitEngine::spin_then_park_lent(budget_with_gap(500), held, reads_the_flag, sets_in_a_park)
+                             == os::WaitOutcome::held);
+    CRUCIBLE_TEST_ASSERT(test, held.reads == 1 && held.parks == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -214,6 +248,7 @@ int main() {
     test_a_park_that_gives_up(test);
     test_the_back_off_doubles_to_its_cap(test);
     test_the_core_counter_wait(test);
+    test_the_lent_wait(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");
     return 0;
 }

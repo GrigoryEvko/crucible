@@ -8,6 +8,10 @@
 //   WaitOutcome                    the end of a wait: held or gave_up
 //   WaitEngine::spin_then_park(budget, predicate, park)
 //                                  the wait with the counter of the core
+//   WaitEngine::spin_then_park_lent(budget, lent, predicate, park)
+//                                  the same wait, which lends an object of
+//                                  the caller to each call of the predicate
+//                                  and of the park
 //   WaitEngine::spin_then_park_with_counter(counter, budget, predicate, park)
 //                                  the same wait with a counter of a test:
 //                                  the test door that fakes each gap
@@ -125,6 +129,13 @@ concept WaitPredicate = std::is_nothrow_invocable_r_v<bool, Predicate&>;
 template <class Park>
 concept WaitPark = std::is_nothrow_invocable_r_v<ParkOutcome, Park&>;
 
+// A predicate and a park of a wait that borrow one object of the caller: a
+// call with a reference to the LENT object (lent).
+template <class Predicate, class Lent>
+concept LentWaitPredicate = std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&>;
+template <class Park, class Lent>
+concept LentWaitPark = std::is_nothrow_invocable_r_v<ParkOutcome, Park&, Lent&>;
+
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
 
@@ -150,6 +161,20 @@ public:
         auto read = []() noexcept { return EngineCounter::read_(); };
         if (spin_(read, budget, predicate)) return WaitOutcome::held;
         return park_(predicate, park);
+    }
+
+    // The wait with the counter of the core and an object that the caller
+    // lends to each call of the predicate and of the park (lent).  A
+    // predicate that reads a linear object of its caller, such as the handle
+    // of a channel, takes the object as a parameter, so no closure holds a
+    // reference to it.  Complexity: the complexity of spin_then_park.
+    template <class Lent, class Predicate, class Park>
+        requires LentWaitPredicate<Predicate, Lent> && LentWaitPark<Park, Lent>
+    [[nodiscard]] static WaitOutcome spin_then_park_lent(WaitBudget const& budget, Lent& lent, Predicate& predicate,
+                                                         Park& park) noexcept {
+        auto read = []() noexcept { return EngineCounter::read_(); };
+        if (spin_(read, budget, predicate, lent)) return WaitOutcome::held;
+        return park_(predicate, park, lent);
     }
 
     // The wait with a counter of a test, which fakes the time between two
@@ -181,10 +206,12 @@ public:
     }
 
 private:
-    // True when the predicate held before the spin ended (spin).
-    template <class Read, class Predicate>
-    [[nodiscard]] static bool spin_(Read& read, WaitBudget const& budget, Predicate& predicate) noexcept {
-        if (predicate()) return true;
+    // True when the predicate held before the spin ended (spin).  Each call
+    // of the predicate gets the lent objects, none or one (lent).
+    template <class Read, class Predicate, class... Lent>
+    [[nodiscard]] static bool spin_(Read& read, WaitBudget const& budget, Predicate& predicate,
+                                    Lent&... lent) noexcept {
+        if (predicate(lent...)) return true;
         std::uint64_t const spin = budget.spin_ticks().raw();
         if (spin == 0) return false;
         std::uint64_t const gap = budget.gap_ticks().raw();
@@ -195,7 +222,7 @@ private:
         for (;;) {
             for (std::uint32_t turn = 0; turn < check; ++turn) {
                 spin_turn(arm);
-                if (predicate()) return true;
+                if (predicate(lent...)) return true;
             }
             std::uint64_t const now = read();
             if (gap != 0 && now - last > gap) [[unlikely]] {
@@ -207,11 +234,14 @@ private:
     }
 
     // The parks after a spin that ended with no predicate that holds (park).
-    template <class Predicate, class Park>
-    [[nodiscard]] static WaitOutcome park_(Predicate& predicate, Park& park) noexcept {
+    // Each call of the predicate and of the park gets the lent objects.
+    template <class Predicate, class Park, class... Lent>
+    [[nodiscard]] static WaitOutcome park_(Predicate& predicate, Park& park, Lent&... lent) noexcept {
         for (;;) {
-            if (park() == ParkOutcome::gave_up) return predicate() ? WaitOutcome::held : WaitOutcome::gave_up;
-            if (predicate()) return WaitOutcome::held;
+            if (park(lent...) == ParkOutcome::gave_up) {
+                return predicate(lent...) ? WaitOutcome::held : WaitOutcome::gave_up;
+            }
+            if (predicate(lent...)) return WaitOutcome::held;
         }
     }
 };
