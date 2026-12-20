@@ -95,6 +95,15 @@ void test_the_wait_budget_of_the_rate() {
 
     static_assert(spin::ticks_of(one_ghz, fos::WaitNanoseconds{~std::uint64_t{0}}).raw()
                   == spin::ticks_of(one_ghz, kLargestBudget).raw());
+
+    // A cap below the spin bounds it, a cap above it leaves it, and a cap of
+    // zero parks at once.  The check and the gap stay the ones of the budget.
+    constexpr fos::WaitBudget capped = spin::capped_spin_of(measured_nothing, CounterTicks{1000});
+    static_assert(capped.spin_ticks().raw() == 1000 && capped.gap_ticks() == measured_nothing.gap_ticks()
+                  && capped.check_pauses() == measured_nothing.check_pauses());
+    static_assert(spin::capped_spin_of(measured_nothing, CounterTicks{~std::uint64_t{0}}).spin_ticks()
+                  == measured_nothing.spin_ticks());
+    static_assert(spin::capped_spin_of(measured_nothing, CounterTicks{0}).spin_ticks().raw() == 0);
 }
 
 // The start-up hook gave the process a rate between 1 MHz and 10 GHz.
@@ -116,6 +125,14 @@ void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(
         budget == spin::wait_budget_of(spin::wait_facts_of_process(nondet), spin::tick_rate_of_process(nondet)));
     CRUCIBLE_FATAL_INVARIANT(budget.spin_ticks().raw() > 0 && budget.has_sign());
+
+    // The capped budget of the process spins at most its cap, and a cap of
+    // zero gives no spin.
+    ::foundation::os::WaitBudget const capped = spin::wait_budget_capped_at(nondet, SpinBudget{100});
+    CRUCIBLE_FATAL_INVARIANT(capped.spin_ticks().raw()
+                             <= spin::ticks_of(spin::tick_rate_of_process(nondet), SpinBudget{100}).raw());
+    CRUCIBLE_FATAL_INVARIANT(capped.gap_ticks() == budget.gap_ticks());
+    CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{0}).spin_ticks().raw() == 0);
 }
 
 // A budget of zero gives a deadline that passed, and the largest budget a

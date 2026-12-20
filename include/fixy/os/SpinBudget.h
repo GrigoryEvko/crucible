@@ -265,6 +265,26 @@ namespace detail {
     return detail::read_wait_budget_();
 }
 
+// The budget with a spin of at most cap: the spin of the budget or the cap,
+// the less, with the check and the gap of the budget.  A cap of zero gives no
+// spin, so the waiter parks at once.
+[[nodiscard]] constexpr ::foundation::os::WaitBudget capped_spin_of(::foundation::os::WaitBudget const& budget,
+                                                                    CounterTicks cap) noexcept {
+    ::foundation::os::SpinCounterTicks const spin =
+        budget.spin_ticks().raw() < cap.raw() ? budget.spin_ticks() : ::foundation::os::SpinCounterTicks{cap.raw()};
+    return ::foundation::os::WaitBudget::of(spin, budget.check_pauses(), budget.gap_ticks());
+}
+
+// The wait budget of the process with a spin of at most cap, for a waiter
+// that names a bound of its own, such as the policy SpinThenPark of
+// fixy/concurrent/EventCount.h.  So the facts of the host shorten the spin,
+// and the sign of a lost core ends it, but no spin passes the cap.  The
+// budget is a fact of the host, so the read takes the bare tag of Nondet.
+[[nodiscard]] inline ::foundation::os::WaitBudget wait_budget_capped_at(eff::cap::Nondet nondet,
+                                                                        SpinBudget cap) noexcept {
+    return capped_spin_of(wait_budget_of_process(nondet), ticks_of(tick_rate_of_process(nondet), cap));
+}
+
 // The wait facts of the process (wait facts of the process): each fact
 // that a source measured, or none.  The facts are facts of the host, so the
 // read takes the bare tag of Nondet.
