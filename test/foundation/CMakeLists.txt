@@ -6246,6 +6246,41 @@ else()
   foundation_test(test_core_fma test_core_fma.cpp fma_unit_baseline.cpp fma_unit_wide.cpp)
 endif()
 
+# The memory forms of foundation/os/MemoryForms.h and the C symbols of
+# src/foundation/os/Memory.cpp, against a loop of one byte (memory_checks.h).
+# On x86_64 three more units run the forms of x86-64, x86-64-v2 and
+# x86-64-v4, so each build tests the forms of each level.  The program calls
+# the unit of x86-64-v4 only on a host of that level.  The baseline unit comes
+# first on the link line, so the link keeps its copy of each shared body.
+# Each unit compiles with -fno-tree-loop-distribute-patterns, so each loop of
+# a form stays the loop of its level and turns into no call of memmove.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foundation_test(test_os_memory memory_unit_baseline.cpp test_os_memory.cpp memory_unit_v2.cpp memory_unit_wide.cpp)
+  set_source_files_properties(memory_unit_baseline.cpp PROPERTIES COMPILE_OPTIONS
+                                                                  "-march=x86-64;-fno-tree-loop-distribute-patterns")
+  set_source_files_properties(memory_unit_v2.cpp PROPERTIES COMPILE_OPTIONS
+                                                            "-march=x86-64-v2;-fno-tree-loop-distribute-patterns")
+  set_source_files_properties(memory_unit_wide.cpp PROPERTIES COMPILE_OPTIONS
+                                                              "-march=x86-64-v4;-fno-tree-loop-distribute-patterns")
+  set_source_files_properties(test_os_memory.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-loop-distribute-patterns)
+  target_compile_definitions(test_os_memory PRIVATE CRUCIBLE_TEST_HAS_LEVEL_UNITS=1)
+else()
+  foundation_test(test_os_memory)
+  set_source_files_properties(test_os_memory.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-loop-distribute-patterns)
+  target_compile_definitions(test_os_memory PRIVATE CRUCIBLE_TEST_HAS_LEVEL_UNITS=0)
+endif()
+
+# A copy past a block through the memmove of the base ends with the report of
+# AddressSanitizer, whose first frame is in the program and not in the
+# interceptor of libasan.  So the hidden symbol of the base wins over the
+# interceptor, and ASan checks each access of its forms.  ASan names an
+# unaligned read of 16 bytes that crosses into the red zone an unknown crash.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
+  foundation_test(test_os_memory_overrun)
+  set_tests_properties(test_os_memory_overrun PROPERTIES PASS_REGULAR_EXPRESSION
+                       "AddressSanitizer: (heap-buffer-overflow|unknown-crash)[^\n]*\n[^\n]*\n *#0 [^\n]*(test_os_memory_overrun|MemoryForms[.]h|Memory[.]cpp)")
+endif()
+
 foundation_neg_compile_test(neg_core_view_windows_zero_width
   "no matching function for call to .foundation::core::View<int>::windows<0>\\(\\)."
   "required for the satisfaction of .ViewExtent<T, Width>. \\[with T = int; Width = 0\\]")

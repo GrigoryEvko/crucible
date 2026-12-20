@@ -482,6 +482,22 @@ add_library(foundation STATIC
 target_include_directories(foundation PUBLIC include/)
 target_link_libraries(foundation PUBLIC crucible_dialect)
 
+# The C symbols memcpy, memmove, memset and memcmp of the base
+# (src/foundation/os/Memory.cpp).  Each program and each shared library that
+# links foundation takes the library as a whole archive, so the four hidden
+# definitions are a regular object of its link.  A regular object wins over
+# glibc and over the interceptors of libasan and libtsan, which the driver
+# puts first on the line, where a member of a plain archive would lose to
+# them.  The unit compiles with -ffreestanding and
+# -fno-tree-loop-distribute-patterns, so GCC turns no loop of a form into a
+# call of the symbol that the form implements.  A static library that links
+# foundation has no link step, so it holds no copy of the four symbols.
+add_library(foundation_memory STATIC src/foundation/os/Memory.cpp)
+target_include_directories(foundation_memory PRIVATE include/)
+target_link_libraries(foundation_memory PRIVATE crucible_dialect)
+target_compile_options(foundation_memory PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns)
+target_link_libraries(foundation INTERFACE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
+
 # The handler sources of foundation: the contract handler, the formatter that
 # the handler writes with, the tracer probe that the handler calls with its
 # file door, the door of the paths of the process that the file door opens

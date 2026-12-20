@@ -5697,6 +5697,17 @@ fixy_neg_compile_test(neg_mpmc_ring_capacity_past_the_step_bound
 fixy_test(test_concurrent_barrier)
 set_tests_properties(test_concurrent_barrier PROPERTIES PROCESSORS 25)
 
+# Two threads copy into one block with no order through the memmove of the
+# base.  ThreadSanitizer reports the race with its first frame in the form
+# of the base, and not in the interceptor of libtsan.  So the hidden symbol of
+# the base wins over the interceptor, and TSan checks each access of its
+# forms.
+if(CRUCIBLE_TSAN)
+  fixy_test(test_os_memory_race)
+  set_tests_properties(test_os_memory_race PROPERTIES PASS_REGULAR_EXPRESSION
+                       "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(MemoryForms[.]h|Memory[.]cpp)")
+endif()
+
 # The ring of lanes gives the same merged stream under each schedule.  Each
 # run starts four producer threads and a consumer thread.
 fixy_test(test_lane_ring)
