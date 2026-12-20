@@ -1564,6 +1564,10 @@ inline bool counts_in_unit(const Place& place) {
 // a finding of the kind replace-pending, or null.  The finding of a check in
 // progress waits for the end of that check (the waiting checks).  A place that
 // no file of the scope owns has no line in a report, so it gives no finding.
+// One member splice reaches the plugin two times, through the splice event at
+// its opening bracket and through the SPLICE_EXPR of the body at its closing
+// bracket.  So the key of a member splice holds its line and no column, and the
+// finding keeps the column of the first report.
 inline void add_finding(Kind kind, const AdmitRow* pending, const Place& place, const std::string& entity) {
     if (place.file == nullptr) {
         return;
@@ -1573,8 +1577,9 @@ inline void add_finding(Kind kind, const AdmitRow* pending, const Place& place, 
         return;
     }
     std::string kind_spelling = pending != nullptr ? pending->pending_kind : std::string(kind_name(kind));
-    std::string key = kind_spelling + ' ' + place.file->relative + ':' + std::to_string(place.line) + ':'
-                    + std::to_string(place.column) + (is_name_kind(kind) ? ' ' + entity : std::string{});
+    std::string column = kind == Kind::member_splice ? std::string{} : ':' + std::to_string(place.column);
+    std::string key = kind_spelling + ' ' + place.file->relative + ':' + std::to_string(place.line) + column
+                    + (is_name_kind(kind) ? ' ' + entity : std::string{});
     if (!state.finding_keys.insert(key).second) {
         return;
     }
