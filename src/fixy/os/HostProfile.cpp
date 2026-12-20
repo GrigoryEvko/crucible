@@ -22,7 +22,7 @@ namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
 // The version of the text of a profile.
-constexpr TextView kHeader{"crucible-host-profile 2"};
+constexpr TextView kHeader{"crucible-host-profile 3"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -33,12 +33,13 @@ constexpr std::uint32_t kDieHandoff = 120;
 constexpr std::uint32_t kNodeHandoff = 200;
 
 // The defaults of the bandwidth of each scope, in megabytes per second (the
-// defaults).
-constexpr StreamBandwidth kCoreBandwidth{MegabytesPerSecond{8000}, MegabytesPerSecond{4000}, MegabytesPerSecond{4000}};
-constexpr StreamBandwidth kDieBandwidth{MegabytesPerSecond{30000}, MegabytesPerSecond{15000},
-                                        MegabytesPerSecond{15000}};
-constexpr StreamBandwidth kNodeBandwidth{MegabytesPerSecond{60000}, MegabytesPerSecond{30000},
-                                         MegabytesPerSecond{30000}};
+// defaults).  No calibration measured them, so each has a count of 0 threads.
+constexpr StreamBandwidth kCoreBandwidth{
+    .read = MegabytesPerSecond{8000}, .write = MegabytesPerSecond{4000}, .copy = MegabytesPerSecond{4000}};
+constexpr StreamBandwidth kDieBandwidth{
+    .read = MegabytesPerSecond{30000}, .write = MegabytesPerSecond{15000}, .copy = MegabytesPerSecond{15000}};
+constexpr StreamBandwidth kNodeBandwidth{
+    .read = MegabytesPerSecond{60000}, .write = MegabytesPerSecond{30000}, .copy = MegabytesPerSecond{30000}};
 
 // The names of the scopes and of the wait arms in the text, in the order of
 // their enumerators.
@@ -402,6 +403,8 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
         out.add(TextView{"\nbandwidth "});
         out.add(name);
         out.add(TextView{" "});
+        out.add_number(bandwidth.threads.raw());
+        out.add(TextView{" "});
         out.add_number(bandwidth.read.raw());
         out.add(TextView{" "});
         out.add_number(bandwidth.write.raw());
@@ -493,21 +496,25 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
         read_handoff_row(state, profile, split.tail);
     } else if (split.head == TextView{"bandwidth"}) {
         Split const scope = split_word(split.tail);
-        ParsedNumber const read = number_of(scope.tail);
+        ParsedNumber const thread = number_of(scope.tail);
+        ParsedNumber const read = number_of(thread.tail);
         ParsedNumber const write = number_of(read.tail);
         ParsedNumber const copy = number_of(write.tail);
         Option<std::size_t> const position = position_of(kScopeNames, scope.head);
+        Option<std::uint32_t> const threads = small_number(thread.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const reads = small_number(read.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const writes = small_number(write.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const copies = small_number(copy.value, std::uint64_t{1} << 32);
-        if (position.is_none() || reads.is_none() || writes.is_none() || copies.is_none() || copy.tail.size() != 0) {
+        if (position.is_none() || threads.is_none() || reads.is_none() || writes.is_none() || copies.is_none()
+            || copy.tail.size() != 0) {
             state.is_malformed = true;
             return;
         }
         profile.set_bandwidth(static_cast<BandwidthScope>(Option<std::size_t>{position}.value_or(0)),
-                              StreamBandwidth{MegabytesPerSecond{Option<std::uint32_t>{reads}.value_or(0)},
-                                              MegabytesPerSecond{Option<std::uint32_t>{writes}.value_or(0)},
-                                              MegabytesPerSecond{Option<std::uint32_t>{copies}.value_or(0)}});
+                              StreamBandwidth{.threads = StreamThreads{Option<std::uint32_t>{threads}.value_or(0)},
+                                              .read = MegabytesPerSecond{Option<std::uint32_t>{reads}.value_or(0)},
+                                              .write = MegabytesPerSecond{Option<std::uint32_t>{writes}.value_or(0)},
+                                              .copy = MegabytesPerSecond{Option<std::uint32_t>{copies}.value_or(0)}});
     } else if (split.head == TextView{"wait"}) {
         Split const arm = split_word(split.tail);
         Option<std::size_t> const position = position_of(kArmNames, arm.head);

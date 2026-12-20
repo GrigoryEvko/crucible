@@ -2629,8 +2629,11 @@ inline constexpr StatedZero kZeros[] = {
      "the tag of a bandwidth in megabytes per second: it holds no value and makes no claim"},
     {^^::fixy::topology::MegahertzTag, "the tag of a clock in megahertz: it holds no value and makes no claim"},
     {^^::fixy::topology::ProfileGroupTag, "the tag of a group of a host profile: it holds no value and makes no claim"},
+    {^^::fixy::topology::StreamThreadsTag,
+     "the tag of a count of the threads of a bandwidth: it holds no value and makes no claim"},
     {^^::fixy::topology::StreamBandwidth,
-     "the bandwidth of three streams of a host profile: a plain value that makes no claim"},
+     "the bandwidth of three streams of a host profile and the count of its threads: a plain value that makes no "
+     "claim"},
     {^^::fixy::topology::HostIdentity,
      "the identity of the host of a profile: a plain value that makes no claim and is never a template argument of "
      "a kernel signature"},

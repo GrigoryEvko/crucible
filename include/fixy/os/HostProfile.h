@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 2
+//       crucible-host-profile 3
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -54,9 +54,9 @@
 //       group 1 8-15
 //       handoff 0 41 182
 //       handoff 1 182 40
-//       bandwidth core 20000 15000 12000
-//       bandwidth die 60000 40000 35000
-//       bandwidth node 300000 200000 180000
+//       bandwidth core 1 20000 15000 12000
+//       bandwidth die 16 60000 40000 35000
+//       bandwidth node 32 300000 200000 180000
 //       wait pause 31
 //       futex-wake 4200
 //       interference 128
@@ -69,7 +69,10 @@
 //       end
 //
 //   The units are nanoseconds, megabytes per second, bytes and megahertz.  A
-//   wait arm, the futex wake, the clock and the trust are optional lines.  The
+//   bandwidth line gives the count of its threads before its three rates.  A
+//   calibration on fewer CPUs than a scope holds measures the CPUs that it
+//   has, so the count tells which measure a rate is.  A wait arm, the futex
+//   wake, the clock and the trust are optional lines.  The
 //   trust is the line covered, the CPUs that the calibration measured, and a
 //   line for each level that it measured.  A level that the file omits stays
 //   declared.  The trust speaks only for the covered CPUs (the coverage of
@@ -78,8 +81,9 @@
 //
 // Version
 //   The first line names the version of the format.  A file of another
-//   version, such as a file of version 1 with no trust lines, reads as no
-//   profile, so the load gives the defaults and never misreads a file.
+//   version, such as a file of version 2 with no count of threads in its
+//   bandwidth lines, reads as no profile, so the load gives the defaults and
+//   never misreads a file.
 
 #include <fixy/Core.h>
 #include <fixy/os/Environment.h>
@@ -106,8 +110,15 @@ using Megahertz = ::foundation::core::Id<MegahertzTag, std::uint32_t>;
 struct ProfileGroupTag final {};
 using ProfileGroup = ::foundation::core::Id<ProfileGroupTag, std::uint16_t>;
 
-// The bandwidth of one stream of reads, of writes and of copies.
+// The count of the threads that measured a stream bandwidth.  A count of 0
+// names a default, which no calibration measured.
+struct StreamThreadsTag final {};
+using StreamThreads = ::foundation::core::Id<StreamThreadsTag, std::uint32_t>;
+
+// The bandwidth of one stream of reads, of writes and of copies, and the
+// count of the threads that measured it, one on each CPU.
 struct StreamBandwidth {
+    StreamThreads threads{0};
     MegabytesPerSecond read{0};
     MegabytesPerSecond write{0};
     MegabytesPerSecond copy{0};

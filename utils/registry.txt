@@ -99,6 +99,7 @@ path test/compile_cost/check_door_cost.py | a test of the compile cost of one ca
 path test/fixy/check_fp_fma.py | a test of the fma instructions of the probes of exp, log and erf of fixy/fp at x86-64-v3 and x86-64-v4, as a C++ test executable is.  It is outside the utils system
 path test/fixy/storage_float/make_torch_tables.py | the writer of the PyTorch tables of the storage float test, which a person runs one time with the Python of .venv-torch.  It is outside the utils system
 path test/harness/check_output.py | a test of three C++ probes of the product, as a C++ test executable is.  It is outside the utils system
+path test/host_calibrate/check_one_core.py | a test of the calibration of the host profile on one CPU, as on a claim of one core, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_alloc_loops.py | a test of the loops of one block of the refill and the flush of the allocator, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_frames.py | a test of the frames of the entry blocks of the hot paths, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_session_send.py | a test of the steady loop of a session send on a local handle, as a C++ test executable is.  It is outside the utils system

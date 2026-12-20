@@ -16,13 +16,15 @@
 //               groups come from the latencies: the lowest core left seeds a
 //               group, and each core within 1.5 times the nearest core of the
 //               seed joins it.
-//   bandwidth   the stream bandwidth of one core, of the cores of the first
-//               die and of the cores of the first node: each thread reads,
-//               writes and copies a buffer of its own that it allocates and
-//               touches on its core, so the pages are local.  The die takes
-//               at most 16 threads and the node at most 32, one on each core.
-//               The bandwidth is the bytes of all threads over the time of the
-//               slowest thread.
+//   bandwidth   the stream bandwidth of the first core of the run, of the
+//               cores of its die and of the cores of its node: each thread
+//               reads, writes and copies a buffer of its own that it
+//               allocates and touches on its core, so the pages are local.
+//               The die takes at most 16 threads and the node at most 32, one
+//               on each core.  A run on fewer cores, such as a claim of one
+//               core, measures the cores that it has, and the profile states
+//               the count of the threads of each scope.  The bandwidth is the
+//               bytes of all threads over the time of the slowest thread.
 //   wait        the time of one PAUSE on x86_64 (one YIELD on aarch64), and
 //               for each word arm that the core offers, the median wake
 //               latency of a handoff in one group that waits with the arm.
@@ -112,9 +114,13 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 constexpr std::size_t kRoundsPerBatch = 256;
 constexpr std::size_t kBatches = 33;
 
-// The bandwidth: the bytes of all threads of one scope, and the passes of
-// each stream.
+// The bandwidth: the bytes of all threads of one scope, the most bytes of one
+// thread, and the passes of each stream.  A thread streams its part of
+// kScopeBytes, at most kThreadBytes.  That is eight times the largest L3
+// cache of one group of the bench hosts, 32 MiB, so each stream leaves the
+// caches, and a scope of few threads does not hold the whole scope.
 constexpr std::size_t kScopeBytes = std::size_t{1} << 30;
+constexpr std::size_t kThreadBytes = std::size_t{1} << 28;
 constexpr std::size_t kPasses = 4;
 
 // The most threads of a die and of a node.
@@ -345,47 +351,65 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
     return MegabytesPerSecond{::fixy::narrow<std::uint32_t>(bytes * 1000 / nanoseconds).value_or(0xFFFFFFFF)};
 }
 
-// The bandwidth of Count threads, one on each of the first Count CPUs of the
-// list, each with its part of kScopeBytes.
-template <std::size_t Count, std::size_t... Is>
-[[nodiscard]] StreamBandwidth measure_threads(::fixy::FixedList<::fixy::CpuIndex, kNodeThreads> const& cpus,
-                                              std::index_sequence<Is...> /*threads*/) noexcept {
-    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+// The bandwidth of one thread on each CPU of the list, each with its part of
+// kScopeBytes, at most kThreadBytes.  The slowest thread of each stream gives
+// the time of the stream.  Bound bounds the storage of the threads, and the
+// list gives their count, so a list of fewer CPUs measures the CPUs that it
+// holds, and the bandwidth states that count.  Complexity: one start and one
+// join for each CPU of the list.
+template <std::size_t Bound>
+[[nodiscard]] StreamBandwidth measure_threads(::fixy::FixedList<::fixy::CpuIndex, Bound> const& cpus) noexcept {
+    CRUCIBLE_PRE(cpus.size() > 0);
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    std::size_t const count = cpus.size();
+    std::size_t const words = ::fixy::min(kScopeBytes / count, kThreadBytes) / sizeof(std::uint64_t);
     ::fixy::Atomic<std::uint64_t> arrivals{0};
-    std::size_t const words = kScopeBytes / sizeof(std::uint64_t) / Count;
-    auto const body_of = [&arrivals, &cpus, words](std::size_t position) noexcept {
-        ::fixy::CpuIndex const cpu = *cpus.view().get(position).expect("a thread of the list");
-        return [&arrivals, cpu, words]() noexcept { return run_streams(cpu, words, arrivals, Count); };
+    ::fixy::Atomic<std::uint64_t> slowest_read{0};
+    ::fixy::Atomic<std::uint64_t> slowest_write{0};
+    ::fixy::Atomic<std::uint64_t> slowest_copy{0};
+    // Each thread folds its times into the maxima, so no thread writes a value
+    // that another thread writes.
+    auto const stream = [&arrivals, &slowest_read, &slowest_write, &slowest_copy, cpus, words,
+                         count](::fixy::thread::BesideIndex index) noexcept {
+        ::fixy::CpuIndex const cpu = *cpus.view().get(index.raw()).expect("a thread of each CPU of the list");
+        StreamTimes const times = run_streams(cpu, words, arrivals, count);
+        static_cast<void>(slowest_read.fetch_max_acq_rel(times.read));
+        static_cast<void>(slowest_write.fetch_max_acq_rel(times.write));
+        static_cast<void>(slowest_copy.fetch_max_acq_rel(times.copy));
     };
-    auto const results = ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the threads of a stream share its barrier",
-                                                              ::fixy::thread::ThreadOptions{}, body_of(Is)...)
-                             .expect("the threads of a stream start and join");
-    StreamTimes slowest{};
-    auto const keep = [&slowest](StreamTimes const& times) noexcept {
-        slowest.read = ::fixy::max(slowest.read, times.read);
-        slowest.write = ::fixy::max(slowest.write, times.write);
-        slowest.copy = ::fixy::max(slowest.copy, times.copy);
-    };
-    (keep(results.at(::foundation::core::index<Is>())), ...);
-    std::uint64_t const bytes = std::uint64_t{words} * sizeof(std::uint64_t) * Count * kPasses;
-    return StreamBandwidth{rate_of(bytes, slowest.read), rate_of(bytes, slowest.write),
-                           rate_of(2 * bytes, slowest.copy)};
+    using Count = ::fixy::thread::BesideCount<Bound>;
+    static_cast<void>(::fixy::thread::run_beside_each(ctx, ::fixy::thread::ThreadOptions{},
+                                                      Count::check(count).expect("the list holds at most Bound CPUs"),
+                                                      stream, []() noexcept {})
+                          .expect("the threads of a stream start and join"));
+    std::uint64_t const bytes = std::uint64_t{words} * sizeof(std::uint64_t) * count * kPasses;
+    return StreamBandwidth{.threads = StreamThreads{::fixy::narrow<std::uint32_t>(count).value_or(0)},
+                           .read = rate_of(bytes, slowest_read.load_acquire()),
+                           .write = rate_of(bytes, slowest_write.load_acquire()),
+                           .copy = rate_of(2 * bytes, slowest_copy.load_acquire())};
 }
 
-// The bandwidth of the CPUs: one thread on each of the first CPUs, as many as
-// the largest power of two at most the count and the most of the scope.
+// The bandwidth of the CPUs: one thread on each of the first CPUs of the
+// mask, at most most of them.  The mask holds a CPU.
 [[nodiscard]] StreamBandwidth measure_scope(AffinityMask const& cpus, std::size_t most) noexcept {
+    CRUCIBLE_PRE(!cpus.is_empty());
     ::fixy::FixedList<::fixy::CpuIndex, kNodeThreads> list{};
     for (::fixy::CpuIndex const cpu : cpus) {
         if (list.size() == most || list.append(cpu).is_err()) break;
     }
-    std::size_t const count = list.size();
-    if (count >= 32) return measure_threads<32>(list, std::make_index_sequence<32>{});
-    if (count >= 16) return measure_threads<16>(list, std::make_index_sequence<16>{});
-    if (count >= 8) return measure_threads<8>(list, std::make_index_sequence<8>{});
-    if (count >= 4) return measure_threads<4>(list, std::make_index_sequence<4>{});
-    if (count >= 2) return measure_threads<2>(list, std::make_index_sequence<2>{});
-    return measure_threads<1>(list, std::make_index_sequence<1>{});
+    return measure_threads(list);
+}
+
+// The cores of the die of the CPU, or each core when the topology gives the
+// CPU no die or its die holds no core of the run.
+[[nodiscard]] AffinityMask die_cores_of(Topology const& topology, AffinityMask const& cores,
+                                        ::fixy::CpuIndex cpu) noexcept {
+    AffinityMask const die = topology.die_of(cpu).match(
+        [&topology, &cores](DieSlot slot) noexcept {
+            return AffinityLattice::meet(cores, *topology.dies().get(slot.raw()).expect("the die of a slot"));
+        },
+        []() noexcept { return AffinityMask{}; });
+    return die.is_empty() ? cores : die;
 }
 
 // The rounds of the futex wake, and the time that the waker waits before each
@@ -770,9 +794,7 @@ int main() {
     profile.set_bandwidth(
         BandwidthScope::Core,
         measure_scope(::foundation::algebra::lattices::mask_of_cpu(first_core).value_or(AffinityMask{}), 1));
-    AffinityMask const die =
-        topology.dies().size() == 0 ? cores : AffinityLattice::meet(cores, *topology.dies().get(0).expect("a die"));
-    profile.set_bandwidth(BandwidthScope::Die, measure_scope(die, kDieThreads));
+    profile.set_bandwidth(BandwidthScope::Die, measure_scope(die_cores_of(topology, cores, first_core), kDieThreads));
     AffinityMask const node = AffinityLattice::meet(
         cores, topology.cores_on_node(topology.numa_node_of_cpu(first_core).value_or(NumaNodeId::constant<0>())));
     profile.set_bandwidth(BandwidthScope::Node, measure_scope(node.is_empty() ? cores : node, kNodeThreads));

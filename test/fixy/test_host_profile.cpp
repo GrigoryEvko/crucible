@@ -1,6 +1,6 @@
 // The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
 // planted tree, the round trip of a measured profile through its text, the
-// refusal of a text of another identity, of version 1 or of a cut text, the
+// refusal of a text of another identity, of version 2 or of a cut text, the
 // load of a kept file, the identity of a host, which moves with each fact,
 // the trust of a profile, the L3 group level of a matrix, and the directory
 // and the load of the profile of a user.  Each file lives in a temporary
@@ -78,10 +78,10 @@ void test_defaults_follow_the_facts() {
     profile.set_handoff(group(0), group(1), Nanoseconds{182});
     profile.set_handoff(group(1), group(0), Nanoseconds{185});
     profile.set_handoff(group(1), group(1), Nanoseconds{40});
-    profile.set_bandwidth(BandwidthScope::Core, StreamBandwidth{MegabytesPerSecond{20000}, MegabytesPerSecond{15000},
-                                                                MegabytesPerSecond{12000}});
-    profile.set_bandwidth(BandwidthScope::Node, StreamBandwidth{MegabytesPerSecond{300000}, MegabytesPerSecond{1},
-                                                                MegabytesPerSecond{180000}});
+    profile.set_bandwidth(BandwidthScope::Core, StreamBandwidth{StreamThreads{1}, MegabytesPerSecond{20000},
+                                                                MegabytesPerSecond{15000}, MegabytesPerSecond{12000}});
+    profile.set_bandwidth(BandwidthScope::Node, StreamBandwidth{StreamThreads{32}, MegabytesPerSecond{300000},
+                                                                MegabytesPerSecond{1}, MegabytesPerSecond{180000}});
     profile.set_wait_turn(WaitArm::Pause, Nanoseconds{31});
     profile.set_wait_turn(WaitArm::Mwaitx, Nanoseconds{900});
     profile.set_futex_wake(Nanoseconds{4200});
@@ -143,9 +143,25 @@ using ProfileText = ::fixy::FixedText<4096>;
     return kept;
 }
 
-// A profile goes through its text with each measure, and a text of another
-// identity, of another version, with a cut end or with an uncovered trust
-// reads as no profile.
+// The text with the line that starts with the prefix replaced by the line.
+// Complexity: linear in the text.
+[[nodiscard]] ProfileText with_line_replaced(::fixy::TextView text, ::fixy::TextView prefix, ::fixy::TextView line) {
+    ProfileText kept{};
+    ::fixy::TextView rest = text;
+    while (rest.size() != 0) {
+        std::size_t const end = ::fixy::find(rest, '\n').value_or(rest.size() - 1) + 1;
+        ::fixy::TextView const current = rest.prefix_up_to(end);
+        kept.append(::fixy::starts_with(current, prefix) ? line : current)
+            .expect("a small profile fits 4096 characters");
+        rest = rest.suffix_after(end);
+    }
+    return kept;
+}
+
+// A profile goes through its text with each measure and the count of the
+// threads of each bandwidth, and a text of another identity, of another
+// version, with a cut end, with a bandwidth line of no count or with an
+// uncovered trust reads as no profile.
 void test_round_trip_and_refusals() {
     HostIdentity const identity = fixed_identity("6.17.9-300.fc44.x86_64");
     HostProfile const profile = measured_profile(identity);
@@ -159,11 +175,23 @@ void test_round_trip_and_refusals() {
     CRUCIBLE_TEST_ASSERT(
         kTest, parse_host_profile(kTest.cap().alloc, text.view().prefix_up_to(without_end), identity).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, text.view().suffix_after(1), identity).is_none());
-    // A file of version 1 reads as no profile, so the load gives the defaults.
+    // The text states the count of the threads of each bandwidth, and a
+    // default has 0.
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         ::fixy::find(text.view(), ::fixy::TextView{"\nbandwidth core 1 20000 "}).is_some()
+                             && ::fixy::find(text.view(), ::fixy::TextView{"\nbandwidth node 32 300000 "}).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, profile.bandwidth(BandwidthScope::Die).threads == StreamThreads{0});
+    // A bandwidth line with no count, the line of version 2, reads as no
+    // profile.
+    ProfileText const uncounted =
+        with_line_replaced(text.view(), "bandwidth core ", "bandwidth core 20000 15000 12000\n");
+    CRUCIBLE_TEST_ASSERT(kTest, uncounted.size() + 2 == text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, uncounted.view(), identity).is_none());
+    // A file of version 2 reads as no profile, so the load gives the defaults.
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 1"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 2"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 2"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 3"}.size()))
         .expect("a profile of two groups fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
@@ -285,7 +313,7 @@ void test_directory_of_the_profiles() {
 
 // The load of the profile of the user reads the file of the identity of the
 // running kernel in the directory of the switches, here a temporary tree.  A
-// file of version 1 and switches with no directory give the defaults.
+// file of version 2 and switches with no directory give the defaults.
 void test_load_of_the_user_profile() {
     ShapeTree const tree{};
     plant_two_nodes(tree, "32768K");
@@ -321,8 +349,8 @@ void test_load_of_the_user_profile() {
 
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 1"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 2"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 2"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 3"}.size()))
         .expect("a profile of two groups fits its capacity");
     tree.write(relative.view(), old->view().prefix_up_to(old->view().size() - 1));
     HostProfile const refused =

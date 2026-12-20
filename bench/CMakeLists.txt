@@ -441,6 +441,16 @@ crucible_bench(bench_spin_wake CORES 2)
 # node, the wait arms and the interference size.  It pins a thread to each
 # CPU that it measures, so it runs with no claim.
 crucible_bench(bench_host_calibrate)
+# The calibration on one CPU, as on a claim of one core.  The driver
+# test/host_calibrate/check_one_core.py runs it on the last CPU of its
+# affinity with a temporary directory of the profiles, and it refuses a run
+# that does not end with the status 0, or a profile that states another count
+# than one thread for a scope of the bandwidth.
+crucible_script_test(NAME bench_host_calibrate_one_core
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/test/host_calibrate/check_one_core.py $<TARGET_FILE:bench_host_calibrate>)
+set_tests_properties(bench_host_calibrate_one_core PROPERTIES
+  TIMEOUT 600
+  ENVIRONMENT "CRUCIBLE_BENCH_JSON=0")
 # The cell of 128 bits beside libatomic of the compiler, the reference of
 # each atomic operation of 16 bytes, which GCC does not put in line.
 crucible_bench(bench_wide_atomic CORES 2)
