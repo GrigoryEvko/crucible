@@ -4,9 +4,9 @@ usage: check_lowering.py BUILD_DIR SOURCE_ROOT [--write | --self-test]
 
 Probes
     The units of test/lowering (UNITS) call the doors of the base headers:
-    the counts of bits, the fused multiply-add, the division of 128 bits,
-    the atomic cell, and the copy and the fill of memory.  Each function has
-    one door as its body.
+    the counts of bits, the fused multiply-add, the square root, the
+    division of 128 bits, the atomic cell, and the copy and the fill of
+    memory.  Each function has one door as its body.
 
 Targets
     The check compiles each unit with -c for each target of TARGETS: the
