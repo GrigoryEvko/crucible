@@ -22,6 +22,10 @@ namespace {
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+// The helpers of the BPF arm.  A build with no BPF loads no facade, so it
+// passes with no read and declares none of them.
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+
 // The CPUs of one read of the test: the first four CPUs of the process.
 using TestCpus = ::fixy::FixedList<::fixy::CpuIndex, 4>;
 
@@ -61,6 +65,8 @@ using TestCpus = ::fixy::FixedList<::fixy::CpuIndex, 4>;
     ::fixy::report(::fixy::Sink::Err, "perf::StealClock: {}\n", why);
     return 1;
 }
+
+#endif
 
 }  // namespace
 
