@@ -237,6 +237,11 @@ namespace detail {
 // CURRENT.
 [[nodiscard]] long read_signal_action_(SignalKey key, SignalNumber number, KernelSignalAction& current) noexcept;
 
+// rt_sigaction with no new action, raw in each build: writes the action that
+// the kernel holds for the signal into CURRENT.  A read changes no
+// disposition.
+[[nodiscard]] long read_kernel_signal_action_(SignalKey key, SignalNumber number, KernelSignalAction& current) noexcept;
+
 // rt_sigprocmask of the calling thread: changes the mask by CHANGE with the
 // set MASK, and writes the mask before it into PREVIOUS.
 [[nodiscard]] long change_signal_mask_(SignalKey key, SignalMaskChange change, SignalMask mask,

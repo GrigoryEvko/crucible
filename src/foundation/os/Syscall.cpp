@@ -1059,6 +1059,10 @@ long read_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAct
     return issue(__NR_rt_sigaction, signal_word(number), 0, word_of(&current), kKernelSignalSetBytes, 0, 0);
 }
 
+long read_kernel_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction& current) noexcept {
+    return issue(__NR_rt_sigaction, signal_word(number), 0, word_of(&current), kKernelSignalSetBytes, 0, 0);
+}
+
 long change_signal_mask_(SignalKey /*key*/, SignalMaskChange change, SignalMask mask,
                          KernelSignalSet& previous) noexcept {
     KernelSignalSet const set = mask.set();

@@ -14,6 +14,11 @@
 //                          it was
 //   read_signal_action(key, number)
 //                          the action of the signal
+//   read_kernel_signal_action(key, number)
+//                          the action that the kernel holds, through the raw
+//                          call in each build.  In a build with
+//                          ThreadSanitizer it holds the handler of the
+//                          sanitizer in place of the handler that a door put
 //   change_signal_mask(key, change, mask)
 //                          blocks, unblocks or replaces the signals of MASK
 //                          in the calling thread, and gives the mask before
@@ -61,6 +66,13 @@ exchange_signal_action(SignalKey key, SignalNumber number, KernelSignalAction co
                                                                                 SignalNumber number) noexcept {
     KernelSignalAction current{};
     long const word = detail::read_signal_action_(key, number, current);
+    return result_of(word).map([&current](std::uint64_t) noexcept { return current; });
+}
+
+[[nodiscard]] inline core::Result<KernelSignalAction, Errno> read_kernel_signal_action(SignalKey key,
+                                                                                       SignalNumber number) noexcept {
+    KernelSignalAction current{};
+    long const word = detail::read_kernel_signal_action_(key, number, current);
     return result_of(word).map([&current](std::uint64_t) noexcept { return current; });
 }
 

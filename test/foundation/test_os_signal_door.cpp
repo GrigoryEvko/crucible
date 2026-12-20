@@ -260,7 +260,6 @@ void test_action_of_the_c_library_comes_back() {
     struct sigaction installed{};
     installed.sa_sigaction = &count_libc_signal;
     installed.sa_flags = SA_SIGINFO;
-    sigemptyset(&installed.sa_mask);
     struct sigaction before{};
     CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, &installed, &before) == 0);
     os::KernelSignalAction const of_library =
@@ -296,6 +295,17 @@ void test_action_of_the_c_library_comes_back() {
 #endif
     CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, nullptr, &again) == 0);
     CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted + 1);
+    // The probes of the interceptors of raise and of kill: the sanitizer
+    // delivers a signal of the own process before each call returns.  So the
+    // routes of a send of the door, which go through the two calls in a build
+    // with ThreadSanitizer, deliver at once too.  In each other build, the
+    // kernel delivers the signal before each call returns.
+    CRUCIBLE_FATAL_INVARIANT(raise(SIGUSR2) == 0);
+    CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted + 2);
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto const self = core::bit_cast<std::int32_t>(static_cast<std::uint32_t>(::fixy::process::current_process(test)));
+    CRUCIBLE_FATAL_INVARIANT(kill(self, SIGUSR2) == 0);
+    CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted + 3);
     CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, &before, nullptr) == 0);
 }
 
