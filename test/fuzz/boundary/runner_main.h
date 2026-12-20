@@ -113,7 +113,10 @@ inline void mutate(EditBuffer& bytes, ::fixy::View<std::byte const> donor, Mutat
         ::fixy::ByteCount const at{bytes.is_empty() ? 0 : (random >> 8) % bytes.size()};
         switch (random % 5) {
             case 0:
-                if (!bytes.is_empty()) bytes.xor_at(at, static_cast<std::byte>(1U << ((random >> 4) % 8)));
+                if (!bytes.is_empty()) {
+                    std::uint8_t const bit = ::fixy::wrapping_narrow<std::uint8_t>(1U << ((random >> 4) % 8));
+                    bytes.xor_at(at, ::fixy::bit_cast<std::byte>(bit));
+                }
                 break;
             case 1:
                 if (!bytes.is_empty()) {
