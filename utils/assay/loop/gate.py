@@ -877,6 +877,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
+from assay.core import configuration as build_config
 from assay.core import git, jobserver, paths, proc
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
@@ -2289,7 +2290,9 @@ def stale_preset_entries(tree: Path, configuration: Configuration, build: Path) 
     A configure of a build directory with a cache gives the cache variables of the preset only through `cmake --preset`,
     and a find_library result stays in the cache.  So a commit that changes such a variable, such as TORCH_DIR of the
     preset vessel, needs a configure with FRESH_WORD (the stale cache).  A variable counts when the cache has no entry
-    of its name, or an entry with a different value.  The macros of BINARY_MACROS of assay.readers.cmake expand.  A
+    of its name, or an entry with a different value.  A BOOL entry compares by its truth value, because a configure
+    can force the cache to an other word of the same truth: the preset gives OFF, and a CACHE BOOL FORCE writes FALSE.
+    The macros of BINARY_MACROS of assay.readers.cmake expand.  A
     variable with no text value or with a different macro does not count.  A tree with no such preset and a build with
     no reply of the cache give no name.  Complexity: one read of the presets file and of the reply, and linear in the
     variables.
@@ -2315,7 +2318,12 @@ def stale_preset_entries(tree: Path, configuration: Configuration, build: Path) 
         if "$" in value:
             continue
         found = entries.get(name)
-        if found is None or found.value != value:
+        if found is None:
+            stale.append(name)
+        elif found.type_name == "BOOL":
+            if build_config.normalized("BOOL", found.value) != build_config.normalized("BOOL", value):
+                stale.append(name)
+        elif found.value != value:
             stale.append(name)
     return tuple(stale)
 

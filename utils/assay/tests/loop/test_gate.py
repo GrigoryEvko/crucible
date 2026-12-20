@@ -961,6 +961,24 @@ def stale_cases(
         gate.stale_preset_entries(tree, default, build) == ()
         and gate.configure_plan(tree, default, heal_of("")) is None,
     )
+    forced = {"CRUCIBLE_REQUIRE_VESSEL": ("BOOL", "TRUE"), "CRUCIBLE_STRICT": ("BOOL", "1")}
+    cmake_reader.plant(build, cache={**agreed, **forced})
+    expect(
+        "a BOOL entry of the cache compares by its truth value: TRUE and 1, which a CACHE BOOL FORCE can write, agree "
+        "with the ON of the preset, so the build takes no configure",
+        gate.stale_preset_entries(tree, default, build) == ()
+        and gate.configure_plan(tree, default, heal_of("")) is None,
+    )
+    cmake_reader.plant(build, cache={**agreed, "CRUCIBLE_STRICT": ("BOOL", "FALSE")})
+    expect(
+        "a BOOL entry with the other truth value counts: FALSE against the ON of the preset",
+        gate.stale_preset_entries(tree, default, build) == ("CRUCIBLE_STRICT",),
+    )
+    cmake_reader.plant(build, cache={**agreed, "CRUCIBLE_STRICT": ("STRING", "TRUE")})
+    expect(
+        "an entry that is not BOOL compares as text: a STRING entry TRUE against the ON of the preset counts",
+        gate.stale_preset_entries(tree, default, build) == ("CRUCIBLE_STRICT",),
+    )
     old = f"{tree}/.venv-torch/lib/python3.14/site-packages"
     cmake_reader.plant(build, cache={**agreed, "TORCH_DIR": ("PATH", old), "CRUCIBLE_REQUIRE_VESSEL": ("BOOL", "OFF")})
     plan = gate.configure_plan(tree, default, heal_of(""))
