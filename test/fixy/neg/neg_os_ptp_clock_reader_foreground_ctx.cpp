@@ -6,9 +6,9 @@
 // gate: the reader's constructor is private, and the mint is its only
 // friend.
 //
-// The function takes the context by reference and the index by value.
-// Nothing here then builds either one.  The failure is the mint's
-// constraint, at the call.
+// The function takes the context and the root set by reference and the
+// index by value.  Nothing here then builds any of them.  The failure is
+// the mint's constraint, at the call.
 
 #include <fixy/os/Time.h>
 
@@ -18,8 +18,9 @@ namespace {
 
 using ForegroundCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
-[[maybe_unused]] void attempt(ForegroundCtx const& foreground, fixy::time::PtpDeviceIndex index) {
-    [[maybe_unused]] auto reader = fixy::time::mint_ptp_clock_reader(foreground, index);
+[[maybe_unused]] void attempt(ForegroundCtx const& foreground, foundation::os::RootSetRef const& roots,
+                              fixy::time::PtpDeviceIndex index) {
+    [[maybe_unused]] auto reader = fixy::time::mint_ptp_clock_reader(foreground, roots, index);
 }
 
 }  // namespace

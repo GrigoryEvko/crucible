@@ -2,6 +2,8 @@
 // program: each can park the caller.  The row of execve holds Block, so a
 // context without Block is refused at the requires-clause of the door.
 
+#include <fixy/Ctx.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
 
@@ -16,9 +18,12 @@ using NoBlockCtx =
 
 int main() {
     NoBlockCtx ctx{eff::testing::test()};
+    fixy::TestRunnerCtx const runner{eff::testing::test()};
+    foundation::os::RootSet const set = fixy::fs::mint_test_root_set(runner, fixy::fs::RootPlan{});
     constexpr foundation::core::TextView program{"/usr/bin/true"};
     fp::ProgramPath const path = fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(program))
                                      .expect("the path is a sanitized path");
-    [[maybe_unused]] auto started = fp::start_program(ctx, path, fp::ProgramArguments{}, fp::ProgramEnvironment{});
+    [[maybe_unused]] auto started =
+        fp::start_program(ctx, set.ref(), path, fp::ProgramArguments{}, fp::ProgramEnvironment{});
     return 0;
 }

@@ -137,12 +137,13 @@
 //   always holds a key.
 //
 // Start of a program
-//   start_program(ctx, path, arguments, environment) starts the program at
-//   path in a child process: a fork, then the exec of the program.  The
-//   parent builds each text of the exec before the fork, and the child runs
+//   start_program(ctx, roots, path, arguments, environment) starts the
+//   program at path in a child process: a fork, then the exec of the
+//   program.  The parent builds each text of the exec and opens the null
+//   device beneath the dev root of roots before the fork, and the child runs
 //   the steps of the start of a program of foundation/os/ChildProcess.h: raw
 //   calls only, the output pipe on its standard output and its standard
-//   error, /dev/null on its standard input, the close of each other
+//   error, the null device on its standard input, the close of each other
 //   descriptor, and the exec.  The first argument of the program is its
 //   path, and ProgramArguments follow it.
 //
@@ -764,9 +765,9 @@ struct ChildDoor {
     // environment (the start of a program).
     [[nodiscard]] static ::foundation::core::Result<::foundation::os::detail::ProgramStart,
                                                     ::foundation::os::ProgramStartError>
-    start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::core::CText path,
-                  ProgramArguments const& arguments, ProgramEnvironment const& environment,
-                  ::foundation::os::DescriptorClose close) noexcept;
+    start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::os::RootSetRef const& roots,
+                  ::foundation::core::CText path, ProgramArguments const& arguments,
+                  ProgramEnvironment const& environment, ::foundation::os::DescriptorClose close) noexcept;
 
     // The name of checked characters, which check_environment_name checked.
     template <std::size_t Capacity>
@@ -1274,10 +1275,11 @@ private:
 };
 
 inline ::foundation::core::Result<::foundation::os::detail::ProgramStart, ::foundation::os::ProgramStartError>
-detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::core::CText path,
+detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys,
+                                 ::foundation::os::RootSetRef const& roots, ::foundation::core::CText path,
                                  ProgramArguments const& arguments, ProgramEnvironment const& environment,
                                  ::foundation::os::DescriptorClose close) noexcept {
-    return ::foundation::os::detail::start_program_(keys, path, arguments.texts_, environment.texts_, close);
+    return ::foundation::os::detail::start_program_(keys, roots, path, arguments.texts_, environment.texts_, close);
 }
 
 // Puts each switch of the record switches that holds a value into
@@ -1342,15 +1344,17 @@ concept CtxFitsProgramStart =
 
 // Starts the program at path with arguments after its path and with
 // environment, and gives the ProgramChild, or the step that failed with its
-// errno (the start of a program).  close tells how the child closes its
-// descriptors from 3 up.  Complexity: the steps of one fork and one exec, and
-// with DescriptorClose::each_descriptor one close for each descriptor below
-// the soft limit of open files.
+// errno (the start of a program).  The standard input of the program is the
+// null device beneath the dev root of roots.  close tells how the child
+// closes its descriptors from 3 up.  Complexity: the steps of one fork and
+// one exec, and with DescriptorClose::each_descriptor one close for each
+// descriptor below the soft limit of open files.
 template <eff::IsCtx Ctx>
     requires CtxFitsProgramStart<Ctx>
 [[nodiscard]] ::foundation::core::Result<ProgramChild, ProgramStartError>
-start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& arguments,
-              ProgramEnvironment const& environment, DescriptorClose close = DescriptorClose::by_kernel) noexcept {
+start_program(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, ProgramPath const& path,
+              ProgramArguments const& arguments, ProgramEnvironment const& environment,
+              DescriptorClose close = DescriptorClose::by_kernel) noexcept {
     namespace sc = ::fixy::atom::syscall;
     ::foundation::os::ProgramStartKeys const keys{
         .pipe = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::pipe2>(ctx)),
@@ -1366,7 +1370,7 @@ start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& a
     };
     ::fixy::time::ClockWaitKeys const clocks{.read = ::fixy::mint_grant_key<sc::SyscallId::clock_gettime>(ctx),
                                              .sleep = ::fixy::mint_grant_key<sc::SyscallId::clock_nanosleep>(ctx)};
-    return detail::ChildDoor::start_program(keys, path.value().c_text().c_text(), arguments, environment, close)
+    return detail::ChildDoor::start_program(keys, roots, path.value().c_text().c_text(), arguments, environment, close)
         .map([clocks](::foundation::os::detail::ProgramStart start) noexcept {
             return detail::ChildDoor::make_program(start.child, start.output, clocks);
         });

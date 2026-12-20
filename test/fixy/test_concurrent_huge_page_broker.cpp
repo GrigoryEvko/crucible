@@ -19,6 +19,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/SpanCensus.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
@@ -38,8 +39,9 @@ namespace concurrent = ::fixy::concurrent;
 
 // A booking of two units with the proofs of the floor, which ends the test
 // when the host refuses it.
-[[nodiscard]] os::BookedSpan book_two_units(::fixy::TestRunnerCtx const& test, os::BookingFloor const& floor) noexcept {
-    return concurrent::book_test_span(test, floor, os::SpanUnits::constant<2>(), os::Placement::unknown())
+[[nodiscard]] os::BookedSpan book_two_units(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots,
+                                            os::BookingFloor const& floor) noexcept {
+    return concurrent::book_test_span(test, roots, floor, os::SpanUnits::constant<2>(), os::Placement::unknown())
         .expect("the host books a span of two units");
 }
 
@@ -55,9 +57,9 @@ void report_skip() noexcept {
     return ::fixy::pages::mint_test_census(test, span.range(), huge).expect("a test states the census of its span");
 }
 
-void a_census_of_each_unit_huge_admits_the_span(::fixy::TestRunnerCtx const& test) {
+void a_census_of_each_unit_huge_admits_the_span(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
-    os::BookedSpan span = book_two_units(test, floor);
+    os::BookedSpan span = book_two_units(test, roots, floor);
     os::SpanUnitSet each{};
     each.set(::fixy::index<0>());
     each.set(::fixy::index<1>());
@@ -72,9 +74,9 @@ void a_census_of_each_unit_huge_admits_the_span(::fixy::TestRunnerCtx const& tes
     ::fixy::check::pass(test, "a census of each unit huge admits its span under the tier Huge\n");
 }
 
-void a_unit_of_base_pages_gives_the_span_back(::fixy::TestRunnerCtx const& test) {
+void a_unit_of_base_pages_gives_the_span_back(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
-    os::BookedSpan span = book_two_units(test, floor);
+    os::BookedSpan span = book_two_units(test, roots, floor);
     os::SpanUnitSet first_only{};
     first_only.set(::fixy::index<0>());
     os::SpanCensus const census = census_of(test, span, first_only);
@@ -86,10 +88,10 @@ void a_unit_of_base_pages_gives_the_span_back(::fixy::TestRunnerCtx const& test)
     ::fixy::check::pass(test, "a census with a unit of base pages gives the span back\n");
 }
 
-void a_census_of_another_span_gives_the_span_back(::fixy::TestRunnerCtx const& test) {
+void a_census_of_another_span_gives_the_span_back(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), report_skip());
-    os::BookedSpan span = book_two_units(test, floor);
-    os::BookedSpan other = book_two_units(test, floor);
+    os::BookedSpan span = book_two_units(test, roots, floor);
+    os::BookedSpan other = book_two_units(test, roots, floor);
     os::SpanUnitSet each{};
     each.set(::fixy::index<0>());
     each.set(::fixy::index<1>());
@@ -115,8 +117,8 @@ constinit ::foundation::core::Atomic<bool> is_booking_held{false};
 // set.
 class StatedSource final {
 public:
-    StatedSource(::fixy::TestRunnerCtx test, ThpMode mode, Headroom headroom) noexcept
-        : test_{test}, mode_{mode}, headroom_{headroom} {}
+    StatedSource(::fixy::TestRunnerCtx test, os::RootSetRef const& roots, ThpMode mode, Headroom headroom) noexcept
+        : test_{test}, roots_{roots}, mode_{mode}, headroom_{headroom} {}
 
     [[nodiscard]] ::foundation::core::Result<ThpMode, os::Errno>
     thp_mode(concurrent::SourceKey const& /*key*/, concurrent::BrokerCtx const& /*ctx*/) noexcept {
@@ -142,7 +144,7 @@ public:
         static_cast<void>(bookings.fetch_add_acq_rel(1U));
         while (is_booking_held.load_acquire())
             CRUCIBLE_SPIN_PAUSE;
-        return concurrent::book_test_span(test_, floor, units, placement);
+        return concurrent::book_test_span(test_, roots_, floor, units, placement);
     }
 
     [[nodiscard]] ::foundation::core::Result<os::SpanCensus, os::Errno> census_of(concurrent::SourceKey const& /*key*/,
@@ -163,6 +165,9 @@ public:
 
 private:
     ::fixy::TestRunnerCtx test_;
+    // The borrow of the set of the test, which the thread of the broker reads
+    // for each booking.
+    os::RootSetRef roots_;
     ThpMode mode_ = ThpMode::madvise;
     Headroom headroom_{};
 };
@@ -182,16 +187,18 @@ using StartCtx =
 // which feeds the span source of the process, or no value when the kernel is
 // older than its floor, when the base page is not 4 KiB, or when another
 // broker lives.
-[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test, ThpMode mode,
+[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test,
+                                                                       os::RootSetRef const& roots, ThpMode mode,
                                                                        Headroom headroom) noexcept {
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), ::foundation::core::Option<BrokerBox>{});
-    return concurrent::mint_huge_page_broker(StartCtx{eff::testing::bg()}, StatedSource{test, mode, headroom},
+    return concurrent::mint_huge_page_broker(StartCtx{eff::testing::bg()}, StatedSource{test, roots, mode, headroom},
                                              os::SpanUnits::constant<1>(), floor.fault(), floor.census());
 }
 
 // A broker of a host with THP on and no limit of memory.
-[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test) noexcept {
-    return mint_stated_broker(test, ThpMode::madvise, Headroom{});
+[[nodiscard]] ::foundation::core::Option<BrokerBox> mint_stated_broker(::fixy::TestRunnerCtx const& test,
+                                                                       os::RootSetRef const& roots) noexcept {
+    return mint_stated_broker(test, roots, ThpMode::madvise, Headroom{});
 }
 
 // A span of units units on node 0, which each host has, from the span source
@@ -243,8 +250,8 @@ using StartCtx =
 // no miss.  A take of a node with no demand misses and counts.  A child of
 // fork() reads the stash empty.  A second broker of the process is refused
 // while the first lives, and the end of the first lets a new broker start.
-void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots);
     if (minted.is_none()) {
         report_skip();
         return;
@@ -266,9 +273,9 @@ void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, broker->held(node) == 2);
         CRUCIBLE_TEST_ASSERT(test, is_one_huge_unit(broker->take(node)));
         CRUCIBLE_TEST_ASSERT(test, wait_until_held(*broker, node, 2));
-        CRUCIBLE_TEST_ASSERT(test, mint_stated_broker(test).is_none());
+        CRUCIBLE_TEST_ASSERT(test, mint_stated_broker(test, roots).is_none());
     }
-    CRUCIBLE_TEST_ASSERT(test, mint_stated_broker(test).is_some());
+    CRUCIBLE_TEST_ASSERT(test, mint_stated_broker(test, roots).is_some());
     ::fixy::check::pass(test, "a demand fills the stash of its node, a child of fork() reads it empty, and one broker "
                               "of the process lives at a time\n");
 }
@@ -276,8 +283,8 @@ void a_demand_fills_the_stash_of_its_node(::fixy::TestRunnerCtx const& test) {
 // With THP off, the thread of the broker ends at its start and books
 // nothing: a demand fills no slot, and each take misses, so the taker takes
 // base pages.  The source ends the process at a booking.
-void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, ThpMode::never, Headroom{});
+void thp_off_books_nothing(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots, ThpMode::never, Headroom{});
     if (minted.is_none()) {
         report_skip();
         return;
@@ -320,10 +327,10 @@ void thp_off_books_nothing(::fixy::TestRunnerCtx const& test) {
 // process at a booking.  Each refused round doubles the delay of the next try
 // from 100 ms, and the broker writes the count of its refused rounds and the
 // delay as one word.
-void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
+void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     alloc::SpanCounts const before = alloc::process_span_counts();
     ::foundation::core::Option<BrokerBox> minted =
-        mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
+        mint_stated_broker(test, roots, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
     if (minted.is_none()) {
         report_skip();
         return;
@@ -353,9 +360,9 @@ void zero_headroom_books_nothing(::fixy::TestRunnerCtx const& test) {
 // the stop ends the wait at once.  The parked mark is enough here: the test
 // of the wait reads only the stop, so the miss cannot end the park in that
 // test, and the word holds parked until the notifier takes it.
-void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test) {
+void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     ::foundation::core::Option<BrokerBox> minted =
-        mint_stated_broker(test, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
+        mint_stated_broker(test, roots, ThpMode::madvise, Headroom::some(::foundation::core::ByteCount{0}));
     if (minted.is_none()) {
         report_skip();
         return;
@@ -389,9 +396,9 @@ void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test) {
 // gap reaches its test, and the broker runs on with no wake.  After a sleep
 // the word holds parked until the notifier takes it, so the miss issues one
 // wake.
-void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& test) {
+void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
     std::uint32_t const sleeps = StatedBroker::count_sleeps();
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots);
     if (minted.is_none()) {
         report_skip();
         return;
@@ -422,8 +429,8 @@ void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& 
 // test, and in each case the broker books, and the test waits for that
 // booking before the miss.  The test takes spans
 // of four units, a class that no other test takes.
-void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots);
     if (minted.is_none()) {
         report_skip();
         return;
@@ -458,8 +465,8 @@ void a_miss_while_the_broker_runs_issues_no_wake(::fixy::TestRunnerCtx const& te
 // first wait only lets the broker end its first round, and after the second
 // mark no demand stands, so the broker books nothing more whether it waits
 // or not.
-void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots);
     if (minted.is_none()) {
         report_skip();
         return;
@@ -490,8 +497,8 @@ void withdrawn_demand_issues_no_booking(::fixy::TestRunnerCtx const& test) {
 // holds the one booking, so the test reads the count of the sleeps before
 // the broker can park again.  After the take, a miss wakes the broker, which
 // puts the spare in the empty slot with no booking.
-void a_held_slot_costs_one_booking(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test);
+void a_held_slot_costs_one_booking(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots) {
+    ::foundation::core::Option<BrokerBox> minted = mint_stated_broker(test, roots);
     if (minted.is_none()) {
         report_skip();
         return;
@@ -527,16 +534,20 @@ void a_held_slot_costs_one_booking(::fixy::TestRunnerCtx const& test) {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    a_census_of_each_unit_huge_admits_the_span(test);
-    a_unit_of_base_pages_gives_the_span_back(test);
-    a_census_of_another_span_gives_the_span_back(test);
-    a_demand_fills_the_stash_of_its_node(test);
-    thp_off_books_nothing(test);
-    zero_headroom_books_nothing(test);
-    a_refused_round_waits_its_whole_delay(test);
-    a_miss_of_the_allocator_wakes_a_parked_broker(test);
-    a_miss_while_the_broker_runs_issues_no_wake(test);
-    withdrawn_demand_issues_no_booking(test);
-    a_held_slot_costs_one_booking(test);
+    // The set lives past each broker of the test, so the end of a broker ends
+    // its borrow first.
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::RootSetRef const roots = set.ref();
+    a_census_of_each_unit_huge_admits_the_span(test, roots);
+    a_unit_of_base_pages_gives_the_span_back(test, roots);
+    a_census_of_another_span_gives_the_span_back(test, roots);
+    a_demand_fills_the_stash_of_its_node(test, roots);
+    thp_off_books_nothing(test, roots);
+    zero_headroom_books_nothing(test, roots);
+    a_refused_round_waits_its_whole_delay(test, roots);
+    a_miss_of_the_allocator_wakes_a_parked_broker(test, roots);
+    a_miss_while_the_broker_runs_issues_no_wake(test, roots);
+    withdrawn_demand_issues_no_booking(test, roots);
+    a_held_slot_costs_one_booking(test, roots);
     return 0;
 }

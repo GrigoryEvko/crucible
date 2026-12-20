@@ -5,6 +5,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
 #include <foundation/effects/Effect.h>
 
 #include <atomic>
@@ -323,16 +324,18 @@ static void test_timestamped_packet_view() {
 // the query failure.
 static void test_linux_boundaries_if_available() {
     BgFsCtx const bg_fs{::foundation::effects::testing::bg()};
+    ::foundation::os::RootSet const set = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    ::foundation::os::RootSetRef const roots = set.ref();
     auto absent = topology::admit_ptp_device_index(254);
     CRUCIBLE_TEST_ASSERT(kTest, absent.is_ok());
-    auto missing = topology::open_ptp_clock(bg_fs, std::move(absent).expect("254 is a device index"));
+    auto missing = topology::open_ptp_clock(bg_fs, roots, std::move(absent).expect("254 is a device index"));
     if (missing.is_err()) {
         CRUCIBLE_TEST_ASSERT(kTest, error_of(missing) == topology::PtpError::OpenClockFailed);
     }
 
     auto index0 = topology::admit_ptp_device_index(0);
     CRUCIBLE_TEST_ASSERT(kTest, index0.is_ok());
-    auto clock = topology::open_ptp_clock(bg_fs, std::move(index0).expect("0 is a device index"));
+    auto clock = topology::open_ptp_clock(bg_fs, roots, std::move(index0).expect("0 is a device index"));
     if (clock.is_ok()) {
         auto const handle = topology::mint_ptp_handle(eff::ColdInitCtx{::foundation::effects::testing::init()}, nic(6),
                                                       std::move(clock).expect("the clock opened"));

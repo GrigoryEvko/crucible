@@ -2,6 +2,7 @@
 // wait_program_within and stop_program end it.  A start whose child no door
 // ends leaves the program with no wait, and the rule must-consume refuses it.
 
+#include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
 
@@ -17,9 +18,10 @@ using ProgramCtx =
 
 int main() {
     ProgramCtx ctx{eff::testing::test()};
+    foundation::os::RootSet const set = fixy::fs::mint_test_root_set(ctx, fixy::fs::RootPlan{});
     constexpr foundation::core::TextView program{"/usr/bin/true"};
     fp::ProgramPath const path = fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(program))
                                      .expect("the path is a sanitized path");
-    auto started = fp::start_program(ctx, path, fp::ProgramArguments{}, fp::ProgramEnvironment{});
+    auto started = fp::start_program(ctx, set.ref(), path, fp::ProgramArguments{}, fp::ProgramEnvironment{});
     return started.is_ok() ? 0 : 1;
 }

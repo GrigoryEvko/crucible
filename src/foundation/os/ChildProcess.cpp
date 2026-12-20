@@ -1,11 +1,12 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
 // read, write, close, close_range, execve, getrlimit, setrlimit and prctl go
-// through the raw primitive of foundation/os/Syscall.h, the open of /dev/null
-// goes through the door of the paths of the process
-// (foundation/os/ProcessPath.h), and fork, waitpid and _exit go through the
-// floor of src/foundation/os/Intercepted.cpp.  So this file includes no
-// system header.  The start of a program issues each of its calls with a key
-// or a tag of its caller, and each other step with a key of ChildProcessKey.
+// through the raw primitive of foundation/os/Syscall.h, the open of the null
+// device beneath the dev root of a set goes through the door of the paths of
+// the process (foundation/os/ProcessPath.h), and fork, waitpid and _exit go
+// through the floor of src/foundation/os/Intercepted.cpp.  So this file
+// includes no system header.  The start of a program issues each of its calls
+// with a key or a tag of its caller, and each other step with a key of
+// ChildProcessKey.
 
 #include <foundation/os/ChildProcess.h>
 
@@ -161,10 +162,11 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
     }
 }
 
-// Opens the two pipes and /dev/null of a start of a program (the start of a
-// program).  Each descriptor is at 3 or above, else the open gives ebadf and
-// keeps no descriptor.
-[[nodiscard]] core::Result<ProgramPipes, Errno> open_program_pipes(ProgramStartKeys const& keys) noexcept {
+// Opens the two pipes of a start of a program, and the null device beneath
+// the dev root of roots (the start of a program).  Each descriptor is at 3 or
+// above, else the open gives ebadf and keeps no descriptor.
+[[nodiscard]] core::Result<ProgramPipes, Errno> open_program_pipes(ProgramStartKeys const& keys,
+                                                                   RootSetRef const& roots) noexcept {
     using Opened = core::Result<ProgramPipes, Errno>;
     ProgramPipes pipes{};
     core::Result<OpenNumber, Errno> const opened =
@@ -172,8 +174,9 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
             .and_then([&keys, &pipes](std::uint64_t) noexcept {
                 return result_of(raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec));
             })
-            .and_then(
-                [&keys](std::uint64_t) noexcept { return open_named(keys.io, keys.block, NamedFile::null_device); });
+            .and_then([&keys, &roots](std::uint64_t) noexcept {
+                return open_named(keys.io, keys.block, roots, NamedFile::null_device);
+            });
     opened.match([&pipes](OpenNumber number) noexcept { pipes.null_input = number.raw(); }, [](Errno) noexcept {});
     bool const is_standard =
         opened.is_ok()
@@ -273,8 +276,8 @@ void exec_pointers_of(char const* first, ProgramTexts const&& texts) =
 
 }  // namespace
 
-core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys const& keys, core::CText path,
-                                                             ProgramTexts const& arguments,
+core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys const& keys, RootSetRef const& roots,
+                                                             core::CText path, ProgramTexts const& arguments,
                                                              ProgramTexts const& environment,
                                                              DescriptorClose close) noexcept {
     char const* const program = core::detail::c_text_first_(path);
@@ -286,7 +289,7 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
                                                return close_with_range(close, range);
                                            },
                                            []() noexcept { return DescriptorClose::each_descriptor; });
-    core::Result<ProgramPipes, Errno> opened = open_program_pipes(keys);
+    core::Result<ProgramPipes, Errno> opened = open_program_pipes(keys, roots);
     if (opened.is_err()) {
         return core::err(ProgramStartError{.step = ProgramStartStep::pipe, .error = opened.err().value_or(Errno::eio)});
     }

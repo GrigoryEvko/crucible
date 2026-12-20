@@ -2402,11 +2402,13 @@ parse_temporary_name_(::foundation::core::TextView name) noexcept {
 [[nodiscard]] ::foundation::core::Result<::fixy::process::UserId, ::foundation::os::Errno>
 directory_owner_beneath_(OwnerReadKeys keys, int directory, ::foundation::core::CText name) noexcept;
 
-// The inode number of /proc/self/ns/pid, the named file own_pid_namespace of
-// foundation/os/ProcessPath.h: the open of the named file, which follows the
-// link of the namespace file to the namespace, fstat and the close.
+// The inode number of self/ns/pid beneath the proc root of roots, the named
+// file own_pid_namespace of foundation/os/ProcessPath.h: the open of the
+// named file, which follows the link of the namespace file to the namespace,
+// fstat and the close.
 [[nodiscard]] ::foundation::core::Result<::fixy::process::PidNamespaceId, ::foundation::os::Errno>
-read_pid_namespace_(StatusReadKey key, ::foundation::core::IO io, ::foundation::core::Block block) noexcept;
+read_pid_namespace_(StatusReadKey key, ::foundation::core::IO io, ::foundation::core::Block block,
+                    ::foundation::os::RootSetRef const& roots) noexcept;
 
 }  // namespace detail
 
@@ -2433,16 +2435,17 @@ concept CtxFitsTemporaryDirectoryMint =
     && CtxFitsEntryListing<Ctx, directory_rights>;
 
 // The id of the pid namespace of the process (the identity door of
-// fixy/os/Process.h).  The door opens the namespace file /proc/self/ns/pid
-// and reads the status of its descriptor, so its context admits the file
-// calls as well as an identity read.  A host with no /proc gives enoent.
+// fixy/os/Process.h).  The door opens the namespace file self/ns/pid beneath
+// the proc root of roots and reads the status of its descriptor, so its
+// context admits the file calls as well as an identity read.  A set whose
+// proc root did not open gives the error of that open.
 template <eff::IsCtx Ctx>
     requires CtxFitsPidNamespaceRead<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::fixy::process::PidNamespaceId, ::foundation::os::Errno>
-read_pid_namespace(Ctx const& ctx) noexcept {
+read_pid_namespace(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
     return detail::read_pid_namespace_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx),
                                        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
-                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
+                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), roots);
 }
 
 class TemporaryDirectoryDoor;
@@ -2561,7 +2564,7 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx, ::foundation::os::RootSetRef const
     using ::foundation::os::Errno;
     constexpr auto tmp_key = host_root_key<::foundation::os::HostRoot::tmp>();
     CRUCIBLE_TRY(host_path, ::foundation::os::AbsolutePathText<kPathBytes>::copy_of(roots.path_of(tmp_key.slot())));
-    CRUCIBLE_TRY(space, read_pid_namespace(ctx));
+    CRUCIBLE_TRY(space, read_pid_namespace(ctx, roots));
     CRUCIBLE_TRY(parent, open_root<temporary_parent_rights>(ctx, roots, tmp_key));
     ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
     TemporaryDirectory owner{};
@@ -2708,7 +2711,7 @@ template <eff::IsCtx Ctx>
 [[nodiscard]] ::foundation::core::Result<SweepReport, ::foundation::os::Errno>
 sweep_temporary_directories(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
     using ::foundation::os::Errno;
-    CRUCIBLE_TRY(space, read_pid_namespace(ctx));
+    CRUCIBLE_TRY(space, read_pid_namespace(ctx, roots));
     CRUCIBLE_TRY(host, open_root<sweep_root_rights>(ctx, roots, host_root_key<::foundation::os::HostRoot::tmp>()));
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
     int const host_number = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);

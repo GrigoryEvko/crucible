@@ -25,11 +25,15 @@ static_assert(!std::is_default_constructible_v<::foundation::os::BookingDoor>);
 
 // No caller outside a broker builds or copies the key of a source, so only
 // the thread of a broker books through a source.  The kernel source is a
-// source, and it holds no state, because the context of the thread of the
-// broker gives each booking its tags.
+// source.  It holds only the borrow of a root set, which the owner gives at
+// the make of the source, because the context of the thread of the broker
+// gives each booking its tags.  So no source exists without a set, and the
+// source moves into its broker.
 static_assert(!std::is_default_constructible_v<SourceKey> && !std::is_copy_constructible_v<SourceKey>);
 static_assert(HugePageSource<KernelHugePageSource>);
-static_assert(std::is_empty_v<KernelHugePageSource>);
+static_assert(sizeof(KernelHugePageSource) == sizeof(::foundation::os::RootSetRef));
+static_assert(!std::is_default_constructible_v<KernelHugePageSource>);
+static_assert(std::is_nothrow_move_constructible_v<KernelHugePageSource>);
 
 // A source whose doors take no key is no source.
 struct KeylessSource {

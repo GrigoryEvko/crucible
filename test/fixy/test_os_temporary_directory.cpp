@@ -58,9 +58,11 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 // The name of a new directory without its count: crucible-, the id of the pid
 // namespace of the process, a dash, the id of the process and a dash.
 [[nodiscard]] Path name_without_count() {
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
     Path name{};
     name.append(fixy::TextView{"crucible-"}).expect("the name fits a path");
-    name.append_decimal(std::to_underlying(fs::read_pid_namespace(kCtx).expect("the test reads its pid namespace")))
+    name.append_decimal(
+            std::to_underlying(fs::read_pid_namespace(kCtx, roots.ref()).expect("the test reads its pid namespace")))
         .expect("the id fits a path");
     name.append('-').expect("the name fits a path");
     name.append_decimal(std::to_underlying(fixy::process::current_process(kCtx))).expect("the id fits a path");

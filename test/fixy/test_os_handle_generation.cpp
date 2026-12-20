@@ -210,8 +210,10 @@ template <typename T>
     auto const keys = fixy::mint_grant_keys<sc::SyscallId::statx>(ctx);
     eff::IO const io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx);
     eff::Block const block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx);
-    auto const open_null = [io, block] {
-        return os::open_named(io, block, os::NamedFile::null_device)
+    os::RootSet const set = fs::mint_test_root_set(ctx, fs::RootPlan{});
+    os::RootSetRef const roots = set.ref();
+    auto const open_null = [io, block, &roots] {
+        return os::open_named(io, block, roots, os::NamedFile::null_device)
             .map([](os::OpenNumber opened) noexcept { return opened.raw(); })
             .value_or(-1);
     };

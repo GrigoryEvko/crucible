@@ -101,8 +101,8 @@ concept CtxBooksTestSpan = ::foundation::effects::IsCtx<Ctx>
 template <class Ctx>
     requires CtxBooksTestSpan<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
-               ::foundation::os::Placement placement) noexcept;
+book_test_span(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, ::foundation::os::BookingFloor const& floor,
+               ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
 
 // A context of a test that holds a take of a slot (the held take of
 // foundation/core/HandoffSlot.h): it owns Test.
@@ -237,8 +237,9 @@ class foundation::os::BookingDoor final : ::foundation::NoObject<BookingDoor> {
     template <class Ctx>
         requires ::fixy::concurrent::CtxBooksTestSpan<Ctx>
     friend ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-    fixy::concurrent::book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor,
-                                     ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept;
+    fixy::concurrent::book_test_span(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                     ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
+                                     ::foundation::os::Placement placement) noexcept;
     friend class ::fixy::concurrent::KernelHugePageSource;
 
     [[nodiscard]] static constexpr BookingKey make_() noexcept { return BookingKey{}; }
@@ -247,17 +248,18 @@ class foundation::os::BookingDoor final : ::foundation::NoObject<BookingDoor> {
 namespace fixy::concurrent {
 
 // Books a span for a test (booking): book_span with the key of the door, the
-// tags of the context and the proofs of the floor that the test minted.
+// tags of the context, the borrow of the root set of the test and the proofs
+// of the floor that the test minted.
 template <class Ctx>
     requires CtxBooksTestSpan<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::BookedSpan, ::foundation::os::Errno>
-book_test_span(Ctx const& ctx, ::foundation::os::BookingFloor const& floor, ::foundation::os::SpanUnits units,
-               ::foundation::os::Placement placement) noexcept {
+book_test_span(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, ::foundation::os::BookingFloor const& floor,
+               ::foundation::os::SpanUnits units, ::foundation::os::Placement placement) noexcept {
     namespace eff = ::foundation::effects;
-    return ::foundation::os::book_span(::foundation::os::BookingDoor::make_(),
-                                       eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
-                                       eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
-                                       eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), floor, units, placement);
+    return ::foundation::os::book_span(
+        ::foundation::os::BookingDoor::make_(), eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
+        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), roots,
+        floor, units, placement);
 }
 
 // ── Source ──────────────────────────────────────────────────────────
@@ -349,10 +351,16 @@ public:
 
 // The source of the kernel (source): the THP mode of the system file, the
 // headroom of the cgroup of the process, and book_span with the key of the
-// door and the tags of the context of the thread of the broker.  Its census
-// is the census of the booking.  It holds no state.
+// door, the tags of the context of the thread of the broker and the borrow of
+// a root set.  Its census is the census of the booking.  It holds the borrow
+// that the owner of the broker gave at its make, and no other state.  The
+// thread of the broker reads the borrow, and the set ends only after the
+// broker: the end of the set ends the process while the borrow lives.
 class KernelHugePageSource final {
 public:
+    // The source of the roots of roots.
+    explicit KernelHugePageSource(::foundation::os::RootSetRef const& roots) noexcept : roots_{roots} {}
+
     [[nodiscard]] ::foundation::core::Result<::fixy::pages::ThpMode, ::foundation::os::Errno>
     thp_mode(SourceKey const& /*key*/, BrokerCtx const& ctx) noexcept {
         return ::fixy::pages::read_thp_mode(ctx);
@@ -371,13 +379,18 @@ public:
         return ::foundation::os::book_span(
             ::foundation::os::BookingDoor::make_(), eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx),
             eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
-            floor, units, placement);
+            roots_, floor, units, placement);
     }
 
     [[nodiscard]] ::foundation::core::Result<::foundation::os::SpanCensus, ::foundation::os::Errno>
     census_of(SourceKey const& /*key*/, ::foundation::os::BookedSpan const& span) noexcept {
         return span.census();
     }
+
+private:
+    // Const, so the broker that holds the source stays Synchronized: a const
+    // member that is Shareable takes a shared write (foundation/Transfer.h).
+    ::foundation::os::RootSetRef const roots_;
 };
 
 // ── Stash and demand ────────────────────────────────────────────────

@@ -1,16 +1,19 @@
 #pragma once
 
-// The one door of each call that resolves a path from the root of the
-// process: the open of a path, the open of a regular file only, and the link
-// of a file with no name through /proc.  Each call takes an absolute path, so
-// the kernel reads no current directory, and no other file of the base names
-// the current directory (kAtCurrentDirectory is a constant of
+// The one door of the named files of the process, beneath the host roots of
+// a root set (foundation/os/RootSet.h), and of each call that resolves a path
+// from the root of the process.  No named open names the current directory:
+// each one opens a part beneath the number of a root.  The opens of a caller
+// path and the link through /proc take an absolute path, and only this door
+// names the current directory for them (kAtCurrentDirectory is a constant of
 // src/foundation/os/ProcessPath.cpp only).  The door reads no status of a
 // file: the kernel record of a status is a type of <asm/stat.h>, whose one
 // door is src/fixy/os/Fs.cpp, so a status reads an opened descriptor there.
 //
-//   open_named(io, block, file)          the open of a named file for a read
-//   open_ptp_device(io, block, number)   the open of /dev/ptpN for a read
+//   open_named(io, block, roots, file)   the open of a named file for a read
+//   open_ptp_device(io, block, roots, number)
+//                                        the open of ptpN beneath the dev
+//                                        root for a read
 //   link_through_proc(io, block, file, directory, name)
 //                                        the link of a file with no name to
 //                                        name under directory, through the
@@ -21,11 +24,15 @@
 //                                        behind the key ProcessPathKey
 //
 // Named files
-//   A named file is a fixed path, a root and a part beneath it: the own
-//   pagemap and the own pid namespace beneath /proc, and the null device
-//   beneath /dev.  Its effect is fixed, so each holder of the tags opens it.
-//   /dev/ptpN and /proc/self/fd/N are paths of a root and a number, and their
-//   doors build them.
+//   A named file is a host root and a fixed part beneath it: the own pagemap
+//   and the own pid namespace beneath proc, and the null device beneath dev.
+//   Its effect is fixed, so each holder of the tags and of a borrow of a set
+//   opens it.  ptpN is a part of a root and a number, and its door builds it.
+//   An open of a part is a plain openat relative to the number of its root.
+//   The parts are literals of the base, so no part leaves its root.  A
+//   resolve beneath the root (RESOLVE_BENEATH) would also refuse each magic
+//   link, and self/ns/pid is a magic link.  A host root whose open failed
+//   gives the error of its open.
 //
 // Caller paths
 //   A path of a caller reaches the kernel only through a holder of
@@ -54,43 +61,38 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
+#include <foundation/os/RootSet.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstdint>
 
 namespace foundation::os {
 
-// The root of a named file (named files).
-enum class ProcessRoot : std::uint8_t {
-    proc,
-    dev,
-};
-
-// A fixed path of the process (named files).
+// A fixed file of the process beneath a host root (named files).
 enum class NamedFile : std::uint8_t {
-    // /proc/self/pagemap, the page table of the process.
+    // self/pagemap beneath proc, the page table of the process.
     own_pagemap,
-    // /proc/self/ns/pid, the pid namespace of the process.
+    // self/ns/pid beneath proc, the pid namespace of the process.
     own_pid_namespace,
-    // /dev/null.
+    // null beneath dev.
     null_device,
 };
 
-// The root of file.
-[[nodiscard]] constexpr ProcessRoot root_of(NamedFile file) noexcept {
-    return file == NamedFile::null_device ? ProcessRoot::dev : ProcessRoot::proc;
+// The host root of file.
+[[nodiscard]] constexpr HostRoot root_of(NamedFile file) noexcept {
+    return file == NamedFile::null_device ? HostRoot::dev : HostRoot::proc;
 }
 
-// The absolute path of file: its root and the part beneath it.
-[[nodiscard]] constexpr AbsoluteCText path_of(NamedFile file) noexcept {
+// The part of file beneath its host root.
+[[nodiscard]] constexpr core::CText part_of(NamedFile file) noexcept {
     switch (file) {
         case NamedFile::own_pagemap:
-            return AbsoluteCText{"/proc/self/pagemap"};
+            return core::CText{"self/pagemap"};
         case NamedFile::own_pid_namespace:
-            return AbsoluteCText{"/proc/self/ns/pid"};
+            return core::CText{"self/ns/pid"};
         case NamedFile::null_device:
         default:
-            return AbsoluteCText{"/dev/null"};
+            return core::CText{"null"};
     }
 }
 
@@ -114,19 +116,21 @@ class ProcessPathKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// Opens file for a read, with O_CLOEXEC.  The open follows the link of the
-// last part of the path, so the descriptor of own_pid_namespace is a
-// descriptor of the namespace.
-[[nodiscard]] core::Result<OpenNumber, Errno> open_named(core::IO io, core::Block block, NamedFile file) noexcept;
+// Opens file beneath its host root of roots for a read, with O_CLOEXEC.  The
+// open follows the link of the last part, so the descriptor of
+// own_pid_namespace is a descriptor of the namespace.
+[[nodiscard]] core::Result<OpenNumber, Errno> open_named(core::IO io, core::Block block, RootSetRef const& roots,
+                                                         NamedFile file) noexcept;
 
-// Opens /dev/ptpN of number for a read, with O_CLOEXEC.
-[[nodiscard]] core::Result<OpenNumber, Errno> open_ptp_device(core::IO io, core::Block block,
+// Opens ptpN of number beneath the dev root of roots for a read, with
+// O_CLOEXEC.
+[[nodiscard]] core::Result<OpenNumber, Errno> open_ptp_device(core::IO io, core::Block block, RootSetRef const& roots,
                                                               PtpDeviceNumber number) noexcept;
 
 // Links the file with no name of file to name under directory, through the
-// link /proc/self/fd/N of file with AT_SYMLINK_FOLLOW.  An entry at name
-// gives eexist, so a link never replaces an entry.  name is one final name by
-// its type.
+// absolute link /proc/self/fd/N of file, with AT_SYMLINK_FOLLOW.  An entry at
+// name gives eexist, so a link never replaces an entry.  name is one final
+// name by its type.
 [[nodiscard]] core::Result<core::Unit, Errno> link_through_proc(core::IO io, core::Block block, OpenNumber file,
                                                                 OpenNumber directory, EntryName name) noexcept;
 

@@ -7,13 +7,18 @@
 
 #include <crucible/topology/Ptp.h>
 
-int main() {
+namespace {
+
+// Takes the root set by reference, so nothing here builds it.
+[[maybe_unused]] void attempt(::foundation::os::RootSetRef const& roots) {
     ::foundation::effects::Ctx<
         ::foundation::effects::Bg,
         ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO,
                                    ::foundation::effects::Effect::Block, ::foundation::effects::Effect::Nondet>>
         ctx{::foundation::effects::testing::bg()};
-    auto clock = crucible::topology::open_ptp_clock(ctx, 0);
-    (void)clock;
-    return 0;
+    [[maybe_unused]] auto clock = crucible::topology::open_ptp_clock(ctx, roots, 0);
 }
+
+}  // namespace
+
+int main() { return 0; }

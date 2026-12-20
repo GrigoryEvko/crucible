@@ -6,10 +6,15 @@
 
 #include <crucible/topology/Ptp.h>
 
-int main() {
+namespace {
+
+// Takes the root set by reference, so nothing here builds it.
+[[maybe_unused]] void attempt(::foundation::os::RootSetRef const& roots) {
     ::fixy::BgDrainCtx bg{::foundation::effects::testing::bg()};
     auto index = crucible::topology::admit_ptp_device_index(0).expect("0 is a device index");
-    auto clock = crucible::topology::open_ptp_clock(bg, index);
-    (void)clock;
-    return 0;
+    [[maybe_unused]] auto clock = crucible::topology::open_ptp_clock(bg, roots, index);
 }
+
+}  // namespace
+
+int main() { return 0; }

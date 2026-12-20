@@ -499,10 +499,10 @@ core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(OwnerR
 // The open of the named file follows the link of the namespace file, so
 // fstat reads the status of the namespace, and its inode number is the id of
 // the namespace.
-core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_(StatusReadKey key, core::IO io,
-                                                                             core::Block block) noexcept {
+core::Result<::fixy::process::PidNamespaceId, os::Errno>
+read_pid_namespace_(StatusReadKey key, core::IO io, core::Block block, os::RootSetRef const& roots) noexcept {
     auto const status_call = ::fixy::granted_call(key);
-    return os::open_named(io, block, os::NamedFile::own_pid_namespace)
+    return os::open_named(io, block, roots, os::NamedFile::own_pid_namespace)
         .and_then(
             [status_call](os::OpenNumber opened) noexcept -> core::Result<::fixy::process::PidNamespaceId, os::Errno> {
                 ScopedNumber const held{CloseNumber{}, opened.raw()};

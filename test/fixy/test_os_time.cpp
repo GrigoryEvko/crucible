@@ -17,6 +17,7 @@
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
 #include <fixy/os/ClockSource.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -657,7 +658,8 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
 
     std::uint16_t absent_index = 254;
     const fixy::time::PtpDeviceIndex index = fixy::mint_refined<fixy::bounded_above<std::uint16_t{255}>>(absent_index);
-    auto minted = fixy::time::mint_ptp_clock_reader(bg, index);
+    foundation::os::RootSet const set = fixy::fs::mint_test_root_set(kTest, fixy::fs::RootPlan{});
+    auto minted = fixy::time::mint_ptp_clock_reader(bg, set.ref(), index);
     if (minted.is_ok()) {
         const auto reader = std::move(minted).expect("the PTP mint gave a reader");
         if (reader.read(kTestNondet).err().value_or(Errno::eio) == Errno::erange) {

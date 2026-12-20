@@ -46,11 +46,13 @@ constexpr fp::WaitLimit kProgramLimit{20000};
         .expect("the path of a program of the test is a sanitized path");
 }
 
-// The report of the program at path, or the error of its start.
+// The report of the program at path, or the error of its start.  The start
+// takes the null device of a root set of the test.
 [[nodiscard]] ::fixy::Result<fp::ChildReport, fp::ProgramStartError>
 run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::ProgramEnvironment const& environment,
             fp::DescriptorClose close = fp::DescriptorClose::by_kernel) {
-    return fp::start_program(kCtx, path_of(path), arguments, environment, close)
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kCtx, ::fixy::fs::RootPlan{});
+    return fp::start_program(kCtx, roots.ref(), path_of(path), arguments, environment, close)
         .and_then([](fp::ProgramChild child) noexcept -> ::fixy::Result<fp::ChildReport, fp::ProgramStartError> {
             return fp::wait_program_within(std::move(child), kProgramLimit).map_err([](Errno error) noexcept {
                 return fp::ProgramStartError{.step = fp::ProgramStartStep::exec, .error = error};
@@ -252,8 +254,9 @@ constexpr int kStartsPerThread = 16;
     if (!has_output(run_program("/usr/bin/cat", fp::ProgramArguments{}, fp::ProgramEnvironment{}), "")) return 91;
     fp::ProgramArguments arguments{};
     if (arguments.append("1000").is_err()) return 92;
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kCtx, ::fixy::fs::RootPlan{});
     bool const is_stopped =
-        fp::start_program(kCtx, path_of("/usr/bin/sleep"), arguments, fp::ProgramEnvironment{})
+        fp::start_program(kCtx, roots.ref(), path_of("/usr/bin/sleep"), arguments, fp::ProgramEnvironment{})
             .match(
                 [](fp::ProgramChild child) {
                     return fp::stop_program(std::move(child)).is_ok_and([](fp::ChildReport const& report) noexcept {

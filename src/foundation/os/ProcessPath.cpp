@@ -1,10 +1,11 @@
-// The door of each call that resolves a path from the root of the process
-// (foundation/os/ProcessPath.h).  The three calls of this file, openat,
-// openat2 and linkat, are the only calls of the base that take the current
-// directory as their directory.  Each one gives the kernel an absolute path,
-// so the kernel never reads that directory.  The calls go through the raw
-// primitive of foundation/os/Syscall.h, so this file includes no system
-// header.
+// The door of the named files of the process and of each call that resolves a
+// path from the root of the process (foundation/os/ProcessPath.h).  A named
+// open is an openat relative to the number of a host root.  The opens of a
+// caller path, openat and openat2, and the link through /proc, linkat, are
+// the only calls of the base that take the current directory as their
+// directory.  Each one gives the kernel an absolute path, so the kernel never
+// reads that directory.  The calls go through the raw primitive of
+// foundation/os/Syscall.h, so this file includes no system header.
 
 #include <foundation/os/ProcessPath.h>
 
@@ -40,7 +41,7 @@ namespace foundation::os {
 namespace {
 
 // The directory of a relative path of a call of the *at family: the current
-// directory of the process (AT_FDCWD).  Each call of this file gives an
+// directory of the process (AT_FDCWD).  Each open of a caller path gives an
 // absolute path, so the kernel never reads the directory, and no other file
 // of the base names it.  src/foundation/os/Syscall.cpp, the door of
 // <linux/fcntl.h>, checks the word against AT_FDCWD.
@@ -64,34 +65,43 @@ constexpr int kMakeBits = kOpenCreate | (kOpenTemporary & ~kOpenDirectory);
     return OpenNumber::admit(core::wrapping_narrow<int>(descriptor));
 }
 
-// The open of the absolute path first with flags.
-[[nodiscard]] core::Result<OpenNumber, Errno> open_path(char const* first, int flags) noexcept {
-    return result_of_restarted([first, flags] {
-               return raw_syscall(detail::ProcessPathDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory, first,
-                                  flags);
+// The open of first with flags relative to the directory at: the number of a
+// root for a part, or the current directory for an absolute path.
+[[nodiscard]] core::Result<OpenNumber, Errno> open_at(int at, char const* first, int flags) noexcept {
+    return result_of_restarted([at, first, flags] {
+               return raw_syscall(detail::ProcessPathDoorKey::make_<Syscall::openat>(), at, first, flags);
            })
         .and_then(number_of);
 }
 
-// The text of the path /dev/ptpN of number.
-[[nodiscard]] AbsolutePathText<16> ptp_path_of(PtpDeviceNumber number) noexcept {
-    // "/dev/ptp", at most three digits for a number of 255 or less, and the
-    // zero at the end: 12 bytes, in a text of 16.
-    AbsolutePathText<16> path{"/dev/ptp"};
-    bool const is_built = path.append_decimal(core::widen<std::uint64_t>(number.raw())).is_ok();
+// The open of the part part beneath the host root root of roots for a read.
+[[nodiscard]] core::Result<OpenNumber, Errno> open_part(RootSetRef const& roots, HostRoot root,
+                                                        core::CText part) noexcept {
+    CRUCIBLE_TRY(at, roots.number_of(slot_of(root)));
+    return open_at(at.raw(), core::detail::c_text_first_(part), kReadOnly);
+}
+
+// The part ptpN of number beneath the dev root.
+[[nodiscard]] PathText<8> ptp_part_of(PtpDeviceNumber number) noexcept {
+    // "ptp", at most three digits for a number of 255 or less, and the zero at
+    // the end: 7 bytes, in a text of 8.
+    PathText<8> part{};
+    bool const is_built = part.append(core::TextView{"ptp"}).is_ok()
+                       && part.append_decimal(core::widen<std::uint64_t>(number.raw())).is_ok();
     CRUCIBLE_FATAL_INVARIANT(is_built);
-    return path;
+    return part;
 }
 
 }  // namespace
 
-core::Result<OpenNumber, Errno> open_named(core::IO, core::Block, NamedFile file) noexcept {
-    return open_path(core::detail::c_text_first_(path_of(file).c_text()), kReadOnly);
+core::Result<OpenNumber, Errno> open_named(core::IO, core::Block, RootSetRef const& roots, NamedFile file) noexcept {
+    return open_part(roots, root_of(file), part_of(file));
 }
 
-core::Result<OpenNumber, Errno> open_ptp_device(core::IO, core::Block, PtpDeviceNumber number) noexcept {
-    AbsolutePathText<16> const path = ptp_path_of(number);
-    return open_path(core::detail::c_text_first_(path.c_text().c_text()), kReadOnly);
+core::Result<OpenNumber, Errno> open_ptp_device(core::IO, core::Block, RootSetRef const& roots,
+                                                PtpDeviceNumber number) noexcept {
+    PathText<8> const part = ptp_part_of(number);
+    return open_part(roots, HostRoot::dev, part.c_text());
 }
 
 core::Result<core::Unit, Errno> link_through_proc(core::IO, core::Block, OpenNumber file, OpenNumber directory,
@@ -117,7 +127,7 @@ core::Result<core::Unit, Errno> link_through_proc(core::IO, core::Block, OpenNum
 // sources of the base link no part of the C++ runtime.
 core::Result<OpenNumber, Errno> detail::open_absolute_(ProcessPathKey, AbsoluteCText path, int flags) noexcept {
     CRUCIBLE_FATAL_INVARIANT(makes_no_file(core::bit_cast<unsigned int>(flags)));
-    return open_path(core::detail::c_text_first_(path.c_text()), flags);
+    return open_at(kAtCurrentDirectory, core::detail::c_text_first_(path.c_text()), flags);
 }
 
 core::Result<OpenNumber, Errno> detail::open_absolute_how_(ProcessPathKey, AbsoluteCText path, OpenHow how) noexcept {

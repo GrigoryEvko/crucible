@@ -5,9 +5,9 @@
 // The mint's requires-clause is the whole gate: the reader's constructor
 // is private, and the mint is its only friend.
 //
-// The function takes the context by reference and the index by value.
-// Nothing here then builds either one.  The failure is the mint's
-// constraint, at the call.
+// The function takes the context and the root set by reference and the
+// index by value.  Nothing here then builds any of them.  The failure is
+// the mint's constraint, at the call.
 
 #include <fixy/os/Time.h>
 
@@ -17,8 +17,9 @@ namespace {
 
 using BackgroundIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Nondet>>;
 
-[[maybe_unused]] void attempt(BackgroundIoCtx const& background, fixy::time::PtpDeviceIndex index) {
-    [[maybe_unused]] auto reader = fixy::time::mint_ptp_clock_reader(background, index);
+[[maybe_unused]] void attempt(BackgroundIoCtx const& background, foundation::os::RootSetRef const& roots,
+                              fixy::time::PtpDeviceIndex index) {
+    [[maybe_unused]] auto reader = fixy::time::mint_ptp_clock_reader(background, roots, index);
 }
 
 }  // namespace

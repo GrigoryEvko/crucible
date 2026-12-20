@@ -187,7 +187,7 @@ constexpr std::size_t kPlainEntries = 600;
     // The tmp root of the set is the fixture, because CMake sets TMPDIR to it.
     ::foundation::os::RootSet const set = fs::mint_test_root_set(kCtx, fs::RootPlan{});
     ::foundation::os::RootSetRef const roots = set.ref();
-    fp::PidNamespaceId const space = fs::read_pid_namespace(kCtx).expect("the test reads its pid namespace");
+    fp::PidNamespaceId const space = fs::read_pid_namespace(kCtx, roots).expect("the test reads its pid namespace");
     Path const ended_tree = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-1");
     Path ended_file = ended_tree;
     ended_file.append(fixy::TextView{"/inner/file"}).expect("the path fits a path");

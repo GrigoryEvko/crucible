@@ -632,7 +632,7 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
     template <eff::IsCtx Ctx>
         requires CtxFitsPtpClockReaderMint<Ctx>
     friend ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-    mint_ptp_clock_reader(Ctx const&, PtpDeviceIndex) noexcept;
+    mint_ptp_clock_reader(Ctx const&, ::foundation::os::RootSetRef const&, PtpDeviceIndex) noexcept;
 
     template <eff::IsCtx Ctx>
         requires CtxFitsEmptyPtpClockReaderMint<Ctx>
@@ -643,21 +643,22 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
         return PtpClockReader{PtpClockHandle{}, key, ::foundation::core::none};
     }
 
-    // Opens /dev/ptpN read-only and gives the reader that owns its
-    // descriptor, or the error of a failed open.  A node that is no character
-    // device gives eftype.  The open of the base door open_ptp_device of
-    // foundation/os/ProcessPath.h builds the path from the number.
+    // Opens ptpN beneath the dev root of roots read-only and gives the reader
+    // that owns its descriptor, or the error of a failed open.  A node that is
+    // no character device gives eftype.  The open of the base door
+    // open_ptp_device of foundation/os/ProcessPath.h builds the part from the
+    // number.
     [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno> open_(
         PtpDeviceIndex index, ClockReadKey key,
         ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::statx, ::fixy::atom::syscall::SyscallId::ioctl> open_keys,
-        ::foundation::core::IO io, ::foundation::core::Block block) noexcept {
+        ::foundation::core::IO io, ::foundation::core::Block block,
+        ::foundation::os::RootSetRef const& roots) noexcept {
         ::foundation::os::PtpDeviceNumber const number =
             ::foundation::os::PtpDeviceNumber::check(index.value()).expect("the cap of a PTP device index is 255");
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::character_device>(
             open_keys.key<::fixy::atom::syscall::SyscallId::statx>(),
-            ::foundation::os::open_ptp_device(io, block, number).map([](::foundation::os::OpenNumber opened) noexcept {
-                return opened.raw();
-            }),
+            ::foundation::os::open_ptp_device(io, block, roots, number)
+                .map([](::foundation::os::OpenNumber opened) noexcept { return opened.raw(); }),
             [key, caps_key = open_keys.key<::fixy::atom::syscall::SyscallId::ioctl>()](
                 ::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
                 return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key,
@@ -757,16 +758,16 @@ template <std::uint64_t MaxNanos, eff::IsCtx Ctx>
                       .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(ctx)}};
 }
 
-// Opens /dev/ptpN read-only through PtpDeviceDoor and returns its reader,
-// or the error of a failed open.
+// Opens ptpN beneath the dev root of roots read-only through PtpDeviceDoor
+// and returns its reader, or the error of a failed open.
 template <eff::IsCtx Ctx>
     requires CtxFitsPtpClockReaderMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
+mint_ptp_clock_reader(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, PtpDeviceIndex index) noexcept {
     return PtpDeviceDoor::open_(
         index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
         ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::statx, ::fixy::atom::syscall::SyscallId::ioctl>(ctx),
-        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
+        eff::extract_bare_from_ctx<eff::Effect::IO>(ctx), eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), roots);
 }
 
 // The reader of no device.  It is the state of a reader that a move emptied:

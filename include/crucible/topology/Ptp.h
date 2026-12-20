@@ -426,13 +426,14 @@ template <::foundation::effects::IsCtx Ctx>
     return PtpHandle{nic, std::move(clock), initial_status};
 }
 
-// Opens /dev/ptpN through the reader's mint.  The gate is the reader's: a
-// context off the replay-bound foreground path that may block on the file
-// system.
+// Opens ptpN beneath the dev root of roots through the reader's mint.  The
+// gate is the reader's: a context off the replay-bound foreground path that
+// may block on the file system.
 template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::time::CtxFitsPtpClockReaderMint<Ctx>
-[[nodiscard]] ::fixy::Result<PtpClockReader, PtpError> open_ptp_clock(Ctx const& ctx, PtpDeviceIndex index) noexcept {
-    return ::fixy::time::mint_ptp_clock_reader(ctx, index).map_err([](::foundation::os::Errno) noexcept {
+[[nodiscard]] ::fixy::Result<PtpClockReader, PtpError>
+open_ptp_clock(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, PtpDeviceIndex index) noexcept {
+    return ::fixy::time::mint_ptp_clock_reader(ctx, roots, index).map_err([](::foundation::os::Errno) noexcept {
         return PtpError::OpenClockFailed;
     });
 }

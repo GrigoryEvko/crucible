@@ -7909,12 +7909,12 @@ fixy_neg_compile_test(neg_os_bounded_sleep_bound_past_limit
 # names the effects that the half demanded.  The compiler spells all four,
 # and the source spells none of them.
 fixy_neg_compile_test(neg_os_ptp_clock_reader_foreground_ctx
-  "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::ForegroundCtx&, fixy::time::PtpDeviceIndex&\\)"
+  "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::ForegroundCtx&, const foundation::os::RootSetRef&, fixy::time::PtpDeviceIndex&\\)"
   "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
   "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"
   "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_os_ptp_clock_reader_ctx_lacks_block
-  "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundIoCtx&, fixy::time::PtpDeviceIndex&\\)"
+  "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundIoCtx&, const foundation::os::RootSetRef&, fixy::time::PtpDeviceIndex&\\)"
   "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx, fixy::atom::syscall::SyscallId::ioctl>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
   "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]")
 # The reader of no device.  Only a context that owns Test gets one, so an
@@ -9357,6 +9357,11 @@ fixy_test(test_os_directory_listing)
 # child.  With no TMPDIR, the tmp root is /tmp.
 fixy_test(test_os_root_set)
 set_tests_properties(test_os_root_set PROPERTIES ENVIRONMENT_MODIFICATION "TMPDIR=unset:")
+
+# The named files of the process beneath the host roots of a set: the open of
+# each named file, the root and the part of each, and the enoent of a PTP
+# number with no node.
+fixy_test(test_os_process_path)
 
 # The temporary directory door, with no TMPDIR and with TMPDIR set to the
 # directory of the test.

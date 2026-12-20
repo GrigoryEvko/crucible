@@ -218,9 +218,10 @@ template <typename T>
         return answered(name, "the admission of descriptor -1");
     }
     IoBlockCtx ctx{eff::testing::test()};
+    foundation::os::RootSet const set = fixy::fs::mint_test_root_set(ctx, fixy::fs::RootPlan{});
     std::uint16_t first_index = 0;
     auto minted = fixy::time::mint_ptp_clock_reader(
-        ctx, fixy::mint_refined<fixy::bounded_above<std::uint16_t{255}>>(first_index));
+        ctx, set.ref(), fixy::mint_refined<fixy::bounded_above<std::uint16_t{255}>>(first_index));
     if (minted.is_err()) {
         fixy::report(fixy::Sink::Err, "[skipped] no /dev/ptp0 here, so no real PTP reader moves\n");
         return 0;

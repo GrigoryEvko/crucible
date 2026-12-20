@@ -30,6 +30,7 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/RootSet.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -70,7 +71,8 @@ inline constexpr std::uint8_t kChildSetupFailed = 127;
 //   the exec before the fork, so the child computes nothing.
 //
 //   Before the fork the parent opens two pipes with O_CLOEXEC, the status
-//   pipe and the output pipe, and opens /dev/null with O_CLOEXEC.  Each of
+//   pipe and the output pipe, and opens the null device beneath the dev root
+//   of a root set with O_CLOEXEC.  Each of
 //   the five descriptors must be at 3 or above, because the child puts its
 //   standard descriptors at 0, 1 and 2.  A process that closed a standard
 //   descriptor gives a lower one, and the start gives ebadf at the step pipe.
@@ -250,9 +252,10 @@ struct ProgramStart {
 // Starts the program at path with the argument list arguments and the
 // environment environment (the start of a program).  The first argument of
 // the program is the path, and arguments follow it.  Each text of
-// environment is NAME=VALUE.
+// environment is NAME=VALUE.  The null device opens beneath the dev root of
+// roots.
 [[nodiscard]] core::Result<ProgramStart, ProgramStartError>
-start_program_(ProgramStartKeys const& keys, core::CText path, ProgramTexts const& arguments,
+start_program_(ProgramStartKeys const& keys, RootSetRef const& roots, core::CText path, ProgramTexts const& arguments,
                ProgramTexts const& environment, DescriptorClose close) noexcept;
 
 // The result of a start on the two sides of the fork.  In the parent, child

@@ -39,6 +39,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/HugePageBroker.h>
+#include <fixy/os/Fs.h>
 #include <fixy/os/NumaCounters.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
@@ -781,9 +782,10 @@ void skip_booking() noexcept {
 
 // A booking of units at a placement, with the tags of the test and the
 // proofs of the floor.  The test ends when the host refuses the booking.
-[[nodiscard]] os::BookedSpan book_or_end(::fixy::TestRunnerCtx const& test, os::BookingFloor const& floor,
-                                         os::SpanUnits units, os::Placement placement) noexcept {
-    return ::fixy::concurrent::book_test_span(test, floor, units, placement)
+[[nodiscard]] os::BookedSpan book_or_end(::fixy::TestRunnerCtx const& test, os::RootSetRef const& roots,
+                                         os::BookingFloor const& floor, os::SpanUnits units,
+                                         os::Placement placement) noexcept {
+    return ::fixy::concurrent::book_test_span(test, roots, floor, units, placement)
         .expect("the host books a span of some units");
 }
 
@@ -792,11 +794,13 @@ void skip_booking() noexcept {
 // einval.
 void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_LET_ELSE(scan, os::mint_flag_admitted<os::KernelFlag::pagemap_scan>(os::running_kernel()), skip_census());
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::RootSetRef const roots = set.ref();
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
     static_cast<void>(reservation.advise_no_huge(reservation.whole()));
     os::CommittedRange const committed = commit_whole(reservation);
     CRUCIBLE_TEST_ASSERT(test, reservation.populate(committed).is_ok());
-    os::SpanCensus const census = reservation.census(test.cap().io, test.cap().block, committed, scan)
+    os::SpanCensus const census = reservation.census(test.cap().io, test.cap().block, roots, committed, scan)
                                       .expect("the census reads a span of four units");
     CRUCIBLE_TEST_ASSERT(test, census.units().raw() == 4 && census.huge_units() == 0);
     CRUCIBLE_TEST_ASSERT(test, census.kind_of(::fixy::index<3>()).is_some_and([](os::PageKind kind) noexcept {
@@ -812,7 +816,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
             .expect("the last unit of the span");
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(first_unit) && !census.is_census_of(last_unit));
     os::SpanCensus const last_census =
-        reservation.census(test.cap().io, test.cap().block, last_unit, scan).expect("the census reads one unit");
+        reservation.census(test.cap().io, test.cap().block, roots, last_unit, scan).expect("the census reads one unit");
     CRUCIBLE_TEST_ASSERT(test, last_census.is_census_of(last_unit) && !last_census.is_census_of(first_unit));
     os::Reservation other = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
     CRUCIBLE_TEST_ASSERT(test, !census.is_census_of(commit_whole(other)));
@@ -822,7 +826,7 @@ void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
     os::Reservation small = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
     os::CommittedRange const part = commit_whole(small);
     CRUCIBLE_TEST_ASSERT(
-        test, small.census(test.cap().io, test.cap().block, part, scan).is_err_and([](os::Errno error) noexcept {
+        test, small.census(test.cap().io, test.cap().block, roots, part, scan).is_err_and([](os::Errno error) noexcept {
             return error == os::Errno::einval;
         }));
     ::fixy::check::pass(test,
@@ -923,7 +927,8 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::MappingRecord;
     constexpr std::size_t kSpanBytes = 4 * kHugePageBytes.raw();
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
-    os::BookedSpan span = book_or_end(test, floor, os::SpanUnits::constant<4>(), os::Placement::unknown());
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::BookedSpan span = book_or_end(test, set.ref(), floor, os::SpanUnits::constant<4>(), os::Placement::unknown());
     CRUCIBLE_TEST_ASSERT(test, span.range().size().raw() == kSpanBytes);
     CRUCIBLE_TEST_ASSERT(test, span.placement() == os::Placement::unknown());
     CRUCIBLE_TEST_ASSERT(test, reads_zero(span.bytes()));
@@ -956,10 +961,12 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
 void test_booking_keeps_its_placement(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
     os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
-    os::BookedSpan const placed = book_or_end(test, floor, os::SpanUnits::constant<1>(), node_zero);
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::RootSetRef const roots = set.ref();
+    os::BookedSpan const placed = book_or_end(test, roots, floor, os::SpanUnits::constant<1>(), node_zero);
     CRUCIBLE_TEST_ASSERT(test, placed.placement() == node_zero || placed.placement() == os::Placement::unknown());
-    os::BookedSpan const refused =
-        book_or_end(test, floor, os::SpanUnits::constant<1>(), os::Placement::on_node(os::NumaNodeId::constant<62>()));
+    os::BookedSpan const refused = book_or_end(test, roots, floor, os::SpanUnits::constant<1>(),
+                                               os::Placement::on_node(os::NumaNodeId::constant<62>()));
     CRUCIBLE_TEST_ASSERT(test, refused.placement() == os::Placement::unknown());
     ::fixy::check::pass(test, "a booking keeps the placement that its bind gave\n");
 }
@@ -1000,7 +1007,9 @@ void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::no_huge);
 
     CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
-    os::BookedSpan const span = book_or_end(test, floor, os::SpanUnits::constant<2>(), os::Placement::unknown());
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::BookedSpan const span =
+        book_or_end(test, set.ref(), floor, os::SpanUnits::constant<2>(), os::Placement::unknown());
     std::uint64_t const span_first = span.address();
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, span_first) == MappingAdvice::no_huge);
     ::fixy::check::pass(test, "a booking leaves its span advised MADV_NOHUGEPAGE\n");

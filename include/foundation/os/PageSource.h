@@ -146,6 +146,7 @@
 #include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/NumaNode.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -642,9 +643,12 @@ public:
     // compile.  The census reads no smaps there: the smaps file holds a
     // record of each mapping of the process, so its size has no bound, and a
     // read of one record would take a buffer of no bound.  The census opens
-    // the named file own_pagemap of foundation/os/ProcessPath.h, so it takes
-    // the tags IO and Block.  Complexity: one open, one ioctl and one close.
-    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO io, core::Block block, CommittedRange const& range,
+    // the named file own_pagemap of foundation/os/ProcessPath.h beneath the
+    // proc root of roots, so it takes the tags IO and Block.  The open names
+    // self at each census, so a census after a fork reads the map of its own
+    // process.  Complexity: one open, one ioctl and one close.
+    [[nodiscard]] core::Result<SpanCensus, Errno> census(core::IO io, core::Block block, RootSetRef const& roots,
+                                                         CommittedRange const& range,
                                                          FlagAdmitted<KernelFlag::pagemap_scan> const& scan) noexcept;
 
     // Makes huge pages of each whole huge page of the range before the call
@@ -898,13 +902,13 @@ public:
 // booking inside the headroom of the cgroup is safe from it.  The calling
 // thread pays each compaction, so a thread that records or replays never calls
 // it.  A refused reserve or commit gives its error.  The booking maps memory,
-// can wait in a fault, and reads a file of /proc for the census, so it takes
-// the tags Alloc, IO and Block, the key of a booking and the proofs of its
-// floor.  Complexity: one write for each page of the base size, and one
-// census.
+// can wait in a fault, and reads a file beneath the proc root of roots for
+// the census, so it takes the tags Alloc, IO and Block, a borrow of a root
+// set, the key of a booking and the proofs of its floor.  Complexity: one
+// write for each page of the base size, and one census.
 [[nodiscard]] core::Result<BookedSpan, Errno> book_span(BookingKey key, core::Alloc, core::IO, core::Block,
-                                                        BookingFloor const& floor, SpanUnits units,
-                                                        Placement placement) noexcept;
+                                                        RootSetRef const& roots, BookingFloor const& floor,
+                                                        SpanUnits units, Placement placement) noexcept;
 
 // A region that a child of fork() reads as zeros (MADV_WIPEONFORK): a private
 // map of memory with no file, for reads and writes, of whole pages, that its

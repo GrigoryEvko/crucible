@@ -482,7 +482,8 @@ target_link_libraries(foundation PUBLIC crucible_dialect)
 # The handler sources of foundation: the contract handler, the formatter that
 # the handler writes with, the tracer probe that the handler calls with its
 # file door, the door of the paths of the process that the file door opens
-# through, the sink write of the Report family, the report of the fallback
+# through, the root set whose roots the named files of that door open
+# beneath, the sink write of the Report family, the report of the fallback
 # rows that the init door writes, the abort door and the raw system call
 # primitive under them.  These sources call only functions of the
 # C library and the primitive, so they need no archive of the toolchain.  A
@@ -498,6 +499,7 @@ set(CRUCIBLE_HANDLER_SOURCES
   ${CMAKE_SOURCE_DIR}/src/foundation/os/KernelFallbacks.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/ProcessPath.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/ReportSink.cpp
+  ${CMAKE_SOURCE_DIR}/src/foundation/os/RootSet.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/Syscall.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/Intercepted.cpp)
 

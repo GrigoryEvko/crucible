@@ -2550,8 +2550,8 @@ inline constexpr StatedZero kZeros[] = {
      "never a value"},
     {^^::fixy::concurrent::SourceKey, kPasskey},
     {^^::fixy::concurrent::KernelHugePageSource,
-     "the source of spans of a broker that books through the kernel: it holds no state, it lives in its broker, and "
-     "it is never a value in a signature"},
+     "the source of spans of a broker that books through the kernel: it holds only the borrow of a root set, it lives "
+     "in its broker, and it is never a value in a signature"},
     {^^::fixy::concurrent::StashRole,
      "the role of the proof of the one filler of a stash: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::StashFiller,
