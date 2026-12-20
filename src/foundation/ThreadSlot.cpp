@@ -12,6 +12,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/ThreadExit.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
 
@@ -102,10 +103,13 @@ using RegistrationBackoff = core::Backoff<core::unit::Count<RegistrationPauseTag
 // Registers the child hook of a fork one time for the process, before the
 // first slot is held.  The first claim registers it, and each other claim
 // waits until it is armed, a few stores away.  The waiters read the word
-// with a pause that doubles after each read.  Many threads that read one
-// word with no pause can starve the store of the claim that registers: under
-// ThreadSanitizer each atomic access takes a lock of the word, and the reads
-// of 63 threads held off the one store that ends the wait.  Each claim arms
+// with a pause that doubles after each read, up to the cap of 1024 turns of
+// RegistrationBackoff, and each sign of a lost core counts for
+// SpinSite::fork_sweep (back_off_until of foundation/os/WaitEngine.h).  Many
+// threads that read one word with no pause can starve the store of the
+// claim that registers: under ThreadSanitizer each atomic access takes a
+// lock of the word, and the reads of 63 threads held off the one store that
+// ends the wait.  Each claim arms
 // the fork epoch first, so a fork in the middle of the registration raises
 // the epoch of its child.  A claim in the child then reads the word of a
 // registration that a thread of the parent began, at an older epoch, and
@@ -116,20 +120,24 @@ void register_fork_sweep() noexcept {
     if ((state.load_acquire() & kForkSweepPhaseBits) == kForkSweepArmed) return;
     os::arm_fork_epoch().match([](core::Unit) noexcept {},
                                [](os::Errno error) noexcept { refuse_fork_registration(error); });
+    // The epoch of the calling thread stays the same while it waits: a fork
+    // of another thread makes a child in which this thread does not run.
+    std::uint64_t const epoch = os::current_fork_epoch().raw();
+    auto const has_left_arming = [&state, epoch]() noexcept {
+        std::uint64_t const seen = state.load_acquire();
+        return (seen & kForkSweepPhaseBits) != kForkSweepArming || (seen >> 2) != epoch;
+    };
     RegistrationBackoff backoff = RegistrationBackoff::first();
     for (;;) {
         std::uint64_t const seen = state.load_acquire();
         std::uint64_t const phase = seen & kForkSweepPhaseBits;
         if (phase == kForkSweepArmed) return;
-        bool const is_orphaned = phase == kForkSweepArming && (seen >> 2) != os::current_fork_epoch().raw();
+        bool const is_orphaned = phase == kForkSweepArming && (seen >> 2) != epoch;
         if (phase == kForkSweepUnarmed || is_orphaned) {
             if (state.cas_acq_rel(seen, fork_sweep_word(kForkSweepArming)).is_ok()) break;
             continue;
         }
-        for (std::int64_t pause = 0; pause < backoff.count().raw(); ++pause) {
-            CRUCIBLE_SPIN_PAUSE;
-        }
-        backoff = backoff.doubled();
+        os::WaitEngine::back_off_until(os::SpinSite::fork_sweep, backoff, has_left_arming);
     }
     os::register_fork_hooks(os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = &sweep_slots_in_child})
         .match([](core::Unit) noexcept {}, [](os::Errno error) noexcept { refuse_fork_registration(error); });
