@@ -317,7 +317,7 @@ that the axis does not apply to the row.
 | `mint_temporary_directory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_temporary_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_test_census` | `include/fixy/os/SpanCensus.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_test_root_set` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
+| `mint_test_root_set` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 7 |
 | `mint_thread_name` | `include/fixy/os/ThreadName.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_timing_sink` | `include/fixy/os/TimingSink.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_tsc_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
