@@ -246,7 +246,7 @@ that the axis does not apply to the row.
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_held_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 25 |
+| `mint_held_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 26 |
 | `mint_held_take_key` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 6 |
@@ -260,7 +260,7 @@ that the axis does not apply to the row.
 | `mint_pool_host` | `include/fixy/concurrent/PoolHost.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_spawn` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_spawn_on_host` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 39 |
+| `mint_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 42 |
 | `mint_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 35 |
 | `mint_swmr_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 
