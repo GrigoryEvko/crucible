@@ -191,7 +191,24 @@ UNITS = {
 LINKED_UNITS = {
     "host_impl": 'extern "C" int crucible_host_call(int value) { return value + 1; }\n',
     "static_impl": 'extern "C" int crucible_static_call(int value) { return value + 2; }\n',
+    # A planted library of PyTorch, under the folder of the cache value TORCH_DIR of a case.
+    "torch_impl": 'extern "C" int crucible_torch_call(int value) { return value + 3; }\n',
 }
+# The units of the planted shared libraries of the build.  vessel calls strnlen of glibc and a function of the planted
+# library of PyTorch, and fixture calls strnlen in a library of the folder test, which the rule does not read.
+SHARED_UNITS = {
+    "vessel": '#include <cstring>\nextern "C" int crucible_torch_call(int);\n'
+    "unsigned long vessel_entry(const char* text) { return strnlen(text, 64); }\n"
+    "int vessel_torch_entry(int value) { return crucible_torch_call(value); }\n",
+    "fixture": "#include <cstring>\nunsigned long fixture_entry(const char* text) { return strnlen(text, 8); }\n",
+}
+# The planted ninja: `-t inputs all` prints the file planted-inputs.txt of the build directory, one path for each line.
+INPUTS_NINJA = """
+import pathlib, sys
+build = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
+listed = build / "planted-inputs.txt"
+print(listed.read_text(encoding="utf-8") if listed.is_file() else "", end="")
+"""
 
 
 def planted_rule() -> rule_registry.Rule:
@@ -718,11 +735,18 @@ class Scratch:
             (self.objects / f"{unit}.cpp").write_text(source, encoding="utf-8")
         self.host = root / "linked" / "libplantedhost.so"
         self.static = root / "linked" / "libplantedstatic.a"
+        self.torch = root / "torch" / "libplantedtorch.so"
         self.host.parent.mkdir()
+        self.torch.parent.mkdir()
         command = [compiler, "-shared", "-fPIC", str(self.objects / "host_impl.cpp"), "-o", str(self.host)]
+        proc.require(proc.run(proc.Command(command, timeout_s=proc.TOOL_S)))
+        command = [compiler, "-shared", "-fPIC", str(self.objects / "torch_impl.cpp"), "-o", str(self.torch)]
         proc.require(proc.run(proc.Command(command, timeout_s=proc.TOOL_S)))
         compiled(compiler, self.objects / "static_impl.cpp", self.objects / "static_impl.o")
         archived(self.static, [self.objects / "static_impl.o"])
+        self.ninja = testing.planted_program(self.objects, "ninja", INPUTS_NINJA)
+        # The shared libraries of the build: the file name of each, with the first folders of its source.
+        self.shared: dict[str, str] = {}
         self.units: dict[str, list[str]] = {}
         self.set_kind(KIND)
         self.archive("planted_tree", ["externs"])
@@ -740,12 +764,38 @@ class Scratch:
         self.units[name] = units
         self.plant()
 
+    def shared_library(self, unit: str, folder: str) -> str:
+        """Link one unit of SHARED_UNITS as a shared library of the build, beside the planted library of PyTorch.
+
+        `folder` is the source folder of its target.  Returns the file name of the library.
+        """
+        name = f"libplanted_{unit}.so"
+        (self.objects / f"{unit}_shared.cpp").write_text(SHARED_UNITS[unit], encoding="utf-8")
+        command = [
+            self.compiler,
+            "-shared",
+            "-fPIC",
+            str(self.objects / f"{unit}_shared.cpp"),
+            str(self.torch),
+            "-o",
+            str(self.build / name),
+        ]
+        proc.require(proc.run(proc.Command(command, timeout_s=proc.TOOL_S)))
+        self.shared[name] = folder
+        self.plant()
+        return name
+
     def plant(self) -> None:
-        """Write the reply of the file API: the cache with the compiler, and a target for each library."""
+        """Write the reply of the file API, and the inputs of the target all for the planted ninja.
+
+        The cache names the compiler and the planted ninja, and the reply has a target for each library.
+        """
         cache: dict[str, str | tuple[str, str]] = {
             "CMAKE_BUILD_TYPE": ("STRING", "Debug"),
             "CMAKE_CXX_FLAGS": ("STRING", ""),
             "CMAKE_CXX_COMPILER": ("FILEPATH", self.compiler),
+            "CMAKE_GENERATOR": ("INTERNAL", "Ninja"),
+            "CMAKE_MAKE_PROGRAM": ("FILEPATH", self.ninja),
             **self.extra,
         }
         targets: list[dict[str, object]] = [
@@ -757,6 +807,17 @@ class Scratch:
             }
             for name in [*self.units, *self.missing]
         ]
+        targets += [
+            {
+                "name": name.removesuffix(".so"),
+                "type": "SHARED_LIBRARY",
+                "artifacts": [{"path": name}],
+                "paths": {"source": folder},
+            }
+            for name, folder in self.shared.items()
+        ]
+        listed = "".join(f"{self.build / name}\n" for name in self.shared)
+        (self.build / "planted-inputs.txt").write_text(listed, encoding="utf-8")
         fragments = [{"fragment": item, "role": runner.LIBRARY_ROLE} for item in ["libcrucible.a", *self.links]]
         targets.append(
             {
@@ -1155,6 +1216,61 @@ def emitted_cases(expect: testing.Expect, scratch: Scratch) -> None:
     scratch.archive("crucible", ["glibc", "base"])
 
 
+def shared_cases(expect: testing.Expect, scratch: Scratch) -> None:
+    """Hold the imports of the shared libraries of the build: a planted import of the vessel gets a row.
+
+    The import of a planted library of PyTorch gets no row with the cache value TORCH_DIR, and a library of the
+    folder test is not read.
+    """
+    good = scratch.ledger_text()
+    vessel = scratch.shared_library("vessel", "vessel/torch")
+    scratch.links = [str(scratch.torch)]
+    scratch.plant()
+    context = runner.ElfContext(scratch.root, scratch.build)
+    kinds = {
+        item.entity: item.kind
+        for item in artifact_symbols.findings(context)
+        if item.level == "error" and item.path == f"@build/{vessel}"
+    }
+    expect(
+        f"a planted vessel library gives a row libc-ratchet to strnlen, a host-ratchet to the planted library of "
+        f"PyTorch with no TORCH_DIR, and no finding to a weak name of a start file: {kinds}",
+        kinds.get("strnlen") == artifact_symbols.LIBC_RATCHET
+        and kinds.get("crucible_torch_call") == artifact_symbols.HOST_RATCHET
+        and "__gmon_start__" not in kinds,
+    )
+    scratch.extra = {"TORCH_DIR": ("PATH", str(scratch.torch.parent))}
+    scratch.plant()
+    context = runner.ElfContext(scratch.root, scratch.build)
+    kinds = {item.entity: item.kind for item in artifact_symbols.findings(context) if item.level == "error"}
+    expect(
+        "with TORCH_DIR, the import of the planted library of PyTorch gets no row, and strnlen still fails",
+        kinds.get("strnlen") == artifact_symbols.LIBC_RATCHET and "crucible_torch_call" not in kinds,
+    )
+    status, text = scratch.write()
+    expect(
+        "a write refuses the new libc-ratchet import of the vessel without --raise",
+        status == 1 and "not written" in text,
+    )
+    status, _ = scratch.write(rule_ledger.WriteMode.RAISE)
+    expect(
+        "a write with --raise gives strnlen of the vessel library a row, and the build passes",
+        status == 0
+        and f"@build/{vessel} | libc-ratchet | 1 | strnlen |" in scratch.ledger_text()
+        and scratch.run()[0] == 0,
+    )
+    fixture = scratch.shared_library("fixture", "test/fixtures")
+    expect(
+        "a shared library of the folder test is not read, so its strnlen gives no finding",
+        scratch.run()[0] == 0 and f"@build/{fixture}" not in scratch.run()[2],
+    )
+    scratch.shared = {}
+    scratch.links = []
+    scratch.extra = {}
+    scratch.plant()
+    scratch.ledger.write_text(good, encoding="utf-8")
+
+
 def build_cases(expect: testing.Expect) -> None:
     """Run each case of the planted build directory, in sequence."""
     compiler = runner.plant_compiler()
@@ -1171,6 +1287,7 @@ def build_cases(expect: testing.Expect) -> None:
         link_line_cases(expect, scratch)
         door_cases(expect, scratch)
         emitted_cases(expect, scratch)
+        shared_cases(expect, scratch)
 
 
 def main(argv: list[str]) -> int:

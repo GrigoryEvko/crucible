@@ -1,4 +1,4 @@
-"""artifact-symbols — a static library of the tree throws nothing, has no polymorphic type, and gets no new import.
+"""artifact-symbols — a library of the tree throws nothing, has no polymorphic type, and gets no new import.
 
 Two properties
     -fno-exceptions and -fno-rtti are not in this build, and the opt-out
@@ -170,6 +170,27 @@ Calls of the compiler
     The rule c-library-call of the quarantine plugin judges a call of one of
     the four functions of the C library that the source spells.
 
+Shared libraries
+    The rule also reads each shared library and module of the target all
+    whose source is outside UNREAD_FOLDERS (shared_artifacts()): the level
+    library, and in a vessel build the vessel library, the dispatch library
+    and the module of the replay.  The fixtures of the tests and the tools
+    of utils ship in no product.  An import of such a library is an
+    undefined name of its dynamic symbols that no library of the root and no
+    shared library of the build defines.  The libraries of PyTorch under the
+    folder of TORCH_DIR and the libpython of the interpreter of
+    CRUCIBLE_PYTHON3 have the family boundary, and their imports get no row:
+    the vessel speaks the API of PyTorch and of CPython.  Each other import
+    gets the mark of its family with the count 1 (shared_mark()).  A door
+    call has the mark libc-ratchet there, because the archives of the base
+    judge each door.  A weak import that no provider gives, such as
+    __gmon_start__ of a start file, gives no finding, because the loader
+    leaves it null.  The row path of such a library is its file name, such
+    as @build/libcrucible_level.so.  Only the vessel build makes the vessel
+    library, the dispatch library and the module, and the reduce of the
+    landing gate reads no vessel build, so the reduce keeps their rows
+    (kept_rows()).
+
 Doors
     Decision D12 of the plan keeps some calls of the C library in the base,
     because the C library owns their state.  Each such call has one door: a
@@ -300,13 +321,16 @@ Write
 Not applicable
     The rule does not apply (exit 77) to these builds:
       * A build with no build-kind.txt
-      * A build that has not made each library.
+      * A build that has not made each library, or each shared library of
+        the target all
+      * A build of a generator other than Ninja, whose target all the rule
+        cannot read.
 
 Complexity: linear in the symbols and the relocations of the libraries and of the providers, with one run of c++filt.
 """
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -333,6 +357,16 @@ STATIC = "static"
 CRT = "crt"
 HOST = "host"
 SANITIZER = "sanitizer"
+# The family of a library of the host program of the vessel: a shared library of PyTorch under the folder of the cache
+# value TORCH_ENTRY, and the libpython of the interpreter of the cache value PYTHON_ENTRY (the shared libraries).
+BOUNDARY = "boundary"
+TORCH_ENTRY = "TORCH_DIR"
+PYTHON_ENTRY = "CRUCIBLE_PYTHON3"
+# The target types of a shared library and of a module of the code model, and the first folders of the source of
+# such a library that the rule does not read: the fixtures of the tests and the tools of utils, which ship in no
+# product (the shared libraries).
+SHARED_TYPES = frozenset({"SHARED_LIBRARY", runner.MODULE_LIBRARY})
+UNREAD_FOLDERS = frozenset({"test", "bench", "utils"})
 # The marks of an import (the marks).
 ALLOW = "allow"
 RATCHET = "ratchet"
@@ -1025,8 +1059,38 @@ def link_file(compiler: str, word: str) -> Path:
     return path
 
 
-def provider_files(compiler: str, links: Sequence[str]) -> list[tuple[Path, bool, str]]:
+def interpreter_libraries(compiler: str, interpreter: Path) -> list[Path]:
+    """Return the libpython of the interpreter of Python: each library of its DT_NEEDED entries named libpython.
+
+    The compiler finds the file of each name, as the loader finds it in the system folders.  An interpreter with its
+    library linked statically names none, and its own dynamic symbols then give the names.
+
+    Raises:
+        runner.BuildError: If the interpreter cannot be read, or the compiler finds no file of a libpython that it names
+    """
+    try:
+        with elf.mapped(interpreter) as program:
+            needed = [entry.text for entry in program.dynamic() if entry.tag == elf.DT_NEEDED]
+    except (OSError, elf.ElfError) as problem:
+        raise runner.BuildError(f"the interpreter {interpreter} of {PYTHON_ENTRY} cannot be read: {problem}") from None
+    found: list[Path] = []
+    for name in needed:
+        if not name.startswith("libpython"):
+            continue
+        path = found_file(compiler, name)
+        if path is None:
+            raise runner.BuildError(f"{compiler} finds no file of {name}, which the interpreter {interpreter} needs")
+        found.append(path)
+    return found
+
+
+def provider_files(
+    compiler: str, links: Sequence[str], torch: Path | None = None, interpreter: Path | None = None
+) -> list[tuple[Path, bool, str]]:
     """Return each file of a provider, with its shared flag and its family, in the sequence of the providers.
+
+    A shared library of a link line under the folder `torch` has the family boundary, and so has the libpython of
+    `interpreter`, or the interpreter itself when it needs no libpython (the shared libraries).
 
     Raises:
         runner.BuildError: If a file of the compiler cannot be found, or libc.so.6 names no dynamic loader
@@ -1052,7 +1116,13 @@ def provider_files(compiler: str, links: Sequence[str]) -> list[tuple[Path, bool
     files += [(path, False, STATIC) for path in linked if archives[path]]
     crt = [found_file(compiler, name) for name in CRT_FILES]
     files += [(path, False, CRT) for path in crt if path is not None]
-    files += [(path, True, HOST) for path in linked if not archives[path]]
+    for library in linked:
+        if not archives[library]:
+            is_torch = torch is not None and library.resolve().is_relative_to(torch.resolve())
+            files.append((library, True, BOUNDARY if is_torch else HOST))
+    if interpreter is not None:
+        python = interpreter_libraries(compiler, interpreter)
+        files += [(library, True, BOUNDARY) for library in python or [interpreter.resolve()]]
     for name, is_shared in SANITIZER_FILES:
         path = found_file(compiler, name)
         if path is not None:
@@ -1060,11 +1130,14 @@ def provider_files(compiler: str, links: Sequence[str]) -> list[tuple[Path, bool
     return files
 
 
-def providers_of(compiler: str, links: Sequence[str]) -> Providers:
-    """Read the providers of a build: the runtime of the compiler and the libraries of the link lines.
+def providers_of(
+    compiler: str, links: Sequence[str], torch: Path | None = None, interpreter: Path | None = None
+) -> Providers:
+    """Read the providers of a build: the runtime of the compiler, the libraries of the link lines and the boundary.
 
-    `links` gives each library of a link line (runner.ElfContext.link_libraries).  A provider of the family sanitizer
-    owns a name only when no other provider gives it.  Complexity: linear in the symbols of the files.
+    `links` gives each library of a link line (runner.ElfContext.link_libraries).  `torch` and `interpreter` give the
+    boundary of the vessel, or None (the shared libraries).  A provider of the family sanitizer owns a name only when
+    no other provider gives it.  Complexity: linear in the symbols of the files.
 
     Raises:
         runner.BuildError: If a file cannot be found or read
@@ -1072,7 +1145,7 @@ def providers_of(compiler: str, links: Sequence[str]) -> Providers:
     owners: dict[str, Provider] = {}
     support: set[str] = set()
     sanitizers: list[Provider] = []
-    for path, is_shared, family in provider_files(compiler, links):
+    for path, is_shared, family in provider_files(compiler, links, torch, interpreter):
         provider = read_provider(path, is_shared, family)
         if family == SANITIZER:
             sanitizers.append(provider)
@@ -1117,6 +1190,154 @@ def read_libraries(context: runner.ElfContext) -> tuple[dict[str, Artifact], Map
         )
     base_archives = frozenset(libraries[name].name for name in BASE_LIBRARIES if name in libraries)
     return artifacts, targets, base_archives
+
+
+# ── The shared libraries ───────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class SharedLibrary:
+    """One shared library or module of the build (the shared libraries).
+
+    `name` is its file name.  `imports` gives each undefined name of its dynamic symbols, True for a weak one, and
+    `exported` holds each name that it defines in its dynamic symbols.
+    """
+
+    name: str
+    imports: Mapping[str, bool]
+    exported: frozenset[str]
+
+
+def read_shared(path: Path) -> SharedLibrary:
+    """Read the dynamic symbols of one shared library or module.  The names stay mangled, with no version.
+
+    Raises:
+        runner.BuildError: If the ELF reader cannot read the file
+    """
+    imports: dict[str, bool] = {}
+    exported: set[str] = set()
+    try:
+        with elf.mapped(path) as library:
+            for symbol in library.dynamic_symbols():
+                if not symbol.name:
+                    continue
+                if symbol.is_undefined:
+                    imports[symbol.name] = imports.get(symbol.name, True) and symbol.is_weak
+                elif symbol.is_defined and not symbol.is_local:
+                    exported.add(symbol.name)
+    except (OSError, elf.ElfError) as problem:
+        raise runner.BuildError(
+            f"the ELF reader cannot read {path}, and the rule read nothing there: {problem}"
+        ) from None
+    return SharedLibrary(path.name, imports, frozenset(exported))
+
+
+def shared_artifacts(context: runner.ElfContext) -> list[runner.LinkedArtifact]:
+    """Return each shared library and module of the target all whose source is outside UNREAD_FOLDERS.
+
+    Raises:
+        runner.NotApplicable: If the generator of the build is not Ninja, or the build has not made such a library
+        runner.BuildError: If the code model or the inputs of all cannot be read
+    """
+    found = [
+        item
+        for item in context.linked_artifacts()
+        if item.target_type in SHARED_TYPES and item.directory not in UNREAD_FOLDERS
+    ]
+    unbuilt = sorted(item.path.name for item in found if not (context.directory() / item.path).is_file())
+    if unbuilt:
+        raise runner.NotApplicable(f"the build has not made {', '.join(unbuilt)}.  Build the target all")
+    return found
+
+
+def made_libraries(root: Path, build: Path) -> frozenset[str]:
+    """Return the row path of each shared library and module that a build makes, or none for a build of no Ninja."""
+    try:
+        artifacts = shared_artifacts(runner.ElfContext(root, build))
+    except runner.NotApplicable:
+        return frozenset()
+    return frozenset(f"{LIBRARY_PREFIX}{item.path.name}" for item in artifacts)
+
+
+def kept_rows(request: runner.WriteRequest) -> Callable[[rule_ledger.Key], bool] | None:
+    """Return the test of a row of a shared library that a known build makes and no build of a reduce makes, or None.
+
+    Only the vessel build makes the vessel library, the dispatch library and the module of the replay, and the reduce
+    of the landing gate reads no vessel build.  A reduce keeps such a row at its value (WritePolicy.kept_rows of
+    assay.guard.engines.elf.one_set).  A person removes such a row with a write from a vessel build.
+
+    Raises:
+        runner.BuildError: If the code model or the inputs of all of a build cannot be read
+    """
+    read = {build.resolve() for build in request.builds}
+    unknown = [build for build in request.known_builds if build.resolve() not in read]
+    if not unknown:
+        return None
+    made = frozenset().union(*(made_libraries(request.root, build) for build in request.builds))
+    kept = frozenset().union(*(made_libraries(request.root, build) for build in unknown)) - made
+    if not kept:
+        return None
+    return lambda row: row.path in kept
+
+
+def shared_mark(symbol: str, family: str, support: frozenset[str]) -> str:
+    """Return the mark of an import of a shared library from a provider of a family (the shared libraries).
+
+    An import of the boundary or of a sanitizer runtime gets NO_ROW.  The rule does not judge a door call in a shared
+    library, because the archives of the base judge each door, so a door call has the mark `libc-ratchet` there.
+    """
+    if family in (BOUNDARY, SANITIZER):
+        return NO_ROW
+    if family == LIBSTDCXX:
+        return mark_of(symbol)
+    if family == RUNTIME:
+        if symbol in COMPILER_CALLS:
+            return COMPILER_RATCHET
+        if symbol in support:
+            return SUPPORT_RATCHET
+        return LIBC_ALLOW if symbol in TREE_ALLOWLIST else LIBC_RATCHET
+    if family == CRT:
+        return CRT_ALLOW if symbol in CRT_ALLOWLIST else CRT_RATCHET
+    return STATIC_RATCHET if family == STATIC else HOST_RATCHET
+
+
+def shared_findings(
+    libraries: Sequence[SharedLibrary], tree: frozenset[str], providers: Providers, names: Mapping[str, str]
+) -> tuple[list[check_report.Finding], list[check_report.Finding]]:
+    """Return the findings of the imports of each shared library, and the findings of the imports with no provider.
+
+    `tree` holds each name that a library of the root or a shared library of the build defines, which is no import.
+    A weak import that no provider gives, such as __gmon_start__ of a start file, gives no finding, because the loader
+    leaves it null (the shared libraries).  Complexity: linear in the imports.
+    """
+    found: list[check_report.Finding] = []
+    unknown: list[check_report.Finding] = []
+    for library in libraries:
+        path = f"{LIBRARY_PREFIX}{library.name}"
+        for symbol, is_weak in sorted(library.imports.items()):
+            if symbol in tree or is_linker_name(symbol):
+                continue
+            provider = providers.owners.get(symbol)
+            if provider is None:
+                if not is_weak:
+                    said = (
+                        f"{library.name} imports {symbol}, and no provider of the build gives it: no library of the "
+                        f"root or of the build, no file of the runtime of the compiler, no library of a link line, no "
+                        f"library of PyTorch and no libpython.  Put the library that holds it on the link line, or "
+                        f"remove the reference"
+                    )
+                    unknown.append(finding(path, UNKNOWN_PROVIDER, symbol, said))
+                continue
+            mark = shared_mark(symbol, provider.family, providers.support)
+            if not mark:
+                continue
+            shown = named(symbol, names.get(symbol, symbol))
+            said = (
+                f"{library.name} imports the {provider.family} symbol {shown} of {provider.label}, outside PyTorch, "
+                f"Python and the tree.  A change can only remove such an import (rule R5): call a door of the base"
+            )
+            found.append(finding(path, mark, symbol, said))
+    return found, unknown
 
 
 # ── The findings ───────────────────────────────────────────────────
@@ -1442,11 +1663,21 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
     if isinstance(ledger, one_set.Inspection):
         return ledger
     artifacts, targets, base_archives = read_libraries(context)
-    providers = providers_of(context.compiler(), context.link_libraries())
+    linked = shared_artifacts(context)
+    shared = [read_shared(context.directory() / item.path) for item in linked]
+    torch_text, python_text = context.cache_value(TORCH_ENTRY), context.cache_value(PYTHON_ENTRY)
+    has_module = any(item.target_type == runner.MODULE_LIBRARY for item in linked)
+    providers = providers_of(
+        context.compiler(),
+        context.link_libraries(),
+        Path(torch_text) if torch_text else None,
+        Path(python_text) if python_text and has_module else None,
+    )
     wanted = {reference.function for artifact in artifacts.values() for reference in artifact.references}
     wanted |= {reference.symbol for artifact in artifacts.values() for reference in artifact.references}
     wanted |= {symbol for artifact in artifacts.values() for _, symbol in artifact.defined}
     wanted |= {symbol for artifact in artifacts.values() for symbol in artifact.undefined}
+    wanted |= {symbol for library in shared for symbol in library.imports}
     ordered = sorted(wanted)
     try:
         names = dict(zip(ordered, elf.demangle(ordered), strict=True))
@@ -1459,16 +1690,19 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
     imports, unknown = import_findings(listed, targets, names, context.build_shown())
     hidden = hidden_findings(artifacts, listed, providers.support, names)
     helpers = helper_findings(artifacts, base_archives, names)
-    symbols = [*imports, *helpers]
+    tree = frozenset().union(*(item.exported for item in artifacts.values()), *(item.exported for item in shared))
+    shared_imports, shared_unknown = shared_findings(shared, tree, providers, names)
+    symbols = [*imports, *helpers, *shared_imports]
     verdict = rule_ledger.compare(rule, ledger, [*classes, *symbols])
     summary = (
         f"{RULE}: {len(artifacts)} libraries ({sum(item.symbols for item in artifacts.values())} symbols, "
         f"{counted['allocation']} throws of the allocator, {len(helpers)} references to throw helpers outside the "
-        f"base), {len(imports)} imports: {symbol_classes(imports)}, {len(hidden)} hidden imports, judged against the "
-        f"set of the ledger"
+        f"base), {len(imports)} imports: {symbol_classes(imports)}, {len(hidden)} hidden imports, {len(shared)} shared "
+        f"libraries with {len(shared_imports)} imports outside PyTorch, Python and the tree, judged against the set of "
+        f"the ledger"
     )
     return one_set.Inspection(
-        (*row_problems(ledger), *unknown, *hidden, *verdict),
+        (*row_problems(ledger), *unknown, *shared_unknown, *hidden, *verdict),
         ledger,
         Counter(rule_ledger.key_of(item) for item in symbols),
         summary,
@@ -1512,6 +1746,7 @@ WRITE_POLICY = one_set.WritePolicy(
     "rows of imports and throw helpers",
     (DOOR_RATCHET,),
     "its reason: the code that makes the call outside its door, and the slice of the plan that moves the call",
+    kept_rows=kept_rows,
 )
 # The write of the import rows of the build into the set (the write, assay.guard.engines.elf.one_set).
 write = one_set.writer(examine, WRITE_POLICY)
