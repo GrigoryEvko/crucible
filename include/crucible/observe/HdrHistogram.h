@@ -247,7 +247,10 @@ public:
                 sum_sq += sq * static_cast<wide_unsigned>(count);
             }
         }
-        const double variance = static_cast<double>(sum_sq) / static_cast<double>(total);
+        // fixy::fp::convert_wide_to_double rounds the sum one time, as the
+        // conversion of unsigned __int128 does, and calls no __floatuntidf.
+        const double variance =
+            ::fixy::fp::convert_wide_to_double(high_of(sum_sq), low_of(sum_sq)) / static_cast<double>(total);
         return static_cast<std::uint64_t>(::fixy::fp::sqrt(variance) + 0.5);
     }
 

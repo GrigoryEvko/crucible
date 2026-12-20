@@ -18,6 +18,9 @@
 //   fp::fma(a, b, c)               a * b + c with one rounding
 //   fp::total_key(v)               the unsigned key of the total order of
 //                                  IEEE 754
+//   fp::convert_wide_to_double(high, low)
+//                                  high * 2^64 + low as a double, with one
+//                                  round to nearest even
 //
 // Each operation takes a Float, float or double, so a promotion of float to
 // double never changes a signaling NaN.  No operation reads or writes
@@ -96,6 +99,21 @@
 // the negative values, -0, +0, the positive values, +inf, and each positive
 // NaN.  A negative value gets each bit flipped, and each other value gets
 // its sign bit set: one shift, one or and one xor.
+//
+// convert_wide_to_double
+//   The conversion of unsigned __int128 to double calls __floatuntidf of
+//   libgcc.  convert_wide_to_double takes the word of 128 bits as its two
+//   halves and calls no function.  A high half of 0 takes the conversion of
+//   the low half, which GCC compiles inline.  Else the form moves the value
+//   left until its leading bit is bit 127.  It keeps the bits 127 to 65 and
+//   puts an or of each bit below them into bit 0 (the sticky bit).  The kept
+//   value is below 2^63, so it takes one signed conversion with no branch at
+//   each level.  The bit of the round of the 53 bits of a double is then bit
+//   9, so the sticky bit decides only an exact tie.  The exponent field then
+//   adds the exact power of two, so no second round occurs, and each result
+//   is at most 2^128, far below the largest double.  The result is the one of
+//   the conversion of the compiler for each input, under the round to nearest
+//   of the register.
 
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>
@@ -169,6 +187,20 @@ template <Float T>
     } else {
         return __builtin_sqrt(value);
     }
+}
+
+// The masks of the shift count and of the kept value make each cast keep its
+// value, as the cast of a masked value states to -Wsign-conversion.  A high
+// half above 0 has at most 63 leading zero bits.
+[[nodiscard]] constexpr double convert_wide_to_double(std::uint64_t high, std::uint64_t low) noexcept {
+    if (high == 0) return static_cast<double>(low);
+    auto const shift = static_cast<std::uint64_t>(__builtin_clzll(high) & 63);
+    std::uint64_t const top = (high << shift) | ((low >> 1) >> (63 - shift));
+    std::uint64_t const is_inexact = static_cast<std::uint64_t>((low << shift) != 0);
+    std::uint64_t const kept = (top >> 1) | (top & 1u) | is_inexact;
+    double const leading = static_cast<double>(static_cast<std::int64_t>(kept & 0x7FFFFFFFFFFFFFFFu));
+    std::uint64_t const scale = (65 - shift) << 52;
+    return __builtin_bit_cast(double, __builtin_bit_cast(std::uint64_t, leading) + scale);
 }
 
 }  // namespace foundation::core::fp

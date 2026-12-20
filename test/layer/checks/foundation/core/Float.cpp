@@ -141,4 +141,35 @@ static_assert(fp::total_key(infinity_of<double>) < fp::total_key(signaling_nan_o
 static_assert(fp::total_key(signaling_nan_of<double>) < fp::total_key(quiet_nan_of<double>));
 static_assert(fp::total_key(-0.0f) == 0x7FFFFFFFu && fp::total_key(-quiet_nan_of<float>) == 0x003FFFFFu);
 
+// convert_wide_to_double rounds high * 2^64 + low one time to nearest even.
+// A tie goes to the even neighbor, and a bit past the tie, also a bit of the
+// low half far below the kept bits, rounds up.  2^128 - 1 rounds to 2^128.
+static_assert(same_bits(fp::convert_wide_to_double(0, 0), 0.0) && same_bits(fp::convert_wide_to_double(0, 1), 1.0));
+static_assert(same_bits(fp::convert_wide_to_double(0, (std::uint64_t{1} << 53) + 1), 0x1p53));
+static_assert(same_bits(fp::convert_wide_to_double(0, (std::uint64_t{1} << 53) + 3), 0x1p53 + 4.0));
+static_assert(same_bits(fp::convert_wide_to_double(0, max_of<std::uint64_t>), 0x1p64));
+static_assert(same_bits(fp::convert_wide_to_double(1, 0), 0x1p64));
+static_assert(same_bits(fp::convert_wide_to_double(1, 0x800), 0x1p64));
+static_assert(same_bits(fp::convert_wide_to_double(1, 0x801), 0x1p64 + 0x1p12));
+static_assert(same_bits(fp::convert_wide_to_double(1, 0x1800), 0x1p64 + 0x1p13));
+static_assert(same_bits(fp::convert_wide_to_double((std::uint64_t{1} << 53) + 1, 0), 0x1p117));
+static_assert(same_bits(fp::convert_wide_to_double((std::uint64_t{1} << 53) + 1, 1), 0x1p117 + 0x1p65));
+static_assert(same_bits(fp::convert_wide_to_double((std::uint64_t{1} << 53) + 3, 0), 0x1p117 + 0x1p66));
+static_assert(same_bits(fp::convert_wide_to_double(std::uint64_t{1} << 63, 0), 0x1p127));
+static_assert(same_bits(fp::convert_wide_to_double(max_of<std::uint64_t>, max_of<std::uint64_t>), 0x1p128));
+
+// The result is the conversion of unsigned __int128 of the compiler, which a
+// constant evaluation rounds with no call of libgcc.
+__extension__ using WideWord = unsigned __int128;
+
+[[nodiscard]] consteval bool converts_as_the_compiler(std::uint64_t high, std::uint64_t low) {
+    WideWord const value = (WideWord{high} << 64) | WideWord{low};
+    return same_bits(fp::convert_wide_to_double(high, low), static_cast<double>(value));
+}
+
+static_assert(converts_as_the_compiler(0, 0x123456789ABCDEFu) && converts_as_the_compiler(1, max_of<std::uint64_t>));
+static_assert(converts_as_the_compiler(0x1FFFFFFFFFFFFFu, 0xFFFFFFFFFFFFFFFFu));
+static_assert(converts_as_the_compiler(0x8000000000000400u, 0) && converts_as_the_compiler(0x8000000000000400u, 1));
+static_assert(converts_as_the_compiler(0x0123456789ABCDEFu, 0xFEDCBA9876543210u));
+
 }  // namespace foundation::core::detail::float_checks

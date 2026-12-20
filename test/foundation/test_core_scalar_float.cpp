@@ -5,9 +5,12 @@
 // infinities and the NaNs of each payload.  total_key is one to one, so a
 // compare of two keys is a compare of two bit patterns, and it keeps the
 // order of the drawn values of the float draw.  sqrt gives the canonical NaN
-// for each negative value and each NaN, and fma rounds one time.  The draws
-// come from properties of fixy/check/Property.h, which shrink a failure to a
-// small input.  The differential test against the standard library is
+// for each negative value and each NaN, and fma rounds one time.
+// convert_wide_to_double gives the bits of the conversion of unsigned
+// __int128 of the compiler, over the ties of the round at each position of
+// the leading bit and over drawn words.  The draws come from properties of
+// fixy/check/Property.h, which shrink a failure to a small input.  The
+// differential test against the standard library is
 // test_core_scalar_oracle.cpp.
 
 #include <foundation/core/Array.h>
@@ -213,6 +216,53 @@ void test_fma_rounds_one_time(Test const& test, PropertyPlan const& plan) {
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::fma(opaque(3.0f), opaque(4.0f), 5.0f)) == fp::total_key(17.0f));
 }
 
+__extension__ using Unsigned128 = unsigned __int128;
+
+// True when convert_wide_to_double gives the bits of the conversion of
+// unsigned __int128 of the compiler, which calls __floatuntidf of libgcc.
+// The operands pass through opaque, so no conversion folds.
+[[nodiscard]] bool agrees_on_wide_conversion(Unsigned128 value) noexcept {
+    auto const high = static_cast<std::uint64_t>((value >> 64) & core::max_of<std::uint64_t>);
+    auto const low = static_cast<std::uint64_t>(value & core::max_of<std::uint64_t>);
+    return fp::total_key(fp::convert_wide_to_double(opaque(high), opaque(low)))
+        == fp::total_key(static_cast<double>(opaque(value)));
+}
+
+// convert_wide_to_double agrees with the conversion of unsigned __int128 over
+// the edges and over the drawn words of a property.  The edges are 2^53, 2^64
+// and the neighbors of each, each word of all ones, which rounds up to a power
+// of two, and, at each position of the leading bit, the tie of the round with
+// an even last bit, each neighbor of that tie, and the tie with an odd last
+// bit.  The drawn high half takes each magnitude, and the drawn low half has a
+// drawn count of zero bits at its end, so a tie can occur.
+void test_convert_wide_to_double(Test const& test, PropertyPlan const& plan) {
+    Unsigned128 const one = 1;
+    for (std::uint64_t step = 0; step <= 3; ++step) {
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion((one << 53) + step));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion((one << 53) - step));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion((one << 64) + step));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion((one << 64) - step));
+    }
+    for (int position = 0; position < 128; ++position) {
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion(~Unsigned128{0} >> position));
+    }
+    for (int position = 53; position < 128; ++position) {
+        Unsigned128 const leading = one << position;
+        Unsigned128 const half = one << (position - 53);
+        Unsigned128 const unit = one << (position - 52);
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion(leading + half));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion(leading + half - 1));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion(leading + half + 1));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_conversion(leading + unit + half));
+    }
+    property(test, plan, "convert_wide_to_double agrees with the conversion of 128 bits", RunCount{100000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const high = draw.magnitude<std::uint64_t>();
+                 std::uint64_t const low = draw.word() << draw.integer<std::uint64_t>(0, 63);
+                 return agrees_on_wide_conversion((Unsigned128{high} << 64) | Unsigned128{low});
+             });
+}
+
 }  // namespace
 
 int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
@@ -223,5 +273,6 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_sqrt_of_squares_and_limits<float>(test, plan, "sqrt of the square of a float is exact");
     test_sqrt_of_squares_and_limits<double>(test, plan, "sqrt of the square of a double is exact");
     test_fma_rounds_one_time(test, plan);
+    test_convert_wide_to_double(test, plan);
     return 0;
 }

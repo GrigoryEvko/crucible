@@ -631,6 +631,7 @@ using ::foundation::core::swap;
 namespace fp {
 using ::foundation::core::fp::abs;
 using ::foundation::core::fp::canonicalize_nan;
+using ::foundation::core::fp::convert_wide_to_double;
 using ::foundation::core::fp::copy_sign;
 using ::foundation::core::fp::fma;
 using ::foundation::core::fp::is_finite;

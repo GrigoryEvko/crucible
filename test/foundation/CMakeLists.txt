@@ -5747,18 +5747,19 @@ foundation_test(test_core_scalar_arith)
 crucible_property_test(test_core_scalar_arith)
 
 # The tree divides 128 bits by 64 bits through divide_wide of
-# foundation/core/Arithmetic.h, so no archive of the tree imports a division
-# of 128 bits of libgcc.  check_no_wide_division.cmake reads the undefined
-# symbols of the archives of the base and of the product, and of a control
-# object whose division of unsigned __int128 imports __udivti3.
-add_library(wide_division_control OBJECT wide_division_control.cpp)
-target_link_libraries(wide_division_control PRIVATE foundation)
-crucible_script_test(NAME no_wide_division_import
+# foundation/core/Arithmetic.h, and converts 128 bits to double through
+# fp::convert_wide_to_double of foundation/core/Float.h.  So no archive of the
+# tree imports a helper of 128 bits of libgcc.  check_no_wide_helper.cmake
+# reads the undefined symbols of the archives of the base and of the product,
+# and of a control object that imports each helper.
+add_library(wide_helper_control OBJECT wide_helper_control.cpp)
+target_link_libraries(wide_helper_control PRIVATE foundation)
+crucible_script_test(NAME no_wide_helper_import
   COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
           "-DARCHIVES=$<TARGET_FILE:foundation>|$<TARGET_FILE:fixy>|$<TARGET_FILE:crucible>|$<TARGET_FILE:crucible_cipher>|$<TARGET_FILE:crucible_perf>|$<TARGET_FILE:crucible_vigil>"
-          -DCONTROL=$<TARGET_OBJECTS:wide_division_control>
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_no_wide_division.cmake)
-set_tests_properties(no_wide_division_import PROPERTIES LABELS "foundation")
+          -DCONTROL=$<TARGET_OBJECTS:wide_helper_control>
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_no_wide_helper.cmake)
+set_tests_properties(no_wide_helper_import PROPERTIES LABELS "foundation")
 
 foundation_neg_compile_test(neg_core_scalar_max_of_bool
   "use of invalid variable template .max_of<bool>."
