@@ -5,8 +5,8 @@ usage: check_lowering.py BUILD_DIR SOURCE_ROOT [--write | --self-test]
 Probes
     The units of test/lowering (UNITS) call the doors of the base headers:
     the counts of bits, the fused multiply-add, the square root, the
-    division of 128 bits, the atomic cell, and the copy and the fill of
-    memory.  Each function has one door as its body.
+    division and the shifts of 128 bits, the atomic cell, and the copy and
+    the fill of memory.  Each function has one door as its body.
 
 Targets
     The check compiles each unit with -c for each target (targets_of()): the
@@ -56,7 +56,11 @@ Self-test
     at Armv8-A with outline atomics.  That add must call the outline atomic
     __aarch64_ldadd8_acq_rel of the support library.  The unit atomics must
     make no call at the floor, and the platform header must refuse a target
-    below the floor.
+    below the floor.  A planted raw shift of 128 bits in a cold function must
+    call __ashlti3 at the floor, and the shift doors of the unit wide must
+    make no call there.  The source src/fixy/os/SpinBudget.cpp must call no
+    shift helper at the floor: its start code shifts the word of 128 bits of
+    the wait budget, which GCC lowered to __ashlti3 before the shift door.
 
 Exit status: 0 when each call has a row, 1 when a call has no row, a probe does not compile or the cross compiler is
 absent, 2 on a usage error.  Complexity: one compile and one read of the symbols for each unit and each target.
@@ -131,6 +135,25 @@ long add_raw(long* cell) noexcept;
 
 long lowering::add_raw(long* cell) noexcept { return __atomic_fetch_add(cell, 1, __ATOMIC_ACQ_REL); }
 """
+# A raw shift of 128 bits by a variable count in a cold function, which GCC compiles for size, so it calls __ashlti3 on
+# aarch64.
+RAW_SHIFT_UNIT = "raw_shift"
+RAW_SHIFT_SOURCE = """\
+namespace lowering {
+
+__extension__ using Wide = unsigned __int128;
+[[gnu::cold]] Wide shift_raw(Wide value, int count) noexcept;
+
+}  // namespace lowering
+
+lowering::Wide lowering::shift_raw(Wide value, int count) noexcept { return value << count; }
+"""
+# The source whose start code shifts the word of 128 bits of nanoseconds_of (foundation/os/WaitBudget.h).  GCC
+# compiled that shift as a call of __ashlti3 on aarch64 before the shift door, so the self-test compiles the source
+# itself: a small unit with the same call does not give the call.
+SPIN_BUDGET_UNIT = "spin_budget"
+SPIN_BUDGET_SOURCE = "src/fixy/os/SpinBudget.cpp"
+SHIFT_HELPERS = frozenset({"__ashlti3", "__lshrti3", "__ashrti3"})
 PLATFORM_UNIT = "platform"
 PLATFORM_SOURCE = "#include <foundation/Platform.h>\n"
 PLATFORM_REFUSAL = "the floor of aarch64 is Armv8.1-A with the LSE atomics"
@@ -356,9 +379,10 @@ def self_test(build: Path, root: Path) -> int:
     empty set of rows.  The planted unit calls the builtin of the count with no door.  At x86-64 that builtin calls
     __popcountdi2 of the support library, and the verdict refuses the call.  At x86-64-v2 it is the instruction popcnt,
     with no call.  The unit bits makes no call at the two levels: the popcount door is the SWAR form at x86-64.  The
-    aarch64 cases compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls
-    an outline atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted
-    unit PLATFORM_SOURCE must not compile below the floor.
+    aarch64 cases compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls an outline
+    atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted unit
+    PLATFORM_SOURCE must not compile below the floor.  At the floor, the planted unit RAW_SHIFT_SOURCE calls __ashlti3
+    from its cold function, the unit wide makes no call, and SPIN_BUDGET_SOURCE calls no shift helper.
     """
     from assay.guard.engines.elf import artifact_symbols
 
@@ -368,6 +392,7 @@ def self_test(build: Path, root: Path) -> int:
         for unit, text in (
             (RAW_POPCOUNT_UNIT, RAW_POPCOUNT_SOURCE),
             (RAW_ATOMIC_UNIT, RAW_ATOMIC_SOURCE),
+            (RAW_SHIFT_UNIT, RAW_SHIFT_SOURCE),
             (PLATFORM_UNIT, PLATFORM_SOURCE),
         ):
             planted[unit] = folder / f"{unit}.cpp"
@@ -377,7 +402,12 @@ def self_test(build: Path, root: Path) -> int:
             bit_units = (*unit_sources(root, ("bits",)), (RAW_POPCOUNT_UNIT, planted[RAW_POPCOUNT_UNIT]))
             found = probe_calls(build, folder, bit_units, X86_TARGETS[:2])
             found |= probe_calls(build, folder, ((RAW_ATOMIC_UNIT, planted[RAW_ATOMIC_UNIT]),), (BELOW_FLOOR,))
-            found |= probe_calls(build, folder, unit_sources(root, ("atomics",)), (floor,))
+            floor_units = (
+                *unit_sources(root, ("atomics", "wide")),
+                (RAW_SHIFT_UNIT, planted[RAW_SHIFT_UNIT]),
+                (SPIN_BUDGET_UNIT, root / SPIN_BUDGET_SOURCE),
+            )
+            found |= probe_calls(build, folder, floor_units, (floor,))
         except RuntimeError as problem:
             say(str(problem))
             return 1
@@ -410,6 +440,21 @@ def self_test(build: Path, root: Path) -> int:
             not any(path == f"{PROBE_PREFIX}{AARCH64}/atomics" for path, _, _ in found),
         ),
         ("the platform header refuses an aarch64 target below the floor", PLATFORM_REFUSAL in refusal),
+        (
+            "a raw shift of 128 bits in a cold function calls __ashlti3 at the floor of aarch64",
+            (f"{PROBE_PREFIX}{AARCH64}/{RAW_SHIFT_UNIT}", artifact_symbols.SUPPORT_RATCHET, "__ashlti3") in found,
+        ),
+        (
+            "the shift doors make no call at the floor of aarch64",
+            not any(path == f"{PROBE_PREFIX}{AARCH64}/wide" for path, _, _ in found),
+        ),
+        (
+            f"the start code of {SPIN_BUDGET_SOURCE} calls no shift helper at the floor of aarch64",
+            not any(
+                path == f"{PROBE_PREFIX}{AARCH64}/{SPIN_BUDGET_UNIT}" and name in SHIFT_HELPERS
+                for path, _, name in found
+            ),
+        ),
     )
     for name, holds in cases:
         say(f"{'ok  ' if holds else 'FAIL'} {name}")

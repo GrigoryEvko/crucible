@@ -117,6 +117,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>
+#include <foundation/core/WideShift.h>
 
 #include <concepts>
 #include <cstdint>
@@ -313,9 +314,10 @@ template <Float T>
     FmaWord const product = first.significand * second.significand;
     int const product_move = top - fma_bit_length_(product);
     int const addend_move = top - fma_bit_length_(third.significand);
-    FmaTerm high{product << product_move, first.exponent + second.exponent - product_move,
-                 first.is_negative != second.is_negative};
-    FmaTerm low{third.significand << addend_move, third.exponent - addend_move, third.is_negative};
+    FmaTerm high{::foundation::core::shift_left_wide(product, product_move),
+                 first.exponent + second.exponent - product_move, first.is_negative != second.is_negative};
+    FmaTerm low{::foundation::core::shift_left_wide(third.significand, addend_move), third.exponent - addend_move,
+                third.is_negative};
     if (low.exponent > high.exponent) {
         FmaTerm const larger = low;
         low = high;
@@ -325,8 +327,8 @@ template <Float T>
     if (gap >= top) {
         low.significand = 1;
     } else if (gap > 0) {
-        FmaWord const lost = low.significand & ((FmaWord{1} << gap) - 1);
-        low.significand = (low.significand >> gap) | FmaWord{lost != 0 ? 1u : 0u};
+        FmaWord const lost = low.significand & (::foundation::core::shift_left_wide(FmaWord{1}, gap) - 1);
+        low.significand = ::foundation::core::shift_right_wide(low.significand, gap) | FmaWord{lost != 0 ? 1u : 0u};
     }
     FmaWord sum = 0;
     bool is_negative = high.is_negative;
@@ -344,11 +346,11 @@ template <Float T>
     if (high.exponent + shift < Layout::lowest_exponent) shift = Layout::lowest_exponent - high.exponent;
     FmaWord kept = 0;
     if (shift <= 0) {
-        kept = sum << -shift;
+        kept = ::foundation::core::shift_left_wide(sum, -shift);
     } else if (shift < 128) {
-        FmaWord const rest = sum & ((FmaWord{1} << shift) - 1);
-        FmaWord const half = FmaWord{1} << (shift - 1);
-        kept = sum >> shift;
+        FmaWord const rest = sum & (::foundation::core::shift_left_wide(FmaWord{1}, shift) - 1);
+        FmaWord const half = ::foundation::core::shift_left_wide(FmaWord{1}, shift - 1);
+        kept = ::foundation::core::shift_right_wide(sum, shift);
         if (rest > half || (rest == half && (kept & 1u) != 0)) ++kept;
     }
     int exponent = high.exponent + shift;

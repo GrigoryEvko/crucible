@@ -135,6 +135,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/WideShift.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -282,7 +283,10 @@ __extension__ using WideTicks = unsigned __int128;
     if (count == 0 || nanoseconds == 0) return TickRate{};
     constexpr std::uint64_t kMultiplierLimit = std::uint64_t{1} << 32;
     for (std::uint32_t shift = 63;; --shift) {
-        detail::WideTicks const dividend = (detail::WideTicks{count} << shift) + nanoseconds / 2;
+        detail::WideTicks const dividend =
+            ::foundation::core::shift_left_wide(detail::WideTicks{count},
+                                                ::foundation::core::wrapping_narrow<int>(shift))
+            + nanoseconds / 2;
         std::uint64_t const high = detail::high_of_(dividend);
         if (high < nanoseconds) {
             std::uint64_t const multiplier =
@@ -313,7 +317,10 @@ __extension__ using WideTicks = unsigned __int128;
                                                                                    SpinCounterTicks ticks) noexcept {
     using Time = ::foundation::core::Option<WaitNanoseconds>;
     if (rate.multiplier == 0) return Time{};
-    detail::WideTicks const dividend = detail::WideTicks{ticks.raw()} << rate.shift;
+    // A shift past 127 gives the dividend 0.  A shift of 127 or less keeps its
+    // value in the int of the door.
+    int const shift = rate.shift < 128U ? ::foundation::core::wrapping_narrow<int>(rate.shift) : 128;
+    detail::WideTicks const dividend = ::foundation::core::shift_left_wide(detail::WideTicks{ticks.raw()}, shift);
     std::uint64_t const high = detail::high_of_(dividend);
     if (high >= rate.multiplier) return Time::some(WaitNanoseconds{~std::uint64_t{0}});
     return Time::some(

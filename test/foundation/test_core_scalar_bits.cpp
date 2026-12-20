@@ -5,7 +5,8 @@
 // rotation is compared for a set of counts that holds the negative counts,
 // the counts past the width and the limits of int.  On x86_64 a unit built
 // for x86-64 runs the SWAR form of popcount beside the unit of the build
-// (popcount_units.h).
+// (popcount_units.h).  The shifts of 128 bits of foundation/core/WideShift.h
+// are compared with the same model and with the raw shift.
 
 #include <foundation/core/Bits.h>
 
@@ -13,6 +14,7 @@
 #include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/WideShift.h>
 
 #include "popcount_units.h"
 #include "property_main.h"
@@ -210,6 +212,73 @@ void test_drawn_values_of_32_and_64_bits(Test const& test, PropertyPlan const& p
     CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(std::uint64_t{0}));
 }
 
+using Wide = core::WideWord;
+
+// The word of 128 bits with the halves high and low.
+[[nodiscard]] constexpr Wide wide_of(std::uint64_t high, std::uint64_t low) noexcept {
+    return (Wide{high} << 64U) | low;
+}
+
+// The shifts of 128 bits, one bit at a time: bit i of the left shift is bit
+// i - count of the value, and bit i of the right shift is bit i + count.  A
+// count of 0 or less gives the value, and a count of 128 or more gives 0.
+[[nodiscard]] Wide model_shift_left_wide(Wide value, int count) noexcept {
+    if (count <= 0) return value;
+    Wide result{0};
+    for (int position = count; position < 128; ++position) {
+        if (((value >> (position - count)) & 1U) != 0) result |= Wide{1} << position;
+    }
+    return result;
+}
+
+[[nodiscard]] Wide model_shift_right_wide(Wide value, int count) noexcept {
+    if (count <= 0) return value;
+    Wide result{0};
+    for (int position = 0; position + count < 128; ++position) {
+        if (((value >> (position + count)) & 1U) != 0) result |= Wide{1} << position;
+    }
+    return result;
+}
+
+// True when the two shift doors agree with the model, and with the raw shift
+// for each count from 0 to 127.
+[[nodiscard]] bool agrees_on_wide_shifts(Wide value, int count) noexcept {
+    Wide const left = core::shift_left_wide(opaque(value), opaque(count));
+    Wide const right = core::shift_right_wide(opaque(value), opaque(count));
+    bool is_agreed = left == model_shift_left_wide(value, count) && right == model_shift_right_wide(value, count);
+    if (count >= 0 && count < 128) is_agreed = is_agreed && left == (value << count) && right == (value >> count);
+    return is_agreed;
+}
+
+// The shift doors of 128 bits, which make no call of the support library on
+// any target, give the bits of the model: each count from -2 to 130 and the
+// limits of int for a table of values, and drawn values and counts.
+void test_wide_shifts(Test const& test, PropertyPlan const& plan) {
+    core::FixedArray<Wide, 8> const values{Wide{0},
+                                           Wide{1},
+                                           ~Wide{0},
+                                           wide_of(std::uint64_t{1} << 63U, 0),
+                                           wide_of(0x5555555555555555ULL, 0x5555555555555555ULL),
+                                           wide_of(0xAAAAAAAAAAAAAAAAULL, 0xAAAAAAAAAAAAAAAAULL),
+                                           wide_of(0, ~std::uint64_t{0}),
+                                           wide_of(0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL)};
+    core::FixedArray<int, 4> const limits{core::min_of<int>, core::min_of<int> + 1, core::max_of<int> - 1,
+                                          core::max_of<int>};
+    for (Wide const value : values) {
+        for (int count = -2; count <= 130; ++count) {
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_shifts(value, count));
+        }
+        for (int const count : limits) {
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_wide_shifts(value, count));
+        }
+    }
+    property(test, plan, "the shifts of 128 bits agree with the model and with the raw shift", RunCount{20000},
+             [](Draw& draw) noexcept {
+                 Wide const value = wide_of(draw.word(), draw.word());
+                 return agrees_on_wide_shifts(value, draw.integer<int>(-8, 136));
+             });
+}
+
 // The SWAR form of popcount, which each level below x86-64-v2 takes, gives
 // the count of the model and of the door of this unit, so each level gives
 // the same bits: each value of 16 bits, each single bit, each mask of the low
@@ -270,6 +339,7 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_each_value_of_8_and_16_bits(test, plan);
     test_drawn_values_of_32_and_64_bits(test, plan);
     test_baseline_popcount(test, plan);
+    test_wide_shifts(test, plan);
     test_masks_and_signed_byteswap(test, plan);
     return 0;
 }

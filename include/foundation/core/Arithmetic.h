@@ -144,6 +144,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Number.h>
+#include <foundation/core/WideShift.h>
 #include <foundation/os/DivideWide.h>
 
 #include <compare>
@@ -155,8 +156,6 @@
 namespace foundation::core {
 
 namespace detail {
-
-__extension__ using WideWord = unsigned __int128;
 
 // The magnitude of a value as an unsigned value of the same width, for each
 // value: the minimum of a signed type is 2^(bits-1).
@@ -447,7 +446,7 @@ struct WideProduct final {
 template <UnsignedInteger T>
 [[nodiscard]] constexpr WideProduct<T> widening_mul(T left, T right) noexcept {
     if constexpr (sizeof(T) == sizeof(std::uint64_t)) {
-        detail::WideWord const product = static_cast<detail::WideWord>(left) * static_cast<detail::WideWord>(right);
+        WideWord const product = static_cast<WideWord>(left) * static_cast<WideWord>(right);
         return WideProduct<T>{static_cast<T>(product), static_cast<T>(product >> 64)};
     } else {
         std::uint64_t const product = std::uint64_t{left} * std::uint64_t{right};
