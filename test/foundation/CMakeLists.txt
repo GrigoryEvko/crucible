@@ -4672,6 +4672,11 @@ foundation_neg_compile_test(neg_core_bump_arena_array_of_views
 foundation_neg_compile_test(neg_core_bump_arena_build_array_of_erased_refs
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# A make that holds a linear value by value binds to the linear twin of
+# build_array, which tests no call of the make.
+foundation_neg_compile_test(neg_core_bump_arena_build_array_linear_make
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
+  "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_alloc_epoch_slot_make_ref_of_a_scope
   "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
@@ -4696,6 +4701,9 @@ foundation_neg_compile_test(neg_core_epoch_array_of_views
 foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
   "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = foundation::core::Ref<int, foundation::brand::DefaultBrand>. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+foundation_neg_compile_test(neg_core_epoch_build_array_linear_make
+  "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A class that states an arena tag gives a Ref of the tag for each object, so only
 # an arena of the tag builds one.  The doors refuse each other class that states the
 # tag, and the key of the build does not leave its constructor: a member, a static,
@@ -6715,6 +6723,18 @@ foundation_neg_compile_test(neg_core_lap_sealed_ref_stored_in_member
 foundation_neg_compile_test(neg_core_lap_sealed_next_lap_inside_body
   "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
+# A body that holds a linear value by value binds to the linear twin, and a
+# linear body that reaches the holder or an erased object binds to the twin of
+# that reach.  These twins test no call of the body.
+foundation_neg_compile_test(neg_core_lap_sealed_linear_body
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_core_lap_sealed_linear_body_reaches_the_holder
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
+foundation_neg_compile_test(neg_core_lap_sealed_linear_body_reaches_an_erased_object
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "a body of a door of a keyed holder reaches an erased object")
 
 # A LiveList agrees with an oracle around each edge of its segments for each of
 # its appends, and one writer appends while three readers compare each prefix

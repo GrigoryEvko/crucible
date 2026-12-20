@@ -155,26 +155,32 @@ concept LapCall =
     && LapReachesNoErasedObject<Body, Build, Arguments...> && FrameGates<Body>
     && LapResultLeaves<Body, T, Arguments...>;
 
-// The calls that a twin of the door refuses.  Each one is a call whose build
-// and body have the shape of the door, and the twins are disjoint, so each
-// refusal gives one reason.
+// The calls that a twin of the door refuses.  The twins are disjoint, so each
+// refusal gives one reason.  The twins of a reach and the linear twin test no
+// call, as the twin of call_lent does, because the call test refuses a linear
+// body.  The twins of the gates take a call whose build and body have the
+// shape of the door.
 template <class T, class Build, class Body, class... Arguments>
 concept LapShapedCall = SealedBuild<Build, T> && LapCallable<Body, T, Arguments...>;
 
 // The body, the build or an argument reaches the holder.
 template <class Brand, class T, class Build, class Body, class... Arguments>
-concept LapKeyReachingCall =
-    LapShapedCall<T, Build, Body, Arguments...> && (!LapReachesNoKey<Brand, Body, Build, Arguments...>);
+concept LapKeyReachingCall = !LapReachesNoKey<Brand, Body, Build, Arguments...>;
 
 // The three reach no key, and one of them reaches an erased object.
 template <class Brand, class T, class Build, class Body, class... Arguments>
-concept LapErasedCall = LapShapedCall<T, Build, Body, Arguments...> && LapReachesNoKey<Brand, Body, Build, Arguments...>
-                     && (!LapReachesNoErasedObject<Body, Build, Arguments...>);
+concept LapErasedCall =
+    LapReachesNoKey<Brand, Body, Build, Arguments...> && (!LapReachesNoErasedObject<Body, Build, Arguments...>);
 
-// The three reach no key and no erased object: the base of the gate twins.
+// The three reach no key and no erased object: the base of the linear twin.
+template <class Brand, class Build, class Body, class... Arguments>
+concept LapClearReach =
+    LapReachesNoKey<Brand, Body, Build, Arguments...> && LapReachesNoErasedObject<Body, Build, Arguments...>;
+
+// A clear reach of a call with the shape of the door: the base of the twins
+// of the gates.
 template <class Brand, class T, class Build, class Body, class... Arguments>
-concept LapClearCall = LapShapedCall<T, Build, Body, Arguments...> && LapReachesNoKey<Brand, Body, Build, Arguments...>
-                    && LapReachesNoErasedObject<Body, Build, Arguments...>;
+concept LapClearCall = LapShapedCall<T, Build, Body, Arguments...> && LapClearReach<Brand, Build, Body, Arguments...>;
 
 template <LapObject T, std::size_t N>
     requires LapSlotCount<N>
@@ -250,7 +256,7 @@ public:
     void with_next_lap(Index<N> slot, Build&& build, Body&& body,
                        Arguments&... arguments) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Build, class Body, class... Arguments>
-        requires LapClearCall<key_brand, T, Build, Body, Arguments...> && LinearBody<Body>
+        requires LapClearReach<key_brand, Build, Body, Arguments...> && LinearBody<Body>
     void with_next_lap(Index<N> slot, Build&& build, Body&& body,
                        Arguments&... arguments) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Build, class Body, class... Arguments>

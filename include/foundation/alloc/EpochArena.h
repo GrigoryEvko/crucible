@@ -763,9 +763,10 @@ public:
     void build_array(this Epoch& self, Marker, core::ElementCount, Make&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // A make that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does: CanBuildArenaArray refuses a linear make.
     template <class T, class Marker, class Make>
-        requires core::CanBuildArenaArray<T, Marker, Make> && (!::foundation::linear::HoldsNoLinearValue<Make>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Make>)
     void build_array(this Epoch& self, Marker, core::ElementCount, Make&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class T, class Marker, class Make>
