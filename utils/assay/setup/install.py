@@ -68,6 +68,12 @@ Tools
                  which the reference rows of the MPSC ring in
                  bench_thread_scaling measure.  --print-bin prints the
                  directory include of the source.
+    moodycamel-concurrentqueue
+                 The release source of ConcurrentQueue of Cameron Desrochers
+                 (the pin moodycamel-concurrentqueue): the queue of many
+                 producers with one sub-queue for each producer token, which
+                 the reference rows of the merge form in bench_thread_scaling
+                 measure.  --print-bin prints the top directory of the source.
     blake3       The source of the official BLAKE3 (the pin blake3): the C and
                  the assembly of the keyed hash, which the reference rows of
                  bench_keyed_hash measure.  --print-bin prints the directory c
@@ -128,7 +134,8 @@ Sources of the bench
     blake3, mimalloc and snmalloc are rows of via=archive with no platform: the
     archive of GitHub of one commit, which serves each host.  jemalloc is the
     archive of a release, because only a release holds the configure script
-    that its build runs.  The unpack reads a tarball of gzip or of bzip2.
+    that its build runs.  moodycamel-concurrentqueue is the archive of the tag
+    of a release, and it serves each host too.  The unpack reads a tarball of gzip or of bzip2.
     Only the bench presets compile their headers and sources
     (bench/CMakeLists.txt), and the product links none of their code.  The C
     and the assembly of blake3, mimalloc and jemalloc are the sources of the C
@@ -911,6 +918,7 @@ SOURCE_FILES = {
     "rapidhash": ("rapidhash.h", "LICENSE"),
     "rigtorp-spscqueue": ("include/rigtorp/SPSCQueue.h", "LICENSE"),
     "rigtorp-mpmcqueue": ("include/rigtorp/MPMCQueue.h", "LICENSE"),
+    "moodycamel-concurrentqueue": ("concurrentqueue.h", "LICENSE.md"),
     "blake3": ("c/blake3.h", "c/blake3_impl.h", "c/blake3.c", "c/blake3_dispatch.c", "c/blake3_portable.c",
                "c/blake3_sse2_x86-64_unix.S", "c/blake3_sse41_x86-64_unix.S", "c/blake3_avx2_x86-64_unix.S",
                "c/blake3_avx512_x86-64_unix.S", "c/blake3_neon.c", "LICENSE_CC0"),
@@ -1121,6 +1129,10 @@ TOOLS: dict[str, Tool] = {
         "rigtorp-mpmcqueue", "rigtorp-mpmcqueue", "rigtorp-mpmcqueue-", {"": "source"},
         functools.partial(verify_source, SOURCE_FILES["rigtorp-mpmcqueue"]), unpack_source, version_stamp,
         version_stamp_matches, lambda directory: directory / "include", False),
+    "moodycamel-concurrentqueue": Tool(
+        "moodycamel-concurrentqueue", "moodycamel-concurrentqueue", "moodycamel-concurrentqueue-", {"": "source"},
+        functools.partial(verify_source, SOURCE_FILES["moodycamel-concurrentqueue"]), unpack_source, version_stamp,
+        version_stamp_matches, lambda directory: directory, False),
     "blake3": Tool(
         "blake3", "blake3", "blake3-", {"": "source"}, functools.partial(verify_source, SOURCE_FILES["blake3"]),
         unpack_source, version_stamp, version_stamp_matches, lambda directory: directory / "c", False),

@@ -158,6 +158,7 @@ crucible_bench(bench_parallel_pointwise CORES 9)
 crucible_bench(bench_thread_scaling CORES 9)
 crucible_bench_reference(bench_thread_scaling rigtorp-spscqueue CRUCIBLE_BENCH_RIGTORP_SPSC)
 crucible_bench_reference(bench_thread_scaling rigtorp-mpmcqueue CRUCIBLE_BENCH_RIGTORP_MPMC)
+crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBLE_BENCH_MOODYCAMEL)
 
 # ── The reference allocators of bench_alloc_scaling ──────────────────
 #

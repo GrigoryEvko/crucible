@@ -54,6 +54,12 @@
 //   mpsc reference     try_push and try_pop of the pinned MPMCQueue of Erik
 //                      Rigtorp (utils/pins.txt), a queue with a turn word in
 //                      each slot in the form of Dmitry Vyukov
+//   merge reference    try_enqueue with the producer token of the slot, and
+//   push               try_dequeue with the consumer token on the last
+//                      thread, of the pinned ConcurrentQueue of Cameron
+//                      Desrochers (utils/pins.txt): one sub-queue for each
+//                      producer token, which the consumer reads in turn, the
+//                      reference of the merge form
 //   lanes push         try_push of fixy/concurrent/LaneRing.h into the lane
 //                      of each producer, and try_pop on the last thread, which
 //                      takes one item of each lane in turn (the lanes)
@@ -361,6 +367,69 @@ struct MpmcQueueReference {
 }  // namespace
 #endif
 
+#if defined(CRUCIBLE_BENCH_MOODYCAMEL)
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-concurrentqueue-cd]: the pinned ConcurrentQueue of Cameron Desrochers is the reference of the merge form")
+
+#include <concurrentqueue.h>
+
+#include <array>
+#include <optional>
+
+namespace {
+
+inline constexpr bool kHasConcurrentQueueReference = true;
+
+// The pinned ConcurrentQueue of Cameron Desrochers, the reference of the
+// merge form: one sub-queue for each producer token, which the consumer
+// reads in turn with its consumer token.  prepare() builds the queue only for
+// a row of its op, with the blocks of kRingCapacity items for each producer
+// of the row, so a push with a token never allocates, and a push into a full
+// sub-queue fails as a push into a full ring does.  Each producer slot holds
+// its own token, and the one consumer holds the consumer token.
+struct ConcurrentQueueReference {
+    std::optional<moodycamel::ConcurrentQueue<Item>> queue{};
+    std::optional<moodycamel::ConsumerToken> consumer{};
+    std::array<std::optional<moodycamel::ProducerToken>, kMaxThreads> producers{};
+
+    // Builds the queue for `count` producers, a token for each producer
+    // slot from 0, and the token of the consumer.  The main thread calls it
+    // before the workers of the row start.
+    void prepare(std::size_t count) noexcept {
+        queue.emplace(kRingCapacity, count, std::size_t{0});
+        for (std::size_t slot = 0; slot < count && slot < kMaxThreads; ++slot) {
+            producers[slot].emplace(*queue);
+        }
+        consumer.emplace(*queue);
+    }
+
+    [[nodiscard, gnu::always_inline]] bool try_push(std::size_t slot, Item const& item) noexcept {
+        return queue->try_enqueue(*producers[slot], item);
+    }
+
+    [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_pop() noexcept {
+        Item item = 0;
+        if (!queue->try_dequeue(*consumer, item)) return ::fixy::none;
+        return ::fixy::some(item);
+    }
+};
+
+}  // namespace
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+#else
+namespace {
+
+inline constexpr bool kHasConcurrentQueueReference = false;
+
+struct ConcurrentQueueReference {
+    void prepare(std::size_t /*count*/) noexcept {}
+    [[nodiscard]] bool try_push(std::size_t /*slot*/, Item const& /*item*/) noexcept { return true; }
+    [[nodiscard]] ::fixy::Option<Item> try_pop() noexcept { return ::fixy::none; }
+};
+
+}  // namespace
+#endif
+
 namespace {
 
 enum class OpKind : std::uint8_t {
@@ -381,6 +450,7 @@ enum class OpKind : std::uint8_t {
     MpscBatchPush,
     MpscReferencePush,
     MergePermissionedPush,
+    MergeReferencePush,
     LanesPush,
     LanesPermissionedPush,
     MpscSlowPush,
@@ -445,8 +515,8 @@ inline constexpr bool kIsSpsc =
 
 // True for an op of a pinned reference.
 template <OpKind Kind>
-inline constexpr bool kIsReference =
-    Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush || Kind == OpKind::MpmcReferencePush;
+inline constexpr bool kIsReference = Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush
+                                  || Kind == OpKind::MpmcReferencePush || Kind == OpKind::MergeReferencePush;
 
 // True for an op with as many consumers as producers (the mpmc rows).
 template <OpKind Kind>
@@ -600,6 +670,9 @@ struct RowReferences {
     MpmcQueueReference mpsc{};
     MpmcQueueReference mpmc{};
     SpscReference spsc{};
+    // The reference of the merge form, built only for a row of its op
+    // (ConcurrentQueueReference::prepare).
+    ConcurrentQueueReference merge{};
 };
 
 // The state and the references of a row in one block of the heap, so an op
@@ -691,6 +764,14 @@ template <OpKind Kind>
     return BenchHistogram::checked_value(kFirstHdrValue + seat.lane.raw());
 }
 
+// The slot of the line of a thread: the place of a LineIndex, or the constant
+// place of the line of the main thread.
+[[nodiscard]] constexpr std::size_t slot_of_line(LineIndex line) noexcept { return line.raw(); }
+template <std::size_t Place>
+[[nodiscard]] constexpr std::size_t slot_of_line(::fixy::StaticIndex<Place> /*line*/) noexcept {
+    return Place;
+}
+
 // One op of a producer (the ops).  Only the own add writes the line of the
 // thread, so only its arm opens the frame of the line.  The line is a
 // LineIndex, or a constant index for the main thread.  A reference op runs
@@ -767,6 +848,10 @@ template <OpKind Kind, class Line>
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push_batch(state.batch.view()) == kBatch; });
     } else if constexpr (Kind == OpKind::MpscReferencePush) {
         push_waiting(state, [&home]() noexcept { return home.references.mpsc.try_push(Item{1}); });
+    } else if constexpr (Kind == OpKind::MergeReferencePush) {
+        // Each producer pushes with the token of its own slot.
+        push_waiting(state,
+                     [&home, line]() noexcept { return home.references.merge.try_push(slot_of_line(line), Item{1}); });
     } else if constexpr (Kind == OpKind::SpscPush) {
         push_waiting(state, [&state]() noexcept { return state.spsc.try_push_proven(SpscOwner::producer(), Item{1}); });
     } else if constexpr (Kind == OpKind::SpscBatchPush) {
@@ -892,6 +977,8 @@ template <OpKind Kind>
     };
     if constexpr (Kind == OpKind::MpscReferencePush) {
         return take_one(references.mpsc.try_pop());
+    } else if constexpr (Kind == OpKind::MergeReferencePush) {
+        return take_one(references.merge.try_pop());
     } else if constexpr (Kind == OpKind::MpmcReferencePush) {
         return take_one(references.mpmc.try_pop());
     } else {
@@ -1046,6 +1133,7 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
     if constexpr (Kind == OpKind::MpscReferencePush) return ::fixy::TextView{"mpsc reference push"};
     if constexpr (Kind == OpKind::MergePermissionedPush) return ::fixy::TextView{"merge permissioned push"};
+    if constexpr (Kind == OpKind::MergeReferencePush) return ::fixy::TextView{"merge reference push"};
     if constexpr (Kind == OpKind::LanesPush) return ::fixy::TextView{"lanes push"};
     if constexpr (Kind == OpKind::LanesPermissionedPush) return ::fixy::TextView{"lanes permissioned push"};
     if constexpr (Kind == OpKind::MpscSlowPush) return ::fixy::TextView{"mpsc slow push"};
@@ -1251,6 +1339,10 @@ template <OpKind Kind>
         for (::fixy::Index<kBatch> const index : state.batch.indices())
             state.batch.set(index, Item{index.raw() + 1});
         end_lanes_past_the_producers<Kind>(state, threads);
+        // The producers of a merge reference row are the slots before the
+        // last one, the consumer, and each gets its token before its thread
+        // starts.
+        if constexpr (Kind == OpKind::MergeReferencePush) home.references.merge.prepare(threads.raw() - 1);
         RawWorkers workers{};
         workers.start<Kind>(home, spread, threads, place);
         while (state.ready.value.load_acquire() + 1 < threads.raw())
@@ -1835,6 +1927,12 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         run_op_rows<OpKind::MergePermissionedPush>(
             spread, counts, "merge permissioned push: the merge channel, a lane and each end in the body of its worker",
             reports);
+        if (kHasConcurrentQueueReference) {
+            run_op_rows<OpKind::MergeReferencePush>(
+                spread, counts,
+                "merge reference push: the pinned ConcurrentQueue of Cameron Desrochers, a token for each producer",
+                reports);
+        }
         run_op_rows<OpKind::MpscBatchPush>(spread, counts, "mpsc batch push: batches of 16, and batch pops of up to 64",
                                            reports);
         if (kHasMpmcQueueReference) {
