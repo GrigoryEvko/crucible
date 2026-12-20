@@ -29,9 +29,10 @@
 //   (__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16).  x86-64 v1 does not have one.
 //
 //   WideAtomicByLock<T> holds the value and a lock word, and it has 32
-//   bytes.  Each operation takes the lock with an exchange, spins with
-//   CRUCIBLE_SPIN_PAUSE while a different thread holds it, and gives the same
-//   results as the instruction form.  It compiles on each target, so a test
+//   bytes.  Each operation takes the lock with an exchange, backs off while
+//   a different thread holds it (back_off_until of
+//   foundation/os/WaitEngine.h), and gives the same results as the
+//   instruction form.  It compiles on each target, so a test
 //   compares the two forms in each build.
 //
 //   WideAtomic<T> is the instruction form when the target has it, else the
@@ -85,9 +86,11 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -245,14 +248,34 @@ class[[= ::foundation::transfer::payload_cell{}]] WideAtomicByLock : ::foundatio
 
     [[nodiscard]] static constexpr T from_word_(detail::WideWord word) noexcept { return __builtin_bit_cast(T, word); }
 
-    // The exchange takes the lock.  A thread that finds the lock held reads
-    // the word until it is free, so the wait writes no line.
-    void take_lock_() const noexcept {
-        while (lock_word_.exchange_acq_rel(1) != 0) {
-            while (lock_word_.load_acquire() != 0) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
+    // Runs section under the lock and gives its value.  The exchange takes
+    // the lock.  A free lock takes one exchange, and the section runs with no
+    // call and no read of the counter.  A held lock goes to
+    // with_lock_after_a_wait_ by a tail call, so the path of a free lock keeps
+    // the frame of a leaf.  The section runs through call_lent
+    // (foundation/Linear.h).
+    template <class Section>
+    [[nodiscard]] auto with_lock_(Section section) const noexcept {
+        if (lock_word_.exchange_acq_rel(1) != 0) [[unlikely]] {
+            return with_lock_after_a_wait_(section);
         }
+        auto result = ::foundation::linear::call_lent(section);
+        give_lock_();
+        return result;
+    }
+
+    // The section after a first exchange that found the lock held.  A thread
+    // that finds the lock held reads the word until it is free, so the wait
+    // writes no line.  The reads back off and count each sign of a lost core
+    // (claim_with_back_off of foundation/os/WaitEngine.h).
+    template <class Section>
+    [[nodiscard]] CRUCIBLE_COLD auto with_lock_after_a_wait_(Section section) const noexcept {
+        auto const try_claim = [this]() noexcept { return lock_word_.exchange_acq_rel(1) == 0; };
+        auto const is_free = [this]() noexcept { return lock_word_.load_acquire() == 0; };
+        WaitEngine::claim_with_back_off(SpinSite::wide_atomic_lock, try_claim, is_free);
+        auto result = ::foundation::linear::call_lent(section);
+        give_lock_();
+        return result;
     }
 
     void give_lock_() const noexcept { lock_word_.store_release(0); }
@@ -267,17 +290,15 @@ public:
     explicit constexpr WideAtomicByLock(T initial) noexcept : word_{to_word_(initial)} {}
 
     [[nodiscard]] T load_acquire() const noexcept {
-        take_lock_();
-        detail::WideWord const word = word_;
-        give_lock_();
-        return from_word_(word);
+        return from_word_(with_lock_([this]() noexcept { return word_; }));
     }
 
     void store_release(T value) noexcept {
         detail::WideWord const word = to_word_(value);
-        take_lock_();
-        word_ = word;
-        give_lock_();
+        static_cast<void>(with_lock_([this, word]() noexcept {
+            word_ = word;
+            return ::foundation::core::Unit{};
+        }));
     }
 
     // A strong compare-and-swap.  A failure gives the value that the cell
@@ -285,12 +306,13 @@ public:
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<T>>
     cas_acq_rel(T expected, T desired) noexcept {
         detail::WideWord const wanted = to_word_(expected);
-        take_lock_();
-        detail::WideWord const held = word_;
-        bool const is_stored = held == wanted;
-        if (is_stored) word_ = to_word_(desired);
-        give_lock_();
-        if (is_stored) return ::foundation::core::Unit{};
+        detail::WideWord const replacement = to_word_(desired);
+        detail::WideWord const held = with_lock_([this, wanted, replacement]() noexcept {
+            detail::WideWord const seen = word_;
+            if (seen == wanted) word_ = replacement;
+            return seen;
+        });
+        if (held == wanted) return ::foundation::core::Unit{};
         return ::foundation::core::err(::foundation::core::CasRefusal<T>{from_word_(held)});
     }
 };

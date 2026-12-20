@@ -17,6 +17,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <array>
 #include <cstdint>
@@ -65,7 +66,10 @@ namespace fixy::handle {
 // and the wait is short.
 //
 // A loser spins until the winner ends, with no exit: a winner that never
-// ends its body leaves each loser in the spin.  A spin with no exit carries
+// ends its body leaves each loser in the spin.  The reads of the spin back
+// off and count each sign of a lost core (back_off_until of
+// foundation/os/WaitEngine.h), and a call after the end of the body reads no
+// counter of the core.  A spin with no exit carries
 // Div (foundation/effects/Effect.h), so call and get_or_init take the context
 // of the caller, and the context owns Div.  The context of the hot path owns
 // no atom.
@@ -94,6 +98,26 @@ class Once : ::foundation::Pinned<Once> {
     // Lazy.
     void close_() noexcept { state_.store_release(std::uint8_t{3}); }
 
+    // The wait of a call that lost the claim: it backs off until the body
+    // ends.  The wait is a function of its own, so its locals are not in the
+    // scope of the call of the body.  A body that can throw then needs no
+    // cleanup of them in a caller with noexcept, which under ThreadSanitizer
+    // would call __cxa_call_terminate of libstdc++.
+    template <bool OfALazy>
+    void wait_for_the_body_() const noexcept {
+        auto const has_run = [this]() noexcept {
+            std::uint8_t const seen = state_.load_acquire();
+            if constexpr (OfALazy) {
+                if (seen == 3) [[unlikely]] {
+                    detail::report_call_of_an_ended_lazy_();
+                }
+            }
+            return seen == 2;
+        };
+        ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
+        ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run);
+    }
+
     // The body of call.  Only the end of a Lazy closes a gate, so only the call of
     // a Lazy tests the closed state.
     template <bool OfALazy, typename F>
@@ -103,14 +127,7 @@ class Once : ::foundation::Pinned<Once> {
             state_.store_release(std::uint8_t{2});
             return;
         }
-        for (std::uint8_t seen = state_.load_acquire(); seen != 2; seen = state_.load_acquire()) {
-            if constexpr (OfALazy) {
-                if (seen == 3) [[unlikely]] {
-                    detail::report_call_of_an_ended_lazy_();
-                }
-            }
-            CRUCIBLE_SPIN_PAUSE;
-        }
+        wait_for_the_body_<OfALazy>();
         // This is a template, so a postcondition would pull the
         // contract-failure symbol into every instantiating translation
         // unit and break the link for a static library that does not

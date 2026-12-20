@@ -59,6 +59,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <array>
 #include <concepts>
@@ -155,6 +156,13 @@ public:
     // The context of the hot path owns no atom.  try_load is the read with no
     // wait.
     //
+    // The first copy runs in the load.  A first read that finds a write in
+    // flight, and a copy that a write tore, go to load_after_a_wait_, a cold
+    // function, whose reads of an odd counter back off and count each sign
+    // of a lost core (back_off_until of foundation/os/WaitEngine.h).  So a
+    // load whose first copy holds reads no counter of the core, and it keeps
+    // the frame of a load with no wait.
+    //
     // Acquire loads on the counter alone would not be enough.  Acquire
     // is one-way downward, so a plain copy could sink below the second
     // counter load.  The reader would then compare a stale pair while
@@ -164,30 +172,19 @@ public:
     template <class Ctx>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
     [[nodiscard]] T load(Ctx const& /*ctx*/) const noexcept {
-        alignas(T) std::array<std::byte, sizeof(T)> buf{};
-
-        for (;;) {
-            std::uint64_t pre = seq_.load_acquire();
-
-            while ((pre & 1u) != 0u) {
-                CRUCIBLE_SPIN_PAUSE;
-                pre = seq_.load_acquire();
-            }
-
-            read_words_(buf.data(), word_indices_{});
-
-            const std::uint64_t post = seq_.load_acquire();
-
-            if (pre == post) {
-                // The lifetime start is the type-system step alone and
-                // says nothing about the data race.  The buffer is a local,
-                // so its address is not null and the checks of the start
-                // fold away.
-                return *::foundation::lifetime::start_as_array<T>(buf.data(), 1);
-            }
-
-            CRUCIBLE_SPIN_PAUSE;
+        const std::uint64_t pre = seq_.load_acquire();
+        if ((pre & 1u) != 0u) [[unlikely]] {
+            return load_after_a_wait_();
         }
+        alignas(T) std::array<std::byte, sizeof(T)> buf{};
+        read_words_(buf.data(), word_indices_{});
+        if (seq_.load_acquire() != pre) [[unlikely]] {
+            return load_after_a_wait_();
+        }
+        // The lifetime start is the type-system step alone and says nothing
+        // about the data race.  The buffer is a local, so its address is not
+        // null and the checks of the start fold away.
+        return *::foundation::lifetime::start_as_array<T>(buf.data(), 1);
     }
 
     // Never blocks.  A write in flight and a torn read both give no
@@ -223,6 +220,23 @@ private:
     // loop.  A loop of word accesses stays a loop in a Release build, because GCC does not unroll
     // it, and each turn then costs a compare and a branch.
     using word_indices_ = std::make_index_sequence<kWords>;
+
+    // The load after a first read that found a write in flight, or after a
+    // copy that a write tore (the load).  The reads of an odd counter back
+    // off and count each sign of a lost core for SpinSite::snapshot_read.
+    // Each copy is the copy of try_load, so the wait holds no buffer of its
+    // own.  A copy that finds a write in flight or that a write tore takes
+    // one pause before the next read.
+    [[nodiscard]] CRUCIBLE_COLD T load_after_a_wait_() const noexcept {
+        ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
+        auto const is_even = [this]() noexcept { return (seq_.load_acquire() & 1u) == 0u; };
+        for (;;) {
+            ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::snapshot_read, backoff, is_even);
+            ::fixy::Option<T> copy = try_load();
+            if (copy.is_some()) return std::move(copy).expect("a copy that try_load gives holds a value");
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    }
 
     // The bytes of T that one word holds: kWordBytes, or the tail in the last word.
     [[nodiscard]] static constexpr std::size_t bytes_of_word_(std::size_t word_index) noexcept {
