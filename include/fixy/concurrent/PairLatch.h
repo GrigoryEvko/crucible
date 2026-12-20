@@ -63,6 +63,8 @@
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
 
@@ -132,7 +134,7 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
               && ::foundation::linear::HoldsNoLinearValue<Poll>
     void wait(Ctx const& ctx, Poll&& poll) noexcept {
-        auto const has_opened = [this, &poll]() noexcept {
+        auto has_opened = [this, &poll]() noexcept {
             static_cast<void>(::foundation::linear::call_lent(poll));
             return is_open();
         };
@@ -142,22 +144,32 @@ public:
                 ::foundation::os::spin_turn(arm);
             }
         } else {
-            ::foundation::effects::cap::Nondet const nondet =
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
-            if (::fixy::time::spin_until(nondet, ::fixy::time::SpinDeadline::after(nondet, Policy::budget),
-                                         has_opened)) {
-                return;
-            }
-            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-            static_cast<void>(flushed);
-            if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) return;
-            ::fixy::futex::FutexKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
-            while (word_.load_acquire() == LatchState::parked) {
-                static_cast<void>(
-                    ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
-                        .expect("the kernel refused the futex wait of a latch on its own word"));
-            }
+            // The spin is the one of the engine of foundation/os/WaitEngine.h,
+            // by the wait budget of the process capped at the budget of the
+            // policy.  The park posts the outbox, moves the latch to parked,
+            // and sleeps on the word until the opener moves it to open.
+            ::foundation::os::WaitBudget const budget = ::fixy::time::wait_budget_capped_at(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                Policy::budget);
+            auto park = [this, &ctx]() noexcept {
+                ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+                    ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+                static_cast<void>(flushed);
+                if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) {
+                    return ::foundation::os::ParkOutcome::woke;
+                }
+                ::fixy::futex::FutexKey const key =
+                    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
+                while (word_.load_acquire() == LatchState::parked) {
+                    static_cast<void>(
+                        ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
+                            .expect("the kernel refused the futex wait of a latch on its own word"));
+                }
+                return ::foundation::os::ParkOutcome::woke;
+            };
+            ::foundation::os::WaitOutcome const outcome =
+                ::foundation::os::WaitEngine::spin_then_park(budget, has_opened, park);
+            CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
         }
     }
 
