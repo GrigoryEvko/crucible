@@ -1125,6 +1125,25 @@ if(NOT CRUCIBLE_X86_LEVEL STREQUAL "")
   endforeach()
 endif()
 
+# ── The floor of aarch64 ───────────────────────────────────────────
+#
+# The floor of an aarch64 build is Armv8.1-A, which brings the LSE atomics.
+# Each HPC host that the tree targets has LSE: Neoverse N1 and each later
+# Neoverse core, and Grace.  An aarch64 build with no -march word and no
+# -mcpu word in CMAKE_CXX_FLAGS gets CRUCIBLE_AARCH64_FLOOR_MARCH at the end
+# of CMAKE_CXX_FLAGS, such as each build of the presets syntax-aarch64 and
+# aarch64.  A build with such a word keeps it, such as -march=native of the
+# preset release on an aarch64 host.  foundation/Platform.h refuses each
+# aarch64 target with no LSE, so a word below the floor stops the compile.
+# Each aarch64 unit also compiles each atomic in line (243 of
+# cmake/CodeFlags.cmake).  The floor does not apply to an x86_64 build.
+set(CRUCIBLE_AARCH64_FLOOR_MARCH -march=armv8.1-a)
+string(REGEX MATCH "(^| )-m(arch|cpu)=" _crucible_has_aarch64_level "${CMAKE_CXX_FLAGS}")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND NOT _crucible_has_aarch64_level)
+  string(STRIP "${CMAKE_CXX_FLAGS} ${CRUCIBLE_AARCH64_FLOOR_MARCH}" CMAKE_CXX_FLAGS)
+  message(STATUS "aarch64 floor: Armv8.1-A with LSE, so CMAKE_CXX_FLAGS ends with ${CRUCIBLE_AARCH64_FLOOR_MARCH}")
+endif()
+
 # ── Asm dump (gitignored, opt-in) ──────────────────────────────────
 #
 # When -DCRUCIBLE_DUMP_ASM=ON, post-build steps for every test +
@@ -1211,6 +1230,12 @@ endif()
 # cmake/CodeFlags.cmake.  The sections below apply its lists, and the
 # constant-time tests of test/ct apply the same lists.
 include(cmake/CodeFlags.cmake)
+
+# The lowering probe of test/lowering compiles its aarch64 target with the
+# floor word and the atomic flags of an aarch64 build.  The cache of each
+# build holds the words, also the cache of an x86_64 build.
+set(CRUCIBLE_AARCH64_FLOOR_FLAGS ${CRUCIBLE_AARCH64_FLOOR_MARCH} ${CRUCIBLE_AARCH64_ATOMIC_FLAGS}
+    CACHE INTERNAL "The floor word and the atomic flags of an aarch64 build, for test/lowering/check_lowering.py")
 
 # ═══════════════════════════════════════════════════════════════
 # Section 1: Common flags — GCC 16
@@ -1303,7 +1328,7 @@ target_compile_options(crucible_warnings INTERFACE
 )
 target_compile_options(crucible_dialect INTERFACE
   # ── 1.10  Hardening — all builds ───────────────────────────
-  ${CRUCIBLE_CODE_FLAGS}               #  53-64, 194, 195, 198, 203, 229  cmake/CodeFlags.cmake
+  ${CRUCIBLE_CODE_FLAGS}               #  53-64, 194, 195, 198, 203, 229, 243  cmake/CodeFlags.cmake
 )
 
 if(CRUCIBLE_WERROR)
@@ -1469,7 +1494,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     -Wno-psabi                          # 193b portable wide-vector facade
 
     # ── 3.13  GCC hardening flags ────────────────────────────
-    # 194, 195, 198 and 203 are in CRUCIBLE_CODE_FLAGS (section 1.10).
+    # 194, 195, 198, 203 and 243 are in CRUCIBLE_CODE_FLAGS (section 1.10).
     # A Debug build does not take CRUCIBLE_RELEASE_CODE_FLAGS (196, and the
     # trap checks of 196b).  No build takes 197.  cmake/CodeFlags.cmake tells
     # why.

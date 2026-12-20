@@ -1026,6 +1026,7 @@ Adding the flags is the wrong repair; the opt-out table in §III says why for ea
 -fstack-protector-strong             stack canaries
 -fstack-clash-protection             stack clash guard pages
 -fcf-protection=full                 Intel CET (aarch64: -mbranch-protection=standard)
+-mno-outline-atomics                 aarch64 only: each atomic in line, no outline atomic of libgcc
 -fno-omit-frame-pointer              readable traces
 -fno-plt                             direct calls
 -fno-semantic-interposition          inlining across translation units

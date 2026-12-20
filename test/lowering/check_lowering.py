@@ -9,17 +9,20 @@ Probes
     memory.  Each function has one door as its body.
 
 Targets
-    The check compiles each unit with -c for each target of TARGETS: the
+    The check compiles each unit with -c for each target (targets_of()): the
     levels x86-64, x86-64-v2, x86-64-v3 and x86-64-v4 with the compiler of
-    the build, and aarch64 at its base level, with no LSE instruction, with
-    the cross compiler of the toolchain file cmake/Toolchain-gcc16-aarch64.cmake.
-    The words of the compile come from the command of REFERENCE_UNIT in the
-    compile database of the build.  The check drops the words of the
-    quarantine plugin, of a sanitizer and of a level (DROPPED_PREFIXES), and
-    for aarch64 also each word of x86-64 (X86_PREFIXES).  It puts -O2 and the
-    level at the end, so a probe shows the lowering of a product build.  A
-    host with no cross compiler fails, and the message names the setup
-    command that builds it (SETUP_COMMAND).  A skip would hide that gap.
+    the build (X86_TARGETS), and aarch64 with the cross compiler of the
+    toolchain file cmake/Toolchain-gcc16-aarch64.cmake.  aarch64 compiles
+    with the words of an aarch64 build: the floor Armv8.1-A with the LSE
+    atomics and -mno-outline-atomics, from the cache entry FLOOR_ENTRY of the
+    build (CMakeLists.txt, the floor of aarch64).  The words of the compile
+    come from the command of REFERENCE_UNIT in the compile database of the
+    build.  The check drops the words of the quarantine plugin, of a
+    sanitizer and of a level (DROPPED_PREFIXES), and for aarch64 also each
+    word of x86-64 (X86_PREFIXES).  It puts -O2 and the words of the target
+    at the end, so a probe shows the lowering of a product build.  A host
+    with no cross compiler fails, and the message names the setup command
+    that builds it (SETUP_COMMAND).  A skip would hide that gap.
 
 Calls
     A call of an object is an undefined name of its symbols that no archive
@@ -48,7 +51,12 @@ Self-test
     calls the builtin of the count of bits with no door.  That builtin must
     call __popcountdi2 of the support library at x86-64, the verdict must
     refuse that call, and the builtin must make no call at x86-64-v2.  The
-    bit doors of the unit bits must make no call at the two levels.
+    bit doors of the unit bits must make no call at the two levels.  For
+    aarch64 it compiles a planted unit with a raw atomic add below the floor,
+    at Armv8-A with outline atomics.  That add must call the outline atomic
+    __aarch64_ldadd8_acq_rel of the support library.  The unit atomics must
+    make no call at the floor, and the platform header must refuse a target
+    below the floor.
 
 Exit status: 0 when each call has a row, 1 when a call has no row, a probe does not compile or the cross compiler is
 absent, 2 on a usage error.  Complexity: one compile and one read of the symbols for each unit and each target.
@@ -60,20 +68,34 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """One target of the probe: its name in the row path, the words of its level, and its compiler.
+
+    A target with `is_aarch64` compiles with the cross compiler of aarch64, and the other targets with the compiler
+    of the build.
+    """
+
+    name: str
+    words: tuple[str, ...]
+    is_aarch64: bool = False
+
 
 REFERENCE_UNIT = "test/fixy/test_host_profile.cpp"
 UNITS = ("atomics", "bits", "float", "memory", "wide")
 AARCH64 = "aarch64"
-# Each target: its name in the row path, and the word of its level.  aarch64 compiles at the base level of its cross
-# compiler, with no word of a level.
-TARGETS = (
-    ("x86-64", "-march=x86-64"),
-    ("x86-64-v2", "-march=x86-64-v2"),
-    ("x86-64-v3", "-march=x86-64-v3"),
-    ("x86-64-v4", "-march=x86-64-v4"),
-    (AARCH64, ""),
+X86_TARGETS = (
+    Target("x86-64", ("-march=x86-64",)),
+    Target("x86-64-v2", ("-march=x86-64-v2",)),
+    Target("x86-64-v3", ("-march=x86-64-v3",)),
+    Target("x86-64-v4", ("-march=x86-64-v4",)),
 )
+# The cache entry of the build with the floor word and the atomic flags of an aarch64 build (CMakeLists.txt).
+FLOOR_ENTRY = "CRUCIBLE_AARCH64_FLOOR_FLAGS"
 CROSS_TRIPLET = "aarch64-linux-gnu"
 OPTIMIZATION = "-O2"
 DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARANTINE_ACTIVE", "-march=", "-mtune=")
@@ -97,6 +119,23 @@ int count_raw_bits(unsigned long long value) noexcept;
 
 int lowering::count_raw_bits(unsigned long long value) noexcept { return __builtin_popcountg(value); }
 """
+# The planted units of the aarch64 cases of the self-test: a raw atomic add, which calls an outline atomic of the
+# support library below the floor, and a unit that includes only the platform header, which refuses that target.
+RAW_ATOMIC_UNIT = "raw_atomic"
+RAW_ATOMIC_SOURCE = """\
+namespace lowering {
+
+long add_raw(long* cell) noexcept;
+
+}  // namespace lowering
+
+long lowering::add_raw(long* cell) noexcept { return __atomic_fetch_add(cell, 1, __ATOMIC_ACQ_REL); }
+"""
+PLATFORM_UNIT = "platform"
+PLATFORM_SOURCE = "#include <foundation/Platform.h>\n"
+PLATFORM_REFUSAL = "the floor of aarch64 is Armv8.1-A with the LSE atomics"
+# The target below the floor of the self-test: Armv8-A with no LSE, and the outline atomics on.
+BELOW_FLOOR = Target("aarch64-armv8-a", ("-march=armv8-a", "-moutline-atomics"), is_aarch64=True)
 
 
 def say(text: str) -> None:
@@ -121,14 +160,37 @@ def cross_compiler() -> Path:
     return compiler
 
 
+def aarch64_floor(build: Path) -> tuple[str, ...]:
+    """Return the floor word and the atomic flags of an aarch64 build, from the cache entry FLOOR_ENTRY of the build.
+
+    Raises:
+        RuntimeError: If the cache of the build holds no such entry
+    """
+    from assay.readers import cmake as cmake_reader
+
+    try:
+        value = cmake_reader.cache_value(build, FLOOR_ENTRY)
+    except cmake_reader.CmakeError as problem:
+        raise RuntimeError(f"the cache of {build} cannot be read: {problem}") from problem
+    if not value:
+        raise RuntimeError(
+            f"the cache of {build} holds no {FLOOR_ENTRY}, so the probe has no words of an aarch64 build.  Configure "
+            "the build again, so CMakeLists.txt writes the entry"
+        )
+    return tuple(value.split(";"))
+
+
+def targets_of(build: Path) -> tuple[Target, ...]:
+    """Return each target of the probe: X86_TARGETS, and aarch64 with the words of an aarch64 build."""
+    return (*X86_TARGETS, Target(AARCH64, aarch64_floor(build), is_aarch64=True))
+
+
 def unit_sources(root: Path, units: Sequence[str] = UNITS) -> tuple[tuple[str, Path], ...]:
     """Return the name and the source in test/lowering of each unit."""
     return tuple((unit, root / "test" / "lowering" / f"{unit}.cpp") for unit in units)
 
 
-def probe_words(
-    entry_words: Sequence[str], source: Path, target: str, level: str, compiler: str, obj: Path
-) -> list[str]:
+def probe_words(entry_words: Sequence[str], source: Path, target: Target, compiler: str, obj: Path) -> list[str]:
     """Return the words of the compile of one source for one target, from the words of the reference command."""
     words = [compiler]
     index = 1
@@ -143,11 +205,11 @@ def probe_words(
             continue
         elif word.endswith(REFERENCE_UNIT):
             words.append(str(source))
-        elif word.startswith(DROPPED_PREFIXES) or (target == AARCH64 and word.startswith(X86_PREFIXES)):
+        elif word.startswith(DROPPED_PREFIXES) or (target.is_aarch64 and word.startswith(X86_PREFIXES)):
             continue
         else:
             words.append(word)
-    return [*words, OPTIMIZATION, *([level] if level else [])]
+    return [*words, OPTIMIZATION, *target.words]
 
 
 def defined_names(path: Path) -> frozenset[str]:
@@ -193,7 +255,7 @@ def probe_calls(
     build: Path,
     scratch: Path,
     units: Sequence[tuple[str, Path]],
-    targets: Sequence[tuple[str, str]] = TARGETS,
+    targets: Sequence[Target],
 ) -> dict[tuple[str, str, str], int]:
     """Compile each unit for each target, and return the count of each key of a call: its path, its kind and its name.
 
@@ -210,24 +272,23 @@ def probe_calls(
         raise RuntimeError(f"the compile database of {build} holds no {REFERENCE_UNIT}")
     entry_words = list(entry.argv())
     tree = frozenset().union(*(defined_names(path) for path in sorted(build.glob("lib*.a"))))
-    compilers = {target: entry_words[0] for target, _ in targets}
-    if AARCH64 in compilers:
-        compilers[AARCH64] = str(cross_compiler())
+    cross = str(cross_compiler()) if any(target.is_aarch64 for target in targets) else ""
+    compilers = {target.name: cross if target.is_aarch64 else entry_words[0] for target in targets}
     support = {compiler: support_names(compiler) for compiler in set(compilers.values())}
     found: dict[tuple[str, str, str], int] = {}
-    for target, level in targets:
-        compiler = compilers[target]
+    for target in targets:
+        compiler = compilers[target.name]
         for unit, source in units:
-            obj = scratch / f"{target}-{unit}.o"
-            words = probe_words(entry_words, source, target, level, compiler, obj)
+            obj = scratch / f"{target.name}-{unit}.o"
+            words = probe_words(entry_words, source, target, compiler, obj)
             done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
             if done.returncode != 0:
-                raise RuntimeError(f"the probe {unit} does not compile for {target}:\n{done.stderr[-6000:]}")
+                raise RuntimeError(f"the probe {unit} does not compile for {target.name}:\n{done.stderr[-6000:]}")
             for name in calls_of(obj, tree):
                 kind = (
                     artifact_symbols.SUPPORT_RATCHET if name in support[compiler] else artifact_symbols.COMPILER_RATCHET
                 )
-                found[(f"{PROBE_PREFIX}{target}/{unit}", kind, name)] = 1
+                found[(f"{PROBE_PREFIX}{target.name}/{unit}", kind, name)] = 1
     return found
 
 
@@ -279,26 +340,54 @@ def held_rows(root: Path) -> dict[tuple[str, str, str], int]:
     }
 
 
-def self_test(build: Path, root: Path) -> int:
-    """Hold the refusal of a call of the probe with no row, and the bit doors with no call at x86-64 and x86-64-v2.
+def refusal_of(build: Path, scratch: Path, unit: tuple[str, Path], target: Target) -> str:
+    """Return the text of the failed compile of one unit for one target, or an empty text when the unit compiles."""
+    try:
+        probe_calls(build, scratch, (unit,), (target,))
+    except RuntimeError as problem:
+        return str(problem)
+    return ""
 
-    The case compiles the unit bits and the planted unit RAW_POPCOUNT_SOURCE at the two levels against an empty set of
-    rows.  The planted unit calls the builtin of the count with no door.  At x86-64 that builtin calls __popcountdi2 of
-    the support library, and the verdict refuses the call.  At x86-64-v2 it is the instruction popcnt, with no call.
-    The unit bits makes no call at the two levels: the popcount door is the SWAR form at x86-64.
+
+def self_test(build: Path, root: Path) -> int:
+    """Hold the refusal of a call of the probe with no row, the doors with no call, and the floor of aarch64.
+
+    The x86 cases compile the unit bits and the planted unit RAW_POPCOUNT_SOURCE at x86-64 and x86-64-v2 against an
+    empty set of rows.  The planted unit calls the builtin of the count with no door.  At x86-64 that builtin calls
+    __popcountdi2 of the support library, and the verdict refuses the call.  At x86-64-v2 it is the instruction popcnt,
+    with no call.  The unit bits makes no call at the two levels: the popcount door is the SWAR form at x86-64.  The
+    aarch64 cases compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls
+    an outline atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted
+    unit PLATFORM_SOURCE must not compile below the floor.
     """
     from assay.guard.engines.elf import artifact_symbols
 
     with tempfile.TemporaryDirectory(prefix="lowering-self-") as scratch:
-        planted = Path(scratch) / f"{RAW_POPCOUNT_UNIT}.cpp"
-        planted.write_text(RAW_POPCOUNT_SOURCE, encoding="utf-8")
-        units = (*unit_sources(root, ("bits",)), (RAW_POPCOUNT_UNIT, planted))
+        folder = Path(scratch)
+        planted: dict[str, Path] = {}
+        for unit, text in (
+            (RAW_POPCOUNT_UNIT, RAW_POPCOUNT_SOURCE),
+            (RAW_ATOMIC_UNIT, RAW_ATOMIC_SOURCE),
+            (PLATFORM_UNIT, PLATFORM_SOURCE),
+        ):
+            planted[unit] = folder / f"{unit}.cpp"
+            planted[unit].write_text(text, encoding="utf-8")
         try:
-            found = probe_calls(build, Path(scratch), units, TARGETS[:2])
+            floor = Target(AARCH64, aarch64_floor(build), is_aarch64=True)
+            bit_units = (*unit_sources(root, ("bits",)), (RAW_POPCOUNT_UNIT, planted[RAW_POPCOUNT_UNIT]))
+            found = probe_calls(build, folder, bit_units, X86_TARGETS[:2])
+            found |= probe_calls(build, folder, ((RAW_ATOMIC_UNIT, planted[RAW_ATOMIC_UNIT]),), (BELOW_FLOOR,))
+            found |= probe_calls(build, folder, unit_sources(root, ("atomics",)), (floor,))
         except RuntimeError as problem:
             say(str(problem))
             return 1
+        refusal = refusal_of(build, folder, (PLATFORM_UNIT, planted[PLATFORM_UNIT]), BELOW_FLOOR)
     raw = (f"{PROBE_PREFIX}x86-64/{RAW_POPCOUNT_UNIT}", artifact_symbols.SUPPORT_RATCHET, "__popcountdi2")
+    outline = (
+        f"{PROBE_PREFIX}{BELOW_FLOOR.name}/{RAW_ATOMIC_UNIT}",
+        artifact_symbols.SUPPORT_RATCHET,
+        "__aarch64_ldadd8_acq_rel",
+    )
     problems, _ = verdict(found, {})
     cases = (
         ("the raw builtin of the count calls __popcountdi2 of the support library at x86-64", raw in found),
@@ -312,6 +401,15 @@ def self_test(build: Path, root: Path) -> int:
         ),
         ("the bit doors make no call at x86-64", not any(path.endswith("/x86-64/bits") for path, _, _ in found)),
         ("the bit doors make no call at x86-64-v2", not any(path.endswith("x86-64-v2/bits") for path, _, _ in found)),
+        (
+            "a raw atomic add below the floor of aarch64 calls __aarch64_ldadd8_acq_rel of the support library",
+            outline in found,
+        ),
+        (
+            "the atomic doors make no call at the floor of aarch64",
+            not any(path == f"{PROBE_PREFIX}{AARCH64}/atomics" for path, _, _ in found),
+        ),
+        ("the platform header refuses an aarch64 target below the floor", PLATFORM_REFUSAL in refusal),
     )
     for name, holds in cases:
         say(f"{'ok  ' if holds else 'FAIL'} {name}")
@@ -332,7 +430,8 @@ def main(arguments: Sequence[str]) -> int:
         return self_test(build, root)
     with tempfile.TemporaryDirectory(prefix="lowering-") as scratch:
         try:
-            found = probe_calls(build, Path(scratch), unit_sources(root))
+            targets = targets_of(build)
+            found = probe_calls(build, Path(scratch), unit_sources(root), targets)
         except RuntimeError as problem:
             say(str(problem))
             return 1
@@ -343,7 +442,7 @@ def main(arguments: Sequence[str]) -> int:
         say(line)
     if problems:
         return 1
-    say(f"{len(UNITS)} units for {len(TARGETS)} targets give {len(found)} calls, and each has a row")
+    say(f"{len(UNITS)} units for {len(targets)} targets give {len(found)} calls, and each has a row")
     return 0
 
 

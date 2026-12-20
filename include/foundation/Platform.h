@@ -29,6 +29,15 @@
     "Apple aarch64 cores have 128-byte cache lines, and the tree assumes 64-byte lines. Before you add this target, audit each alignas(64) and each struct whose size is one cache line."
 #endif
 
+// The floor of aarch64 is Armv8.1-A, which brings the LSE atomics (the floor
+// of aarch64 of CMakeLists.txt).  An atomic read-modify-write or
+// compare-and-swap is then one instruction in line.  GCC defines
+// __ARM_FEATURE_ATOMICS for a target with LSE.
+#if defined(__aarch64__) && !defined(__ARM_FEATURE_ATOMICS)
+#error \
+    "the floor of aarch64 is Armv8.1-A with the LSE atomics, and the target has no LSE. Give no -march and no -mcpu word, so CMakeLists.txt gives -march=armv8.1-a, or give the word of a core with LSE."
+#endif
+
 #include <type_traits>
 
 // GCC reports 202400L for `-std=c++26`, the draft value. The floor sits there

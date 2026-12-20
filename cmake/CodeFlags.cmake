@@ -40,6 +40,20 @@ else()
   set(_CRUCIBLE_CFI_FLAGS)
 endif()
 
+# The atomics of aarch64 (243).  -mno-outline-atomics keeps each atomic of an
+# aarch64 unit in line, so no unit calls an outline atomic __aarch64_* of
+# libgcc, and no unit links its start code, which calls __getauxval.  At the
+# floor Armv8.1-A of CMakeLists.txt, an atomic read-modify-write or
+# compare-and-swap is then one LSE instruction.  The flag holds the rule for
+# a -mcpu word of a build too.  CRUCIBLE_AARCH64_ATOMIC_FLAGS holds the words
+# in each build, for the lowering probe of test/lowering.
+set(CRUCIBLE_AARCH64_ATOMIC_FLAGS -mno-outline-atomics)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  set(_CRUCIBLE_ATOMIC_FLAGS ${CRUCIBLE_AARCH64_ATOMIC_FLAGS})
+else()
+  set(_CRUCIBLE_ATOMIC_FLAGS)
+endif()
+
 # The fill of each local with no initializer (229, P2795R5).  Each preset
 # other than ubsan-strict fills such a local with zero, so a read of it gives
 # the same bits on each run (DetSafe).  A zero is also a plausible value, so
@@ -77,6 +91,7 @@ set(_CRUCIBLE_COMMON_CODE_FLAGS
   -fstack-clash-protection             # 195  stack clash guard pages
   -fno-delete-null-pointer-checks      # 198  keep null checks
   -fstrict-enums                       # 203  assume valid enum values
+  ${_CRUCIBLE_ATOMIC_FLAGS}            # 243  each atomic in line on aarch64
 )
 set(CRUCIBLE_CODE_FLAGS
   ${_CRUCIBLE_COMMON_CODE_FLAGS}
