@@ -7,6 +7,12 @@ namespace crucible {
 
 static_assert(sizeof(DispatchResult) == 8, "DispatchResult: 1+1+2+4 = 8 bytes");
 
+// A block of external slots holds its storage and its count, and a position
+// of the list of a scope holds the block or no block in the same two words
+// (the emptied niche of foundation/core/Owner.h).
+static_assert(sizeof(ExternalBlock) == 16);
+static_assert(sizeof(::fixy::Option<ExternalBlock>) == sizeof(ExternalBlock));
+
 static_assert(sizeof(CrucibleContext) == 248,
               "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 8 table + 104 pool + 8 "
               "region + 16 guard + 8 divergences + 8 storage refusals = 248");

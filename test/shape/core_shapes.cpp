@@ -1154,6 +1154,22 @@ namespace {
     return held.is_some();
 }
 
+// The move assignment of an Option of a block is the move assignment of the
+// block: the two words of the source, the two zero words in the source, the
+// old words of the target, the new words in the target, and the test of the
+// old storage with a call of the release door.  The Option adds no tag.
+[[gnu::used]] void aligned_bytes_option_move(fixy::Option<foundation::AlignedBytes<64>>& target,
+                                             fixy::Option<foundation::AlignedBytes<64>>& source) noexcept {
+    target = std::move(source);
+}
+
+// The end of an Option of a block that the caller gives is the take of the
+// two words, the two zero words in the source, and the test of the storage
+// with a call of the release door.
+[[gnu::used]] void aligned_bytes_option_end(fixy::Option<foundation::AlignedBytes<64>>& held) noexcept {
+    fixy::Option<foundation::AlignedBytes<64>> const ended{std::move(held)};
+}
+
 // ── Ref, Choice and Report ──────────────────────────────────────────────────
 
 [[gnu::used]] std::uint32_t box_read(fixy::Box<Payload>& box) noexcept { return box->value; }
@@ -2846,6 +2862,26 @@ struct RawByteWindow final {
 // The raw form of an Option of a block is the two words of the block, with
 // the null storage for no block.
 [[gnu::used]] bool aligned_bytes_option_is_some_raw(RawBlock const& block) noexcept { return block.storage != nullptr; }
+
+// The raw move assignment of a block: the source words, the zero words in the
+// source, the old target words, the new target words, and the release of the
+// old storage.  The release is a call that the compiler cannot see
+// (hold_block), so the raw form keeps its test and its call.
+[[gnu::used]] void aligned_bytes_option_move_raw(RawBlock& target, RawBlock& source) noexcept {
+    RawBlock const taken = source;
+    source = RawBlock{nullptr, 0};
+    RawBlock const held = target;
+    target = taken;
+    if (held.storage != nullptr) hold_block(held.storage);
+}
+
+// The raw end of a block that the caller gives: the take of the words, the
+// zero words in the source, and the release of the storage, as above.
+[[gnu::used]] void aligned_bytes_option_end_raw(RawBlock& held) noexcept {
+    RawBlock const taken = held;
+    held = RawBlock{nullptr, 0};
+    if (taken.storage != nullptr) hold_block(taken.storage);
+}
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }
 

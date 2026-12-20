@@ -1003,6 +1003,19 @@ PROBES: tuple[Probe, ...] = (
         "tag",
     ),
     Probe(
+        "aligned_bytes_option_move",
+        "the move assignment of an Option of a block is the raw move of two words: the source words, the zero words "
+        "in the source, the old target words and the new target words, and the test of the old storage with a call "
+        "of the release door in place of the raw release.  The Option adds no tag and no lend count",
+        calls=("foundation::core::detail::heap_release_storage_",),
+    ),
+    Probe(
+        "aligned_bytes_option_end",
+        "the end of an Option of a block that the caller gives is the raw take of two words, the zero words in the "
+        "source, and the test of the storage with a call of the release door in place of the raw release",
+        calls=("foundation::core::detail::heap_release_storage_",),
+    ),
+    Probe(
         "box_read",
         "A read through the dereference of a Box adds one test and one branch to a call of the fatal exit",
         checks=("fatal",),
