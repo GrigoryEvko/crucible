@@ -41,7 +41,10 @@
 //     to one body through the key of its frame.  The ViewMut of each shard
 //     carries the name of the split of the call as its brand, so it carries
 //     no index.  The ShardSpot of the shard gives the index and the first
-//     element.  The parts run the shards in ranges, as for a loop of grains.
+//     element.  Independent parts run the shards in ranges, as for a loop of
+//     grains.  Waiting parts give each shard a thread of its own, because
+//     two shards that wait on each other on one thread never end, so a call
+//     of more shards than the ranges of its waiting parts ends the process.
 //
 //     A body keeps no run of a shard through a capture (rule 9 of
 //     foundation/Closure.h), so the caller holds no second writer after the
@@ -1798,10 +1801,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // The body of mint_parallel_for_n.  The checks of the elements, of the
     // body and of the inputs are those of mint_parallel_for.  The region keeps
     // its permission for the call, and the runner reads its run through the key
-    // of its frame and lends the run of each shard to one body.  The parts and
-    // the budget give the count of the ranges of the shards, as for a grain
-    // loop (design note 7), and the region comes back whole after each span
-    // ended.
+    // of its frame and lends the run of each shard to one body.  Independent
+    // parts and the budget give the count of the ranges of the shards, as for
+    // a grain loop (design note 7).  Waiting parts start one thread for each
+    // shard.  The region comes back whole after each span ended.
     template <typename SplitName, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
               typename... Inputs, typename Body>
     [[nodiscard]] static ::fixy::OwnedRegion<T, Whole, Brand>
@@ -1809,6 +1812,12 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
            ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> const& inputs,
            Body& body) noexcept {
         CRUCIBLE_PRE(shards.raw() >= 1);
+        // Shards that wait on each other each take a thread of their own, so
+        // the waiting parts state a range for each shard.  Two shards on one
+        // thread never end.
+        if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            CRUCIBLE_PRE(parts.ranges().raw() >= shards.raw());
+        }
         check_elements_<T>();
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for_n");
@@ -1824,16 +1833,20 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                 .runs = &runs,
                 .body = &body,
             };
-            std::size_t const ranges = count_loop_ranges(parts, budget, shards.raw());
-            if (ranges <= 1) {
-                run_span_(loop, 0, shards.raw());
-            } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+                // One thread for each shard, also for one shard, so a shard
+                // never runs on the calling thread beside the caller.
                 run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                    ctx, loop, ranges, parts.options())
-                    .expect("mint_parallel_for_n: no thread of the ranges started.  The ranges wait on each other, "
+                    ctx, loop, shards.raw(), parts.options())
+                    .expect("mint_parallel_for_n: no thread of the shards started.  The shards wait on each other, "
                             "so they cannot run one after another on the calling thread");
             } else {
-                run_spans_on_host_(ctx, parts, loop, ranges);
+                std::size_t const ranges = count_loop_ranges(parts, budget, shards.raw());
+                if (ranges <= 1) {
+                    run_span_(loop, 0, shards.raw());
+                } else {
+                    run_spans_on_host_(ctx, parts, loop, ranges);
+                }
             }
         }
         return std::move(region);
