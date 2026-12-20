@@ -30,6 +30,23 @@ using namespace crucible;
 
 namespace {
 
+// The trace at path, loaded beneath the root of its directory: the one root
+// that the set of the bench plans for the file that the operator names.  A
+// path whose directory does not fit a root counts as a file that does not
+// open.
+[[nodiscard]] ::fixy::Result<LoadedTrace, TraceLoadError> load_named_trace(::fixy::AbsolutePath const& path) {
+    const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
+    ::fixy::fs::RootPlan plan{};
+    const bool is_planned = ::fixy::fs::split_final_path(path)
+                                .and_then([&plan](::fixy::fs::FinalPath split) noexcept {
+                                    return plan.add<::fixy::fs::read_root_rights>(split.parent);
+                                })
+                                .is_ok();
+    if (!is_planned) return ::fixy::err(TraceLoadError::OpenFailed);
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_test_root_set(test, plan);
+    return load_trace(test, roots.ref(), path);
+}
+
 // Deterministic xorshift PRNG, seeded per-bench for reproducibility.
 uint64_t bench_rng_state = 0xDEADBEEFCAFEBABEULL;
 
@@ -545,8 +562,7 @@ int run_bench(::fixy::os::Args const& arguments) {
                 ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path_view));
             auto loaded_trace =
                 sanitized_path.is_ok()
-                    ? load_trace(::fixy::TestRunnerCtx{test},
-                                 std::move(sanitized_path).expect("the path passed the check"))
+                    ? load_named_trace(std::move(sanitized_path).expect("the path passed the check"))
                     : ::fixy::Result<LoadedTrace, TraceLoadError>{::fixy::err(TraceLoadError::OpenFailed)};
             // A trace that does not load gives a row with no sample, so the
             // table shows the skip and no timed loop runs an empty body.

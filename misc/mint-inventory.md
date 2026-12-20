@@ -394,6 +394,7 @@ that the axis does not apply to the row.
 | `mint_family_role` | `include/foundation/core/ClassFamily.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_fixed_heap_array` | `include/foundation/core/FixedHeapArray.h` | Y | - | Y | Y | token | · | HS14: 8 |
 | `mint_foreign_address_key` | `include/foundation/core/DataAddress.h` | Y | - | Y | Y | token | · | HS14: 5 |
+| `mint_foreign_c_text` | `include/foundation/core/Region.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_foreign_run_address` | `include/foundation/core/DataAddress.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_foreign_text(const char*, foundation::core::ElementCount)` | `include/foundation/core/Region.h` | Y | - | Y | · | token | · | HS14: 4 |
 | `mint_foreign_text(foundation::core::View<const std::byte, 18446744073709551615>)` | `include/foundation/core/Region.h` | Y | - | Y | · | token | · | HS14: 4 |
@@ -494,4 +495,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 244 | 96 | 144 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 245 | 96 | 145 | 4 | 0 | 0 |

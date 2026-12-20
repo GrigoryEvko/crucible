@@ -2184,13 +2184,21 @@ class _VesselLib:
         as the user wrote it.  Thus the library still sees and refuses a ".."
         part, and the join follows no symbolic link.
 
+        The library writes only beneath the vessel root and beneath the
+        temporary directory of the host.  The vessel root is the directory of
+        CRUCIBLE_VESSEL_ROOT in the environment of the call, made absolute in
+        the same way, or no root when the variable is absent or empty.
+
         Raises:
             CrucibleHandleError: If the library refuses the handle
         """
         result = CrucibleExportResult()
         absolute = os.path.join(os.getcwd(), os.fspath(path))
-        check_handle_status(self._lib.crucible_export_crtrace(h, absolute.encode(), ctypes.byref(result)),
-                            "crucible_export_crtrace")
+        named_root = os.environ.get("CRUCIBLE_VESSEL_ROOT", "")
+        vessel_root = os.path.join(os.getcwd(), named_root).encode() if named_root else None
+        check_handle_status(
+            self._lib.crucible_export_crtrace(h, absolute.encode(), vessel_root, ctypes.byref(result)),
+            "crucible_export_crtrace")
         return result
 
     def active_num_ops(self, h: int) -> int:

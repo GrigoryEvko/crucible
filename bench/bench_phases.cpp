@@ -966,6 +966,23 @@ constexpr uint32_t kDefaultIters = 1200;
                           [fallback]() noexcept { return fallback; });
 }
 
+// The trace at path, loaded beneath the root of its directory: the one root
+// that the set of the bench plans for the file that the operator names.  A
+// path whose directory does not fit a root counts as a file that does not
+// open.
+[[nodiscard]] ::fixy::Result<LoadedTrace, TraceLoadError> load_named_trace(::fixy::AbsolutePath const& path) {
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    ::fixy::fs::RootPlan plan{};
+    const bool is_planned = ::fixy::fs::split_final_path(path)
+                                .and_then([&plan](::fixy::fs::FinalPath split) noexcept {
+                                    return plan.add<::fixy::fs::read_root_rights>(split.parent);
+                                })
+                                .is_ok();
+    if (!is_planned) return ::fixy::err(TraceLoadError::OpenFailed);
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_root_set(startup, plan);
+    return load_trace(startup, roots.ref(), path);
+}
+
 // The bench with the arguments of main: the path of the trace file, and the
 // count of the iterations of each phase.
 int run_bench(::fixy::os::Args const& arguments) {
@@ -990,8 +1007,7 @@ int run_bench(::fixy::os::Args const& arguments) {
     auto sanitized_path =
         ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(trace_path));
     auto loaded = sanitized_path.is_ok()
-                    ? load_trace(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
-                                 std::move(sanitized_path).expect("the path passed the check"))
+                    ? load_named_trace(std::move(sanitized_path).expect("the path passed the check"))
                     : ::fixy::Result<LoadedTrace, TraceLoadError>{::fixy::err(TraceLoadError::OpenFailed)};
     if (loaded.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "error: could not load {}\n", trace_path);

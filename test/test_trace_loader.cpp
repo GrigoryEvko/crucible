@@ -76,6 +76,34 @@ constexpr ::fixy::TestRunnerCtx kTestIo{::foundation::effects::testing::test()};
 // reserve no hash, other than the cases of the reserve.
 constexpr SchemaNameReserve kNoReservedNames = SchemaNameReserve::none();
 
+// The set of each load of the test: the working directory, where the test
+// writes its images, and the directory of the recorded trace of the tree, each
+// a root that the loader reads beneath.  A path beneath neither is beneath no
+// root, and its load gives OpenFailed.
+[[nodiscard]] static ::foundation::os::RootSet mint_trace_roots() {
+    ::fixy::fs::RootPlan plan{};
+    static_cast<void>(plan.add<::fixy::fs::read_root_rights>(::fixy::absolute_path(CRUCIBLE_TEST_WORK_DIRECTORY))
+                          .expect("the plan holds the working directory"));
+    static_cast<void>(plan.add<::fixy::fs::read_root_rights>(::fixy::absolute_path(CRUCIBLE_TEST_DATA_DIRECTORY))
+                          .expect("the plan holds the directory of the recorded trace"));
+    return ::fixy::fs::mint_test_root_set(kTestIo, plan);
+}
+
+// The load of the trace at path beneath the set of the test, which registers
+// no name.
+[[nodiscard]] static ::fixy::Result<LoadedTrace, TraceLoadError> load_test_trace(::fixy::AbsolutePath const& path) {
+    const ::foundation::os::RootSet roots = mint_trace_roots();
+    return load_trace(kTestIo, roots.ref(), path);
+}
+
+// The load of the trace at path beneath the set of the test, which registers
+// the names of the trace past the hashes of reserve.
+[[nodiscard]] static ::fixy::Result<LoadedTrace, TraceLoadError> load_named_trace(::fixy::AbsolutePath const& path,
+                                                                                  SchemaNameReserve const& reserve) {
+    const ::foundation::os::RootSet roots = mint_trace_roots();
+    return load_trace(kTestIo, kVigilForeground, roots.ref(), path, reserve);
+}
+
 // The sanitized form of the absolute path of a test file.  No path of these
 // tests holds a ".." component, so each one passes the check.
 static ::fixy::AbsolutePath sanitized(::fixy::TextView raw) {
@@ -122,7 +150,7 @@ static void remove_image(::fixy::CText const& file_name) {
 static ::fixy::Result<LoadedTrace, TraceLoadError> load_image(::fixy::View<std::byte const> image,
                                                               ::fixy::CText const& file_name) {
     const ::fixy::AbsolutePath path = write_image(image, file_name);
-    ::fixy::Result<LoadedTrace, TraceLoadError> loaded = load_trace(kTestIo, path);
+    ::fixy::Result<LoadedTrace, TraceLoadError> loaded = load_test_trace(path);
     remove_image(file_name);
     return loaded;
 }
@@ -159,8 +187,13 @@ static bool is_refused_as(::fixy::Result<LoadedTrace, TraceLoadError> const& loa
     return loaded.err() == ::fixy::some(error);
 }
 
+// A missing file beneath a root of the set, and a path beneath no root of the
+// set, each give OpenFailed.
 static void test_missing_file() {
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_trace(kTestIo, sanitized("/definitely/does/not/exist.crtrace")),
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_test_trace(sanitized(CRUCIBLE_TEST_WORK_DIRECTORY "/definitely-missing.crtrace")),
+                             TraceLoadError::OpenFailed));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_test_trace(sanitized("/definitely/does/not/exist.crtrace")),
                                               TraceLoadError::OpenFailed));
     ::fixy::check::pass(kTest, "  test_missing_file:              PASSED\n");
 }
@@ -475,7 +508,7 @@ static void test_first_format_loads() {
 // bench_phases, loads whole: 1091 ops and 2369 metadata records, each op at
 // the depth 0.
 static void test_recorded_first_format_trace_loads() {
-    const LoadedTrace trace = load_trace(kTestIo, sanitized(CRUCIBLE_TEST_FIRST_FORMAT_TRACE))
+    const LoadedTrace trace = load_test_trace(sanitized(CRUCIBLE_TEST_FIRST_FORMAT_TRACE))
                                   .expect("the recorded trace of the first format loads");
     CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 1091 && trace.num_metas == 2369);
     for (const OpDepth depth : trace.ops.view().column(::fixy::index<4>())) {
@@ -642,8 +675,7 @@ static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath con
                 kTestIo,
                 [&trace_path] noexcept {
                     const bool is_refused =
-                        is_refused_as(load_trace(kTestIo, kVigilForeground, trace_path, kNoReservedNames),
-                                      TraceLoadError::NameCollision);
+                        is_refused_as(load_named_trace(trace_path, kNoReservedNames), TraceLoadError::NameCollision);
                     const bool skips_earlier = missing(global_schema_table().lookup(kFirstHash));
                     const bool keeps_held = is_named(global_schema_table().lookup(kHeldHash), "aten::held");
                     const bool skips_later = missing(global_schema_table().lookup(kLaterHash));
@@ -708,9 +740,9 @@ static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& t
         ::fixy::process::wait(::fixy::process::spawn_child(
                                   kTestIo,
                                   [&trace_path] noexcept {
-                                      const bool is_refused = is_refused_as(
-                                          load_trace(kTestIo, kVigilForeground, trace_path, kNoReservedNames),
-                                          TraceLoadError::NameTableFull);
+                                      const bool is_refused =
+                                          is_refused_as(load_named_trace(trace_path, kNoReservedNames),
+                                                        TraceLoadError::NameTableFull);
                                       const bool skips_first = missing(global_schema_table().lookup(kFirstHash));
                                       const bool skips_next = missing(global_schema_table().lookup(kRefusedHash));
                                       const bool skips_later = missing(global_schema_table().lookup(kLaterHash));
@@ -733,7 +765,7 @@ static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& t
     // names of the trace.  The room of internal names stays out of the count.
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     register_outside_fillers(::fixy::ElementCount{kOutsideNames - 3});
-    CRUCIBLE_TEST_ASSERT(kTest, load_trace(kTestIo, kVigilForeground, trace_path, kNoReservedNames).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_named_trace(trace_path, kNoReservedNames).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == kOutsideNames);
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(kLaterHash), "aten::matmul"));
 
@@ -766,10 +798,9 @@ static void test_schema_name_reserved_for_other_name_is_refused(::fixy::Absolute
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaNameReserve kOtherName{SchemaNameSearchOf<&find_other_name_on_mul_hash>{}};
     constexpr SchemaNameReserve kSameName{SchemaNameSearchOf<&find_mul_name_on_mul_hash>{}};
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_trace(kTestIo, kVigilForeground, trace_path, kOtherName),
-                                              TraceLoadError::NameReserved));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_named_trace(trace_path, kOtherName), TraceLoadError::NameReserved));
     CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, load_trace(kTestIo, kVigilForeground, trace_path, kSameName).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_named_trace(trace_path, kSameName).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(kMulHash), "aten::mul"));
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     ::fixy::check::pass(kTest, "  test_schema_name_reserved_for_other_name_is_refused: PASSED\n");
@@ -795,11 +826,10 @@ static void test_schema_name_table_round_trip() {
     const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
 
     // A load with no producer context reads the names and registers none.
-    CRUCIBLE_TEST_ASSERT(kTest, load_trace(kTestIo, path).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_test_trace(path).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
 
-    const LoadedTrace t =
-        load_trace(kTestIo, kVigilForeground, path, kNoReservedNames).expect("a trace with names loads");
+    const LoadedTrace t = load_named_trace(path, kNoReservedNames).expect("a trace with names loads");
 
     CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, t.num_metas == 0);
@@ -834,8 +864,8 @@ static void test_schema_name_table_corrupt_zero_len() {
 
     constexpr ::fixy::CText kFileName{"crtrace-zero-len.bin"};
     const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames),
-                                              TraceLoadError::NameLengthPastLimit));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_refused_as(load_named_trace(path, kNoReservedNames), TraceLoadError::NameLengthPastLimit));
     remove_image(kFileName);
 
     // The check refused the image before the registration, so the hash
@@ -867,7 +897,7 @@ static bool is_refused_whole(TraceImage const& image, TraceLoadError error) {
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr ::fixy::CText kFileName{"crtrace-refused-name.bin"};
     const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
-    const bool is_load_refused = is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames), error);
+    const bool is_load_refused = is_refused_as(load_named_trace(path, kNoReservedNames), error);
     remove_image(kFileName);
     return CheckedTraceImage::check(image.view(), kTest.cap().alloc).err() == ::fixy::some(error) && is_load_refused
         && global_schema_table().count() == 0;
@@ -1079,8 +1109,7 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
         global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
         const ::fixy::AbsolutePath path =
             write_image(image.view().window(0, length).expect("a cut is a prefix of the image"), kFileName);
-        const ::fixy::Result<LoadedTrace, TraceLoadError> loaded =
-            load_trace(kTestIo, kVigilForeground, path, kNoReservedNames);
+        const ::fixy::Result<LoadedTrace, TraceLoadError> loaded = load_named_trace(path, kNoReservedNames);
         remove_image(kFileName);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_err());
         CRUCIBLE_TEST_ASSERT(kTest, loaded.err() == cut_error(image, length));
@@ -1088,8 +1117,7 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
     }
     // The whole file loads, with each of its names.
     const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
-    const LoadedTrace trace =
-        load_trace(kTestIo, kVigilForeground, path, kNoReservedNames).expect("the written file loads");
+    const LoadedTrace trace = load_named_trace(path, kNoReservedNames).expect("the written file loads");
     remove_image(kFileName);
     CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 2 && trace.num_metas == 4);
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0xAAAA111122223333ULL}), "aten::add"));
@@ -1140,7 +1168,7 @@ static void test_the_writer_maxima_pass_the_check() {
     }
     constexpr ::fixy::CText kLongestFile{"crtrace-longest-name-registered.bin"};
     const ::fixy::AbsolutePath longest_path = write_image(longest.view(), kLongestFile);
-    const bool is_registered = load_trace(kTestIo, kVigilForeground, longest_path, kNoReservedNames).is_ok();
+    const bool is_registered = load_named_trace(longest_path, kNoReservedNames).is_ok();
     remove_image(kLongestFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_registered);
     CRUCIBLE_TEST_ASSERT(kTest, is_named(global_schema_table().lookup(SchemaHash{0x10E6ULL}), longest_name.view()));
@@ -1476,9 +1504,8 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
 
     constexpr ::fixy::CText kFileName{"crtrace-sealed.bin"};
     const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
-    const bool is_refused =
-        is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames), TraceLoadError::NameTableSealed);
-    const bool is_skipped = load_trace(kTestIo, path).is_ok();
+    const bool is_refused = is_refused_as(load_named_trace(path, kNoReservedNames), TraceLoadError::NameTableSealed);
+    const bool is_skipped = load_test_trace(path).is_ok();
     remove_image(kFileName);
 
     CRUCIBLE_TEST_ASSERT(kTest, is_refused);
@@ -1491,7 +1518,7 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
     append_le<uint32_t>(nameless, 0);
     constexpr ::fixy::CText kNamelessFile{"crtrace-sealed-nameless.bin"};
     const ::fixy::AbsolutePath nameless_path = write_image(nameless.view(), kNamelessFile);
-    const bool is_nameless_loaded = load_trace(kTestIo, kVigilForeground, nameless_path, kNoReservedNames).is_ok();
+    const bool is_nameless_loaded = load_named_trace(nameless_path, kNoReservedNames).is_ok();
     remove_image(kNamelessFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_nameless_loaded);
 

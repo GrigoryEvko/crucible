@@ -341,9 +341,10 @@ crucible_test(test_cntp_gossip_multicast)
 crucible_test(test_trace_graph)
 crucible_test(test_trace_loader)
 # The recorded trace of the tree in the first format, which bench_phases reads
-# by default.  The test loads it whole.
+# by default.  The test loads it whole, beneath the root of its directory.
 # The test writes its images under its binary directory, by its absolute path.
 target_compile_definitions(test_trace_loader PRIVATE
+  CRUCIBLE_TEST_DATA_DIRECTORY="${CMAKE_SOURCE_DIR}/test/data"
   CRUCIBLE_TEST_FIRST_FORMAT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace"
   CRUCIBLE_TEST_WORK_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}")
 crucible_test(test_schema_table)
@@ -5203,17 +5204,17 @@ crucible_neg_compile_test(neg_ckernel_mint_mutable_view_other_brand
 crucible_neg_compile_test(neg_trace_loader_names_unbranded_ctx
   "no matching function for call to .load_trace.const fixy::TestRunnerCtx&, foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"
   "to type .const crucible::VigilFgCtx&."
-  "neg_trace_loader_names_unbranded_ctx.cpp:12")
+  "neg_trace_loader_names_unbranded_ctx.cpp:15")
 crucible_neg_compile_test(neg_trace_loader_names_other_brand
   "no matching function for call to .load_trace.const fixy::TestRunnerCtx&, foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Stranger>, foundation::effects::Row<> >"
   "to type .const crucible::VigilFgCtx&."
-  "neg_trace_loader_names_other_brand.cpp:16")
+  "neg_trace_loader_names_other_brand.cpp:17")
 # A trace load reads a file, so it asks for a context that owns IO and
 # Block.  The foreground context of a Vigil owns neither.
 crucible_neg_compile_test(neg_trace_loader_refuses_foreground_io
   "no matching function for call to .load_trace.foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<crucible::Vigil>, foundation::effects::Row<> >"
   "required for the satisfaction of .CtxFitsTraceLoad<Ctx>."
-  "neg_trace_loader_refuses_foreground_io.cpp:10")
+  "neg_trace_loader_refuses_foreground_io.cpp:13")
 
 # The view mints of PoolAllocator and ReplayEngine.  Each carrier has one
 # typed view, so the per-state mismatch used for CKernelTable and SchemaTable

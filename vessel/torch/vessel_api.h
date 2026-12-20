@@ -693,13 +693,19 @@ typedef struct {
 // The file goes to a temporary file in the directory of path, and a rename
 // puts it at path, so a reader of path sees the whole old file or the whole
 // new file.
+// vessel_root: the directory beneath which the export can write, the value of
+// CRUCIBLE_VESSEL_ROOT that the Python side reads, or NULL for none.  The
+// directory of path must be beneath the vessel root or beneath the temporary
+// directory of the host, and a directory beneath neither gives a report that
+// names CRUCIBLE_VESSEL_ROOT.
 // out: the result (CrucibleExportResult).  The export writes nothing after a
-// flush that did not complete, for no active region, for a path that is not
-// absolute, and on an error of the file.  The tables hold only names that the
-// loader takes (sanitize_schema_name of crucible/SchemaTable.h).  A test build
-// checks each name again, and a name that the loader refuses then gives
-// is_written 0, and the export writes nothing.
-CRUCIBLE_VESSEL_API uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path,
+// flush that did not complete, for no active region, for a path or a vessel
+// root that is not absolute, for a path beneath no root, and on an error of
+// the file.  The tables hold only names that the loader takes
+// (sanitize_schema_name of crucible/SchemaTable.h).  A test build checks each
+// name again, and a name that the loader refuses then gives is_written 0, and
+// the export writes nothing.
+CRUCIBLE_VESSEL_API uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, const char* vessel_root,
                                                      CrucibleExportResult* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── The memory plan of the active region ─────────────────────────────

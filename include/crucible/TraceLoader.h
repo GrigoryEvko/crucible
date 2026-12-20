@@ -1235,39 +1235,65 @@ enum class TraceNameUse : uint8_t {
     register_names,
 };
 
-// Loads the trace at path (the load door).  With register_names, the schema
-// names of the trace go into the global table through schema_table_view after
-// the whole trace decodes, each of them or none.  A name with a hash that
-// reserve holds for a different name refuses the load (NameReserved) before
-// the first registration.  A name that the table refuses refuses the load
-// (NameCollision, NameTableFull), and an empty view means that the table is
-// sealed (NameTableSealed).  Complexity: linear in the bytes of the file, and
-// one search of the reserve for each name.
+namespace detail {
+
+// The trace file at the RootedPath rooted, or OpenFailed with a report of the
+// error of its open.
+template <class Ctx>
+[[nodiscard]] inline ::fixy::Result<TraceFile, TraceLoadError>
+open_trace_file_(Ctx const& io, ::fixy::fs::RootedPath<::fixy::fs::read_root_rights> const& rooted) noexcept {
+    using Opened = ::fixy::Result<TraceFile, TraceLoadError>;
+    return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(io, rooted)
+        .match([](::fixy::Linear<TraceFile> opened) noexcept -> Opened { return std::move(opened).consume(); },
+               [](::foundation::os::Errno error) noexcept -> Opened {
+                   ::fixy::report(::fixy::Sink::Err, "load_trace: cannot open the trace file (error {})\n",
+                                  ::foundation::os::error_number(error));
+                   return ::fixy::err(TraceLoadError::OpenFailed);
+               });
+}
+
+// OpenFailed for a trace file beneath no root of the set that loads it, with a
+// report of the refusal of the locate.
+CRUCIBLE_COLD inline TraceLoadError report_unrooted_trace_(::foundation::os::RootRefusal refusal) noexcept {
+    if (refusal == ::foundation::os::RootRefusal::outside_every_root) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "load_trace: the trace file is beneath no root of the set that loads it.  A vessel names "
+                       "the directory of its traces in CRUCIBLE_VESSEL_ROOT.\n");
+    } else {
+        ::fixy::report(::fixy::Sink::Err, "load_trace: the root of the trace file does not take the read (error {})\n",
+                       ::foundation::os::error_number(::foundation::os::error_of(refusal)));
+    }
+    return TraceLoadError::OpenFailed;
+}
+
+}  // namespace detail
+
+// Loads the trace at path beneath a root of roots (the load door).  With
+// register_names, the schema names of the trace go into the global table
+// through schema_table_view after the whole trace decodes, each of them or
+// none.  A name with a hash that reserve holds for a different name refuses
+// the load (NameReserved) before the first registration.  A name that the
+// table refuses refuses the load (NameCollision, NameTableFull), and an empty
+// view means that the table is sealed (NameTableSealed).  Complexity: linear
+// in the bytes of the file, and one search of the reserve for each name.
 template <CtxFitsTraceLoad Ctx>
 [[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
-load_trace_(Ctx const& io, ::fixy::AbsolutePath const& path,
+load_trace_(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::AbsolutePath const& path,
             ::fixy::Option<SchemaTable::MutableView> const& schema_table_view, TraceNameUse name_use,
             SchemaNameReserve const& reserve) {
     // A report names no path, because a report writes no raw text.  Each
-    // caller knows the path that it gave.  The file opens under the root
-    // directory of its directory part, so the open reads no current directory.
+    // caller knows the path that it gave.  The file opens beneath the number
+    // of the root of roots that holds it, so the open reads no current
+    // directory and no path outside the set.  A path beneath no root gives
+    // OpenFailed.
     using Opened = ::fixy::Result<detail::TraceFile, TraceLoadError>;
-    using Minted = ::fixy::Result<::fixy::Linear<detail::TraceFile>, ::foundation::os::Errno>;
-    CRUCIBLE_TRY(
-        trace_file,
-        ::fixy::fs::split_final_path(path)
-            .and_then([&io](::fixy::fs::FinalPath split) noexcept -> Minted {
-                CRUCIBLE_TRY(directory,
-                             ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(io, split.parent));
-                return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(io, directory.ref(), split.name.c_text());
-            })
-            .match(
-                [](::fixy::Linear<detail::TraceFile> opened) noexcept -> Opened { return std::move(opened).consume(); },
-                [](::foundation::os::Errno error) noexcept -> Opened {
-                    ::fixy::report(::fixy::Sink::Err, "load_trace: cannot open the trace file (error {})\n",
-                                   ::foundation::os::error_number(error));
-                    return ::fixy::err(TraceLoadError::OpenFailed);
-                }));
+    using Rooted = ::fixy::fs::RootedPath<::fixy::fs::read_root_rights>;
+    CRUCIBLE_TRY(trace_file,
+                 ::fixy::fs::locate<::fixy::fs::read_root_rights>(roots, path)
+                     .match([&io](Rooted rooted) noexcept -> Opened { return detail::open_trace_file_(io, rooted); },
+                            [](::foundation::os::RootRefusal refusal) noexcept -> Opened {
+                                return ::fixy::err(detail::report_unrooted_trace_(refusal));
+                            }));
     const detail::TraceFileRef source = trace_file.ref();
 
     // The size of the file bounds every count in it, so it is read first.
@@ -1410,28 +1436,30 @@ load_trace_(Ctx const& io, ::fixy::AbsolutePath const& path,
     return ::fixy::err(error);
 }
 
-// Loads the trace at the absolute path.  The open and the reads can wait on
-// the file system, so the context must own IO and Block.  The foreground
-// context of a Vigil owns neither.  The schema names of the trace stay out of
-// the global table, because only a thread that holds a Vigil's producer claim
-// writes there.
-template <CtxFitsTraceLoad Ctx>
-[[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError> load_trace(Ctx const& io,
-                                                                            ::fixy::AbsolutePath const& path) {
-    return load_trace_(io, path, ::fixy::none, TraceNameUse::skip, SchemaNameReserve::none());
-}
-
-// Loads the trace at path, and puts its schema names into the global table.
-// It takes two contexts, because no one context proves the two claims: io
-// owns the file reads, and fg proves that the caller holds a Vigil's
-// producer claim, which the table asks for before it takes a name.  reserve
-// holds the hashes that the internal names of the program take, such as the
-// reserve of the generated table of the vessel (kAtenNameReserve), so no
-// name of the trace takes such a hash with a different name.
+// Loads the trace at the absolute path, beneath a root of roots.  The open and
+// the reads can wait on the file system, so the context must own IO and
+// Block.  The foreground context of a Vigil owns neither.  The schema names of
+// the trace stay out of the global table, because only a thread that holds a
+// Vigil's producer claim writes there.
 template <CtxFitsTraceLoad Ctx>
 [[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
-load_trace(Ctx const& io, VigilFgCtx const& fg, ::fixy::AbsolutePath const& path, SchemaNameReserve const& reserve) {
-    return load_trace_(io, path, global_schema_table().mint_mutable_view(fg), TraceNameUse::register_names, reserve);
+load_trace(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::AbsolutePath const& path) {
+    return load_trace_(io, roots, path, ::fixy::none, TraceNameUse::skip, SchemaNameReserve::none());
+}
+
+// Loads the trace at path beneath a root of roots, and puts its schema names
+// into the global table.  It takes two contexts, because no one context proves
+// the two claims: io owns the file reads, and fg proves that the caller holds
+// a Vigil's producer claim, which the table asks for before it takes a name.
+// reserve holds the hashes that the internal names of the program take, such
+// as the reserve of the generated table of the vessel (kAtenNameReserve), so
+// no name of the trace takes such a hash with a different name.
+template <CtxFitsTraceLoad Ctx>
+[[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
+load_trace(Ctx const& io, VigilFgCtx const& fg, ::foundation::os::RootSetRef const& roots,
+           ::fixy::AbsolutePath const& path, SchemaNameReserve const& reserve) {
+    return load_trace_(io, roots, path, global_schema_table().mint_mutable_view(fg), TraceNameUse::register_names,
+                       reserve);
 }
 
 }  // namespace crucible

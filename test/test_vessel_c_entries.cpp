@@ -88,6 +88,17 @@ struct CallerBytes {
         ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{sizeof(Element) * Count + 1});
 };
 
+// True when the loader reads the file of the exports beneath the root of the
+// directory of the exports, the one root that the set of the load plans.  The
+// directory is beneath no host root.
+[[nodiscard]] bool loads_export_file() {
+    ::fixy::fs::RootPlan plan{};
+    static_cast<void>(plan.add<::fixy::fs::read_root_rights>(::fixy::absolute_path(CRUCIBLE_EXPORT_DIRECTORY))
+                          .expect("the plan holds the directory of the exports"));
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_test_root_set(kTest, plan);
+    return crucible::load_trace(kTest, roots.ref(), ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok();
+}
+
 // The C entries take and give the raw pointers of the C interface, and a
 // CrucibleMeta holds C arrays and a pointer, so each call of an entry and each
 // write of a record is in an ABI region.
@@ -185,11 +196,14 @@ constexpr uint32_t kRefused = UINT32_MAX;
     return crucible_register_schema_name(handle, hash, name, &code) == CRUCIBLE_HANDLE_LIVE ? code : kRefused;
 }
 
-// The result of crucible_export_crtrace to path, or a result of kRefused in
-// each word.
-[[nodiscard]] CrucibleExportResult export_result(CrucibleHandle handle, const char* path) noexcept {
+// The result of crucible_export_crtrace to path with the vessel root
+// vessel_root, or a result of kRefused in each word.  The binary directory of
+// the test is beneath no host root, so an export there names it as its vessel
+// root.
+[[nodiscard]] CrucibleExportResult export_result(CrucibleHandle handle, const char* path,
+                                                 const char* vessel_root = CRUCIBLE_EXPORT_DIRECTORY) noexcept {
     CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
-    if (crucible_export_crtrace(handle, path, &result) == CRUCIBLE_HANDLE_LIVE) return result;
+    if (crucible_export_crtrace(handle, path, vessel_root, &result) == CRUCIBLE_HANDLE_LIVE) return result;
     return CrucibleExportResult{
         .is_written = kRefused, .is_flushed = kRefused, .num_ops = kRefused, .bg_iterations = kRefused};
 }
@@ -486,14 +500,18 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
            "the C entry refuses a name of one character past SCHEMA_NAME_MAX");
 
     // A relative path reads the current directory of the process, so the C
-    // entry refuses it and writes no file.
+    // entry refuses it and writes no file.  With no vessel root, the binary
+    // directory of the test is beneath no root of the export, so the C entry
+    // refuses it too.
     EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportName)).is_written == 0,
            "the export refuses a relative path");
+    EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text()), nullptr).is_written == 0,
+           "the export refuses a path beneath no root");
+    EXPECT(!export_file_exists(), "an export beneath no root writes no file");
     EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 1,
            "the export writes the longest name");
     EXPECT(export_file_holds(long_name_record()), "the file holds the hash, the length and the longest name");
-    EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
-           "the loader reads the file of the export");
+    EXPECT(loads_export_file(), "the loader reads the file of the export");
     remove_export_file();
 
     // The tables are process-wide, so the export of the library reads a name
@@ -545,8 +563,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
     }
     EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 1,
            "the export writes a table of valid names");
-    EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
-           "the loader reads a table of more than 1024 names");
+    EXPECT(loads_export_file(), "the loader reads a table of more than 1024 names");
     remove_export_file();
     crucible::late_schema_table().clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});

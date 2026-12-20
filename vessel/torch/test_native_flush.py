@@ -50,7 +50,7 @@ class FlushLibrary:
         out._obj.value = self.result
         return int(HandleStatus.LIVE)
 
-    def crucible_export_crtrace(self, handle: int, path: bytes, out: Any) -> int:
+    def crucible_export_crtrace(self, handle: int, path: bytes, vessel_root: bytes | None, out: Any) -> int:
         """Count the flush of the export, write the result of the case as is_flushed, and give the status LIVE."""
         self.calls += 1
         out._obj.is_flushed = self.result

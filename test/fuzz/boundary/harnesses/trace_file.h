@@ -164,10 +164,12 @@ inline void run_trace_file(::fixy::View<std::byte const> bytes) noexcept {
     // of them or none.  The table starts empty at each run, so no name of an
     // earlier input collides.  A trace can name more schemas than the table
     // holds, and the load then refuses the whole trace.
-    // The load takes the reserve of the harness.
+    // The load takes the reserve of the harness.  The scratch directory is
+    // beneath the tmp root, so the load reads beneath a set of the host roots.
     constexpr VigilFgCtx kForeground = ::foundation::effects::testing::foreground<Vigil>();
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
-    auto loaded = load_trace(kHarnessCtx, kForeground, path, kHarnessReserve);
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_test_root_set(kHarnessCtx, ::fixy::fs::RootPlan{});
+    auto loaded = load_trace(kHarnessCtx, kForeground, roots.ref(), path, kHarnessReserve);
     // A refused load registers no name.  A refusal of a reserved hash names
     // a name of the image on a reserved hash.
     if (loaded.is_err()) {

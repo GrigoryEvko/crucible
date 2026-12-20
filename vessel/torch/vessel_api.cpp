@@ -929,25 +929,71 @@ const char* crucible_schema_name(uint64_t schema_hash) noexcept {
 [[nodiscard]] static ::fixy::Option<::fixy::HeapArray<std::byte>>
 trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc alloc) noexcept;
 
+// Reports why the export finds no root of its set that takes the write of the
+// directory of its trace.
+CRUCIBLE_COLD static void report_export_refusal(::foundation::os::RootRefusal refusal) noexcept {
+    if (refusal == ::foundation::os::RootRefusal::outside_every_root) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "crucible_export_crtrace: the directory of the trace is beneath no root of the export, so the "
+                       "export writes nothing.  Name a directory that holds it in CRUCIBLE_VESSEL_ROOT, or write the "
+                       "trace beneath the temporary directory of the host.\n");
+        return;
+    }
+    ::fixy::report(::fixy::Sink::Err,
+                   "crucible_export_crtrace: the root of the directory of the trace does not take the write "
+                   "(error {}), so the export writes nothing.\n",
+                   ::foundation::os::error_number(::foundation::os::error_of(refusal)));
+}
+
+// The bound of a path of the C caller of the export, in characters before its
+// zero: PATH_MAX of Linux.
+constexpr ::fixy::ElementCount kExportPathCharacters{4096};
+
 // The export of crucible_export_crtrace on the Vigil that the calling thread
 // holds, after the flush of the entry: 1 when it wrote the file, and 0 when it
-// wrote nothing.  The C entry gives the init context of the file.
+// wrote nothing.  vessel_root is the directory that the caller names as the
+// vessel root, the value of CRUCIBLE_VESSEL_ROOT on the Python side, or null
+// for no vessel root.  The C entry gives the init context of the file.
+//
+// The door of a foreign C text (mint_foreign_c_text of
+// foundation/core/Region.h) reads each text of the caller with a bound of
+// kExportPathCharacters characters, PATH_MAX of Linux, and then the zero.  So
+// a text whose caller left out the zero reads no foreign byte past the bound.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the raw pointers of the C caller")
-[[nodiscard]] static uint32_t export_trace_of(crucible::Vigil& held, const char* path,
+[[nodiscard]] static uint32_t export_trace_of(crucible::Vigil& held, const char* path, const char* vessel_root,
                                               const ::fixy::InitLoadCtx& io) noexcept {
-    // FFI boundary: path validation before the read of the path and the open.
-    //   - path != null
-    //   - strnlen(path, PATH_MAX+1) ≤ PATH_MAX
-    // A missing NUL-terminator from a malformed caller could otherwise
-    // walk into foreign memory; PATH_MAX=4096 is Linux's filesystem
-    // component-path ceiling.  Cap the walk to bound the failure mode.
-    constexpr size_t MAX_PATH_LEN = 4096;
-    if (path == nullptr) return 0;
-    const size_t path_len = ::strnlen(path, MAX_PATH_LEN + 1);
-    if (path_len == 0 || path_len > MAX_PATH_LEN) return 0;
-    const auto path_text = ::fixy::mint_tagged<::fixy::tags::source::External>(
-        ::fixy::mint_foreign_text(path, ::fixy::ElementCount{path_len}));
+    auto [path_read, root_read] = ::fixy::Record{::fixy::mint_foreign_c_text(path, kExportPathCharacters),
+                                                 ::fixy::mint_foreign_c_text(vessel_root, kExportPathCharacters)};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+    // A null path, and a path or a vessel root past the bound, give 0.  A
+    // null vessel root, and an empty one, name no vessel root.
+    CRUCIBLE_LET_ELSE(path_found, std::move(path_read), 0);
+    CRUCIBLE_LET_ELSE(path_characters, std::move(path_found), 0);
+    const auto path_text = ::fixy::mint_tagged<::fixy::tags::source::External>(path_characters);
+    CRUCIBLE_LET_ELSE(root_found, std::move(root_read), 0);
+
+    // The root plan of the export holds the vessel root when the caller names
+    // one, beside the host roots of each set.  A vessel root that is no
+    // absolute path with no ".." part, or that does not fit a root, gives 0.
+    ::fixy::fs::RootPlan plan{};
+    const bool is_planned = root_found.match(
+        [&plan](::fixy::ForeignText const& root_characters) noexcept {
+            if (root_characters.characters().size() == 0) return true;
+            return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root_characters))
+                .map_err([](::fixy::PathTraversalError) noexcept { return ::foundation::os::Errno::einval; })
+                .and_then([&plan](::fixy::AbsolutePath root) noexcept {
+                    return plan.add<::fixy::fs::durable_directory_rights>(root);
+                })
+                .is_ok();
+        },
+        [] noexcept { return true; });
+    if (!is_planned) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "crucible_export_crtrace: CRUCIBLE_VESSEL_ROOT names no absolute path with no \"..\" part "
+                       "that fits a root, so the export writes nothing.\n");
+        return 0;
+    }
 
     // The path checks of the base refuse a ".." part and a relative path, as
     // each other open of a path that a caller gives.  The Python side makes a
@@ -973,21 +1019,33 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the 
                           .match([](Image built) noexcept { return built; }, [] noexcept { return Image{}; }),
                       0);
 
-    // The door opens the root directory of the directory part, writes a
+    // The export mints its set at each call: the host roots, and the vessel
+    // root when the caller names one.  It locates the directory part beneath
+    // a root of the set, opens it beneath the number of that root, writes a
     // temporary file beside the target, syncs it, renames it onto the target
     // and syncs the directory (the durable replace of fixy/os/Fs.h).  So a
     // crash or a full disk leaves the old trace whole, and each error of a
-    // step gives 0.
+    // step gives 0.  A directory beneath no root gives a report that names
+    // CRUCIBLE_VESSEL_ROOT.
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_root_set(io, plan);
     const ::fixy::View<std::byte const> file_image = written.view();
+    using Durable = ::fixy::fs::RootedPath<::fixy::fs::durable_directory_rights>;
     const bool is_written = sanitized.match(
-        [&io, file_image](const Sanitized& checked) noexcept {
-            return ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(io, checked.parent)
-                .and_then([&io, &checked, file_image](
-                              ::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> directory) noexcept {
-                    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
-                        io, directory.ref(), checked.name.c_text(), file_image);
-                })
-                .is_ok();
+        [&io, &roots, file_image](const Sanitized& checked) noexcept {
+            return ::fixy::fs::locate<::fixy::fs::durable_directory_rights>(roots.ref(), checked.parent)
+                .match(
+                    [&io, &checked, file_image](Durable rooted) noexcept {
+                        return ::fixy::fs::open_directory_at(io, rooted)
+                            .and_then([&io, &checked, file_image](::fixy::fs::DurableDirectory directory) noexcept {
+                                return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
+                                    io, directory.ref(), checked.name.c_text(), file_image);
+                            })
+                            .is_ok();
+                    },
+                    [](::foundation::os::RootRefusal refusal) noexcept {
+                        report_export_refusal(refusal);
+                        return false;
+                    });
         },
         [] noexcept { return false; });
     return is_written ? 1U : 0U;
@@ -1163,11 +1221,12 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-export-crtrace]: a C entry takes and
 // buffer and the right to open and to write the file.
 // The export flushes first (flushed_export_of), and it writes the trace only
 // after a flush.
-uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, CrucibleExportResult* out) noexcept {
-    return answer(h, out, [path](crucible::Vigil& vigil) noexcept {
+uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, const char* vessel_root,
+                                 CrucibleExportResult* out) noexcept {
+    return answer(h, out, [path, vessel_root](crucible::Vigil& vigil) noexcept {
         const ::fixy::InitLoadCtx io{::foundation::effects::host::InitOwner::mint_init_context()};
         CrucibleExportResult result = flushed_export_of(vigil, io);
-        if (result.is_flushed == 1U) result.is_written = export_trace_of(vigil, path, io);
+        if (result.is_flushed == 1U) result.is_written = export_trace_of(vigil, path, vessel_root, io);
         return result;
     });
 }
