@@ -1499,11 +1499,14 @@ bool names_enumerator(tree type, tree value) {
 }
 
 // The source of a cast: OPERAND through each location wrapper and each
-// conversion of a number.
+// conversion of a number.  A cast of a float to an enumeration with a stated
+// base type truncates the float to the base type first (FIX_TRUNC_EXPR), so
+// that truncation is a conversion of a number too.
 tree enum_cast_source(tree operand) {
     for (int depth = 0; operand != NULL_TREE && depth < kTypeDepth; ++depth) {
         operand = tree_strip_any_location_wrapper(operand);
-        bool const is_conversion = CONVERT_EXPR_P(operand) || TREE_CODE(operand) == NON_LVALUE_EXPR;
+        bool const is_conversion = CONVERT_EXPR_P(operand) || TREE_CODE(operand) == NON_LVALUE_EXPR
+                                || TREE_CODE(operand) == FIX_TRUNC_EXPR;
         if (!is_conversion || TREE_TYPE(operand) == NULL_TREE || !INTEGRAL_TYPE_P(TREE_TYPE(operand))
             || TREE_OPERAND(operand, 0) == NULL_TREE) {
             break;
