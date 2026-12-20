@@ -16,6 +16,14 @@
 //   C library runs the fork hooks, keeps the state of its threads, and the
 //   sanitizers intercept each of the three calls.  Only the child door
 //   src/foundation/os/ChildProcess.cpp calls them.
+//
+// Signal routes
+//   The routes of the signal door of foundation/os/SignalWords.h in a build
+//   with ThreadSanitizer: sigaction, raise and kill of the C library, which
+//   the sanitizer intercepts.  Only src/foundation/os/Syscall.cpp calls them,
+//   and only a build with ThreadSanitizer.
+
+#include <foundation/os/SignalWords.h>
 
 #include <cstdint>
 
@@ -120,6 +128,28 @@ struct ProcessEvent {
 [[nodiscard]] long map_intercepted(std::uint64_t address, std::uint64_t length, std::uint64_t protection,
                                    std::uint64_t flags, std::uint64_t descriptor, std::uint64_t offset) noexcept;
 [[nodiscard]] long unmap_intercepted(std::uint64_t address, std::uint64_t length) noexcept;
+
+// The routes of the signal door in a build with ThreadSanitizer.  Each gives
+// the word of the kernel: zero, or -E for the error number E.
+//   exchange_signal_action_intercepted
+//                 sigaction with the action NEXT, which writes the action
+//                 before it into PREVIOUS.  The C library gives the action
+//                 its own restorer.  The sanitizer gives the kernel its own
+//                 handler, and PREVIOUS is the action as the door put it
+//   read_signal_action_intercepted
+//                 sigaction with no new action
+//   raise_intercepted
+//                 raise: the sanitizer delivers the signal before it returns
+//   kill_intercepted
+//                 kill of the process PROCESS: the sanitizer delivers a signal
+//                 of the own process before it returns
+// The four calls of the C library are no cancellation points, so the routes
+// are noexcept.
+[[nodiscard]] long exchange_signal_action_intercepted(SignalNumber number, KernelSignalAction const& next,
+                                                      KernelSignalAction& previous) noexcept;
+[[nodiscard]] long read_signal_action_intercepted(SignalNumber number, KernelSignalAction& current) noexcept;
+[[nodiscard]] long raise_intercepted(SignalNumber number) noexcept;
+[[nodiscard]] long kill_intercepted(std::int32_t process, SignalNumber number) noexcept;
 
 // What a futex call does for the sanitizer: a wake publishes the writes of
 // the thread on the word, and a wait can see the writes of a wake.

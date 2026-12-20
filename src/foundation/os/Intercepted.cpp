@@ -1,9 +1,9 @@
 // The calls of the floor that go to the C library
 // (src/foundation/os/Intercepted.h): the process calls in each build, and the
 // routes of the raw system call primitive in a build with ThreadSanitizer or
-// AddressSanitizer.
-// This file is the one door of <errno.h>, <unistd.h>, <sys/mman.h> and
-// <sys/wait.h>.
+// AddressSanitizer, and of the signal door in a build with ThreadSanitizer.
+// This file is the one door of <errno.h>, <unistd.h>, <sys/mman.h>,
+// <sys/wait.h> and <signal.h>.
 //
 // Process calls.  fork, waitpid and _exit stay in the C library (decision
 // D12 of misc/01_10_2026_quarantine.md).  The C library runs the fork hooks
@@ -53,6 +53,10 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#if defined(__SANITIZE_THREAD__)
+#include <signal.h>
+#endif
 
 namespace foundation::os::detail {
 
@@ -275,6 +279,71 @@ void leave_open(OpenWords const& words, long result) noexcept {
     } else {
         __sanitizer_syscall_post_impl_openat2(result, directory, path, third, fourth);
     }
+}
+
+}  // namespace foundation::os::detail
+
+#endif
+
+#if defined(__SANITIZE_THREAD__)
+
+namespace foundation::os::detail {
+
+namespace {
+
+// The struct sigaction of the C library for the record of the kernel ACTION
+// (the signal routes).  The first word of the sigset_t of the C library holds
+// the bit N - 1 for the signal N, as the word of the kernel does.  The C
+// library puts its own restorer, so the record keeps no SA_RESTORER.  The
+// platform is little-endian, so the int of the flags is the low four bytes of
+// the word of the flags.
+[[nodiscard]] struct sigaction library_action_of(KernelSignalAction const& action) noexcept {
+    struct sigaction library{};
+    library.sa_sigaction = __builtin_bit_cast(decltype(library.sa_sigaction), action.handler);
+    std::uint64_t const flags = action.flags & ~kSignalRestorerFlag;
+    __builtin_memcpy(&library.sa_flags, &flags, sizeof library.sa_flags);
+    __builtin_memcpy(&library.sa_mask, &action.mask, sizeof action.mask);
+    return library;
+}
+
+// The record of the kernel for the struct sigaction LIBRARY of the C library.
+[[nodiscard]] KernelSignalAction kernel_action_of(struct sigaction const& library) noexcept {
+    KernelSignalAction action{};
+    action.handler = __builtin_bit_cast(std::uint64_t, library.sa_sigaction);
+    action.flags = __builtin_bit_cast(std::uint32_t, library.sa_flags);
+    action.restorer = __builtin_bit_cast(std::uint64_t, library.sa_restorer);
+    __builtin_memcpy(&action.mask, &library.sa_mask, sizeof action.mask);
+    return action;
+}
+
+// The word of the kernel for the result RESULT of a call of the C library
+// that gives zero or -1: zero, or -E for the error number E in errno.
+[[nodiscard]] long word_of_call(int result) noexcept { return result == 0 ? 0 : -static_cast<long>(errno); }
+
+}  // namespace
+
+long exchange_signal_action_intercepted(SignalNumber number, KernelSignalAction const& next,
+                                        KernelSignalAction& previous) noexcept {
+    struct sigaction const given = library_action_of(next);
+    struct sigaction before{};
+    long const word = word_of_call(::sigaction(static_cast<std::uint8_t>(number), &given, &before));
+    if (word == 0) previous = kernel_action_of(before);
+    return word;
+}
+
+long read_signal_action_intercepted(SignalNumber number, KernelSignalAction& current) noexcept {
+    struct sigaction held{};
+    long const word = word_of_call(::sigaction(static_cast<std::uint8_t>(number), nullptr, &held));
+    if (word == 0) current = kernel_action_of(held);
+    return word;
+}
+
+long raise_intercepted(SignalNumber number) noexcept {
+    return word_of_call(::raise(static_cast<std::uint8_t>(number)));
+}
+
+long kill_intercepted(std::int32_t process, SignalNumber number) noexcept {
+    return word_of_call(::kill(process, static_cast<std::uint8_t>(number)));
 }
 
 }  // namespace foundation::os::detail

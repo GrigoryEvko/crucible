@@ -31,8 +31,9 @@
 namespace foundation::os {
 
 // The number of the signal SIGABRT, which abort_process sends.  The number is
-// the same on x86_64 and aarch64, and src/fixy/os/Signal.cpp, the door of
-// <signal.h>, checks it.
+// the same on x86_64 and aarch64.  src/fixy/os/Signal.cpp checks it against
+// the signal abort of foundation/os/SignalWords.h, and test_os_signal_door
+// checks that one against <signal.h>.
 inline constexpr std::uint8_t kAbortSignal = 6;
 
 // Ends the process with SIGABRT.  The function does not return.

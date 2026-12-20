@@ -358,7 +358,7 @@ door <linux/tcp.h> src/fixy/os/Socket.cpp
 door <linux/ptp_clock.h> src/fixy/os/Time.cpp
 door <linux/ptrace.h> src/fixy/os/Process.cpp
 door <pthread.h> src/fixy/os/ThreadTasks.cpp
-door <signal.h> src/fixy/os/Signal.cpp
+door <signal.h> src/foundation/os/Intercepted.cpp
 door <stdlib.h> src/fixy/os/ExitHooks.cpp
 door <time.h> src/fixy/os/MonotonicClock.cpp
 door <contracts> src/foundation/ContractHandler.cpp
@@ -526,6 +526,7 @@ home owner foundation::alloc::HostChunkPurgeDoor include/fixy/os/ChunkPurger.h |
 home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::VdsoClockPlantDoor include/fixy/os/ClockPlant.h | the door of a test to a planted clock: VdsoClockPlantKey befriends it, and its one definition makes the key only for plant_clock, which takes a context that owns Test
 home owner foundation::os::SignalTestDoor include/fixy/os/SignalTesting.h | the door of a test to the key of the signal door: SignalKey befriends it, and its one definition makes the key only for mint_test_signal_key, which takes a context that owns Test
+home owner foundation::os::FatalSignalDoor src/fixy/os/Signal.cpp | the door of the signal door of fixy to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for the handlers of the fatal signals, the alternate stack of a thread, the two signals of the child door and the child reset
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::core::HeldTakeDoor include/fixy/concurrent/HugePageBroker.h | the door of a test to a held take of a slot: HeldTakeKey befriends it, and its one definition makes the key only for mint_held_take_key, which takes a context that owns Test
 home owner foundation::alloc::SpanFeedDoor include/fixy/concurrent/HugePageBroker.h | the door of a broker to a span source of the allocator: SpanSource befriends it, and its one definition gives the demand words, the wake word and the feed of a booked span only to the broker of huge pages, so only its thread feeds a huge stack

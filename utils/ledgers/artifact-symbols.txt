@@ -286,8 +286,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | raise | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | read | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | sigaction | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | sigaltstack | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | sigemptyset | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | stderr | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | strlen | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | strnlen | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -320,11 +318,6 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | pthread_create | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_self | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_setname_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libfixy.a | libc-allow | 1 | raise | -
-@build/libfixy.a | libc-allow | 1 | sigaction | -
-@build/libfixy.a | libc-allow | 1 | sigaltstack | -
-@build/libfixy.a | libc-allow | 1 | sigemptyset | -
-@build/libfixy.a | libc-ratchet | 1 | kill | The child door of fixy/os/Process.h ends a child at the limit of its wait with SIGKILL.  A signal call stays in the C library (the deny row of kill), so the signal door src/fixy/os/Signal.cpp calls kill of libc.so.6, for a test only
 @build/libfoundation.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
 @build/libfoundation.a | libc-allow | 1 | __cxa_thread_atexit_impl | -
 @build/libfoundation.a | libc-allow | 1 | __errno_location | -
@@ -334,11 +327,14 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | calloc | -
 @build/libfoundation.a | libc-allow | 1 | fork | -
 @build/libfoundation.a | libc-allow | 1 | free | -
+@build/libfoundation.a | libc-allow | 1 | kill | -
 @build/libfoundation.a | libc-allow | 1 | malloc | -
 @build/libfoundation.a | libc-allow | 1 | mmap | -
 @build/libfoundation.a | libc-allow | 1 | munmap | -
 @build/libfoundation.a | libc-allow | 1 | pthread_atfork | -
+@build/libfoundation.a | libc-allow | 1 | raise | -
 @build/libfoundation.a | libc-allow | 1 | read | -
+@build/libfoundation.a | libc-allow | 1 | sigaction | -
 @build/libfoundation.a | libc-allow | 1 | waitpid | -
 @build/libfoundation.a | libc-allow | 1 | write | -
 @probe/x86-64/atomics | compiler-ratchet | 1 | __stack_chk_fail | the lock form of the cell of 16 bytes at x86-64, which has no compare-and-swap of 16 bytes, backs off through WaitEngine::back_off_with_the_core_counter, whose frame the stack protector of the build guards

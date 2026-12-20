@@ -12,10 +12,12 @@
 // through the frame of the signal only by those bytes.  It also puts an
 // action through sigaction of the C library, reads it and puts it back
 // through the door, and the C library then reads its own action, and its
-// handler runs and returns.  In a build with ThreadSanitizer, the kernel holds
-// the handler of the sanitizer in place of the handler of the C library, which
-// probes that its interceptor wraps each handler.  Each test puts back each
-// action, mask and stack that it changed.
+// handler runs and returns.  It probes the interceptors of the routes of a
+// build with ThreadSanitizer: the kernel holds the handler of the sanitizer in
+// place of the handler of the C library, and raise and kill of the own
+// process deliver the signal before they return.  The door tests then run
+// through those routes in that build.  Each test puts back each action, mask
+// and stack that it changed.
 
 #include <foundation/os/SignalDoor.h>
 
@@ -59,6 +61,25 @@ void count_signal(os::SignalNumber /*number*/, os::SignalInfo const& /*info*/,
     g_was_on_alternate_stack.store_release(is_on_stack);
 }
 
+// Whether two actions are the same action.  In a build with ThreadSanitizer,
+// the route puts each action through the C library, which gives each one
+// SA_RESTORER and its own restorer, also the default action.  The interceptor
+// of the sanitizer also gives the kernel a full mask for the default and the
+// ignored action.  The kernel uses the mask only while a handler runs, so
+// neither the restorer nor the mask of an action with no handler is a part of
+// the action there.
+[[nodiscard]] bool is_same_action(os::KernelSignalAction const& left, os::KernelSignalAction const& right) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    std::uint64_t const flags = ~os::kSignalRestorerFlag;
+    bool const has_handler = !os::is_default_action(left) && !os::is_ignored_action(left);
+    return left.handler == right.handler && (left.flags & flags) == (right.flags & flags)
+        && (!has_handler || left.mask == right.mask);
+#else
+    return left.handler == right.handler && left.flags == right.flags && left.restorer == right.restorer
+        && left.mask == right.mask;
+#endif
+}
+
 // Puts ACTION on NUMBER, and gives the action before it.
 [[nodiscard]] os::KernelSignalAction put_action(os::SignalNumber number,
                                                 os::KernelSignalAction const& action) noexcept {
@@ -67,7 +88,9 @@ void count_signal(os::SignalNumber /*number*/, os::SignalInfo const& /*info*/,
 
 // A handler runs on the send to the calling thread and returns.  On x86_64
 // the kernel holds the action with SA_RESTORER and the restorer of the base,
-// and on aarch64 with neither.  The previous action comes back as it was.
+// and on aarch64 with neither.  In a build with ThreadSanitizer, the read of
+// the route gives the action as the door put it, with neither.  The previous
+// action comes back as it was.
 void test_handler_runs_and_returns() {
     os::KernelSignalAction const counted = os::signal_action_of(&count_signal, 0, os::SignalMask::empty());
     os::KernelSignalAction const previous = put_action(os::SignalNumber::user_one, counted);
@@ -78,7 +101,7 @@ void test_handler_runs_and_returns() {
         os::read_signal_action(test_key(), os::SignalNumber::user_one).expect("the kernel reads the action");
     CRUCIBLE_FATAL_INVARIANT(held.handler == counted.handler);
     CRUCIBLE_FATAL_INVARIANT((held.flags & os::word_of(os::SignalFlag::info)) != 0);
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__)
     CRUCIBLE_FATAL_INVARIANT((held.flags & os::kSignalRestorerFlag) != 0);
     CRUCIBLE_FATAL_INVARIANT(held.restorer == os::signal_restorer_address());
 #else
@@ -89,8 +112,7 @@ void test_handler_runs_and_returns() {
     CRUCIBLE_FATAL_INVARIANT(taken.handler == counted.handler);
     os::KernelSignalAction const restored =
         os::read_signal_action(test_key(), os::SignalNumber::user_one).expect("the kernel reads the action");
-    CRUCIBLE_FATAL_INVARIANT(restored.handler == previous.handler && restored.flags == previous.flags);
-    CRUCIBLE_FATAL_INVARIANT(restored.restorer == previous.restorer && restored.mask == previous.mask);
+    CRUCIBLE_FATAL_INVARIANT(is_same_action(restored, previous));
 }
 
 // A blocked signal waits, and it arrives when the mask lets it in, before the
@@ -108,6 +130,14 @@ void test_mask_holds_a_signal() {
     os::SignalMask const blocked =
         os::change_signal_mask(test_key(), os::SignalMaskChange::unblock, one).expect("the kernel unblocks it");
     CRUCIBLE_FATAL_INVARIANT(blocked.has(os::SignalNumber::user_one));
+#if defined(__SANITIZE_THREAD__)
+    // The unblock is raw, so the handler of the sanitizer can keep the signal
+    // pending until the next call that the sanitizer intercepts, such as the
+    // read of the route of sigaction below.
+    if (g_handled.load_acquire() == before) {
+        static_cast<void>(os::read_signal_action(test_key(), os::SignalNumber::user_one));
+    }
+#endif
     CRUCIBLE_FATAL_INVARIANT(g_handled.load_acquire() == before + 1);
     CRUCIBLE_FATAL_INVARIANT(os::change_signal_mask(test_key(), os::SignalMaskChange::replace, before_mask).is_ok());
     static_cast<void>(put_action(os::SignalNumber::user_one, previous));
@@ -174,6 +204,9 @@ static_assert(static_cast<int>(os::SignalNumber::user_one) == SIGUSR1);
 static_assert(static_cast<int>(os::SignalNumber::segmentation_fault) == SIGSEGV);
 static_assert(static_cast<int>(os::SignalNumber::user_two) == SIGUSR2);
 static_assert(static_cast<int>(os::SignalNumber::stop) == SIGSTOP);
+static_assert(static_cast<int>(os::SignalNumber::terminal_stop) == SIGTSTP);
+static_assert(static_cast<int>(os::SignalNumber::terminal_input) == SIGTTIN);
+static_assert(static_cast<int>(os::SignalNumber::terminal_output) == SIGTTOU);
 static_assert(os::word_of(os::SignalFlag::info) == SA_SIGINFO);
 static_assert(os::word_of(os::SignalFlag::on_stack) == SA_ONSTACK);
 static_assert(os::word_of(os::SignalFlag::restart) == SA_RESTART);
@@ -264,16 +297,20 @@ void test_action_of_the_c_library_comes_back() {
     CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, &installed, &before) == 0);
     os::KernelSignalAction const of_library =
         os::read_signal_action(test_key(), os::SignalNumber::user_two).expect("the kernel reads the action");
+    os::KernelSignalAction const in_kernel =
+        os::read_kernel_signal_action(test_key(), os::SignalNumber::user_two).expect("the kernel reads the action");
 #if defined(__SANITIZE_THREAD__)
-    // The interceptor of sigaction of ThreadSanitizer gives the kernel its own
-    // handler, which defers the signal to a safe point of the runtime and then
-    // calls the handler of the test.  This is the probe of that interceptor.
-    CRUCIBLE_FATAL_INVARIANT(of_library.handler != __builtin_bit_cast(std::uint64_t, &count_libc_signal));
+    // The probe of the interceptor of sigaction: the sanitizer gives the
+    // kernel its own handler, which defers the signal to a safe point of the
+    // runtime and then calls the handler of the test.  The route of the door
+    // reads the action as the C library put it.
+    CRUCIBLE_FATAL_INVARIANT(in_kernel.handler != of_library.handler);
 #else
-    CRUCIBLE_FATAL_INVARIANT(of_library.handler == __builtin_bit_cast(std::uint64_t, &count_libc_signal));
+    CRUCIBLE_FATAL_INVARIANT(in_kernel.handler == of_library.handler);
 #endif
+    CRUCIBLE_FATAL_INVARIANT(of_library.handler == __builtin_bit_cast(std::uint64_t, &count_libc_signal));
     CRUCIBLE_FATAL_INVARIANT((of_library.flags & SA_SIGINFO) != 0);
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__)
     CRUCIBLE_FATAL_INVARIANT((of_library.flags & os::kSignalRestorerFlag) != 0);
     CRUCIBLE_FATAL_INVARIANT(of_library.restorer != 0 && of_library.restorer != os::signal_restorer_address());
 #endif
@@ -286,20 +323,15 @@ void test_action_of_the_c_library_comes_back() {
     CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, nullptr, &again) == 0);
     CRUCIBLE_FATAL_INVARIANT(again.sa_sigaction == &count_libc_signal && (again.sa_flags & SA_SIGINFO) != 0);
     sig_atomic_t const counted = g_libc_handled;
+    // The send of the door delivers the signal before it returns: through the
+    // raw tgkill, or through the route of raise in a build with
+    // ThreadSanitizer.
     CRUCIBLE_FATAL_INVARIANT(os::send_signal_to_calling_thread(test_key(), os::SignalNumber::user_two).is_ok());
-#if defined(__SANITIZE_THREAD__)
-    // The handler of the sanitizer keeps a signal of a raw send pending, and
-    // it calls the handler of the test at the next call that it intercepts,
-    // the read below.  This is the probe of that deferral.
-    CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted);
-#endif
-    CRUCIBLE_FATAL_INVARIANT(sigaction(SIGUSR2, nullptr, &again) == 0);
     CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted + 1);
     // The probes of the interceptors of raise and of kill: the sanitizer
-    // delivers a signal of the own process before each call returns.  So the
-    // routes of a send of the door, which go through the two calls in a build
-    // with ThreadSanitizer, deliver at once too.  In each other build, the
-    // kernel delivers the signal before each call returns.
+    // delivers a signal of the own process before each call returns, so the
+    // routes of a send of the door can go through the two calls.  In each
+    // other build, the kernel delivers the signal before each call returns.
     CRUCIBLE_FATAL_INVARIANT(raise(SIGUSR2) == 0);
     CRUCIBLE_FATAL_INVARIANT(g_libc_handled == counted + 2);
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
@@ -313,14 +345,16 @@ void test_action_of_the_c_library_comes_back() {
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The probes of the interceptors run first, so a missing interceptor fails at
+// its probe before a route of the door runs.
 int main() {
+    test_handler_words_agree_with_the_c_library();
+    test_restorer_holds_the_bytes_of_the_unwinder();
+    test_action_of_the_c_library_comes_back();
     test_handler_runs_and_returns();
     test_mask_holds_a_signal();
     test_handler_runs_on_the_alternate_stack();
     test_send_reaches_one_process();
-    test_handler_words_agree_with_the_c_library();
-    test_restorer_holds_the_bytes_of_the_unwinder();
     test_backtrace_steps_through_the_frame();
-    test_action_of_the_c_library_comes_back();
     return 0;
 }

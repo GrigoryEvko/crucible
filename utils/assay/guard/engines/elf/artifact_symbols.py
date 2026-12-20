@@ -538,9 +538,11 @@ TSAN_WORD = "tsan"
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
 #     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
 #     list of the fork handlers of the process, and runs them under its own lock around fork.
-#   * The signal door of fixy/os/Signal.h installs the handlers of the signals that end a process, and it sets the
-#     signal stack of a thread.  The C library keeps the signal actions of the process and the signal sets of its
-#     threads.
+#   * In a build with ThreadSanitizer, the same door gives the signal door of foundation/os/SignalWords.h the routes
+#     of sigaction, raise and kill (the owner decision of 2026-12-20).  The runtime of the sanitizer wraps each
+#     handler and delivers a signal at a safe point, and its interceptors of raise and kill deliver a signal of the
+#     own process at once, so a raw call would break the model of the tool.  Each other build issues the three calls
+#     raw, so a release archive imports none of them.
 #   * The exit hook door of fixy/os/ExitHooks.h registers a hook for std::exit and std::quick_exit.  The C library
 #     keeps the list of the exit hooks.
 #   * The environment door of fixy/os/Environment.h, in the member of the exit hook door, reads each switch of the
@@ -559,6 +561,7 @@ DOOR_CALLS = (
     DoorCall("munmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("__errno_location", FOUNDATION, "Intercepted.cpp.o"),
     *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o") for symbol in ("fork", "waitpid", "_exit")),
+    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("sigaction", "raise", "kill")),
     DoorCall("pthread_atfork", FOUNDATION, "Fork.cpp.o"),
     *(
         DoorCall(symbol, FIXY, "ThreadTasks.cpp.o")
@@ -575,15 +578,6 @@ DOOR_CALLS = (
             "pthread_attr_setschedparam",
             "pthread_self",
             "pthread_setname_np",
-        )
-    ),
-    *(
-        DoorCall(symbol, FIXY, "Signal.cpp.o")
-        for symbol in (
-            "sigaction",
-            "sigaltstack",
-            "sigemptyset",
-            "raise",
         )
     ),
     DoorCall("atexit", FIXY, "ExitHooks.cpp.o"),

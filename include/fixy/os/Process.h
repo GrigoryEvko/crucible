@@ -354,7 +354,8 @@ inline constexpr std::size_t kChildOutputCapacity = 16384;
 using WaitLimit = ::foundation::core::Quantity<::foundation::core::unit::Millisecond, std::uint32_t>;
 
 // The signal that ends a child at the limit of its wait: SIGKILL.
-// src/fixy/os/Signal.cpp checks the value against <signal.h>.
+// src/fixy/os/Signal.cpp checks the value against the signal kill of
+// foundation/os/SignalWords.h, which its test checks against <signal.h>.
 inline constexpr std::uint8_t kLimitSignal = 9;
 
 // The exit code of a child that the host does not let its parent trace.  The
@@ -382,7 +383,8 @@ using PtraceKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ptrace>;
 
 // The signals that a wait of a traced child reads by their numbers: SIGTRAP,
 // which a stop of a system call carries, and the four stop signals, which
-// the tracer drops.  src/fixy/os/Signal.cpp checks each value against
+// the tracer drops.  src/fixy/os/Signal.cpp checks each value against the
+// signals of foundation/os/SignalWords.h, which its test checks against
 // <signal.h>.
 inline constexpr std::uint8_t kTrapSignal = 5;
 inline constexpr std::uint8_t kStopSignal = 19;

@@ -645,20 +645,24 @@ void refuse_a_failed_mask_change(long word) noexcept {
     }
 }
 
-// Signal door (foundation/os/SignalWords.h).  The change SIG_SETMASK is 2 on
-// the two architectures.  The C library keeps the signals 32 and 33 for its
-// threads (SIGCANCEL and SIGSETXID), so the block of a send to the calling
-// thread leaves them out, as raise of the C library does.
+// The word of a signal number for a call of the kernel (the signal door of
+// foundation/os/SignalWords.h).
+[[nodiscard]] std::uint64_t signal_word(SignalNumber number) noexcept { return static_cast<std::uint8_t>(number); }
+
+#if !defined(__SANITIZE_THREAD__)
+// The raw send to the calling thread, which a build with ThreadSanitizer
+// gives to the route of raise.  The change SIG_SETMASK is 2 on the two
+// architectures.  The C library keeps the signals 32 and 33 for its threads
+// (SIGCANCEL and SIGSETXID), so the block of a send to the calling thread
+// leaves them out, as raise of the C library does.
 constexpr std::uint64_t kSignalReplaceMask = 2;
 constexpr std::uint64_t kLibraryKeptSignals = (std::uint64_t{1} << 31) | (std::uint64_t{1} << 32);
 constexpr std::uint64_t kApplicationSignals = ~kLibraryKeptSignals;
 
-// The word of a signal number for a call of the kernel.
-[[nodiscard]] std::uint64_t signal_word(SignalNumber number) noexcept { return static_cast<std::uint8_t>(number); }
-
 // NEXT with the restorer of this file, on x86_64, when NEXT calls a handler
 // and names no restorer of its own (the restorer of
-// foundation/os/SignalWords.h).
+// foundation/os/SignalWords.h).  A build with ThreadSanitizer puts each action
+// through the route of the C library, which puts its own restorer.
 [[nodiscard]] KernelSignalAction with_restorer(KernelSignalAction next) noexcept {
 #if defined(__x86_64__)
     bool const has_handler = !is_default_action(next) && !is_ignored_action(next);
@@ -669,6 +673,7 @@ constexpr std::uint64_t kApplicationSignals = ~kLibraryKeptSignals;
 #endif
     return next;
 }
+#endif
 
 // Kernel floor.  The first release of each architecture: x86_64 has each
 // call of the 2.6.0 table at 2.6.0, and aarch64 came in 3.7.0 with each call
@@ -1048,15 +1053,26 @@ void release_pipe_signal_(bool was_blocked, bool has_broken_pipe) noexcept {
         issue(__NR_rt_sigprocmask, kSignalUnblock, word_of(&pipe), 0, kKernelSignalSetBytes, 0, 0));
 }
 
+// The routes of a build with ThreadSanitizer (foundation/os/SignalWords.h):
+// the action and the send go through the C library, which the sanitizer
+// intercepts.
 long exchange_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction const& next,
                              KernelSignalAction& previous) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    return exchange_signal_action_intercepted(number, next, previous);
+#else
     KernelSignalAction const given = with_restorer(next);
     return issue(__NR_rt_sigaction, signal_word(number), word_of(&given), word_of(&previous), kKernelSignalSetBytes, 0,
                  0);
+#endif
 }
 
 long read_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction& current) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    return read_signal_action_intercepted(number, current);
+#else
     return issue(__NR_rt_sigaction, signal_word(number), 0, word_of(&current), kKernelSignalSetBytes, 0, 0);
+#endif
 }
 
 long read_kernel_signal_action_(SignalKey /*key*/, SignalNumber number, KernelSignalAction& current) noexcept {
@@ -1079,6 +1095,9 @@ long read_alternate_stack_(SignalKey /*key*/, KernelSignalStack& current) noexce
 }
 
 long send_signal_to_calling_thread_(SignalKey /*key*/, SignalNumber number) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    return raise_intercepted(number);
+#else
     std::uint64_t const blocked = kApplicationSignals;
     std::uint64_t previous = 0;
     long const block =
@@ -1094,6 +1113,7 @@ long send_signal_to_calling_thread_(SignalKey /*key*/, SignalNumber number) noex
     refuse_a_failed_mask_change(
         issue(__NR_rt_sigprocmask, kSignalReplaceMask, word_of(&previous), 0, kKernelSignalSetBytes, 0, 0));
     return sent;
+#endif
 }
 
 long send_signal_to_process_(SignalKey /*key*/, std::int32_t process, SignalNumber number) noexcept {
@@ -1101,7 +1121,11 @@ long send_signal_to_process_(SignalKey /*key*/, std::int32_t process, SignalNumb
     // each process that the user can signal.  The door sends only to one
     // process.
     if (process <= 0) return -EINVAL;
+#if defined(__SANITIZE_THREAD__)
+    return kill_intercepted(process, number);
+#else
     return issue(__NR_kill, __builtin_bit_cast(std::uint32_t, process), signal_word(number), 0, 0, 0, 0);
+#endif
 }
 
 }  // namespace detail

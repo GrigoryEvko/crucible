@@ -6,10 +6,9 @@
 // foundation/os/ChildProcess.h.  The trace door issues each ptrace call raw,
 // and this file is the one includer of <linux/ptrace.h>, which gives the
 // requests, the options and struct ptrace_syscall_info.  The signal door of
-// src/fixy/os/Signal.cpp raises SIGSTOP and sends SIGKILL.  The probe opens a
-// descriptor of a process with the raw pidfd_open.  The rule table denies a
-// raw kill, and a kill of the C library gives its error in errno, which only
-// src/foundation/os/Intercepted.cpp reads.
+// src/fixy/os/Signal.cpp raises SIGSTOP and sends SIGKILL, through the signal
+// door of foundation/os/SignalDoor.h.  The probe opens a descriptor of a
+// process with the raw pidfd_open.
 
 #include <fixy/os/Process.h>
 

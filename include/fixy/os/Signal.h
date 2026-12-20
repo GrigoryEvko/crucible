@@ -55,13 +55,16 @@
 //   least that size keeps it, and the door maps no stack for it.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
-// is src/fixy/os/Signal.cpp, the one includer of <signal.h>.
+// is src/fixy/os/Signal.cpp.  It issues each call through the signal door of
+// foundation/os/SignalDoor.h with the key of FatalSignalDoor, which only that
+// file defines, and it includes no system header.
 
 #include <fixy/os/Process.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/GuardedRegion.h>
+#include <foundation/os/SignalWords.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -74,18 +77,23 @@ namespace fixy::signal {
 using FatalReport = void (*)(int signal_number) noexcept;
 
 // A fatal signal: its default action ends the process.  The values are the
-// numbers of Linux on x86_64 and on aarch64, and src/fixy/os/Signal.cpp
-// checks each against <signal.h>.  The handlers take each signal other than
-// breakpoint_trap, which a trap instruction of aarch64 raises, such as the
-// trap of a check of a Release build.
+// numbers of the signal door of foundation/os/SignalWords.h, which the test of
+// that door checks against <signal.h>.  The handlers take each signal other
+// than breakpoint_trap, which a trap instruction of aarch64 raises, such as
+// the trap of a check of a Release build.
 enum class FatalSignal : std::uint8_t {
-    illegal_instruction = 4,
-    breakpoint_trap = 5,
-    abort = 6,
-    bus_error = 7,
-    floating_point = 8,
-    segmentation_fault = 11,
+    illegal_instruction = static_cast<std::uint8_t>(::foundation::os::SignalNumber::illegal_instruction),
+    breakpoint_trap = static_cast<std::uint8_t>(::foundation::os::SignalNumber::breakpoint_trap),
+    abort = static_cast<std::uint8_t>(::foundation::os::SignalNumber::abort),
+    bus_error = static_cast<std::uint8_t>(::foundation::os::SignalNumber::bus_error),
+    floating_point = static_cast<std::uint8_t>(::foundation::os::SignalNumber::floating_point),
+    segmentation_fault = static_cast<std::uint8_t>(::foundation::os::SignalNumber::segmentation_fault),
 };
+
+// The signal of the door of FATAL_SIGNAL.
+[[nodiscard]] constexpr ::foundation::os::SignalNumber signal_of(FatalSignal fatal_signal) noexcept {
+    return static_cast<::foundation::os::SignalNumber>(fatal_signal);
+}
 
 // The number of the signal, as a ChildReport of fixy/os/Process.h reads it.
 [[nodiscard]] constexpr std::uint8_t number_of(FatalSignal fatal_signal) noexcept {
@@ -94,25 +102,18 @@ enum class FatalSignal : std::uint8_t {
 
 namespace detail {
 
-// The alternate stack that a thread had before a ThreadSignalStack replaced
-// it: its first byte, its count of bytes and its flags.
-struct PreviousStack {
-    void* first = nullptr;
-    std::size_t bytes = 0;
-    int flags = 0;
-};
-
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 install_fatal_handlers_(FatalReport report) noexcept;
 
 // Sets an alternate stack on the calling thread, and writes the stack that
-// it replaces into previous.  The Option is empty when the thread keeps the
-// alternate stack that it has.
+// it replaces into previous: its first byte, its size, and the flag
+// SS_DISABLE when the thread had none.  The Option is empty when the thread
+// keeps the alternate stack that it has.
 [[nodiscard]] ::foundation::core::Option<::foundation::os::GuardedRegion>
-install_alternate_stack_(PreviousStack& previous) noexcept;
+install_alternate_stack_(::foundation::os::KernelSignalStack& previous) noexcept;
 
 // Puts previous back as the alternate stack of the calling thread.
-void restore_alternate_stack_(PreviousStack const& previous) noexcept;
+void restore_alternate_stack_(::foundation::os::KernelSignalStack const& previous) noexcept;
 
 // Child signals.  The two signal calls of the child door of
 // fixy/os/Process.h, which only a test reaches.  stop_self_ raises SIGSTOP in
@@ -184,7 +185,7 @@ private:
 
     // previous_ comes before region_, so the install that makes region_
     // writes into a constructed member.
-    detail::PreviousStack previous_{};
+    ::foundation::os::KernelSignalStack previous_{};
     ::foundation::core::Option<::foundation::os::GuardedRegion> region_{};
 };
 

@@ -48,6 +48,23 @@
 //   clear, as the C library does there, so the floor function sets no
 //   restorer.
 //
+// ThreadSanitizer
+//   The runtime of the sanitizer gives the kernel its own handler for each
+//   action that its interceptor of sigaction sees, and it calls the handler
+//   of the action at a safe point of the runtime.  Its interceptors of raise
+//   and of kill deliver a signal of the own process before each call returns.
+//   A raw call breaks that model.  So in a build with ThreadSanitizer, the
+//   floor functions of an action and of a send take the routes of
+//   src/foundation/os/Intercepted.cpp through sigaction, raise and kill of
+//   the C library.  The preset chooses the route at compile time, and no
+//   other build compiles a route.  An action that the route puts holds the
+//   restorer of the C library, and the read of the route gives the action as
+//   the door put it.  The mask, the alternate stack and the raw read of the
+//   kernel stay raw, because the sanitizer keeps no state of them.  The
+//   sanitizer can keep a signal that a raw unblock of the mask lets in
+//   pending until the next call that it intercepts.  test_os_signal_door
+//   probes each interceptor of a route before the tests of the routes.
+//
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
 #include <foundation/ByteSeal.h>
@@ -69,6 +86,9 @@ enum class SignalNumber : std::uint8_t {
     segmentation_fault = 11,
     user_two = 12,
     stop = 19,
+    terminal_stop = 20,
+    terminal_input = 21,
+    terminal_output = 22,
 };
 
 // The word of a set of signals, as the kernel reads and writes it: the bit
@@ -212,10 +232,16 @@ enum class SignalMaskChange : std::uint8_t {
 // The door of a test to the key (fixy/os/SignalTesting.h).
 class SignalTestDoor;
 
+// The door of the signal door of fixy/os/Signal.h to the key, defined only in
+// src/fixy/os/Signal.cpp: the handlers of the fatal signals, the alternate
+// stack of a thread, the two signals of the child door and the child reset.
+class FatalSignalDoor;
+
 // The key of the floor functions below.  The constructor is private, and each
 // friend is a door class with one definition.
 class [[nodiscard]] SignalKey final {
     friend class SignalTestDoor;
+    friend class FatalSignalDoor;
 
     constexpr SignalKey() noexcept = default;
 
