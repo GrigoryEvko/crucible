@@ -955,6 +955,10 @@ witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochSlot<i
 # check the facts of a layout, so no request that the allocation door
 # refuses has a Layout.
 witness <foundation/alloc/Layout.h> private | foundation::alloc::Layout | foundation::alloc::Layout{foundation::core::ByteCount{16}, foundation::alloc::Alignment{16}}
+# A slot count holds 1 to the most slots of a layout of its type.  Only its
+# doors check and constant build one, so the layout of a count needs no
+# check, and no number past the bound becomes a count.
+witness <foundation/alloc/Layout.h> private | foundation::alloc::SlotCount<std::uint64_t> | foundation::alloc::SlotCount<std::uint64_t>{forge::rvalue<std::size_t>()}
 # A biased chunk map claims that its word reads the map of a reserved window,
 # and a window record claims the base, the length and the region of a
 # reserved window.  Only the window door of src/foundation/alloc/Window.cpp

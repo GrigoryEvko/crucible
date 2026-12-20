@@ -20,7 +20,15 @@
 //                                  error zero_bytes or too_large
 //   mint_layout(bytes, alignment)  the layout of bytes bytes at the
 //                                  alignment, or an error of LayoutError
+//   Layout::of_slots(count)        the layout of a SlotCount, with no check
 //   layout.bytes(), layout.alignment()
+//
+//   SlotCount<T, Align>            a count of slots of T that a layout at the
+//                                  alignment holds, 1 to the most slots
+//   SlotCount::check(raw), constant<Count>()
+//                                  the count of a number or none, and of a
+//                                  constant
+//   BlockBytes<Align>              a SlotCount of bytes
 //
 //   kMaxBlockBytes                 the largest storage of a Layout, 1 TiB
 //   kMostLayoutObjects<T, Align>   the most objects of T that a layout at the
@@ -211,6 +219,18 @@ concept ArrayLayoutShape = LayoutType<T> && Count >= 1 && Count <= kMostLayoutOb
 template <std::size_t Bytes, std::size_t Align>
 concept BytesLayoutShape = holds_layout_facts(Bytes, Align);
 
+// The facts of a count of slots of T at the alignment Align: T has a layout,
+// Align is a power of two of at least the alignment of T, and a layout at
+// Align holds one slot at least.
+template <class T, std::size_t Align>
+concept SlotLayoutShape = LayoutType<T> && Align >= alignof(T) && kMostLayoutObjects<T, Align> >= 1;
+
+// A count of slots of T at the alignment Align that a layout holds (the slot
+// count).  The definition is after the Layout, whose door of_slots reads it.
+template <class T, std::size_t Align = alignof(T)>
+    requires SlotLayoutShape<T, Align>
+class SlotCount;
+
 template <LayoutType T>
 [[nodiscard]] consteval Alignment alignment_of() noexcept {
     return Alignment{alignof(T)};
@@ -264,6 +284,13 @@ public:
     template <LayoutType T>
     [[nodiscard]] static constexpr auto of_array(::foundation::core::ElementCount count) noexcept;
 
+    // The layout of the slots of a count at the alignment of the count: their
+    // bytes, rounded up to the alignment, so storage at a large alignment
+    // ends on a step of it.  The count holds the facts of the layout, so the
+    // door runs no check.  Complexity: O(1).
+    template <class T, std::size_t Align>
+    [[nodiscard]] static constexpr Layout of_slots(SlotCount<T, Align> count) noexcept;
+
     constexpr Layout(Layout const&) noexcept = default;
     constexpr Layout(Layout&&) noexcept = default;
     constexpr Layout& operator=(Layout const&) noexcept = default;
@@ -300,6 +327,95 @@ private:
 
 // The result of each door of Layout that checks a request.
 using LayoutResult = ::foundation::core::Result<Layout, LayoutError>;
+
+// A count of slots of T at the alignment Align that a layout holds: 1 to
+// kMostLayoutObjects<T, Align> (the slot count).  An owner of a run of slots
+// keeps its count in one, so the layout of its storage and of its release
+// needs no check.  A door checks a number once, at its boundary, or takes a
+// constant that a constraint holds, so no other code tests the count again.
+//
+// A count holds a byte_seal of foundation/ByteSeal.h, as a Layout does: its
+// copy and move constructors and its destructor are trivial, so a call
+// passes a count in a register, and std::bit_cast builds none.  Zero is the
+// niche of an Option of a count, so such an Option is one word.
+template <class T, std::size_t Align>
+    requires SlotLayoutShape<T, Align>
+class SlotCount final {
+public:
+    // The most slots of a count.
+    static constexpr std::size_t kMostSlots = kMostLayoutObjects<T, Align>;
+
+    constexpr SlotCount(SlotCount const&) noexcept = default;
+    constexpr SlotCount(SlotCount&&) noexcept = default;
+    constexpr SlotCount& operator=(SlotCount const&) noexcept = default;
+    constexpr SlotCount& operator=(SlotCount&&) noexcept = default;
+    ~SlotCount() = default;
+
+    // The count of raw slots, or none for zero and for a count past
+    // kMostSlots: the boundary of a number from outside the count.  An
+    // Option<SlotCount>, whose body comes after the class, because the Option
+    // reads the niche of the complete class.  The compare proves the count
+    // above zero, so the optimizer removes the test of the payload of the
+    // Option.  Complexity: one compare.
+    [[nodiscard]] static constexpr auto check(std::size_t raw) noexcept;
+
+    // The count of the constant Count, which the constraint holds in 1 to
+    // kMostSlots.  Complexity: none at run time.
+    template <std::size_t Count>
+        requires(Count >= 1 && Count <= kMostSlots)
+    [[nodiscard]] static consteval SlotCount constant() noexcept {
+        return SlotCount{Count};
+    }
+
+    [[nodiscard]] constexpr std::size_t raw() const noexcept { return count_; }
+    [[nodiscard]] constexpr ::foundation::core::ElementCount elements() const noexcept {
+        return ::foundation::core::ElementCount{count_};
+    }
+
+    [[nodiscard]] constexpr bool operator==(SlotCount const& other) const noexcept { return count_ == other.count_; }
+
+    // The niche of an Option of a count (the niche protocol of
+    // foundation/core/Choice.h): zero, which no count holds.  A count states
+    // no list of builders: in a class template, GCC 16 gives the reflection
+    // of a member of the template, not of the instance, in the type of a
+    // static member, so a list names no member of the instance.
+    [[nodiscard]] static constexpr SlotCount
+    niche_empty(::foundation::core::niche_key<SlotCount> const& /*key*/) noexcept {
+        return SlotCount{std::size_t{0}};
+    }
+    [[nodiscard]] constexpr bool
+    is_niche_empty(::foundation::core::niche_key<SlotCount> const& /*key*/) const noexcept {
+        return count_ == 0;
+    }
+
+private:
+    constexpr explicit SlotCount(std::size_t count) noexcept : count_{count} {}
+
+    std::size_t count_{1};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// A count of bytes of a block at the alignment Align that a layout holds: 1
+// to kMostLayoutObjects<std::uint8_t, Align>.
+template <std::size_t Align>
+using BlockBytes = SlotCount<std::uint8_t, Align>;
+
+template <class T, std::size_t Align>
+    requires SlotLayoutShape<T, Align>
+constexpr auto SlotCount<T, Align>::check(std::size_t raw) noexcept {
+    using Checked = ::foundation::core::Option<SlotCount>;
+    // A raw count of zero wraps to the top of std::size_t, so one compare
+    // refuses zero and each count past kMostSlots.
+    if (raw - 1 >= kMostSlots) return Checked{::foundation::core::none};
+    return Checked::some(SlotCount{raw});
+}
+
+template <class T, std::size_t Align>
+constexpr Layout Layout::of_slots(SlotCount<T, Align> count) noexcept {
+    // At most kMostSlots slots round up below kMaxBlockBytes, so no step wraps.
+    std::size_t const bytes = (count.raw() * sizeof(T) + (Align - 1)) & ~(Align - 1);
+    return Layout{::foundation::core::ByteCount{bytes}, Alignment{Align}};
+}
 
 template <LayoutType T>
 constexpr auto Layout::of_array(::foundation::core::ElementCount count) noexcept {

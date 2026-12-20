@@ -168,6 +168,85 @@ static_assert(std::is_trivially_destructible_v<Layout>);
 static_assert(!std::is_trivially_copyable_v<Layout>);
 static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<Layout>);
 
+// ── The slot counts ────────────────────────────────────────────────────
+
+namespace layout_check {
+
+using Words = SlotCount<std::uint64_t>;
+using Lines = SlotCount<LineSized>;
+using PagedBytes = BlockBytes<4096>;
+
+template <class T, std::size_t Align>
+concept HasSlotCount = requires { typename SlotCount<T, Align>; };
+
+template <class Count, std::size_t Value>
+concept BuildsConstantCount = requires { Count::template constant<Value>(); };
+
+// The count of a constant, through the door of the run time.
+[[nodiscard]] consteval std::size_t raw_of_check(std::size_t raw) {
+    return Words::check(raw).expect("a check names a count").raw();
+}
+
+}  // namespace layout_check
+
+// A count holds 1 to the most slots of a layout of its type at its alignment.
+// The door of the run time refuses zero and each count past that, with one
+// compare, and a constant past it does not satisfy the constraint of the
+// constant door.
+static_assert(layout_check::Words::kMostSlots == kMostLayoutObjects<std::uint64_t>);
+static_assert(layout_check::PagedBytes::kMostSlots == kMaxBlockBytes - 4096);
+static_assert(layout_check::Words::check(0).is_none());
+static_assert(layout_check::Words::check(1).is_some());
+static_assert(layout_check::raw_of_check(3) == 3);
+static_assert(layout_check::raw_of_check(layout_check::Words::kMostSlots) == layout_check::Words::kMostSlots);
+static_assert(layout_check::Words::check(layout_check::Words::kMostSlots + 1).is_none());
+static_assert(layout_check::Words::check(~std::size_t{0}).is_none());
+static_assert(layout_check::Words::constant<3>().raw() == 3);
+static_assert(layout_check::Words::constant<3>().elements() == core::ElementCount{3});
+static_assert(layout_check::Words::constant<3>() == layout_check::Words::check(3).expect("three words"));
+static_assert(layout_check::BuildsConstantCount<layout_check::Words, 1>);
+static_assert(!layout_check::BuildsConstantCount<layout_check::Words, 0>);
+static_assert(!layout_check::BuildsConstantCount<layout_check::Words, layout_check::Words::kMostSlots + 1>);
+static_assert(layout_check::BuildsConstantCount<layout_check::PagedBytes, kMaxBlockBytes - 4096>);
+static_assert(!layout_check::BuildsConstantCount<layout_check::PagedBytes, kMaxBlockBytes - 4095>);
+
+// A count of a type that has no layout, of an alignment below the alignment
+// of its type, and of an alignment whose storage passes the bound names no
+// type.
+static_assert(layout_check::HasSlotCount<std::uint64_t, 8>);
+static_assert(layout_check::HasSlotCount<std::uint64_t, 4096>);
+static_assert(!layout_check::HasSlotCount<std::uint64_t, 4>);
+static_assert(!layout_check::HasSlotCount<layout_check::Incomplete, 8>);
+static_assert(!layout_check::HasSlotCount<std::uint8_t, kMaxBlockBytes>);
+
+// The layout of a count runs no check: it is the layout of the array of its
+// slots, rounded up to the alignment of the count.
+static_assert(Layout::of_slots(layout_check::Words::constant<3>()) == Layout::of_array<std::uint64_t, 3>());
+static_assert(Layout::of_slots(layout_check::Lines::constant<2>()) == Layout::of_array<layout_check::LineSized, 2>());
+static_assert(Layout::of_slots(BlockBytes<64>::constant<100>()) == Layout::of_bytes<128, 64>());
+static_assert(Layout::of_slots(layout_check::PagedBytes::constant<1>()) == Layout::of_bytes<4096, 4096>());
+static_assert(Layout::of_slots(layout_check::Words::constant<layout_check::Words::kMostSlots>())
+              == Layout::of_array<std::uint64_t, kMostLayoutObjects<std::uint64_t>>());
+static_assert(Layout::of_slots(layout_check::PagedBytes::constant<kMaxBlockBytes - 4096>()).unaligned_storage()
+              == Layout::of_bytes<kMaxBlockBytes - 1, 1>());
+
+// A count is one word, and an Option of a count takes the niche of zero, so
+// it is one word too.  No number converts to a count, and no code builds one
+// from nothing.  A count holds a byte_seal, so its copy and move constructors
+// and its destructor are trivial, and std::bit_cast builds none.
+static_assert(sizeof(layout_check::Words) == sizeof(std::size_t));
+static_assert(sizeof(core::Option<layout_check::Words>) == sizeof(std::size_t));
+static_assert(!std::is_constructible_v<layout_check::Words, std::size_t>);
+static_assert(!std::is_convertible_v<std::size_t, layout_check::Words>);
+static_assert(!std::is_default_constructible_v<layout_check::Words>);
+static_assert(!std::is_assignable_v<layout_check::Words&, std::size_t>);
+static_assert(std::is_trivially_copy_constructible_v<layout_check::Words>);
+static_assert(std::is_trivially_move_constructible_v<layout_check::Words>);
+static_assert(std::is_trivially_destructible_v<layout_check::Words>);
+static_assert(!std::is_trivially_copyable_v<layout_check::Words>);
+static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<layout_check::Words>);
+static_assert(std::is_same_v<layout_check::PagedBytes, SlotCount<std::uint8_t, 4096>>);
+
 // ── The size classes ───────────────────────────────────────────────────
 
 namespace layout_check {

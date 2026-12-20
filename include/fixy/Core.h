@@ -591,6 +591,11 @@ using ::foundation::alloc::LayoutResult;
 using ::foundation::alloc::mint_alignment;
 using ::foundation::alloc::mint_layout;
 
+// A count of slots of a type that a layout holds, and a count of bytes of a
+// block (the slot count of foundation/alloc/Layout.h).
+using ::foundation::alloc::BlockBytes;
+using ::foundation::alloc::SlotCount;
+
 // The error of a door of the allocation door that can fail, and the largest
 // block that such a door gives (the fallible doors of
 // foundation/alloc/Layout.h).

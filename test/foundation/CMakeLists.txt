@@ -2722,6 +2722,18 @@ foundation_neg_compile_test(neg_layout_constant_bytes_of_zero
 foundation_neg_compile_test(neg_layout_constant_bytes_past_storage
   "no matching function for call to .foundation::alloc::Layout::of_bytes<foundation::alloc::kMaxBlockBytes, 64>\\(\\)."
   "required for the satisfaction of .BytesLayoutShape<Bytes, Align>. \\[with Bytes = 1099511627776; Align = 64\\]")
+# A SlotCount holds 1 to the most slots of a layout: its constant door
+# refuses zero and one slot more, and an alignment below the alignment of its
+# type names no count.
+foundation_neg_compile_test(neg_slot_count_constant_of_zero
+  "no matching function for call to .foundation::alloc::SlotCount<long unsigned int>::constant<0>\\(\\)."
+  "the expression .Count >= 1 \\[with Count = 0\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_slot_count_constant_past_bound
+  "no matching function for call to .foundation::alloc::SlotCount<long unsigned int>::constant<\\(137438953471 \\+ 1\\)>\\(\\)."
+  "the expression .Count <= foundation::alloc::SlotCount<T, Align>::kMostSlots \\[with Count = 137438953472; T = long unsigned int; Align = 8\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_slot_count_below_type_alignment
+  "template constraint failure for .template<class T, long unsigned int Align>  requires  SlotLayoutShape<T, Align> class foundation::alloc::SlotCount."
+  "the expression .Align >= alignof \\(T\\) \\[with Align = 4; T = long unsigned int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_aligned_bytes_zeroed_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes_zeroed\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
@@ -3877,6 +3889,7 @@ foundation_neg_compile_test(neg_core_pack_index_of_twice
 # are refused.
 foundation_test(test_core_heap)
 foundation_test(test_alloc_size_class)
+foundation_test(test_alloc_slot_count)
 # The window door of foundation/alloc/Window.h: the ladder under a cap, a map
 # that reads no owner, the records inside the region, the fault of a guard
 # chunk, and a count of mappings that follows the extents.  The death test of

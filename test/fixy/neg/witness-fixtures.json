@@ -197,6 +197,11 @@
       "constructor": "(?<!~)\\bSizeClass\\("
     },
     {
+      "name": "neg_witness_alloc_slotcount_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSlotCount\\("
+    },
+    {
       "name": "neg_witness_alloc_spanfeeddoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bSpanFeedDoor\\("
@@ -3160,6 +3165,10 @@
     },
     {
       "type": "foundation::alloc::Layout",
+      "header": "foundation/alloc/Layout.h"
+    },
+    {
+      "type": "foundation::alloc::SlotCount<std::uint64_t>",
       "header": "foundation/alloc/Layout.h"
     },
     {
