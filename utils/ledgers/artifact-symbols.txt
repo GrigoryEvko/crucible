@@ -392,6 +392,5 @@ rule artifact-symbols
 @probe/x86-64-v3/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64-v4/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64-v4/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
-@probe/x86-64/bits | support-ratchet | 1 | __popcountdi2 | a count of bits at a level with no POPCNT instruction: a popcount of the base for each level replaces it
 @probe/x86-64/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
