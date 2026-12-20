@@ -39,6 +39,22 @@
 //   the spacing line is the default.  A ring that mostly has one producer, or
 //   that takes batch pushes, names CellSpacing::packed.
 //
+// No backoff of the claim
+//   A producer that loses the swap of the head tries again at once.  A form
+//   with a backoff paused a producer after each lost swap: one
+//   CRUCIBLE_SPIN_PAUSE after the first loss, twice as many after each next
+//   one, and at most 64.  One PAUSE took 41.2 ns on the bench cores.  In
+//   bench_thread_scaling on 15 isolated cores, the push with the spacing line
+//   then moved 33 % fewer items a second with three producers, 48 % fewer
+//   with seven and 45 % fewer with fourteen.  The longest push of the main
+//   thread grew from 2.7 to 218 us with three producers, and from 59 to 372
+//   us with seven.  In bench_mpsc_contention, the single push of four
+//   producers took 57 % more time, and of eight producers 84 % more.  A
+//   producer that wins its swap does not pause, so it often wins again while
+//   the losers pause, and the head stays idle in each pause.  So a backoff of
+//   the claim on a shared head loses.  The answer to many producers is one
+//   lane for each producer (fixy/concurrent/LaneRing.h), not a backoff.
+//
 // Writers
 //   Each part of the ring has its writer in a type, so two threads can write
 //   the ring at the same time (foundation/Transfer.h).  The producers share
