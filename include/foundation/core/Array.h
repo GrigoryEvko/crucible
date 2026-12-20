@@ -2116,17 +2116,15 @@ CRUCIBLE_INLINE FreshHeapElements<T, Align> fresh_heap_elements_(std::size_t cou
 // The fresh storage of count elements of T at the alignment Align from the
 // door of the allocation door that can fail, or the reason that it gives none
 // (the fallible doors of foundation/alloc/Layout.h).  A count of zero gives
-// no storage and no error.  A count whose bytes, rounded up to the alignment,
-// pass kMaxBlockBytes gives layout_too_large before the layout, so no product
-// and no round up wraps, and no such count ends the process.  Complexity:
-// O(1), and one allocation.
+// no storage and no error.  A count past the most objects of a layout of T at
+// the alignment gives layout_too_large before the layout, so no product and
+// no round up wraps, and no such count ends the process.  Complexity: O(1),
+// and one allocation.
 template <class T, std::size_t Align>
 CRUCIBLE_INLINE auto try_fresh_heap_elements_(ElementCount count) noexcept {
     using Fresh = FreshHeapElements<T, Align>;
     using Taken = Result<Fresh, ::foundation::alloc::AllocError>;
-    constexpr std::size_t kMostElements = Align > ::foundation::alloc::kMaxBlockBytes
-                                            ? 0
-                                            : (::foundation::alloc::kMaxBlockBytes - (Align - 1)) / sizeof(T);
+    constexpr std::size_t kMostElements = ::foundation::alloc::kMostLayoutObjects<T, Align>;
     std::size_t const elements = count.raw();
     if (elements == 0) {
         return Taken{Fresh{nullptr, 0}};

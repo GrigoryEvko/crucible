@@ -88,31 +88,32 @@ void test_zeroed_door_refuses_a_large_alignment(TestRunnerCtx const& test) {
             "foundation: fatal: the zeroed allocation door got a request of 64 bytes at the alignment 64"});
 }
 
-// The allocator refuses a request that no address space holds, and the door
-// ends the process with no null pointer for its caller.  The hook of the
-// default options of src/foundation/os/Heap.cpp makes the allocator of a
-// sanitizer give the null pointer too, so each build runs this test.
+// The allocator refuses a request that the address space of the child does
+// not hold, and the door ends the process with no null pointer for its
+// caller.  The hook of the default options of src/foundation/os/Heap.cpp
+// makes the allocator of a sanitizer give the null pointer too, so each
+// build runs this test.
 //
 // The size comes from a function that the optimizer does not see into, so
 // -Walloc-size-larger-than does not refuse a constant at the call.
-[[gnu::noipa]] std::size_t too_large_request() noexcept { return std::size_t{1} << 62; }
+[[gnu::noipa]] std::size_t largest_request() noexcept { return alloc::kMaxBlockBytes; }
 
 void test_exhausted_memory_aborts(TestRunnerCtx const& test) {
-    // too_large_request() is 2^62, a layout that no host holds.
+    // largest_request() is 1 TiB.  The largest layout at an alignment holds
+    // one step of the alignment less, so its unaligned storage fits the bound,
+    // and the limit of the child refuses each of the two.
     alloc::Layout const huge =
-        alloc::mint_layout(ByteCount{too_large_request()}, alloc::Alignment{8}).expect("a layout of 2^62");
+        alloc::mint_layout(ByteCount{largest_request() - 8}, alloc::Alignment{8}).expect("the largest layout");
     alloc::Layout const huge_lines =
-        alloc::mint_layout(ByteCount{too_large_request()}, alloc::Alignment{64}).expect("a layout of 2^62");
+        alloc::mint_layout(ByteCount{largest_request() - 64}, alloc::Alignment{64}).expect("the largest layout");
     // A request of two times the margin fails at the limit of the child.
     alloc::Layout const past_limit =
         alloc::mint_layout(ByteCount{2 * kChildMargin}, alloc::Alignment{16}).expect("two times the margin");
 
     fp::ChildReport const plain = run_under_limit(test, [huge] noexcept { take_storage(huge); });
-    require_death(test, plain,
-                  TextView{"the allocator gave no storage for 4611686018427387904 bytes at the alignment 8"});
+    require_death(test, plain, TextView{"the allocator gave no storage for 1099511627768 bytes at the alignment 8"});
     fp::ChildReport const aligned = run_under_limit(test, [huge_lines] noexcept { take_storage(huge_lines); });
-    require_death(test, aligned,
-                  TextView{"the allocator gave no storage for 4611686018427387904 bytes at the alignment 64"});
+    require_death(test, aligned, TextView{"the allocator gave no storage for 1099511627712 bytes at the alignment 64"});
     fp::ChildReport const zeroed = run_under_limit(test, [past_limit] noexcept { take_zeroed_storage(past_limit); });
     require_death(test, zeroed, TextView{"the allocator gave no storage for 2147483648 bytes at the alignment 16"});
 }

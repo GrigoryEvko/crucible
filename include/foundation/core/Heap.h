@@ -94,7 +94,7 @@ heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
 // The layout of count slots of T, for an owner that holds a run of slots,
 // such as a segment of a SegmentList.  count is above zero, and the bytes of
-// the slots fit in kMaxLayoutBytes, or the process ends.  Complexity: O(1).
+// the slots fit in kMaxBlockBytes, or the process ends.  Complexity: O(1).
 template <class T>
 [[nodiscard]] constexpr ::foundation::alloc::Layout slots_layout_(std::size_t count) noexcept {
     return ::foundation::alloc::Layout::of_array<T>(ElementCount{count})
@@ -117,17 +117,13 @@ template <class T>
 using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocError>;
 
 // Gives the storage of the layout, or the reason that it gives none (the
-// fallible doors of foundation/alloc/Layout.h).  A layout of more than
-// kMaxBlockBytes gives layout_too_large with no call of the allocator.  A
-// request that the allocator refuses gives out_of_memory.  The bytes hold no
-// value until the caller writes them.  An owner that sizes its storage from
-// data outside the program calls it in place of heap_allocate_.
+// fallible doors of foundation/alloc/Layout.h).  A layout holds no storage
+// past kMaxBlockBytes, so the door tests no bound.  A request that the
+// allocator refuses gives out_of_memory.  The bytes hold no value until the
+// caller writes them.  An owner that sizes its storage from data outside the
+// program calls it in place of heap_allocate_.
 [[nodiscard, gnu::always_inline]] inline HeapTake try_heap_allocate_(::foundation::alloc::Layout layout) noexcept {
-    std::size_t const bytes = layout.bytes().raw();
-    if (bytes > ::foundation::alloc::kMaxBlockBytes) [[unlikely]] {
-        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::layout_too_large)};
-    }
-    void* const storage = heap_try_take_words_(bytes, layout.alignment().value());
+    void* const storage = heap_try_take_words_(layout.bytes().raw(), layout.alignment().value());
     if (storage == nullptr) [[unlikely]] {
         return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
     }
@@ -141,11 +137,7 @@ using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocErr
 // of the caller, and no size from outside the program.
 [[nodiscard, gnu::always_inline]] inline HeapTake
 try_heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
-    std::size_t const bytes = layout.bytes().raw();
-    if (bytes > ::foundation::alloc::kMaxBlockBytes) [[unlikely]] {
-        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::layout_too_large)};
-    }
-    void* const storage = heap_try_take_zeroed_words_(bytes, layout.alignment().value());
+    void* const storage = heap_try_take_zeroed_words_(layout.bytes().raw(), layout.alignment().value());
     if (storage == nullptr) [[unlikely]] {
         return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
     }

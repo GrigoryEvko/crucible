@@ -71,12 +71,17 @@ void GrowText::grow_and_put_(char const* characters, std::size_t count) noexcept
     detail::owner::move_into_storage_(state_, target, next, characters, count);
 }
 
-// The next capacity is at most the maximum of the text, which is at most the
-// largest count of a View, so slots_layout_ gives its layout with no fatal
-// exit, and the door judges it against kMaxBlockBytes.
+// The next capacity is at most the maximum of the text, and above the
+// capacity, so it is above zero.  A capacity past kMaxBlockBytes has no
+// layout, so the growth gives layout_too_large for it, and the door then
+// judges only the memory of the host.
 Result<Unit, GrowRefusal> GrowText::try_grow_and_put_(char const* characters, std::size_t count) noexcept {
     std::size_t const next = detail::next_capacity_(state_.capacity, state_.size + count, state_.maximum, 1);
-    detail::HeapTake taken = detail::try_heap_allocate_(detail::slots_layout_<char>(next));
+    CRUCIBLE_TRY(layout, (::foundation::alloc::Layout::of_array<char>(ElementCount{next})
+                              .map_err([](::foundation::alloc::LayoutError /*error*/) noexcept {
+                                  return GrowRefusal::layout_too_large;
+                              })));
+    detail::HeapTake taken = detail::try_heap_allocate_(layout);
     if (taken.is_err()) [[unlikely]] {
         return err(grow_refusal_of(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory)));
     }

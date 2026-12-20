@@ -156,7 +156,7 @@ template <class Taken>
 
 // Each try mint refuses a layout from outside the program with an error, in a
 // child under an address-space limit (limited_child.h).  The two mints reach
-// each refusal of the two doors of foundation/core/Heap.h that can fail, at
+// the refusal of the two doors of foundation/core/Heap.h that can fail, at
 // the edge of kMaxBlockBytes, with no call of a detail name.  In a build with
 // a sanitizer, the doors give their error only with the option
 // allocator_may_return_null=1, which the hook of src/foundation/os/Heap.cpp
@@ -165,42 +165,37 @@ template <class Taken>
 //   - The pool of the largest plan of a region, 256 GiB at the alignment of a
 //     huge page, gives out_of_memory at the limit.
 //   - kMaxBlockBytes bytes at the alignment 1 are storage of kMaxBlockBytes
-//     bytes, no layout_too_large: the allocator gets it, and the limit
-//     refuses it with out_of_memory.
-//   - One byte more gives layout_too_large with no call of the allocator, and
-//     so does kMaxBlockBytes at the alignment 4096, whose storage adds 4095
-//     bytes.
+//     bytes, the largest layout: the allocator gets it, and the limit refuses
+//     it with out_of_memory.  The largest layout at the alignment 4096 holds
+//     4096 bytes less, so its storage of 4095 bytes more fits the bound.
+//   - One byte more, and kMaxBlockBytes at the alignment 4096, have no
+//     layout, so such a request stops at mint_layout with too_large, before a
+//     mint.
 void test_try_mints_refuse_layouts(::fixy::TestRunnerCtx const& test) {
     using ::foundation::alloc::AllocError;
     using ::foundation::alloc::kMaxBlockBytes;
+    using ::foundation::alloc::LayoutError;
     Layout const pool = layout_of(ByteCount{std::size_t{256} << 30}, Alignment{kHugePageBytes.raw()});
     Layout const largest = layout_of(ByteCount{kMaxBlockBytes}, Alignment{1});
-    Layout const past_largest = layout_of(ByteCount{kMaxBlockBytes + 1}, Alignment{1});
-    Layout const past_storage = layout_of(ByteCount{kMaxBlockBytes}, Alignment{4096});
+    Layout const largest_paged = layout_of(ByteCount{kMaxBlockBytes - 4096}, Alignment{4096});
     ::crucible::test::require_clean_exit(
-        test, ::crucible::test::run_under_limit(test, [&test, pool, largest] noexcept {
+        test, ::crucible::test::run_under_limit(test, [&test, pool, largest, largest_paged] noexcept {
             ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
             AllocError const unwritten_pool = alloc_error_of(try_mint_aligned_bytes(alloc, pool));
             AllocError const zeroed_pool = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, pool));
             AllocError const unwritten_largest = alloc_error_of(try_mint_aligned_bytes(alloc, largest));
             AllocError const zeroed_largest = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, largest));
+            AllocError const unwritten_paged = alloc_error_of(try_mint_aligned_bytes(alloc, largest_paged));
             CRUCIBLE_TEST_ASSERT(test, unwritten_pool == AllocError::out_of_memory);
             CRUCIBLE_TEST_ASSERT(test, zeroed_pool == AllocError::out_of_memory);
             CRUCIBLE_TEST_ASSERT(test, unwritten_largest == AllocError::out_of_memory);
             CRUCIBLE_TEST_ASSERT(test, zeroed_largest == AllocError::out_of_memory);
+            CRUCIBLE_TEST_ASSERT(test, unwritten_paged == AllocError::out_of_memory);
         }));
-    ::crucible::test::require_clean_exit(
-        test, ::crucible::test::run_under_limit(test, [&test, past_largest, past_storage] noexcept {
-            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-            AllocError const unwritten_past = alloc_error_of(try_mint_aligned_bytes(alloc, past_largest));
-            AllocError const zeroed_past = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, past_largest));
-            AllocError const unwritten_storage = alloc_error_of(try_mint_aligned_bytes(alloc, past_storage));
-            AllocError const zeroed_storage = alloc_error_of(try_mint_aligned_bytes_zeroed(alloc, past_storage));
-            CRUCIBLE_TEST_ASSERT(test, unwritten_past == AllocError::layout_too_large);
-            CRUCIBLE_TEST_ASSERT(test, zeroed_past == AllocError::layout_too_large);
-            CRUCIBLE_TEST_ASSERT(test, unwritten_storage == AllocError::layout_too_large);
-            CRUCIBLE_TEST_ASSERT(test, zeroed_storage == AllocError::layout_too_large);
-        }));
+    auto const past_largest = ::foundation::alloc::mint_layout(ByteCount{kMaxBlockBytes + 1}, Alignment{1});
+    auto const past_storage = ::foundation::alloc::mint_layout(ByteCount{kMaxBlockBytes}, Alignment{4096});
+    CRUCIBLE_TEST_ASSERT(test, past_largest.err().value_or(LayoutError::zero_bytes) == LayoutError::too_large);
+    CRUCIBLE_TEST_ASSERT(test, past_storage.err().value_or(LayoutError::zero_bytes) == LayoutError::too_large);
 }
 
 // fill writes its value into each byte, and the const View reads them.  A

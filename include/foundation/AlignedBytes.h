@@ -280,8 +280,8 @@ struct AlignedBytesState {
 
 // The fields of a block of the layout, with the storage from the door of the
 // kind that can fail, or the AllocError of the door (the fallible doors of
-// foundation/alloc/Layout.h).  The door judges the unaligned storage, so a
-// layout whose storage passes kMaxBlockBytes gives layout_too_large.  A free
+// foundation/alloc/Layout.h).  The unaligned storage of a layout holds the
+// facts of a layout, so the door gets no request past kMaxBlockBytes.  A free
 // function, so the state stays a plain aggregate with no door of its own.
 // Complexity: one allocation.
 [[nodiscard]] CRUCIBLE_INLINE Result<AlignedBytesState, ::foundation::alloc::AllocError>
@@ -509,9 +509,9 @@ template <class Marker>
 
 // The try form of mint_aligned_bytes, for a layout from data outside the
 // program: the block, or the AllocError of its storage (the fallible doors of
-// foundation/alloc/Layout.h).  Storage past kMaxBlockBytes gives
-// layout_too_large, and a refused request gives out_of_memory.  Complexity:
-// one allocation, and no write of a byte.
+// foundation/alloc/Layout.h).  A request past kMaxBlockBytes has no layout,
+// so it stops at mint_layout, and a refused request gives out_of_memory.
+// Complexity: one allocation, and no write of a byte.
 template <class Marker>
     requires CanMintAlignedBytes<Marker>
 [[nodiscard]] CRUCIBLE_INLINE core::Result<UnwrittenBytes, ::foundation::alloc::AllocError>
