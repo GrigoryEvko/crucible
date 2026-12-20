@@ -278,7 +278,11 @@ int main() {
     bench::add_report(reports, bench::run("destroy() (no-op, never init'd)", [&] {
                           PoolAllocator pool;
                           pool.destroy();
-                          bench::do_not_optimize(pool);
+                          // The count of bytes after the destroy, and not the
+                          // bytes of the pool: the pool holds the tag of the
+                          // sum of its block, and a sink of its bytes would
+                          // be a byte route into the tag.
+                          bench::do_not_optimize(pool.pool_bytes());
                       }));
 
     bench::add_report(reports, [&] {
@@ -305,7 +309,7 @@ int main() {
             {
                 auto pv = pool.mint_initialized_view(kVigilForeground);
                 auto old = pool.detach(pv);
-                bench::do_not_optimize(old.size());
+                bench::do_not_optimize(PoolAllocator::bytes_of(old).size());
                 pool.init(::foundation::effects::testing::test().alloc, plan_b).expect("the host gives the pool");
             }
             // The detached bytes go back to the heap at the end of the scope.

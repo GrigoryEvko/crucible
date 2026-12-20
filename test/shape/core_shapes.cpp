@@ -1100,12 +1100,12 @@ namespace {
 // inline and has two calls in a unit stays out of line at -O1, as it does in
 // a caller at its inline budget at -O3.  Its result then goes through memory
 // one word at a time, and a caller that reads two fields with one 16-byte
-// load waits for a store forward that cannot occur.  The two layouts can
-// swap with no change of the result.
-[[gnu::used]] std::size_t aligned_bytes_mint_two(foundation::core::Alloc alloc, fixy::Layout first,
-                                                 fixy::Layout second) noexcept {
-    foundation::UnwrittenBytes const one = foundation::mint_aligned_bytes(alloc, first);
-    foundation::UnwrittenBytes const two = foundation::mint_aligned_bytes(alloc, second);
+// load waits for a store forward that cannot occur.  The two counts can swap
+// with no change of the result.
+[[gnu::used]] std::size_t aligned_bytes_mint_two(foundation::core::Alloc alloc, fixy::BlockBytes<64> first,
+                                                 fixy::BlockBytes<64> second) noexcept {
+    foundation::UnwrittenBytes<64> const one = foundation::mint_aligned_bytes(alloc, first);
+    foundation::UnwrittenBytes<64> const two = foundation::mint_aligned_bytes(alloc, second);
     return one.size() + two.size();
 }
 
@@ -1114,7 +1114,7 @@ namespace {
 // each window against the block and compares the pair, and the body writes
 // value into the first element of each window that holds one.  The two
 // windows can swap with no change of the result.
-[[gnu::used]] bool aligned_bytes_two_windows(foundation::AlignedBytes& block, foundation::ByteWindow first,
+[[gnu::used]] bool aligned_bytes_two_windows(foundation::AlignedBytes<64>& block, foundation::ByteWindow first,
                                              foundation::ByteWindow second, float value) noexcept {
     fixy::FixedList<foundation::ByteWindow, 2> windows{};
     static_cast<void>(windows.append(first).is_ok());
@@ -1135,7 +1135,7 @@ namespace {
 // window as an argument.  The body writes value into the first element of
 // each window that holds one.  The two windows can swap with no change of
 // the result.
-[[gnu::used]] bool aligned_bytes_two_windows_static(foundation::AlignedBytes& block,
+[[gnu::used]] bool aligned_bytes_two_windows_static(foundation::AlignedBytes<64>& block,
                                                     fixy::FixedArray<foundation::ByteWindow, 2> const& windows,
                                                     float value) noexcept {
     auto const write_first = [value](auto first_view, auto second_view) noexcept {
@@ -2755,15 +2755,15 @@ struct RawOwnerWords final {
 [[gnu::noipa]] void hold_block(void* /*block*/) noexcept {}
 
 // The storage of a block holds its bytes rounded up to the alignment, and
-// alignment - 1 bytes more (the storage of foundation/AlignedBytes.h).  Each
-// address goes to hold_block, so the compiler keeps the two malloc and free
-// pairs.  With no use of the addresses, it removes each pair.
-[[gnu::used]] std::size_t aligned_bytes_mint_two_raw(std::size_t first_bytes, std::size_t first_alignment,
-                                                     std::size_t second_bytes, std::size_t second_alignment) noexcept {
-    std::size_t const first_rounded = (first_bytes + (first_alignment - 1)) & ~(first_alignment - 1);
-    std::size_t const second_rounded = (second_bytes + (second_alignment - 1)) & ~(second_alignment - 1);
-    void* const one = __builtin_malloc(first_rounded + (first_alignment - 1));
-    void* const two = __builtin_malloc(second_rounded + (second_alignment - 1));
+// alignment - 1 bytes more (the storage of foundation/AlignedBytes.h), at
+// the alignment 64 of the family probe.  Each address goes to hold_block, so
+// the compiler keeps the two malloc and free pairs.  With no use of the
+// addresses, it removes each pair.
+[[gnu::used]] std::size_t aligned_bytes_mint_two_raw(std::size_t first_bytes, std::size_t second_bytes) noexcept {
+    std::size_t const first_rounded = (first_bytes + 63) & ~std::size_t{63};
+    std::size_t const second_rounded = (second_bytes + 63) & ~std::size_t{63};
+    void* const one = __builtin_malloc(first_rounded + 63);
+    void* const two = __builtin_malloc(second_rounded + 63);
     hold_block(one);
     hold_block(two);
     __builtin_free(two);
@@ -2771,12 +2771,11 @@ struct RawOwnerWords final {
     return first_bytes + second_bytes;
 }
 
-// The fields of a named block: its storage, its count of bytes and its
-// alignment (the storage of foundation/AlignedBytes.h).
+// The fields of a named block at the alignment 64: its storage and its count
+// of bytes (the storage of foundation/AlignedBytes.h).
 struct RawBlock final {
     std::uint8_t* storage;
     std::size_t bytes;
-    std::size_t alignment;
 };
 
 // A window of a block: the offset of its first byte and its count of bytes.
@@ -2794,8 +2793,7 @@ struct RawByteWindow final {
     std::uint8_t* const base =
         block.storage == nullptr
             ? nullptr
-            : block.storage
-                  + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & (block.alignment - 1));
+            : block.storage + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & 63);
     if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
     if (first.length % sizeof(float) != 0) return false;
     if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;
@@ -2821,8 +2819,7 @@ struct RawByteWindow final {
     std::uint8_t* const base =
         block.storage == nullptr
             ? nullptr
-            : block.storage
-                  + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & (block.alignment - 1));
+            : block.storage + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & 63);
     if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
     if (first.length % sizeof(float) != 0) return false;
     if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;

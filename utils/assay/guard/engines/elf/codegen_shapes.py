@@ -973,7 +973,7 @@ PROBES: tuple[Probe, ...] = (
         "with_mut_windows of two windows of a block is the raw form of two pointer windows: for each window the "
         "compare with the bytes of the block, the test of a whole count of floats and the test of the alignment, then "
         "the four compares of the pair and the store of the body into each window.  The block moves into the frame "
-        "and back, so its three words are read, emptied and written again, and the write back tests the name of the "
+        "and back, so its two words are read, emptied and written again, and the write back tests the name of the "
         "caller, with a call of the release door when the body put a block there.  The list of the "
         "views lives in the frame, because the body takes it by reference, so the function takes the canary of the "
         "stack protector.  The start of the lifetime of each window keeps the checks of start_as_array, with a "

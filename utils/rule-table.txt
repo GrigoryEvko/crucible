@@ -1355,13 +1355,13 @@ witness <foundation/core/CallRef.h> private | foundation::core::ErasedAddress | 
 # builds, so each block comes through mint_aligned_bytes or
 # mint_aligned_bytes_zeroed, and each AlignedBytes of written bytes through a
 # door of an UnwrittenBytes.
-witness <foundation/AlignedBytes.h> no-match | foundation::AlignedBytes | foundation::AlignedBytes{forge::rvalue<unsigned long>(), forge::rvalue<unsigned long>()}
-witness <foundation/AlignedBytes.h> no-match | foundation::UnwrittenBytes | foundation::UnwrittenBytes{forge::rvalue<unsigned long>(), forge::rvalue<unsigned long>()}
+witness <foundation/AlignedBytes.h> no-match | foundation::AlignedBytes<64> | foundation::AlignedBytes<64>{forge::rvalue<unsigned long>(), forge::rvalue<unsigned long>()}
+witness <foundation/AlignedBytes.h> no-match | foundation::UnwrittenBytes<64> | foundation::UnwrittenBytes<64>{forge::rvalue<unsigned long>(), forge::rvalue<unsigned long>()}
 witness <foundation/AlignedBytes.h> private | foundation::detail::AlignedBytesKey | foundation::detail::AlignedBytesKey{}
 # A keyed block comes only from its maker inside the mint of a keyed owner,
 # with its key, so no caller makes a keyed block with no key.  Its constructor
 # takes the proof of the brand that only the mint makes.
-witness <foundation/AlignedBytes.h> no-match | foundation::KeyedBytes<forge::brand> | foundation::KeyedBytes<forge::brand>{forge::rvalue<foundation::AlignedBytes>()}
+witness <foundation/AlignedBytes.h> no-match | foundation::KeyedBytes<forge::brand, 64> | foundation::KeyedBytes<forge::brand, 64>{forge::rvalue<foundation::AlignedBytes<64>>()}
 # The proof of the brand of a mint of a keyed owner: only the mint makes one,
 # so no maker builds an owner outside a mint (foundation/core/KeyedMint.h).
 witness <foundation/core/KeyedMint.h> private | foundation::core::MintedBrand<forge::brand> | foundation::core::MintedBrand<forge::brand>{}
@@ -1380,7 +1380,7 @@ witness <foundation/core/Owner.h> private | foundation::core::detail::OwnerRunKe
 # Only the Owner of a core builds the core, so no class on the core of
 # another owner writes a state that the end of the core then releases.  The
 # core of a block names a state of a detail namespace, as each state is.
-witness <foundation/AlignedBytes.h> private | foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes> | foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes>{}
+witness <foundation/AlignedBytes.h> private | foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>> | foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>>{}
 # The doors of the owners above Region.h hold static members only, so no
 # caller builds a door, and only the owner of each reaches its members.
 witness <foundation/core/List.h> deleted | foundation::core::FixedListSlotsDoor | foundation::core::FixedListSlotsDoor{}

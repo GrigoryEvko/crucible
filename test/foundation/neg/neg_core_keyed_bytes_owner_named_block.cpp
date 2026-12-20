@@ -9,9 +9,7 @@
 
 int main() {
     ::foundation::AlignedBytes block = ::foundation::mint_aligned_bytes_zeroed(
-        ::foundation::effects::testing::test().alloc,
-        ::foundation::alloc::mint_layout(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64})
-            .expect("a layout"));
+        ::foundation::effects::testing::test().alloc, ::foundation::alloc::BlockBytes<64>::constant<64>());
     auto keyed = ::foundation::core::mint_keyed(::foundation::keyed_bytes_owner, block);
     return keyed.size() == 64 ? 0 : 1;
 }

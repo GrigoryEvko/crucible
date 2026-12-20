@@ -7,7 +7,7 @@
 
 int main() {
     auto bytes = ::foundation::mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc,
-                                                         ::foundation::alloc::Layout::of<unsigned long>())
+                                                         ::foundation::alloc::BlockBytes<8>::constant<8>())
                      .view();
     return static_cast<int>(bytes.size());
 }

@@ -11,10 +11,8 @@
 
 int main() {
     namespace core = ::foundation::core;
-    auto block = ::foundation::mint_aligned_bytes(
-                     ::foundation::effects::testing::test().alloc,
-                     ::foundation::alloc::mint_layout(core::ByteCount{64}, ::foundation::alloc::Alignment{64})
-                         .expect("the fixture gives a layout"))
+    auto block = ::foundation::mint_aligned_bytes(::foundation::effects::testing::test().alloc,
+                                                  ::foundation::alloc::BlockBytes<64>::constant<64>())
                      .fill(std::uint8_t{7});
     ::foundation::ByteWindow const first{core::side_as<core::side::WindowStart>(core::ByteCount{0}),
                                          core::side_as<core::side::WindowLength>(core::ByteCount{8})};

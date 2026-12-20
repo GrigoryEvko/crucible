@@ -2638,10 +2638,10 @@ foundation_neg_compile_test(neg_swiss_table_buffer_view_of_temporary
 # full expression gives back is deleted.
 foundation_test(test_aligned_bytes)
 foundation_neg_compile_test(neg_aligned_bytes_without_allocation_marker
-  "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
+  "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 8>\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_aligned_bytes_view_of_temporary
-  "use of deleted function .void foundation::AlignedBytes::view\\(\\) &&."
+  "use of deleted function .void foundation::AlignedBytes<Align>::view\\(\\) && \\[with long unsigned int Align = 8\\]."
   "a view of a temporary AlignedBytes points into a block that the full expression gives back")
 # with_mut_windows lends its ViewMuts for the call of the body only, and it
 # takes the block by move, so a body opens no second frame of the block.
@@ -2649,7 +2649,7 @@ foundation_neg_compile_test(neg_aligned_bytes_window_view_leaves_frame
   "use of deleted function .void foundation::with_mut_windows"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
 foundation_neg_compile_test(neg_aligned_bytes_windows_of_named_block
-  "use of deleted function .void foundation::with_mut_windows\\(AlignedBytes&, const core::FixedArray<ByteWindow, N>&, Body&&\\)"
+  "use of deleted function .void foundation::with_mut_windows\\(AlignedBytes<Align>&, const core::FixedArray<ByteWindow, N>&, Body&&\\)"
   "with_mut_windows takes the block into its frame and gives it back after the Result")
 # The static form over a FixedArray of windows has the same gates: a body
 # result that names the brand of the frame, and more windows than the check
@@ -2672,16 +2672,16 @@ foundation_neg_compile_test(neg_aligned_bytes_static_windows_too_many
 # of its windows.  The maker of a keyed block takes the block only by move.  A
 # keyed block takes no assignment, so no code ends its bytes under a frame.
 foundation_neg_compile_test(neg_core_keyed_bytes_moved_in_its_frame
-  "use of deleted function .void foundation::KeyedBytes<Brand>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
+  "use of deleted function .void foundation::KeyedBytes<Brand, Align>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 foundation_neg_compile_test(neg_core_keyed_windows_nested
-  "use of deleted function .void foundation::KeyedBytes<Brand>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
+  "use of deleted function .void foundation::KeyedBytes<Brand, Align>::with_mut_windows\\(const foundation::core::FixedArray<foundation::ByteWindow, N>&, Body&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 foundation_neg_compile_test(neg_core_keyed_bytes_assigned
   "use of deleted function .foundation::KeyedBytes<.*>& foundation::KeyedBytes<.*>::operator=\\(foundation::KeyedBytes<.*>&&\\)."
   "a holder does not move, so a body of a door finds no second holder of its storage")
 foundation_neg_compile_test(neg_core_keyed_bytes_owner_named_block
-  "no matching function for call to .mint_keyed\\(const foundation::KeyedBytesOwner&, foundation::AlignedBytes&\\)."
+  "no matching function for call to .mint_keyed\\(const foundation::KeyedBytesOwner&, foundation::AlignedBytes<64>&\\)."
   "keyed_bytes_owner takes the block into the keyed block: pass std::move\\(block\\)")
 # A tested window starts its elements with no check, so only the tests of the
 # static form make one: its constructor from a first byte and a count is
@@ -2735,18 +2735,18 @@ foundation_neg_compile_test(neg_slot_count_below_type_alignment
   "template constraint failure for .template<class T, long unsigned int Align>  requires  SlotLayoutShape<T, Align> class foundation::alloc::SlotCount."
   "the expression .Align >= alignof \\(T\\) \\[with Align = 4; T = long unsigned int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_aligned_bytes_zeroed_without_allocation_marker
-  "no matching function for call to .mint_aligned_bytes_zeroed\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
+  "no matching function for call to .mint_aligned_bytes_zeroed\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 8>\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
 # The bytes of a new block hold no value, so the block has no view until a
 # door writes each byte.
 foundation_neg_compile_test(neg_aligned_bytes_unwritten_view
-  "use of deleted function .void foundation::UnwrittenBytes::view\\(\\) const."
+  "use of deleted function .void foundation::UnwrittenBytes<Align>::view\\(\\) const \\[with long unsigned int Align = 8\\]."
   "the bytes of an UnwrittenBytes hold no value: fill or write them first")
 # The lease of a write is a local of the door, so the door refuses a writer
 # that captures by reference an Option of a View, and the store twin gives the
 # reason.
 foundation_neg_compile_test(neg_aligned_bytes_write_keeps_a_view
-  "use of deleted function .void foundation::UnwrittenBytes::write\\(Writer\\) &&"
+  "use of deleted function .void foundation::UnwrittenBytes<Align>::write\\(Writer\\) &&"
   "a body of a frame door stores no borrow outside the frame")
 
 # ── The thread-local cell ─────────────────────────────────────────────

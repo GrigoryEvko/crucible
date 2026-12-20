@@ -357,7 +357,7 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `mint_aligned_bytes` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 4 |
-| `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 10 |
+| `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 13 |
 | `mint_shift_count` | `include/foundation/Simd.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_slot_offset` | `include/foundation/SlotCell.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_slot_rows` | `include/foundation/SlotRows.h` | Y | - | Y | Y | token | · | HS14: 2 |
@@ -368,7 +368,7 @@ that the axis does not apply to the row.
 |---|---|---|---|---|---|---|---|---|
 | `mint_alignment` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_epoch_arena` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 31 |
-| `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 11 |
+| `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_node_span` | `include/foundation/alloc/Spans.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_record_lease` | `include/foundation/alloc/RecordLease.h` | Y | - | Y | Y | token | · | HS14: 2 |

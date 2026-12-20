@@ -170,10 +170,17 @@ struct ExternalWindow {
     BlockPosition block{0};
 };
 
+// The alignment of the first byte of a block of external slots: one cache
+// line.  The window of a slot in a block checks the alignment of its element.
+inline constexpr size_t kExternalBlockAlignment = 64;
+
+// A block of external slots.
+using ExternalBlock = ::foundation::AlignedBytes<kExternalBlockAlignment>;
+
 // The blocks of some external slots and the window of each slot, for
 // with_external_blocks.  One block can hold many slots.
 struct ExternalBlocks {
-    ::fixy::HeapArray<::foundation::AlignedBytes> blocks{};
+    ::fixy::HeapArray<ExternalBlock> blocks{};
     ::fixy::HeapArray<ExternalWindow> windows{};
 };
 
@@ -475,7 +482,7 @@ public:
         // Detaching empties the pool, which makes the view stale, but it goes
         // out of scope before anything touches the pool again.
         auto pv = pool_.initialized_view_();
-        const ::foundation::AlignedBytes old_pool = pool_.detach(pv);
+        const PoolAllocator::PoolBytes old_pool = pool_.detach(pv);
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         // A refusal here finds the engine clear, the pool empty, the plan and
@@ -495,7 +502,7 @@ public:
         // never a region whose lease ended.
         migrate_prefix_slots_(
             *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays"), *alt,
-            old_pool.view(), div_pos);
+            PoolAllocator::bytes_of(old_pool), div_pos);
 
         // The guard takes the lease of the new region first, and then ends the
         // lease of the old one (the life of a region of crucible/HeldRegions.h).
@@ -725,8 +732,7 @@ private:
             [this, &plan, &held](const ExternalWindow& window) noexcept -> ::fixy::Result<::fixy::Unit, ViewRefusal> {
                 if (window.block.raw() >= held.blocks.size()) [[unlikely]]
                     return ::fixy::err(ViewRefusal::NoBlock);
-                ::foundation::AlignedBytes block =
-                    held.blocks.exchange(window.block.raw(), ::foundation::AlignedBytes{});
+                ExternalBlock block = held.blocks.exchange(window.block.raw(), ExternalBlock{});
                 const ::fixy::Result<::fixy::Unit, ViewRefusal> registered =
                     register_bytes_(plan, window.slot, block.view(), window.offset);
                 static_cast<void>(held.blocks.exchange(window.block.raw(), std::move(block)));
@@ -1088,7 +1094,7 @@ private:
     ::fixy::Ref<HeldRegions> table_;  // offset 96
     // The three columns of the pool take bytes 24 to 71 of it, so they take
     // bytes 128 to 175 of this object: one cache line.
-    PoolAllocator pool_;  // 80 bytes, offset 104
+    PoolAllocator pool_;  // 96 bytes, offset 104
     // Guard of an activation
     //   region_ is the region that the context replays, and guard_ is the
     //   holder of its lease in the table, or none of the two while the context
@@ -1099,16 +1105,17 @@ private:
     //   three doors activate, switch_region and deactivate change the two, each
     //   through a lease change of the guard (hold_guard_, lend_guard_ and
     //   drop_guard_), which changes the lease, then the region, and then binds
-    //   the engine to the region of the lease.  The region takes bytes 184 to
-    //   191, on the line of the columns of the pool.
-    ConstRegionLink region_{};  // offset 184
-    HeldRegions::Holder guard_{};  // 16 bytes, offset 192
+    //   the engine to the region of the lease.  Only an activation, a switch
+    //   and the list of the external reads read the region, so it stands after
+    //   the pool, past the line of the columns.
+    ConstRegionLink region_{};  // offset 200
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 208
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 208
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
     // The count of the activations and switches whose pool the host refused
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
-    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 216
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1337,9 +1344,16 @@ public:
             [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
                 PoolAllocator& pool = context.pool_;
                 [[maybe_unused]] auto const lend = pool.lends_.lend();
-                auto [written, block] =
-                    ::foundation::with_mut_windows<T>(std::move(pool.pool_), windows, static_cast<Body&&>(body));
-                pool.pool_ = std::move(block);
+                // The block of either alignment moves into the frame door, and
+                // the arm puts it back in the pool after body.
+                PoolAllocator::PoolBytes held = std::move(pool.pool_);
+                auto lend_windows = [&pool, &windows, &body](auto block) noexcept {
+                    auto [answer, given] =
+                        ::foundation::with_mut_windows<T>(std::move(block), windows, static_cast<Body&&>(body));
+                    pool.pool_ = PoolAllocator::PoolBytes{std::move(given)};
+                    return std::move(answer);
+                };
+                auto written = std::move(held).match(lend_windows, lend_windows);
                 return std::move(written).map_err([](::foundation::WindowRefusal refusal) noexcept {
                     return CrucibleContext::output_refusal_of_(refusal);
                 });

@@ -23,10 +23,8 @@ int main() {
     namespace core = ::foundation::core;
     auto block =
         core::mint_keyed(::foundation::keyed_bytes_owner,
-                         ::foundation::mint_aligned_bytes_zeroed(
-                             ::foundation::effects::testing::test().alloc,
-                             ::foundation::alloc::mint_layout(core::ByteCount{64}, ::foundation::alloc::Alignment{64})
-                                 .expect("the fixture gives a layout")));
+                         ::foundation::mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc,
+                                                                 ::foundation::alloc::BlockBytes<64>::constant<64>()));
     end_through_assignment(block, block);
     return block.size() == 64 ? 0 : 1;
 }

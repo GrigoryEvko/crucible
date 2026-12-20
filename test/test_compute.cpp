@@ -29,11 +29,11 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
-// The layout of count floats at an alignment of 64.
-[[nodiscard]] ::fixy::Layout make_float_layout(::fixy::ElementCount count) {
-    return ::fixy::mint_layout(::fixy::ByteCount{count.raw() * sizeof(float)},
-                               ::fixy::mint_alignment(::fixy::ByteCount{64}).expect("64 is a power of two"))
-        .expect("a block of floats of the test is a layout");
+// The count of the bytes of count floats at the alignment of an external
+// block.
+[[nodiscard]] ::fixy::BlockBytes<crucible::kExternalBlockAlignment> make_float_bytes(::fixy::ElementCount count) {
+    return ::fixy::BlockBytes<crucible::kExternalBlockAlignment>::check(count.raw() * sizeof(float))
+        .expect("a block of floats of the test is a count of bytes");
 }
 
 // A block of count floats on the host, each drawn from the Philox stream of
@@ -41,11 +41,11 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 // of the block of the counter i, so each run and each host draws the same
 // floats.
 template <std::uint64_t Key>
-[[nodiscard]] ::foundation::AlignedBytes make_weights(::fixy::ElementCount count) {
+[[nodiscard]] ::crucible::ExternalBlock make_weights(::fixy::ElementCount count) {
     using Start = ::foundation::core::side::WindowStart;
     using Length = ::foundation::core::side::WindowLength;
-    ::foundation::AlignedBytes block =
-        ::foundation::mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc, make_float_layout(count));
+    ::crucible::ExternalBlock block =
+        ::foundation::mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc, make_float_bytes(count));
     ::fixy::FixedList<::foundation::ByteWindow, 1> windows{};
     CRUCIBLE_TEST_ASSERT(kTest, windows
                                     .append(::foundation::ByteWindow{
@@ -153,9 +153,9 @@ int main() {
 
     // A fixed key for each block, so the same numbers flow through on every
     // run and the reference comparison below is reproducible.
-    ::foundation::AlignedBytes x_block = make_weights<42>(::fixy::ElementCount{BATCH * IN_DIM});
-    ::foundation::AlignedBytes w1_block = make_weights<43>(::fixy::ElementCount{IN_DIM * HIDDEN});
-    ::foundation::AlignedBytes w2_block = make_weights<44>(::fixy::ElementCount{HIDDEN * OUT_DIM});
+    ::crucible::ExternalBlock x_block = make_weights<42>(::fixy::ElementCount{BATCH * IN_DIM});
+    ::crucible::ExternalBlock w1_block = make_weights<43>(::fixy::ElementCount{IN_DIM * HIDDEN});
+    ::crucible::ExternalBlock w2_block = make_weights<44>(::fixy::ElementCount{HIDDEN * OUT_DIM});
 
     // An external slot brings its own memory, registered separately,
     // and lives for the whole iteration.  An internal slot is given an
@@ -340,7 +340,7 @@ int main() {
         for (int iter = 0; iter < 100; iter++)
             run_iteration(scoped);
     };
-    ExternalBlocks blocks{.blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
+    ExternalBlocks blocks{.blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
                               test.alloc, ::fixy::ElementCount{3},
                               [&x_block, &w1_block, &w2_block](std::size_t position) noexcept {
                                   return std::move(position == 0 ? x_block : position == 1 ? w1_block : w2_block);
@@ -354,9 +354,9 @@ int main() {
         return answer.is_ok();
     });
     CRUCIBLE_TEST_ASSERT(kTest, replayed == ::fixy::some(true) && blocks.blocks.size() == 3);
-    x_block = blocks.blocks.exchange(0, ::foundation::AlignedBytes{});
-    w1_block = blocks.blocks.exchange(1, ::foundation::AlignedBytes{});
-    w2_block = blocks.blocks.exchange(2, ::foundation::AlignedBytes{});
+    x_block = blocks.blocks.exchange(0, ::crucible::ExternalBlock{});
+    w1_block = blocks.blocks.exchange(1, ::crucible::ExternalBlock{});
+    w2_block = blocks.blocks.exchange(2, ::crucible::ExternalBlock{});
 
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 100);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);

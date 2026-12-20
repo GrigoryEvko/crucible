@@ -36,11 +36,10 @@ constexpr std::size_t kBlockBytes = 4096;
 }
 
 // A block of kBlockBytes bytes with the pattern.
-[[nodiscard]] ::foundation::AlignedBytes patterned_block() noexcept {
+[[nodiscard]] ::foundation::AlignedBytes<64> patterned_block() noexcept {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::foundation::AlignedBytes block = ::foundation::mint_aligned_bytes_zeroed(
-        alloc, ::foundation::alloc::mint_layout(core::ByteCount{kBlockBytes}, ::foundation::alloc::Alignment{64})
-                   .expect("a block of 4096 bytes at 64 is a layout"));
+    ::foundation::AlignedBytes<64> block =
+        ::foundation::mint_aligned_bytes_zeroed(alloc, ::foundation::alloc::BlockBytes<64>::constant<kBlockBytes>());
     std::size_t position = 0;
     for (std::uint8_t& byte : block.view()) {
         byte = pattern_at(position);

@@ -3892,11 +3892,11 @@
       "header": "foundation/core/CallRef.h"
     },
     {
-      "type": "foundation::AlignedBytes",
+      "type": "foundation::AlignedBytes<64>",
       "header": "foundation/AlignedBytes.h"
     },
     {
-      "type": "foundation::UnwrittenBytes",
+      "type": "foundation::UnwrittenBytes<64>",
       "header": "foundation/AlignedBytes.h"
     },
     {
@@ -3904,7 +3904,7 @@
       "header": "foundation/AlignedBytes.h"
     },
     {
-      "type": "foundation::KeyedBytes<forge::brand>",
+      "type": "foundation::KeyedBytes<forge::brand, 64>",
       "header": "foundation/AlignedBytes.h"
     },
     {
@@ -3932,7 +3932,7 @@
       "header": "foundation/core/Owner.h"
     },
     {
-      "type": "foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes>",
+      "type": "foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>>",
       "header": "foundation/AlignedBytes.h"
     },
     {

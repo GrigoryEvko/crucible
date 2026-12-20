@@ -158,8 +158,7 @@ void sum_segments_into_offsets() {
         ::foundation::ByteWindow{::foundation::core::side_as<Start>(ByteCount{sizeof(std::size_t)}),
                                  ::foundation::core::side_as<Length>(ByteCount{2 * sizeof(double)})}};
     ::foundation::AlignedBytes block = ::foundation::mint_aligned_bytes_zeroed(
-        tree::test_alloc(),
-        ::foundation::alloc::mint_layout(ByteCount{64}, ::foundation::alloc::Alignment{64}).expect("a layout"));
+        tree::test_alloc(), ::foundation::alloc::BlockBytes<64>::constant<64>());
     auto [written, back] =
         ::foundation::with_mut_windows<std::size_t>(std::move(block), words, [](auto offsets) noexcept {
             std::size_t position = 0;

@@ -676,12 +676,8 @@ static void test_slot_views() {
                                     }));
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr<char>(pool.slot_ptr(SlotId{2}, pv)) == host_ptr<char>(pool.pool_base()) + 512);
 
-    ::fixy::Layout const layout =
-        ::fixy::mint_layout(::fixy::ByteCount{64},
-                            ::fixy::mint_alignment(::fixy::ByteCount{64}).expect("64 is a power of two"))
-            .expect("64 bytes at an alignment of 64 is a layout");
-    ::foundation::AlignedBytes owner =
-        ::foundation::mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc, layout);
+    ::foundation::AlignedBytes owner = ::foundation::mint_aligned_bytes_zeroed(
+        ::foundation::effects::testing::test().alloc, ::fixy::BlockBytes<64>::constant<64>());
 
     // A registration by address alone gives the slot no bytes.
     pool.register_external(
@@ -743,8 +739,8 @@ static void test_lent_pool_refuses_a_change() {
         [] noexcept {
             static_cast<void>(change_the_lent_pool([] noexcept {
                 auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
-                ::foundation::AlignedBytes const bytes = g_lent_pool.detach(pv);
-                static_cast<void>(bytes.size());
+                crucible::PoolAllocator::PoolBytes const bytes = g_lent_pool.detach(pv);
+                static_cast<void>(crucible::PoolAllocator::bytes_of(bytes).size());
             }));
         },
         refusal);

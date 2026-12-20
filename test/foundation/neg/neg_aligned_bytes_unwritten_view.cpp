@@ -11,7 +11,7 @@
 
 int main() {
     ::foundation::UnwrittenBytes block = ::foundation::mint_aligned_bytes(
-        ::foundation::effects::testing::test().alloc, ::foundation::alloc::Layout::of<unsigned long>());
+        ::foundation::effects::testing::test().alloc, ::foundation::alloc::BlockBytes<8>::constant<8>());
     unsigned sum = 0;
     for (std::uint8_t const byte : block.view()) {
         sum += byte;

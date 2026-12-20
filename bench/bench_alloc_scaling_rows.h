@@ -522,7 +522,7 @@ struct BaseAdapter {
     static constexpr AllocatorKind kind = AllocatorKind::base;
 
     template <BlockAlignment Align>
-    using Block = decltype(::foundation::mint_aligned_bytes(bench_alloc(), ::fixy::Layout::of<std::uint8_t>()));
+    using Block = ::foundation::UnwrittenBytes<alignment_bytes(Align)>;
 
     template <BlockAlignment Align>
     using Written = ::fixy::HeapArray<std::uint8_t, alignment_bytes(Align)>;
@@ -530,11 +530,15 @@ struct BaseAdapter {
     template <std::size_t Size>
     using Constant = ::fixy::Hole<Size, alignment_bytes(BlockAlignment::natural)>;
 
+    // A request of a row is a number that the row draws, so it becomes a
+    // count of bytes at its boundary, as a number from outside the program
+    // does in product code: one compare of the check, and no test of a
+    // layout.  The mint then tests nothing.
     template <BlockAlignment Align>
     [[nodiscard, gnu::always_inline]] static Block<Align> allocate(ByteCount bytes) noexcept {
-        ::fixy::Layout const layout = ::fixy::mint_layout(bytes, ::fixy::Alignment{alignment_bytes(Align)})
-                                          .expect("each request of a row is a layout");
-        return ::foundation::mint_aligned_bytes(bench_alloc(), layout);
+        ::fixy::BlockBytes<alignment_bytes(Align)> const count =
+            ::fixy::BlockBytes<alignment_bytes(Align)>::check(bytes.raw()).expect("each request of a row is a count");
+        return ::foundation::mint_aligned_bytes(bench_alloc(), count);
     }
 
     template <class Owner>

@@ -14,7 +14,7 @@
 
 int main() {
     ::foundation::UnwrittenBytes block = ::foundation::mint_aligned_bytes(
-        ::foundation::effects::testing::test().alloc, ::foundation::alloc::Layout::of<unsigned long>());
+        ::foundation::effects::testing::test().alloc, ::foundation::alloc::BlockBytes<8>::constant<8>());
     ::foundation::core::Option<::foundation::core::View<std::uint8_t const>> kept{::foundation::core::none};
     ::foundation::AlignedBytes const bytes =
         std::move(block).write([&kept](::foundation::core::WriteLease<std::uint8_t>& lease) noexcept {

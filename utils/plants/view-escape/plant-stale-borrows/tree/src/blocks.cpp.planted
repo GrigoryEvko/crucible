@@ -17,7 +17,7 @@ public:
     int const& at(unsigned long position) const& noexcept;
 
 private:
-    AlignedBytes bytes_{};
+    AlignedBytes<64> bytes_;
     int count_ = 0;
 };
 

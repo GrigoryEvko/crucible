@@ -476,11 +476,10 @@ static void test_external_slots() {
     ::fixy::check::pass(kTest, "  test_external_slots: PASSED\n");
 }
 
-// The layout of a block of external bytes: 64 bytes at an alignment of 64.
-static ::fixy::Layout make_external_layout() {
-    return ::fixy::mint_layout(::fixy::ByteCount{64},
-                               ::fixy::mint_alignment(::fixy::ByteCount{64}).expect("64 is a power of two"))
-        .expect("64 bytes at an alignment of 64 is a layout");
+// The count of a block of external bytes: 64 bytes at the alignment of an
+// external block.
+static ::fixy::BlockBytes<crucible::kExternalBlockAlignment> make_external_bytes() {
+    return ::fixy::BlockBytes<crucible::kExternalBlockAlignment>::constant<64>();
 }
 
 // A region of two ops and two slots.  Op 0 reads slot 1 and writes slot 0,
@@ -520,7 +519,7 @@ static void test_register_external_refusals() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> external_region = make_region_reading_slot_one(arena, true, SchemaHash{51});
     const crucible::DagRef<RegionNode> pooled_region = make_region_reading_slot_one(arena, false, SchemaHash{51});
-    ::foundation::AlignedBytes owner = ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_layout());
+    ::crucible::ExternalBlock owner = ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_bytes());
     const ::fixy::RunAddress given = ::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes");
     const crucible::TensorData data{given, crucible::kHostDevice};
 
@@ -586,7 +585,7 @@ static void test_external_reads_follow_the_region() {
     const crucible::DagRef<RegionNode> pooled_alternate = make_region_reading_slot_one(arena, false, SchemaHash{52});
 
     // Two live ops of one input, each with its own data.
-    ::foundation::AlignedBytes owner = ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_layout());
+    ::crucible::ExternalBlock owner = ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_bytes());
     const ::fixy::RunAddress first_data = ::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes");
     const ::fixy::RunAddress second_data =
         ::fixy::mint_run_address(owner.view(), 32).expect("the block holds 64 bytes");
@@ -923,20 +922,20 @@ static crucible::ExternalWindow make_window(SlotId slot, ::fixy::ByteCount offse
 // body, and it comes back to its name.
 template <class Body>
 [[nodiscard]] static auto in_block_scope(crucible::CompiledScope& scope, crucible::ExternalWindow const& window,
-                                         ::foundation::AlignedBytes& block, Body&& body) noexcept {
+                                         ::crucible::ExternalBlock& block, Body&& body) noexcept {
     auto [answer, externals] = scope.with_external_blocks(
         crucible::ExternalBlocks{
-            .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
+            .blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
                 g_test.alloc, ::fixy::ElementCount{1}, [&block](std::size_t) noexcept { return std::move(block); }),
             .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, window)},
         static_cast<Body&&>(body));
     CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && externals.windows.size() == 1);
-    block = externals.blocks.exchange(0, ::foundation::AlignedBytes{});
+    block = externals.blocks.exchange(0, ::crucible::ExternalBlock{});
     return std::move(answer);
 }
 
 static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledScope& scope,
-                                ::foundation::AlignedBytes& input) noexcept;
+                                ::crucible::ExternalBlock& input) noexcept;
 
 // The doors of the views of an op.  with_external_blocks checks a window
 // against the slot of the plan, and refuses a pooled slot, a window smaller
@@ -1006,10 +1005,10 @@ static void test_slot_views() {
 
     // Each byte of the external input holds 0x3f, so each float of it has
     // the bits 0x3f3f3f3f.  Slot 4 gets an address alone.
-    ::foundation::AlignedBytes input =
-        ::foundation::mint_aligned_bytes(g_test.alloc, make_external_layout()).fill(std::uint8_t{0x3f});
-    ::foundation::AlignedBytes address_only =
-        ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_layout());
+    ::crucible::ExternalBlock input =
+        ::foundation::mint_aligned_bytes(g_test.alloc, make_external_bytes()).fill(std::uint8_t{0x3f});
+    ::crucible::ExternalBlock address_only =
+        ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_bytes());
     const crucible::TensorData address_data{
         ::fixy::mint_run_address(address_only.view(), 0).expect("the block holds 64 bytes"), crucible::kHostDevice};
 
@@ -1026,7 +1025,7 @@ static void test_slot_views() {
 
 // The checks of test_slot_views in one compiled scope of its context.
 static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledScope& scope,
-                                ::foundation::AlignedBytes& input) noexcept {
+                                ::crucible::ExternalBlock& input) noexcept {
     using crucible::InputPosition;
     using crucible::OutputRefusal;
     using crucible::ViewRefusal;
@@ -1196,8 +1195,8 @@ static crucible::DagRef<RegionNode> make_region_of_two_externals(::fixy::BumpAre
 static void check_external_blocks_in(CrucibleContext const& ctx, crucible::CompiledScope& scope) noexcept;
 
 // A block of 64 bytes, which is one external slot of the region.
-[[nodiscard]] static ::foundation::AlignedBytes make_external_block() noexcept {
-    return ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_layout());
+[[nodiscard]] static ::crucible::ExternalBlock make_external_block() noexcept {
+    return ::foundation::mint_aligned_bytes_zeroed(g_test.alloc, make_external_bytes());
 }
 
 // A scope of external slots holds the bytes of each slot for the time of its
@@ -1243,15 +1242,15 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
         return reads_input(scoped, InputPosition{0});
     };
     {
-        ::foundation::AlignedBytes block = make_external_block();
+        ::crucible::ExternalBlock block = make_external_block();
         CRUCIBLE_TEST_ASSERT(kTest, in_block_scope(scope, slot_one, block, reads_slot_one).is_ok_and(is_true));
     }
     CRUCIBLE_TEST_ASSERT(kTest, has_no_external());
 
     // The scope owns the block, so the name of the block is empty in the body, and
     // an end of that name ends no byte of the scope.
-    ::foundation::AlignedBytes first = make_external_block();
-    ::foundation::AlignedBytes second = make_external_block();
+    ::crucible::ExternalBlock first = make_external_block();
+    ::crucible::ExternalBlock second = make_external_block();
     const auto ends_the_name = [&first](crucible::CompiledScope const& scoped) noexcept {
         const bool is_empty = first.size() == 0;
         first.reset();
@@ -1266,13 +1265,13 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const auto refusal_of = [&scope, &runs](::fixy::View<const ExternalWindow> windows) noexcept {
         auto [answer, externals] = scope.with_external_blocks(
             ExternalBlocks{
-                .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
+                .blocks = ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(
                     g_test.alloc, ::fixy::ElementCount{2}, [](std::size_t) noexcept { return make_external_block(); }),
                 .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
             [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
         CRUCIBLE_TEST_ASSERT(kTest, externals.windows.size() == windows.size());
         CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 2);
-        for (::foundation::AlignedBytes const& block : externals.blocks) {
+        for (::crucible::ExternalBlock const& block : externals.blocks) {
             CRUCIBLE_TEST_ASSERT(kTest, block.size() == 64);
         }
         return std::move(answer).err().expect("the door refuses a window");
@@ -1309,7 +1308,7 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const auto make_block = [](std::size_t) noexcept { return make_external_block(); };
     ExternalBlocks one_block_of_two{
         .blocks =
-            ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
+            ::fixy::mint_heap_array_with<::crucible::ExternalBlock>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, one_block.view())};
     const auto reads_both = [](crucible::CompiledScope const& scoped) noexcept {
         return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1});

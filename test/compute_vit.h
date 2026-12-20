@@ -106,22 +106,22 @@ inline constexpr uint64_t SZ_BNCLS = B * N_CLS * 4;
 // the host at an alignment of 64, so the test registers its bytes as the
 // View of an external slot.
 struct Weights {
-    ::foundation::AlignedBytes X{};
-    ::foundation::AlignedBytes gamma1{};
-    ::foundation::AlignedBytes beta1{};
-    ::foundation::AlignedBytes W_q{};
-    ::foundation::AlignedBytes W_k{};
-    ::foundation::AlignedBytes W_v{};
-    ::foundation::AlignedBytes W_out{};
-    ::foundation::AlignedBytes gamma2{};
-    ::foundation::AlignedBytes beta2{};
-    ::foundation::AlignedBytes W_ff1{};
-    ::foundation::AlignedBytes W_ff2{};
-    ::foundation::AlignedBytes W_head{};
+    ::crucible::ExternalBlock X{};
+    ::crucible::ExternalBlock gamma1{};
+    ::crucible::ExternalBlock beta1{};
+    ::crucible::ExternalBlock W_q{};
+    ::crucible::ExternalBlock W_k{};
+    ::crucible::ExternalBlock W_v{};
+    ::crucible::ExternalBlock W_out{};
+    ::crucible::ExternalBlock gamma2{};
+    ::crucible::ExternalBlock beta2{};
+    ::crucible::ExternalBlock W_ff1{};
+    ::crucible::ExternalBlock W_ff2{};
+    ::crucible::ExternalBlock W_head{};
 };
 
 // The floats of a block of the weights.
-[[nodiscard]] inline ::fixy::View<float const> read_floats(::foundation::AlignedBytes const& block) noexcept {
+[[nodiscard]] inline ::fixy::View<float const> read_floats(::crucible::ExternalBlock const& block) noexcept {
     return ::foundation::lifetime::start_as_array<float>(block.view());
 }
 

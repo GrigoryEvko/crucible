@@ -30,14 +30,14 @@ template <std::uint64_t Key>
 // position i is value_of(draw_weight<Key>(i)), so each run and each host
 // draws the same floats.
 template <std::uint64_t Key, class ValueOf>
-[[nodiscard]] ::foundation::AlignedBytes make_drawn_block(::fixy::ElementCount count, ValueOf const& value_of) {
+[[nodiscard]] ::crucible::ExternalBlock make_drawn_block(::fixy::ElementCount count, ValueOf const& value_of) {
     using Start = ::foundation::core::side::WindowStart;
     using Length = ::foundation::core::side::WindowLength;
     const ::fixy::ByteCount bytes{count.raw() * sizeof(float)};
-    ::foundation::AlignedBytes block = ::foundation::mint_aligned_bytes_zeroed(
+    ::crucible::ExternalBlock block = ::foundation::mint_aligned_bytes_zeroed(
         ::foundation::effects::testing::test().alloc,
-        ::fixy::mint_layout(bytes, ::fixy::mint_alignment(::fixy::ByteCount{64}).expect("64 is a power of two"))
-            .expect("a block of floats of the test is a layout"));
+        ::fixy::BlockBytes<crucible::kExternalBlockAlignment>::check(bytes.raw())
+            .expect("a block of floats of the test is a count of bytes"));
     ::fixy::FixedList<::foundation::ByteWindow, 1> windows{};
     CRUCIBLE_TEST_ASSERT(kTest, windows
                                     .append(::foundation::ByteWindow{::fixy::side_as<Start>(::fixy::ByteCount{0}),

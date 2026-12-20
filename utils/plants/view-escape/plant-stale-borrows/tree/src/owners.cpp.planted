@@ -57,7 +57,7 @@ unsigned long run_of_an_arena(Alloc alloc) noexcept {
     return run.view().size();
 }
 
-unsigned long block_of_bytes(::foundation::AlignedBytes block) noexcept {
+unsigned long block_of_bytes(::foundation::AlignedBytes<64> block) noexcept {
     auto const view = std::as_const(block).view();
     block.reset();
     return view.size();

@@ -39,14 +39,15 @@ using ::foundation::try_mint_aligned_bytes;
 using ::foundation::try_mint_aligned_bytes_zeroed;
 using ::foundation::UnwrittenBytes;
 using ::foundation::alloc::Alignment;
+using ::foundation::alloc::BlockBytes;
 using ::foundation::alloc::Layout;
 using ::foundation::core::ByteCount;
 using ::foundation::core::kHugePageBytes;
 
-// The layout of bytes bytes at the alignment, which the test gives as a
-// layout.
-[[nodiscard]] Layout layout_of(ByteCount bytes, Alignment alignment) noexcept {
-    return ::foundation::alloc::mint_layout(bytes, alignment).expect("the test gives a layout");
+// The count of Bytes bytes at the alignment Align, a constant of the test.
+template <std::size_t Bytes, std::size_t Align>
+[[nodiscard]] consteval BlockBytes<Align> bytes_of() noexcept {
+    return BlockBytes<Align>::template constant<Bytes>();
 }
 
 // The allocation tag passes the gate of the two mints, and a different tag
@@ -55,23 +56,24 @@ static_assert(::foundation::CanMintAlignedBytes<::foundation::effects::Alloc>);
 static_assert(!::foundation::CanMintAlignedBytes<::foundation::effects::IO>);
 
 // The plain mint gives the write-only state, and the zeroed mint gives the
-// readable state.
-static_assert(std::is_same_v<decltype(mint_aligned_bytes(::foundation::effects::testing::test().alloc,
-                                                         Layout::of<std::uint8_t>())),
-                             UnwrittenBytes>);
-static_assert(std::is_same_v<decltype(mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc,
-                                                                Layout::of<std::uint8_t>())),
-                             AlignedBytes>);
+// readable state, each at the alignment of the count.
+static_assert(
+    std::is_same_v<decltype(mint_aligned_bytes(::foundation::effects::testing::test().alloc, bytes_of<1, 1>())),
+                   UnwrittenBytes<1>>);
+static_assert(
+    std::is_same_v<decltype(mint_aligned_bytes_zeroed(::foundation::effects::testing::test().alloc, bytes_of<1, 64>())),
+                   AlignedBytes<64>>);
 
 // True when the first byte of the block is on the alignment Align.
 template <std::size_t Align>
-[[nodiscard]] bool first_byte_is_aligned(AlignedBytes& block) noexcept {
+[[nodiscard]] bool first_byte_is_aligned(AlignedBytes<Align>& block) noexcept {
     return ::foundation::core::address_of(block.view().get(0).expect("the block holds a byte"))
         .template is_aligned<Align>();
 }
 
 // The sum of the bytes of a block.  Complexity: O(size()).
-[[nodiscard]] std::size_t sum_of(AlignedBytes const& block) noexcept {
+template <std::size_t Align>
+[[nodiscard]] std::size_t sum_of(AlignedBytes<Align> const& block) noexcept {
     std::size_t total = 0;
     for (std::uint8_t const byte : block.view()) {
         total += byte;
@@ -79,37 +81,37 @@ template <std::size_t Align>
     return total;
 }
 
-// The empty block has no byte and no storage, and no Layout has zero bytes.
+// The empty block has no byte and no storage, and no count of bytes is zero.
+// The type gives the alignment, also of the empty block.
 void test_empty_block() {
-    UnwrittenBytes const unwritten{};
+    UnwrittenBytes<8> const unwritten{};
     CRUCIBLE_FATAL_INVARIANT(unwritten.size() == 0);
-    CRUCIBLE_FATAL_INVARIANT(unwritten.alignment() == 0);
+    static_assert(UnwrittenBytes<8>::alignment() == 8);
 
-    AlignedBytes const unminted{};
-    CRUCIBLE_FATAL_INVARIANT(unminted.size() == 0 && unminted.alignment() == 0);
-    CRUCIBLE_FATAL_INVARIANT(unminted.view().size() == 0);
+    AlignedBytes<256> const unminted{};
+    CRUCIBLE_FATAL_INVARIANT(unminted.size() == 0 && unminted.view().size() == 0);
+    static_assert(AlignedBytes<256>::alignment() == 256);
 
-    CRUCIBLE_FATAL_INVARIANT(::foundation::alloc::mint_layout(ByteCount{0}, Alignment{256}).is_err());
+    CRUCIBLE_FATAL_INVARIANT(BlockBytes<256>::check(0).is_none());
 }
 
-// The block keeps each alignment of the run time, from below the alignment
-// of malloc up to a huge page, from each mint.
+// The block keeps each alignment of its type, from below the alignment of
+// malloc up to a huge page, from each mint.
 void test_alignments() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes small = mint_aligned_bytes(alloc, layout_of(ByteCount{3}, Alignment{8})).fill(std::uint8_t{0});
+    AlignedBytes small = mint_aligned_bytes(alloc, bytes_of<3, 8>()).fill(std::uint8_t{0});
     CRUCIBLE_FATAL_INVARIANT(small.size() == 3 && small.alignment() == 8);
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<8>(small));
 
-    AlignedBytes line = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{1000}, Alignment{256}));
+    AlignedBytes line = mint_aligned_bytes_zeroed(alloc, bytes_of<1000, 256>());
     CRUCIBLE_FATAL_INVARIANT(line.size() == 1000 && line.alignment() == 256);
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<256>(line));
 
-    AlignedBytes huge = mint_aligned_bytes_zeroed(
-        alloc, layout_of(ByteCount{kHugePageBytes.raw() + 1}, Alignment{kHugePageBytes.raw()}));
+    AlignedBytes huge = mint_aligned_bytes_zeroed(alloc, bytes_of<kHugePageBytes.raw() + 1, kHugePageBytes.raw()>());
     CRUCIBLE_FATAL_INVARIANT(huge.size() == kHugePageBytes.raw() + 1);
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<kHugePageBytes.raw()>(huge));
 
-    AlignedBytes written = mint_aligned_bytes(alloc, layout_of(ByteCount{5}, Alignment{4096})).fill(std::uint8_t{1});
+    AlignedBytes written = mint_aligned_bytes(alloc, bytes_of<5, 4096>()).fill(std::uint8_t{1});
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<4096>(written));
 }
 
@@ -119,30 +121,27 @@ void test_alignments() {
 void test_zeroed_mint_reads_zero() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
-        AlignedBytes dirty =
-            mint_aligned_bytes(alloc, layout_of(ByteCount{4096}, Alignment{64})).fill(std::uint8_t{0xEE});
+        AlignedBytes dirty = mint_aligned_bytes(alloc, bytes_of<4096, 64>()).fill(std::uint8_t{0xEE});
         CRUCIBLE_FATAL_INVARIANT(sum_of(dirty) == 4096 * std::size_t{0xEE});
     }
-    AlignedBytes const small = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{4096}, Alignment{64}));
+    AlignedBytes const small = mint_aligned_bytes_zeroed(alloc, bytes_of<4096, 64>());
     CRUCIBLE_FATAL_INVARIANT(sum_of(small) == 0);
-    AlignedBytes const odd = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{17}, Alignment{8}));
+    AlignedBytes const odd = mint_aligned_bytes_zeroed(alloc, bytes_of<17, 8>());
     CRUCIBLE_FATAL_INVARIANT(sum_of(odd) == 0 && odd.view().size() == 17);
     AlignedBytes const large =
-        mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{std::size_t{33} << 20}, Alignment{kHugePageBytes.raw()}));
+        mint_aligned_bytes_zeroed(alloc, bytes_of<std::size_t{33} << 20, kHugePageBytes.raw()>());
     CRUCIBLE_FATAL_INVARIANT(sum_of(large) == 0);
 }
 
 // The try forms of the two mints give the block of the plain mint for a small
-// layout: the zeroed form reads zero, and the unwritten form takes a fill.
+// count: the zeroed form reads zero, and the unwritten form takes a fill.
 void test_try_mints_give_blocks() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes zeroed =
-        try_mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{4096}, Alignment{64})).expect("a small block");
+    AlignedBytes zeroed = try_mint_aligned_bytes_zeroed(alloc, bytes_of<4096, 64>()).expect("a small block");
     CRUCIBLE_FATAL_INVARIANT(sum_of(zeroed) == 0 && zeroed.alignment() == 64);
     CRUCIBLE_FATAL_INVARIANT(first_byte_is_aligned<64>(zeroed));
-    AlignedBytes const filled = try_mint_aligned_bytes(alloc, layout_of(ByteCount{17}, Alignment{8}))
-                                    .expect("a small block")
-                                    .fill(std::uint8_t{3});
+    AlignedBytes const filled =
+        try_mint_aligned_bytes(alloc, bytes_of<17, 8>()).expect("a small block").fill(std::uint8_t{3});
     CRUCIBLE_FATAL_INVARIANT(sum_of(filled) == 17 * std::size_t{3});
 }
 
@@ -154,7 +153,7 @@ template <class Taken>
     return taken.err().value_or(::foundation::alloc::AllocError::window_full);
 }
 
-// Each try mint refuses a layout from outside the program with an error, in a
+// Each try mint refuses a count that the host cannot give with an error, in a
 // child under an address-space limit (limited_child.h).  The two mints reach
 // the refusal of the two doors of foundation/core/Heap.h that can fail, at
 // the edge of kMaxBlockBytes, with no call of a detail name.  In a build with
@@ -165,19 +164,17 @@ template <class Taken>
 //   - The pool of the largest plan of a region, 256 GiB at the alignment of a
 //     huge page, gives out_of_memory at the limit.
 //   - kMaxBlockBytes bytes at the alignment 1 are storage of kMaxBlockBytes
-//     bytes, the largest layout: the allocator gets it, and the limit refuses
-//     it with out_of_memory.  The largest layout at the alignment 4096 holds
+//     bytes, the largest count: the allocator gets it, and the limit refuses
+//     it with out_of_memory.  The largest count at the alignment 4096 holds
 //     4096 bytes less, so its storage of 4095 bytes more fits the bound.
-//   - One byte more, and kMaxBlockBytes at the alignment 4096, have no
-//     layout, so such a request stops at mint_layout with too_large, before a
-//     mint.
-void test_try_mints_refuse_layouts(::fixy::TestRunnerCtx const& test) {
+//   - One byte more, and kMaxBlockBytes at the alignment 4096, are no count,
+//     so such a number stops at the check of its count, before a mint.
+void test_try_mints_refuse_counts(::fixy::TestRunnerCtx const& test) {
     using ::foundation::alloc::AllocError;
     using ::foundation::alloc::kMaxBlockBytes;
-    using ::foundation::alloc::LayoutError;
-    Layout const pool = layout_of(ByteCount{std::size_t{256} << 30}, Alignment{kHugePageBytes.raw()});
-    Layout const largest = layout_of(ByteCount{kMaxBlockBytes}, Alignment{1});
-    Layout const largest_paged = layout_of(ByteCount{kMaxBlockBytes - 4096}, Alignment{4096});
+    BlockBytes<kHugePageBytes.raw()> const pool = bytes_of<std::size_t{256} << 30, kHugePageBytes.raw()>();
+    BlockBytes<1> const largest = bytes_of<kMaxBlockBytes, 1>();
+    BlockBytes<4096> const largest_paged = bytes_of<kMaxBlockBytes - 4096, 4096>();
     ::crucible::test::require_clean_exit(
         test, ::crucible::test::run_under_limit(test, [&test, pool, largest, largest_paged] noexcept {
             ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
@@ -192,20 +189,17 @@ void test_try_mints_refuse_layouts(::fixy::TestRunnerCtx const& test) {
             CRUCIBLE_TEST_ASSERT(test, zeroed_largest == AllocError::out_of_memory);
             CRUCIBLE_TEST_ASSERT(test, unwritten_paged == AllocError::out_of_memory);
         }));
-    auto const past_largest = ::foundation::alloc::mint_layout(ByteCount{kMaxBlockBytes + 1}, Alignment{1});
-    auto const past_storage = ::foundation::alloc::mint_layout(ByteCount{kMaxBlockBytes}, Alignment{4096});
-    CRUCIBLE_TEST_ASSERT(test, past_largest.err().value_or(LayoutError::zero_bytes) == LayoutError::too_large);
-    CRUCIBLE_TEST_ASSERT(test, past_storage.err().value_or(LayoutError::zero_bytes) == LayoutError::too_large);
+    CRUCIBLE_TEST_ASSERT(test, BlockBytes<1>::check(kMaxBlockBytes + 1).is_none());
+    CRUCIBLE_TEST_ASSERT(test, BlockBytes<4096>::check(kMaxBlockBytes).is_none());
 }
 
 // fill writes its value into each byte, and the const View reads them.  A
 // write through the View of the AlignedBytes reaches the byte.
 void test_fill_reaches_each_byte() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes block =
-        mint_aligned_bytes(alloc, layout_of(ByteCount{4096 + 17}, Alignment{64})).fill(std::uint8_t{0xCD});
+    AlignedBytes block = mint_aligned_bytes(alloc, bytes_of<4096 + 17, 64>()).fill(std::uint8_t{0xCD});
     *block.view().get(4096 + 16).expect("the last byte") = 7;
-    AlignedBytes const& read_only = block;
+    AlignedBytes<64> const& read_only = block;
     CRUCIBLE_FATAL_INVARIANT(sum_of(read_only) == (4096 + 16) * std::size_t{0xCD} + 7);
     CRUCIBLE_FATAL_INVARIANT(!read_only.view().get(4096 + 17).is_some());
 }
@@ -214,7 +208,7 @@ void test_fill_reaches_each_byte() {
 // holds them.
 void test_write_in_order() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    UnwrittenBytes unwritten = mint_aligned_bytes(alloc, layout_of(ByteCount{6}, Alignment{16}));
+    UnwrittenBytes unwritten = mint_aligned_bytes(alloc, bytes_of<6, 16>());
     AlignedBytes const block =
         std::move(unwritten).write([](::foundation::core::WriteLease<std::uint8_t>& lease) noexcept {
             lease.put(std::uint8_t{1});
@@ -231,24 +225,24 @@ void test_write_in_order() {
 // assignment gives the old block of the target back first.
 void test_move() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes first = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{512}, Alignment{256}));
+    AlignedBytes first = mint_aligned_bytes_zeroed(alloc, bytes_of<512, 256>());
     *first.view().get(0).expect("the first byte") = 42;
     AlignedBytes second{std::move(first)};
-    CRUCIBLE_FATAL_INVARIANT(first.size() == 0 && first.alignment() == 0 && first.view().size() == 0);
+    CRUCIBLE_FATAL_INVARIANT(first.size() == 0 && first.view().size() == 0);
     CRUCIBLE_FATAL_INVARIANT(second.size() == 512 && second.alignment() == 256);
     CRUCIBLE_FATAL_INVARIANT(*second.view().get(0).expect("the first byte") == 42);
 
-    AlignedBytes third = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{64}, Alignment{64}));
+    AlignedBytes third = mint_aligned_bytes_zeroed(alloc, bytes_of<64, 256>());
     third = std::move(second);
     CRUCIBLE_FATAL_INVARIANT(second.size() == 0);
     CRUCIBLE_FATAL_INVARIANT(third.size() == 512 && *third.view().get(0).expect("the first byte") == 42);
     third.reset();
     CRUCIBLE_FATAL_INVARIANT(third.size() == 0 && third.view().size() == 0);
 
-    UnwrittenBytes unwritten = mint_aligned_bytes(alloc, layout_of(ByteCount{128}, Alignment{64}));
+    UnwrittenBytes unwritten = mint_aligned_bytes(alloc, bytes_of<128, 64>());
     UnwrittenBytes taken{std::move(unwritten)};
     CRUCIBLE_FATAL_INVARIANT(unwritten.size() == 0 && taken.size() == 128 && taken.alignment() == 64);
-    taken = mint_aligned_bytes(alloc, layout_of(ByteCount{32}, Alignment{32}));
+    taken = mint_aligned_bytes(alloc, bytes_of<32, 64>());
     CRUCIBLE_FATAL_INVARIANT(taken.size() == 32);
 }
 
@@ -294,8 +288,8 @@ constexpr ByteWindow kAt8Empty{side_as<Start>(ByteCount{8}), side_as<Length>(Byt
 
 // Lends the windows of a block to body through the frame door, puts the block
 // back in its name, and gives the Result.
-template <class T, class Windows, class Body>
-[[nodiscard]] auto lend_windows(AlignedBytes& block, Windows const& windows, Body&& body) noexcept {
+template <class T, class Windows, class Body, std::size_t Align>
+[[nodiscard]] auto lend_windows(AlignedBytes<Align>& block, Windows const& windows, Body&& body) noexcept {
     auto [result, back] = with_mut_windows<T>(std::move(block), windows, static_cast<Body&&>(body));
     block = std::move(back);
     return std::move(result);
@@ -306,7 +300,7 @@ template <class T, class Windows, class Body>
 // the values back.  A body that gives void gives Unit.
 void test_windows_lend_disjoint_views() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64}));
+    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>());
     FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
     auto const written = lend_windows<float>(block, windows, [](auto& views) noexcept {
         float value = 1.5f;
@@ -334,7 +328,7 @@ void test_windows_lend_disjoint_views() {
         return count;
     });
     CRUCIBLE_FATAL_INVARIANT(matched.is_ok_and([](std::size_t const& count) noexcept { return count == 12; }));
-    AlignedBytes const& reader = block;
+    AlignedBytes<64> const& reader = block;
     std::size_t nonzero_between = 0;
     for (std::uint8_t const byte : reader.view().window(16, 48).expect("the gap between the windows fits")) {
         nonzero_between += byte != 0 ? 1u : 0u;
@@ -351,7 +345,7 @@ void test_windows_lend_disjoint_views() {
 // them in the body.
 void test_nested_windows_find_no_block() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64}));
+    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>());
     FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
     ::foundation::core::View<std::uint8_t const> const before = block.view();
     int inner_runs = 0;
@@ -382,8 +376,8 @@ void test_nested_windows_find_no_block() {
 // argument, and the read door lends the View of the const bytes.
 void test_keyed_windows() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    auto block = ::foundation::core::mint_keyed(
-        ::foundation::keyed_bytes_owner, mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64})));
+    auto block = ::foundation::core::mint_keyed(::foundation::keyed_bytes_owner,
+                                                mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>()));
     CRUCIBLE_FATAL_INVARIANT(block.size() == 256 && block.alignment() == 64);
     FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
     auto const written = block.with_mut_windows<float>(windows, [](auto& views) noexcept {
@@ -431,7 +425,7 @@ void test_keyed_windows() {
 // of no byte shares no byte with a second window.
 void test_windows_refusals() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64}));
+    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>());
     int runs = 0;
     auto const refusal_of = [&block, &runs](FixedList<ByteWindow, 2> const& windows) noexcept {
         return lend_windows<float>(block, windows, [&runs](auto&) noexcept { ++runs; })
@@ -467,7 +461,7 @@ template <class Given>
 // window, in the order of the windows, and each writes only its window.
 void test_static_windows_agree_with_the_list() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, layout_of(ByteCount{256}, Alignment{64}));
+    AlignedBytes block = mint_aligned_bytes_zeroed(alloc, bytes_of<256, 64>());
     FixedArray<FixedArray<ByteWindow, 2>, 8> const pairs{
         FixedArray<ByteWindow, 2>{kFirst16, kAt64Of32}, FixedArray<ByteWindow, 2>{kFirst16, kAt240Of32},
         FixedArray<ByteWindow, 2>{kAt2Of4, kAt64Of16},  FixedArray<ByteWindow, 2>{kFirst6, kAt64Of16},
@@ -543,12 +537,11 @@ int main() {
     // last one, ends the process.  Each refused call runs in a child through
     // expect_dies of the Check family.
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    test_try_mints_refuse_layouts(test);
+    test_try_mints_refuse_counts(test);
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            (void)mint_aligned_bytes(::foundation::effects::testing::test().alloc,
-                                     layout_of(ByteCount{4}, Alignment{4}))
+            (void)mint_aligned_bytes(::foundation::effects::testing::test().alloc, bytes_of<4, 4>())
                 .write(
                     [](::foundation::core::WriteLease<std::uint8_t>& lease) noexcept { lease.put(std::uint8_t{1}); });
         },
@@ -558,7 +551,7 @@ int main() {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            (void)mint_aligned_bytes(::foundation::effects::testing::test().alloc, Layout::of<std::uint8_t>())
+            (void)mint_aligned_bytes(::foundation::effects::testing::test().alloc, bytes_of<1, 1>())
                 .write([](::foundation::core::WriteLease<std::uint8_t>& lease) noexcept {
                     lease.put(std::uint8_t{1});
                     lease.put(std::uint8_t{2});

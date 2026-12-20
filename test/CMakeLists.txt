@@ -5325,10 +5325,13 @@ crucible_neg_compile_test(neg_crucible_context_of_static_storage
   "g_context, an object of static or thread storage duration that reaches the arena")
 
 # A body of with_output_views opens no second frame of the outputs: the frame
-# door of the windows refuses a capture of the scope.
+# door of the windows refuses a capture of the scope.  The refusal reaches the
+# arms of the match of the block of either alignment, which then build and
+# match no block.
 crucible_neg_compile_test(neg_crucible_context_nested_output_views
   "no matching function for call to .with_mut_windows<float>\\("
   "no matching function for call to .foundation::core::Result<foundation::core::FixedList<foundation::ByteWindow, 8>, crucible::OutputRefusal>::and_then\\("
+  "no matching function for call to .foundation::core::OneOf<foundation::AlignedBytes<2097152>, foundation::AlignedBytes<256> >::"
   "StoresNoBorrowOutside")
 
 # A caller registers the address of an external slot only through the door
@@ -5344,7 +5347,7 @@ crucible_neg_compile_test(neg_crucible_context_external_slot_id_is_private
   "neg_crucible_context_external_slot_id_is_private\\.cpp:11:")
 crucible_neg_compile_test(neg_crucible_context_unchecked_register_of_a_slot_id
   "cannot convert .crucible::SlotId. to .crucible::CrucibleContext::ExternalSlotId."
-  "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:18:")
+  "neg_crucible_context_unchecked_register_of_a_slot_id\\.cpp:20:")
 crucible_neg_compile_test(neg_crucible_context_register_external_unread_refusal
   "ignoring return value of .*crucible::CompiledScope::register_external\\(crucible::SlotId, crucible::TensorData"
   "neg_crucible_context_register_external_unread_refusal\\.cpp:18:")

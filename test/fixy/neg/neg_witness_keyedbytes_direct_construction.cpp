@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// foundation::KeyedBytes<forge::brand> in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::KeyedBytes<forge::brand, 64> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// foundation::KeyedBytes<forge::brand> attests to a fact that it cannot see.  The expression below is
+// foundation::KeyedBytes<forge::brand, 64> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "no matching function for call".
 //
@@ -28,6 +28,6 @@ struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::KeyedBytes<forge::brand>{forge::rvalue<foundation::AlignedBytes>()};
+    [[maybe_unused]] auto forged = foundation::KeyedBytes<forge::brand, 64>{forge::rvalue<foundation::AlignedBytes<64>>()};
     return 0;
 }

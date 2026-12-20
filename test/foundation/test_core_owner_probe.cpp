@@ -145,7 +145,7 @@ Box<T> const& some_box() noexcept;
 using BoxCore = std::remove_cvref_t<decltype(core_of(some_box<int>()))>;
 static_assert(std::is_base_of_v<BoxCore, Box<int>>);
 static_assert(std::is_same_v<BoxCore, ::foundation::core::OwnerCore<decltype(state_of(some_box<int>())), Box<int>>>);
-static_assert(::foundation::core::OwnerOfTheBase<Box<int>> && ::foundation::core::OwnerOfTheBase<AlignedBytes>);
+static_assert(::foundation::core::OwnerOfTheBase<Box<int>> && ::foundation::core::OwnerOfTheBase<AlignedBytes<64>>);
 static_assert(!std::is_default_constructible_v<BoxCore> && !std::is_destructible_v<BoxCore>);
 
 // Each of these owners is its core and nothing more, so its move runs no code of
@@ -156,7 +156,7 @@ struct HolderOfABox final {
 static_assert(::foundation::core::BareOwner<Box<int>> && ::foundation::core::BareOwner<HeapArray<int>>);
 static_assert(::foundation::core::BareOwner<MaskedArray<int>> && ::foundation::core::BareOwner<SegmentList<int>>);
 static_assert(::foundation::core::BareOwner<GrowText> && ::foundation::core::BareOwner<HeapText>);
-static_assert(::foundation::core::BareOwner<AlignedBytes>);
+static_assert(::foundation::core::BareOwner<AlignedBytes<64>>);
 static_assert(!::foundation::core::BareOwner<HolderOfABox> && !::foundation::core::BareOwner<Option<Box<int>>>);
 
 // The end of an owner of words runs no code of a caller, and neither does the end of
@@ -169,7 +169,7 @@ struct HolderWithEnd final {
     ~HolderWithEnd() {}
 };
 static_assert(!::foundation::core::EndRunsCode<Box<int>> && !::foundation::core::EndRunsCode<HeapArray<int>>);
-static_assert(!::foundation::core::EndRunsCode<GrowText> && !::foundation::core::EndRunsCode<AlignedBytes>);
+static_assert(!::foundation::core::EndRunsCode<GrowText> && !::foundation::core::EndRunsCode<AlignedBytes<64>>);
 static_assert(!::foundation::core::EndRunsCode<Box<Box<int>>> && !::foundation::core::EndRunsCode<HeapArray<Box<int>>>);
 static_assert(!::foundation::core::EndRunsCode<HolderOfABox> && !::foundation::core::EndRunsCode<Box<HolderOfABox>>);
 static_assert(::foundation::core::EndRunsCode<HolderWithEnd> && ::foundation::core::EndRunsCode<Box<HolderWithEnd>>);
@@ -796,18 +796,17 @@ struct HeapTextProbe {
 };
 
 struct AlignedBytesProbe {
-    using Owner = AlignedBytes;
+    using Owner = AlignedBytes<64>;
 
-    // A zeroed block of bytes bytes at the alignment, which the probe gives
-    // as a layout.
-    [[nodiscard]] static Owner zeroed(::foundation::core::ByteCount bytes,
-                                      ::foundation::alloc::Alignment alignment) noexcept {
+    // A zeroed block of bytes bytes at the alignment of the owner, which the
+    // probe gives as a count.
+    [[nodiscard]] static Owner zeroed(std::size_t bytes) noexcept {
         return ::foundation::mint_aligned_bytes_zeroed(
-            kAlloc, ::foundation::alloc::mint_layout(bytes, alignment).expect("the probe gives a layout"));
+            kAlloc, ::foundation::alloc::BlockBytes<64>::check(bytes).expect("the probe gives a count"));
     }
 
     static void self_move() {
-        Owner held = zeroed(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64});
+        Owner held = zeroed(64);
         move_into(held, held);
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[aligned-bytes-self-move]: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.size() == 64);
@@ -820,13 +819,13 @@ struct AlignedBytesProbe {
     // Moved-from: a new block in the source is a second allocation, and the
     // ASan run finds a second release if the source kept the first one.
     static void moved_from() {
-        Owner target = zeroed(::foundation::core::ByteCount{32}, ::foundation::alloc::Alignment{8});
-        Owner source = zeroed(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64});
+        Owner target = zeroed(32);
+        Owner source = zeroed(64);
         target = static_cast<Owner&&>(source);
-        source = zeroed(::foundation::core::ByteCount{16}, ::foundation::alloc::Alignment{8});
+        source = zeroed(16);
         CRUCIBLE_FATAL_INVARIANT(target.size() == 64);
         Owner taken{static_cast<Owner&&>(target)};
-        target = zeroed(::foundation::core::ByteCount{16}, ::foundation::alloc::Alignment{8});
+        target = zeroed(16);
         CRUCIBLE_FATAL_INVARIANT(taken.size() == 64);
         CRUCIBLE_FATAL_INVARIANT(taken.alignment() == 64);
     }
@@ -835,7 +834,7 @@ struct AlignedBytesProbe {
 
     // Empty: a moved-from AlignedBytes gives an empty View.
     static void empty() {
-        Owner source = zeroed(::foundation::core::ByteCount{64}, ::foundation::alloc::Alignment{64});
+        Owner source = zeroed(64);
         Owner const target{static_cast<Owner&&>(through(source))};
         CRUCIBLE_FATAL_INVARIANT(target.size() == 64);
         CRUCIBLE_FATAL_INVARIANT(through(source).size() == 0);

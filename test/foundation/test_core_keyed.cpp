@@ -571,10 +571,8 @@ void test_data_address_column() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     using Address = core::Option<core::RunAddress>;
     struct ColumnBrand final {};
-    ::foundation::alloc::Layout const layout =
-        ::foundation::alloc::mint_layout(core::ByteCount{64}, ::foundation::alloc::Alignment{64})
-            .expect("the test gives a layout");
-    ::foundation::AlignedBytes pool = ::foundation::mint_aligned_bytes_zeroed(alloc, layout);
+    ::foundation::AlignedBytes pool =
+        ::foundation::mint_aligned_bytes_zeroed(alloc, ::foundation::alloc::BlockBytes<64>::constant<64>());
     Address const address = core::mint_run_address(pool.view(), 4);
     core::Keyed<core::HeapArray<Address>, ColumnBrand> column{
         core::mint_heap_array(alloc, core::ElementCount{4}, Address{})};

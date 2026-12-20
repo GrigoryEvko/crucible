@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes> in utils/rule-table.txt.  Edit the row, not this file.
+// foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes> attests to a fact that it cannot see.  The expression below is
+// foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState, foundation::AlignedBytes>{};
+    [[maybe_unused]] auto forged = foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>>{};
     return 0;
 }

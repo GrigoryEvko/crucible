@@ -6,6 +6,6 @@
 
 int main() {
     auto block = ::foundation::mint_aligned_bytes(::foundation::effects::testing::test().io,
-                                                  ::foundation::alloc::Layout::of<unsigned long>());
+                                                  ::foundation::alloc::BlockBytes<8>::constant<8>());
     return static_cast<int>(block.size());
 }

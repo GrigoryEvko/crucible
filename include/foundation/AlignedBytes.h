@@ -1,12 +1,14 @@
 #pragma once
 
-// An owned block of bytes at an alignment that the run gives, such as a pool
-// that takes the alignment of a huge page only when it holds at least one
-// huge page.  A HeapArray of foundation/core/Array.h fixes its alignment in
-// its type and holds typed elements.
+// An owned block of bytes at the alignment Align of its type.  A HeapArray of
+// foundation/core/Array.h fixes its alignment in its type too, and holds
+// typed elements.  A caller that picks the alignment at run time, such as a
+// pool that takes the alignment of a huge page only when it holds at least
+// one huge page, holds a OneOf of the blocks of the two alignments.
 //
 // Two states
-//   UnwrittenBytes  a block whose bytes hold no value.  It has no view, so no
+//   UnwrittenBytes<Align>
+//                   a block whose bytes hold no value.  It has no view, so no
 //                   code reads a byte before its write.  Two doors write each
 //                   byte and give the block as an AlignedBytes.  fill(value)
 //                   writes value into each byte.  write(writer) lends the
@@ -14,40 +16,43 @@
 //                   bytes in order and has no read.  A writer that leaves a
 //                   byte with no write, or that gives a byte past the last
 //                   one, ends the process
-//   AlignedBytes    a block whose bytes each hold a value.  view() lends them
+//   AlignedBytes<Align>
+//                   a block whose bytes each hold a value.  view() lends them
 //                   as a View, and no member gives a raw pointer
 //
 // Mints
-//   mint_aligned_bytes(alloc, layout)
+//   mint_aligned_bytes(alloc, bytes)
 //                   a new UnwrittenBytes.  No operation writes a byte, so the
 //                   mint of a block of many gigabytes writes no page
-//   mint_aligned_bytes_zeroed(alloc, layout)
+//   mint_aligned_bytes_zeroed(alloc, bytes)
 //                   a new AlignedBytes whose bytes each read zero.  The zeroed
 //                   door of foundation/core/Heap.h takes a large block from
 //                   fresh pages of the kernel, so it writes no page either,
 //                   except under ThreadSanitizer, whose calloc writes each
 //                   byte
-//   try_mint_aligned_bytes(alloc, layout)
-//   try_mint_aligned_bytes_zeroed(alloc, layout)
-//                   the try forms of the two mints, for a layout from data
-//                   outside the program, such as the plan of a region of the
+//   try_mint_aligned_bytes(alloc, bytes)
+//   try_mint_aligned_bytes_zeroed(alloc, bytes)
+//                   the try forms of the two mints, for a block that the host
+//                   can refuse, such as the pool of a plan of a region of the
 //                   Cipher.  Each gives the block, or the AllocError of its
 //                   storage (the fallible doors of foundation/alloc/Layout.h),
 //                   in place of the end of the process
 // The allocation capability comes first, so each allocation shows at its
-// call.  The Layout of foundation/alloc/Layout.h gives the bytes and the
-// alignment of the block, so the two cannot swap, the bytes are above zero
-// and the alignment is a power of two.  Each mint thus allocates, and the
-// empty block is the default constructor of each state.  The allocation door
-// of a plain mint ends the process when the memory is exhausted, as for
-// mint_heap_array.
+// call.  The bytes are a BlockBytes<Align> of foundation/alloc/Layout.h: a
+// count of 1 to the most bytes of a layout at the alignment, which a door of
+// the count checked once at its boundary, or a constant.  So no mint tests
+// the count again, and the alignment of the count is the alignment of the
+// block.  Each mint thus allocates, and the empty block is the default
+// constructor of each state.  The allocation door of a plain mint ends the
+// process when the memory is exhausted, as for mint_heap_array.
 //
 // Storage
 //   A block takes its bytes rounded up to the alignment, and alignment - 1
-//   bytes more, at the alignment of the allocator of the C library.  Its
-//   first byte is the first address at the alignment in that storage.  So the
-//   two mints share one release, and the zeroed door needs no aligned form.
-//   A sum that wraps ends the process.
+//   bytes more, at the alignment of the allocator of the C library: the
+//   unaligned storage of the layout of its count.  Its first byte is the
+//   first address at the alignment in that storage.  So the two mints share
+//   one release, and the zeroed door needs no aligned form.  The state holds
+//   the storage and the count, and the type gives the alignment.
 //
 // A block owns its bytes alone.  A move gives them to the target and leaves
 // the source empty, and the destructor gives them back to the allocation
@@ -203,21 +208,22 @@ struct AlignedBytesDoor {
     return aligned_block_bytes(bytes, alignment) + (alignment - 1);
 }
 
-// The layout of the storage of a block from its two fields (the storage): the
-// unaligned storage of the layout of the block, as the two doors of a block
-// take it.  The fields come from a Layout, so the one check of the layout
-// holds: the alignment is a power of two, and the layout fits.  The fields
-// are plain words, because the state of an owner is trivially copyable and
-// a sealed Alignment is not.  The function is always inline, as the release
-// that calls it is, so the release of a block adds the two tests and no
-// call.  Complexity: O(1).
-[[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::alloc::Layout
-stored_block_layout(std::size_t bytes, std::size_t alignment) noexcept {
-    return ::foundation::alloc::mint_alignment(core::ByteCount{alignment})
-        .and_then([bytes](::foundation::alloc::Alignment checked) noexcept {
-            return ::foundation::alloc::mint_layout(core::ByteCount{bytes}, checked);
-        })
-        .expect("the fields of a block come from a layout")
+// The alignment of a block: a power of two at which a layout holds one byte
+// at least (the slot count of foundation/alloc/Layout.h).
+template <std::size_t Align>
+concept BlockAlignment = ::foundation::alloc::SlotLayoutShape<std::uint8_t, Align>;
+
+// The layout of the storage of a block from the count of its state (the
+// storage): the unaligned storage of the layout of the block, as the two
+// doors of a block take it.  The count came from a BlockBytes, so the check
+// of the layout holds.  The count is a plain word, because the state of an
+// owner is trivially copyable and a sealed count is not.  The function is
+// always inline, as the release that calls it is.  Complexity: O(1).
+template <std::size_t Align>
+    requires BlockAlignment<Align>
+[[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::alloc::Layout stored_block_layout(std::size_t bytes) noexcept {
+    return ::foundation::alloc::mint_layout(core::ByteCount{bytes}, ::foundation::alloc::Alignment{Align})
+        .expect("the count of a block comes from a BlockBytes")
         .unaligned_storage();
 }
 
@@ -241,81 +247,88 @@ enum class BlockStorage : std::uint8_t {
 
 namespace core::detail::owner {
 
-// The fields of a block: the storage from the allocation door, the count of
-// bytes and the alignment, or null and zeros when it holds no block.  The two
-// states of a block share the fields.
+// The fields of a block at the alignment Align: the storage from the
+// allocation door and the count of bytes, or null and zero when it holds no
+// block.  The type gives the alignment.  The two states of a block share the
+// fields.
+template <std::size_t Align>
+    requires ::foundation::detail::BlockAlignment<Align>
 struct AlignedBytesState {
     using owner_state_mark = OwnerStateMark;
     static constexpr bool runs_element_code = false;
 
     std::uint8_t* storage = nullptr;
     std::size_t bytes = 0;
-    std::size_t alignment = 0;
 
     [[nodiscard]] static constexpr AlignedBytesState emptied(AlignedBytesState const& /*state*/) noexcept {
         return AlignedBytesState{};
     }
 
-    // The storage of a block of the layout, from the door of the kind (the
-    // storage).  The layout of the caller holds each fact, so its unaligned
+    // The storage of a block of the count, from the door of the kind (the
+    // storage).  The count holds the facts of a layout, so the layout of its
     // storage needs no check.  The take and the release of a block are
     // always inline (foundation/core/Owner.h).  Complexity: one allocation.
-    [[nodiscard]] CRUCIBLE_INLINE static AlignedBytesState allocated(::foundation::alloc::Layout layout,
+    [[nodiscard]] CRUCIBLE_INLINE static AlignedBytesState allocated(::foundation::alloc::BlockBytes<Align> bytes,
                                                                      ::foundation::detail::BlockStorage kind) noexcept {
-        ::foundation::alloc::Layout const stored = layout.unaligned_storage();
+        ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes).unaligned_storage();
         void* const taken =
             kind == ::foundation::detail::BlockStorage::zeroed ? heap_allocate_zeroed_(stored) : heap_allocate_(stored);
-        return AlignedBytesState{static_cast<std::uint8_t*>(taken), layout.bytes().raw(), layout.alignment().value()};
+        return AlignedBytesState{static_cast<std::uint8_t*>(taken), bytes.raw()};
     }
 
     // Gives the storage back to the allocation door with the layout of the
-    // storage, as the two doors of a block take it.  The release checks the
-    // layout of its fields one time.
+    // storage, as the two doors of a block take it.
     CRUCIBLE_INLINE static constexpr void release(AlignedBytesState const& state) noexcept {
         if (state.storage != nullptr) {
-            heap_release_(state.storage, ::foundation::detail::stored_block_layout(state.bytes, state.alignment));
+            heap_release_(state.storage, ::foundation::detail::stored_block_layout<Align>(state.bytes));
         }
     }
 };
 
-// The fields of a block of the layout, with the storage from the door of the
+// The fields of a block of the count, with the storage from the door of the
 // kind that can fail, or the AllocError of the door (the fallible doors of
-// foundation/alloc/Layout.h).  The unaligned storage of a layout holds the
-// facts of a layout, so the door gets no request past kMaxBlockBytes.  A free
-// function, so the state stays a plain aggregate with no door of its own.
-// Complexity: one allocation.
-[[nodiscard]] CRUCIBLE_INLINE Result<AlignedBytesState, ::foundation::alloc::AllocError>
-try_allocate_block_state_(::foundation::alloc::Layout layout, ::foundation::detail::BlockStorage kind) noexcept {
-    using Taken = Result<AlignedBytesState, ::foundation::alloc::AllocError>;
-    ::foundation::alloc::Layout const stored = layout.unaligned_storage();
+// foundation/alloc/Layout.h).  The storage of a count holds the facts of a
+// layout, so the door gets no request past kMaxBlockBytes, and its one
+// refusal is out_of_memory.  A free function, so the state stays a plain
+// aggregate with no door of its own.  Complexity: one allocation.
+template <std::size_t Align>
+[[nodiscard]] CRUCIBLE_INLINE Result<AlignedBytesState<Align>, ::foundation::alloc::AllocError>
+try_allocate_block_state_(::foundation::alloc::BlockBytes<Align> bytes,
+                          ::foundation::detail::BlockStorage kind) noexcept {
+    using Taken = Result<AlignedBytesState<Align>, ::foundation::alloc::AllocError>;
+    ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes).unaligned_storage();
     HeapTake taken = kind == ::foundation::detail::BlockStorage::zeroed ? try_heap_allocate_zeroed_(stored)
                                                                         : try_heap_allocate_(stored);
-    if (taken.is_err()) [[unlikely]] {
-        return Taken{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
-    }
-    auto* const storage = static_cast<std::uint8_t*>(std::move(taken).expect("a take with no error holds storage"));
-    return Taken{AlignedBytesState{storage, layout.bytes().raw(), layout.alignment().value()}};
+    CRUCIBLE_TRY(storage, std::move(taken));
+    return Taken{AlignedBytesState<Align>{static_cast<std::uint8_t*>(storage), bytes.raw()}};
 }
 
 }  // namespace core::detail::owner
 
-// A block whose bytes each hold a value.  The core of foundation/core/Owner.h
-// gives the moves and the end of a block.
+// A block at the alignment Align whose bytes each hold a value.  The core of
+// foundation/core/Owner.h gives the moves and the end of a block.
 // sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
+template <std::size_t Align>
+    requires detail::BlockAlignment<Align>
 class [[nodiscard]][[= ::foundation::transfer::sendable{}]] AlignedBytes final
-    : public core::OwnerCore<core::detail::owner::AlignedBytesState, AlignedBytes> {
-    using State = core::detail::owner::AlignedBytesState;
-    using Core = core::OwnerCore<State, AlignedBytes>;
+    : public core::OwnerCore<core::detail::owner::AlignedBytesState<Align>, AlignedBytes<Align>> {
+    using State = core::detail::owner::AlignedBytesState<Align>;
+    using Core = core::OwnerCore<State, AlignedBytes<Align>>;
+    using Core::run_key_;
+    using Core::state_;
 
     // The first byte of the block: the first address at the alignment in the
     // storage, or null for the empty block.  The storage holds alignment - 1
     // bytes past the block, so the block ends inside it.  Complexity: O(1).
     [[nodiscard]] std::uint8_t* first_() const noexcept {
         if (state_.storage == nullptr) return nullptr;
-        return state_.storage + detail::block_lead_bytes(state_.storage, state_.alignment);
+        return state_.storage + detail::block_lead_bytes(state_.storage, Align);
     }
 
 public:
+    // The alignment of the first byte of each block of the type.
+    [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
+
     // The empty block: no byte and no storage.
     constexpr AlignedBytes() noexcept = default;
 
@@ -343,13 +356,10 @@ public:
     // allocates, so none reaches the allocation door.  reset() gives the
     // block back and leaves the empty block, and the block is empty before
     // the release starts.
-    constexpr void reset() noexcept { reset_(); }
+    constexpr void reset() noexcept { this->reset_(); }
 
     // The count of bytes that the mint asked for, without the round up.
     [[nodiscard]] std::size_t size() const noexcept { return state_.bytes; }
-
-    // The alignment of the first byte, or zero for the empty block.
-    [[nodiscard]] std::size_t alignment() const noexcept { return state_.alignment; }
 
     // The View of the bytes.  It borrows this block.  The first byte is not
     // null for each count above zero, and the allocation door gives no block
@@ -371,35 +381,57 @@ public:
 // reads a byte before its write.  The core of foundation/core/Owner.h gives
 // the moves and the end of a block.
 // sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
+template <std::size_t Align>
+    requires detail::BlockAlignment<Align>
 class [[nodiscard]][[= ::foundation::transfer::sendable{}]] UnwrittenBytes final
-    : public core::OwnerCore<core::detail::owner::AlignedBytesState, UnwrittenBytes> {
-    using State = core::detail::owner::AlignedBytesState;
-    using Core = core::OwnerCore<State, UnwrittenBytes>;
+    : public core::OwnerCore<core::detail::owner::AlignedBytesState<Align>, UnwrittenBytes<Align>> {
+    using State = core::detail::owner::AlignedBytesState<Align>;
+    using Core = core::OwnerCore<State, UnwrittenBytes<Align>>;
+    using Core::run_key_;
+    using Core::state_;
 
     // The View of the count bytes from the first byte of the block of the
     // fields, for a door that writes each byte (the storage).  The View is no
     // part of the surface, so no read reaches a byte with no value.
     // Complexity: O(1).
     [[nodiscard]] static core::View<std::uint8_t> written_run_(State const& given) noexcept {
-        std::uint8_t* const first = given.storage == nullptr
-                                      ? nullptr
-                                      : given.storage + detail::block_lead_bytes(given.storage, given.alignment);
+        std::uint8_t* const first =
+            given.storage == nullptr ? nullptr : given.storage + detail::block_lead_bytes(given.storage, Align);
         return core::View<std::uint8_t>{run_key_(), first, given.bytes};
     }
 
+    // The write of an emptied block, which holds no byte: writer gets a lease
+    // of no element, and a byte that it gives ends the process, as for each
+    // block.  The function is cold and out of line, so the null first byte of
+    // its lease stays off the path of each other write.  On a shared path GCC
+    // at -O3 reads a write of the lease as a write into the address zero.
+    template <class Writer>
+    [[nodiscard]] CRUCIBLE_COLD static AlignedBytes<Align> write_no_byte_(Writer& writer, State const& given) noexcept {
+        core::WriteLease<std::uint8_t> lease{core::detail::HeapArrayDoor::key(), nullptr, 0};
+        ::foundation::linear::call_lent(writer, lease);
+        if (lease.refused() != 0) [[unlikely]] {
+            detail::refuse_written_bytes_(0, 0, lease.refused());
+        }
+        return AlignedBytes<Align>{detail::AlignedBytesDoor::key(), given};
+    }
+
 public:
+    // The alignment of the first byte of each block of the type.
+    [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
+
     // The empty block: no byte and no storage.
     constexpr UnwrittenBytes() noexcept = default;
 
-    // A block of the layout, with the key that only AlignedBytesDoor builds.
+    // A block of the count, with the key that only AlignedBytesDoor builds.
     // The bytes start their lifetime with no value and with no write.  The
     // constructor is always inline, as the moves are.  A constructor out of
-    // line writes the three fields to memory one word at a time, and a caller
-    // that reads two of them with one 16-byte load waits for a store forward
-    // that cannot occur (the copy of a state of foundation/core/Owner.h).
+    // line writes the two fields to memory one word at a time, and a caller
+    // that reads them with one 16-byte load waits for a store forward that
+    // cannot occur (the copy of a state of foundation/core/Owner.h).
     // Complexity: one allocation.
-    CRUCIBLE_INLINE UnwrittenBytes(detail::AlignedBytesKey const& /*key*/, ::foundation::alloc::Layout layout) noexcept
-        : Core{State::allocated(layout, detail::BlockStorage::unwritten)} {}
+    CRUCIBLE_INLINE UnwrittenBytes(detail::AlignedBytesKey const& /*key*/,
+                                   ::foundation::alloc::BlockBytes<Align> bytes) noexcept
+        : Core{State::allocated(bytes, detail::BlockStorage::unwritten)} {}
 
     // The block of the fields of the unwritten door, with the key that only
     // AlignedBytesDoor builds.  The try mint gives the fields that the door
@@ -419,17 +451,14 @@ public:
     // The count of bytes that the mint asked for, without the round up.
     [[nodiscard]] std::size_t size() const noexcept { return state_.bytes; }
 
-    // The alignment of the first byte, or zero for the empty block.
-    [[nodiscard]] std::size_t alignment() const noexcept { return state_.alignment; }
-
     // Writes value into each byte, and gives the block as an AlignedBytes.
     // This block is then empty.  The local state of fill and of write is not
     // const, so it stays in registers (the copy of a state of
     // foundation/core/Owner.h).  Complexity: O(size()).
-    [[nodiscard]] AlignedBytes fill(std::uint8_t value) && noexcept {
-        State given = take_state_();
+    [[nodiscard]] AlignedBytes<Align> fill(std::uint8_t value) && noexcept {
+        State given = this->take_state_();
         core::fill(written_run_(given), value);
-        return AlignedBytes{detail::AlignedBytesDoor::key(), given};
+        return AlignedBytes<Align>{detail::AlignedBytesDoor::key(), given};
     }
 
     // writer(lease) writes each byte in order through a WriteLease, which has
@@ -444,8 +473,11 @@ public:
     template <class Writer>
         requires ::foundation::linear::LentNothrowCall<Writer&, core::WriteLease<std::uint8_t>&>
               && ::foundation::linear::HoldsNoLinearValue<Writer> && core::StoresNoBorrowOutside<Writer>
-    [[nodiscard]] AlignedBytes write(Writer writer) && noexcept {
-        State given = take_state_();
+    [[nodiscard]] AlignedBytes<Align> write(Writer writer) && noexcept {
+        State given = this->take_state_();
+        if (given.storage == nullptr) [[unlikely]] {
+            return write_no_byte_(writer, given);
+        }
         core::View<std::uint8_t> const run = written_run_(given);
         core::WriteLease<std::uint8_t> lease{core::detail::HeapArrayDoor::key(),
                                              first_of_(core::detail::BaseLayerRead{}, run), given.bytes};
@@ -453,7 +485,7 @@ public:
         if (lease.remaining() != 0 || lease.refused() != 0) [[unlikely]] {
             detail::refuse_written_bytes_(given.bytes, lease.remaining(), lease.refused());
         }
-        return AlignedBytes{detail::AlignedBytesDoor::key(), given};
+        return AlignedBytes<Align>{detail::AlignedBytesDoor::key(), given};
     }
 
     // A writer that holds a linear value by value binds to this overload, so
@@ -483,55 +515,59 @@ public:
 template <class Marker>
 concept CanMintAlignedBytes = core::AllocationCapability<Marker>;
 
-// A block of the layout, in new storage of the allocation door, whose bytes
+// A block of the count, in new storage of the allocation door, whose bytes
 // hold no value.  The allocation capability comes first, so each allocation
-// shows at its call.  The two mints are always inline, as the constructors
-// are, so the fields of the block reach the caller in registers.
-// Complexity: one allocation, and no write of a byte.
-template <class Marker>
+// shows at its call, and the count gives the alignment of the block.  The
+// count holds the facts of a layout, so the mint tests nothing.  The two
+// mints are always inline, as the constructors are, so the fields of the
+// block reach the caller in registers.  Complexity: one allocation, and no
+// write of a byte.
+template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
-[[nodiscard]] CRUCIBLE_INLINE UnwrittenBytes mint_aligned_bytes(Marker /*allocation*/,
-                                                                ::foundation::alloc::Layout layout) noexcept {
-    return UnwrittenBytes{detail::AlignedBytesDoor::key(), layout};
+[[nodiscard]] CRUCIBLE_INLINE UnwrittenBytes<Align>
+mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Align> bytes) noexcept {
+    return UnwrittenBytes<Align>{detail::AlignedBytesDoor::key(), bytes};
 }
 
-// A block of the layout, in new storage of the zeroed allocation door, whose
+// A block of the count, in new storage of the zeroed allocation door, whose
 // bytes each read zero.  Complexity: one allocation.  A large block comes
 // from fresh pages of the kernel, so the mint writes no page of it, except
 // under ThreadSanitizer (the mints).
-template <class Marker>
+template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
-[[nodiscard]] CRUCIBLE_INLINE AlignedBytes mint_aligned_bytes_zeroed(Marker /*allocation*/,
-                                                                     ::foundation::alloc::Layout layout) noexcept {
-    return AlignedBytes{detail::AlignedBytesDoor::key(),
-                        core::detail::owner::AlignedBytesState::allocated(layout, detail::BlockStorage::zeroed)};
+[[nodiscard]] CRUCIBLE_INLINE AlignedBytes<Align>
+mint_aligned_bytes_zeroed(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Align> bytes) noexcept {
+    return AlignedBytes<Align>{
+        detail::AlignedBytesDoor::key(),
+        core::detail::owner::AlignedBytesState<Align>::allocated(bytes, detail::BlockStorage::zeroed)};
 }
 
-// The try form of mint_aligned_bytes, for a layout from data outside the
-// program: the block, or the AllocError of its storage (the fallible doors of
-// foundation/alloc/Layout.h).  A request past kMaxBlockBytes has no layout,
-// so it stops at mint_layout, and a refused request gives out_of_memory.
-// Complexity: one allocation, and no write of a byte.
-template <class Marker>
+// The try form of mint_aligned_bytes, for a block that the host can refuse:
+// the block, or the AllocError of its storage (the fallible doors of
+// foundation/alloc/Layout.h).  A number of bytes from outside the program
+// becomes a count through BlockBytes::check at its boundary, so its one
+// refusal here is out_of_memory.  Complexity: one allocation, and no write
+// of a byte.
+template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
-[[nodiscard]] CRUCIBLE_INLINE core::Result<UnwrittenBytes, ::foundation::alloc::AllocError>
-try_mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::Layout layout) noexcept {
-    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(layout, detail::BlockStorage::unwritten)));
-    return core::Result<UnwrittenBytes, ::foundation::alloc::AllocError>{
-        UnwrittenBytes{detail::AlignedBytesDoor::key(), state}};
+[[nodiscard]] CRUCIBLE_INLINE core::Result<UnwrittenBytes<Align>, ::foundation::alloc::AllocError>
+try_mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Align> bytes) noexcept {
+    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(bytes, detail::BlockStorage::unwritten)));
+    return core::Result<UnwrittenBytes<Align>, ::foundation::alloc::AllocError>{
+        UnwrittenBytes<Align>{detail::AlignedBytesDoor::key(), state}};
 }
 
 // The try form of mint_aligned_bytes_zeroed, as try_mint_aligned_bytes is the
 // try form of mint_aligned_bytes.  A large block comes from fresh pages of
 // the kernel, so the mint writes no page of it, except under ThreadSanitizer
 // (the mints).  Complexity: one allocation.
-template <class Marker>
+template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
-[[nodiscard]] CRUCIBLE_INLINE core::Result<AlignedBytes, ::foundation::alloc::AllocError>
-try_mint_aligned_bytes_zeroed(Marker /*allocation*/, ::foundation::alloc::Layout layout) noexcept {
-    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(layout, detail::BlockStorage::zeroed)));
-    return core::Result<AlignedBytes, ::foundation::alloc::AllocError>{
-        AlignedBytes{detail::AlignedBytesDoor::key(), state}};
+[[nodiscard]] CRUCIBLE_INLINE core::Result<AlignedBytes<Align>, ::foundation::alloc::AllocError>
+try_mint_aligned_bytes_zeroed(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Align> bytes) noexcept {
+    CRUCIBLE_TRY(state, (core::detail::owner::try_allocate_block_state_(bytes, detail::BlockStorage::zeroed)));
+    return core::Result<AlignedBytes<Align>, ::foundation::alloc::AllocError>{
+        AlignedBytes<Align>{detail::AlignedBytesDoor::key(), state}};
 }
 
 // ── The windows of a block ─────────────────────────────────────────────────
@@ -622,7 +658,7 @@ class TestedWindow;
 
 template <class T, class Fresh, std::size_t N, class Body>
 [[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
-lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
+lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
 }  // namespace detail
@@ -630,8 +666,8 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
 // A block that holds its own key and opens the frames of its windows in place
 // (the definition below).  AlignedBytesFrameKeyDoor names it as a friend, so
 // this declaration stands before the door.
-template <class Brand>
-    requires core::IsKeyBrand<Brand>
+template <class Brand, std::size_t Align>
+    requires core::IsKeyBrand<Brand> && detail::BlockAlignment<Align>
 class KeyedBytes;
 
 namespace detail {
@@ -659,13 +695,13 @@ concept KeyedWindowElement =
 
 // The result of a frame door of the windows of a block, for windows of the
 // form of a list and for a static count of windows.
-template <class Body, class T, class Brand, std::size_t N>
+template <class Body, class T, class Brand, std::size_t N, std::size_t Align>
 using listed_window_return_t =
     window_frame_return_t<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>,
-                          AlignedBytes>;
-template <class Body, class T, class Brand, std::size_t N>
+                          AlignedBytes<Align>>;
+template <class Body, class T, class Brand, std::size_t N, std::size_t Align>
 using fixed_window_return_t =
-    window_frame_return_t<window_body_result_t<Body&&, core::ViewMut<T, Brand>, N>, AlignedBytes>;
+    window_frame_return_t<window_body_result_t<Body&&, core::ViewMut<T, Brand>, N>, AlignedBytes<Align>>;
 
 }  // namespace detail
 
@@ -678,7 +714,7 @@ using fixed_window_return_t =
 // of foundation/core/Scalar.h).  The bytes of a block hold the values that
 // fill or write gave them, and no T wrote them, so a bool or a closed
 // enumeration there would hold a value that its type does not have.
-template <class T, class... Refused, std::size_t N, class Body,
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
@@ -686,18 +722,18 @@ template <class T, class... Refused, std::size_t N, class Body,
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
-with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(AlignedBytes<Align>&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
-template <class T, class... Refused, std::size_t N, class Body,
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
          && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
-with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(AlignedBytes<Align>&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
 
 namespace core {
 
@@ -716,7 +752,7 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
     template <class T, class Fresh, std::size_t N, class Body>
     friend core::Result<::foundation::core::body_value_t<::foundation::detail::listed_body_result_t<Body, T, Fresh, N>>,
                         WindowRefusal>
-    foundation::detail::lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
+    foundation::detail::lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                                              core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
     // The count elements of a tested window from its first byte, after the
@@ -745,26 +781,28 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
 // the key to the lend of its windows, which builds each ViewMut.  A home owner
 // row of utils/rule-table.txt keeps this definition in this header.
 class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameKeyDoor> {
-    template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
+    template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
+              ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
              && ::foundation::linear::LentNothrowCall<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
              && FrameResult<::foundation::linear::lent_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    friend auto ::foundation::with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
-                                               Body&& body) noexcept
-        -> ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>;
-    template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
+    friend auto ::foundation::with_mut_windows(AlignedBytes<Align>&& block,
+                                               core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N, Align>>;
+    template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
+              ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
              && ::foundation::detail::WindowBody<Body&&, ViewMut<T, Fresh>, N>
              && FrameResult<::foundation::detail::window_body_result_t<Body&&, ViewMut<T, Fresh>, N>, Fresh>
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    friend auto ::foundation::with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows,
-                                               Body&& body) noexcept
-        -> ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>;
-    template <class Brand>
-        requires IsKeyBrand<Brand>
+    friend auto ::foundation::with_mut_windows(AlignedBytes<Align>&& block,
+                                               core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align>>;
+    template <class Brand, std::size_t Align>
+        requires IsKeyBrand<Brand> && ::foundation::detail::BlockAlignment<Align>
     friend class ::foundation::KeyedBytes;
 
     // The key of the frame doors, for the windows of a block in a frame.
@@ -777,16 +815,15 @@ namespace detail {
 
 // The windows of the form of a list, each tested, then each pair, and the
 // views lent to body (the windows).  The doors of a block and of a keyed block
-// call it with the brand of their frame and the key of the frame doors, which
-// only they hold.  Complexity: O(W) for the windows and O(W^2) for the check
-// of overlap, and the cost of the body.
+// call it with the View of the bytes of the block, the brand of their frame
+// and the key of the frame doors, which only they hold.  Complexity: O(W) for
+// the windows and O(W^2) for the check of overlap, and the cost of the body.
 template <class T, class Fresh, std::size_t N, class Body>
 [[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
-lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
+lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
     using Given = listed_body_result_t<Body, T, Fresh, N>;
     using Checked = core::Result<core::View<std::uint8_t>, WindowRefusal>;
-    core::View<std::uint8_t> const bytes = block.view();
     core::View<ByteWindow const> const asked = windows.view();
     // The bytes of each window inside the block, or the refusal of the first
     // window that does not fit, holds a part of an element, or starts at an
@@ -853,42 +890,42 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
 // caller names the brand of the frame.  Complexity: O(W) for the windows and
 // O(W^2) for the check of overlap, with W at most max_block_windows, and the
 // cost of the body.
-template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
          && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
-with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
-    AlignedBytes held{std::move(block)};
-    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held, windows,
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(AlignedBytes<Align>&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
+    AlignedBytes<Align> held{std::move(block)};
+    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
                                                    static_cast<Body&&>(body)),
             std::move(held)};
 }
 
 // A body whose result holds a borrow or names the brand of the frame binds
 // to this overload, so the refusal gives its reason.
-template <class T, class... Refused, std::size_t N, class Body,
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
              && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
              && (!core::FrameResult<
                  ::foundation::linear::lent_result_t<Body &&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>)
-void with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
+void with_mut_windows(AlignedBytes<Align>&& block, core::FixedList<ByteWindow, N> const& windows,
                       Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // More windows than the check of overlap compares bind to this overload.
-template <class T, class... Refused, std::size_t N, class Body>
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align>
     requires(N > max_block_windows)
-void with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
+void with_mut_windows(AlignedBytes<Align>&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
     delete("with_mut_windows takes at most max_block_windows windows, because its check of overlap compares each pair");
 
 // A named block stays with the caller while the body runs, so the body could
 // open a second frame of its windows, or end its bytes.
-template <class T, class... Refused, std::size_t N, class Body>
-void with_mut_windows(AlignedBytes& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align>
+void with_mut_windows(AlignedBytes<Align>& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) =
     delete("with_mut_windows takes the block into its frame and gives it back after the Result: pass std::move(block), "
            "and keep the block that the call returns");
 
@@ -1044,15 +1081,15 @@ lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t>
 // list, in the same order: the tests of each window in order, then the
 // pairs.  Complexity: N tests and N(N-1)/2 compares, with N at most
 // max_block_windows, and the cost of the body.
-template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
          && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
-with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept {
-    AlignedBytes held{std::move(block)};
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align>>
+with_mut_windows(AlignedBytes<Align>&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept {
+    AlignedBytes<Align> held{std::move(block)};
     return {detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
                                                       static_cast<Body&&>(body)),
             std::move(held)};
@@ -1060,40 +1097,41 @@ with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& wi
 
 // A body whose result holds a borrow or names the brand of the frame binds
 // to this overload, so the refusal gives its reason.
-template <class T, class... Refused, std::size_t N, class Body,
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && core::UniqueTarget<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
              && (!core::FrameResult<detail::window_body_result_t<Body &&, core::ViewMut<T, Fresh>, N>, Fresh>)
-void with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows,
+void with_mut_windows(AlignedBytes<Align>&& block, core::FixedArray<ByteWindow, N> const& windows,
                       Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // More windows than the check of overlap compares bind to this overload.
-template <class T, class... Refused, std::size_t N, class Body>
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align>
     requires(N > max_block_windows)
-void with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) =
+void with_mut_windows(AlignedBytes<Align>&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) =
     delete("with_mut_windows takes at most max_block_windows windows, because its check of overlap compares each pair");
 
 // A named block stays with the caller while the body runs, so the body could
 // open a second frame of its windows, or end its bytes.
-template <class T, class... Refused, std::size_t N, class Body>
-void with_mut_windows(AlignedBytes& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) =
+template <class T, class... Refused, std::size_t N, class Body, std::size_t Align>
+void with_mut_windows(AlignedBytes<Align>& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) =
     delete("with_mut_windows takes the block into its frame and gives it back after the Result: pass std::move(block), "
            "and keep the block that the call returns");
 
 // A body that holds a linear value by value binds to this overload, for the
 // windows of a list and of a static count, so the refusal gives its reason.
-template <class T, class... Refused, class Windows, class Body>
+template <class T, class... Refused, class Windows, class Body, std::size_t Align>
     requires(!::foundation::linear::HoldsNoLinearValue<Body>)
-void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_mut_windows(AlignedBytes<Align>&& block, Windows const& windows,
+                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // An element with a bit pattern that is no value, such as a bool or a closed
 // enumeration, binds to this overload, for the windows of a list and of a
 // static count, so the refusal gives its reason.
-template <class T, class... Refused, class Windows, class Body>
+template <class T, class... Refused, class Windows, class Body, std::size_t Align>
     requires lifetime::ImplicitLifetimeThroughout<T> && (!core::BitValid<T>)
               && ::foundation::linear::HoldsNoLinearValue<Body>
-void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body) =
+void with_mut_windows(AlignedBytes<Align>&& block, Windows const& windows, Body&& body) =
     delete("the bytes of a block hold values that no element wrote, so the element of a window holds a value for each "
            "bit pattern (BitValid): read a bool or an enumeration as its integer, and decode it with enum_from");
 
@@ -1111,8 +1149,8 @@ void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body)
 // windows writes the bytes only through the ViewMuts of the frame.  It does
 // not copy or move and takes no assignment, so no move out of a second name
 // ends the bytes under the ViewMuts.
-template <class Brand>
-    requires core::IsKeyBrand<Brand>
+template <class Brand, std::size_t Align>
+    requires core::IsKeyBrand<Brand> && detail::BlockAlignment<Align>
 class [[nodiscard]][[= core::loan_key_mark{}]] KeyedBytes final {
     // The brand of the key of the block (the holder key).  It is private, so
     // no code outside the block names the type of the key.
@@ -1120,7 +1158,7 @@ class [[nodiscard]][[= core::loan_key_mark{}]] KeyedBytes final {
 
     using run_type_ = core::View<std::uint8_t const>;
 
-    AlignedBytes bytes_{};
+    AlignedBytes<Align> bytes_{};
     // The one key of the block.  It is empty, so it takes no byte, and it
     // does not copy or move, so the block does neither.
     [[no_unique_address]] core::HolderKey<KeyedBytes> key_{};
@@ -1128,12 +1166,12 @@ class [[nodiscard]][[= core::loan_key_mark{}]] KeyedBytes final {
 public:
     // The block of the bytes, with the proof of the mint of the brand that
     // only the mint of foundation/core/KeyedMint.h makes.
-    KeyedBytes(core::MintedBrand<Brand> /*proof*/, AlignedBytes&& bytes) noexcept : bytes_{std::move(bytes)} {}
+    KeyedBytes(core::MintedBrand<Brand> /*proof*/, AlignedBytes<Align>&& bytes) noexcept : bytes_{std::move(bytes)} {}
 
     // The count of bytes that the mint of the block asked for, and the
     // alignment of its first byte.
     [[nodiscard]] std::size_t size() const noexcept { return bytes_.size(); }
-    [[nodiscard]] std::size_t alignment() const noexcept { return bytes_.alignment(); }
+    [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
 
     // The read door: body gets the View of the const bytes for the time of the
     // call, and the door gives the result of body, which holds no borrow.
@@ -1168,7 +1206,7 @@ public:
     [[nodiscard]] ::foundation::core::scope_result_t<
         Fresh, core::Result<core::body_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>>
     with_mut_windows(core::FixedList<ByteWindow, N> const& windows, Body&& body) & noexcept {
-        return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_, windows,
+        return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
                                                       static_cast<Body&&>(body));
     }
 
@@ -1228,16 +1266,17 @@ public:
 // of its own key of foundation/core/KeyedMint.h: auto keyed =
 // mint_keyed(keyed_bytes_owner, std::move(block)).  The maker takes the block
 // by move: a named block would stay with the caller, and the keyed block would
-// share its bytes with a second name.  Complexity: O(1), a move of three
+// share its bytes with a second name.  Complexity: O(1), a move of two
 // words.
 struct KeyedBytesOwner final {
-    template <core::IsKeyBrand Brand>
-    [[nodiscard]] KeyedBytes<Brand> operator()(core::MintedBrand<Brand> proof, AlignedBytes&& block) const noexcept {
-        return KeyedBytes<Brand>{proof, std::move(block)};
+    template <core::IsKeyBrand Brand, std::size_t Align>
+    [[nodiscard]] KeyedBytes<Brand, Align> operator()(core::MintedBrand<Brand> proof,
+                                                      AlignedBytes<Align>&& block) const noexcept {
+        return KeyedBytes<Brand, Align>{proof, std::move(block)};
     }
 
-    template <core::IsKeyBrand Brand>
-    void operator()(core::MintedBrand<Brand> /*proof*/, AlignedBytes const& /*block*/) const =
+    template <core::IsKeyBrand Brand, std::size_t Align>
+    void operator()(core::MintedBrand<Brand> /*proof*/, AlignedBytes<Align> const& /*block*/) const =
         delete("keyed_bytes_owner takes the block into the keyed block: pass std::move(block)");
 };
 
