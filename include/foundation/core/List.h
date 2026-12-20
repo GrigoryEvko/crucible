@@ -283,12 +283,12 @@ struct ListIndexOutside final {
 
 // The element that a function of a list map gives for an element of T.
 template <class Fn, class T>
-using mapped_element_t = std::invoke_result_t<Fn const&, T&&>;
+using mapped_element_t = ::foundation::linear::lent_result_t<Fn const&, T&&>;
 
 // The Option that a function of a list fill gives for a position of a list of
 // the capacity N.
 template <class Fn, std::size_t N>
-using filled_option_t = std::invoke_result_t<Fn const&, Index<N>>;
+using filled_option_t = ::foundation::linear::lent_result_t<Fn const&, Index<N>>;
 
 }  // namespace detail
 
@@ -298,7 +298,7 @@ using filled_option_t = std::invoke_result_t<Fn const&, Index<N>>;
 // the call.
 template <class Fn, class T>
 concept ListMapFunction =
-    std::is_nothrow_invocable_v<Fn const&, T&&> && !std::is_reference_v<detail::mapped_element_t<Fn, T>>
+    ::foundation::linear::LentNothrowCall<Fn const&, T&&> && !std::is_reference_v<detail::mapped_element_t<Fn, T>>
     && OwnedElement<detail::mapped_element_t<Fn, T>>
     && std::is_nothrow_move_constructible_v<detail::mapped_element_t<Fn, T>>
     && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
@@ -309,7 +309,7 @@ concept ListMapFunction =
 // and gives it.
 template <class Fn, class T>
 concept ListTryMapFunction =
-    std::is_nothrow_invocable_v<Fn const&, T&&> && detail::IsResult<detail::mapped_element_t<Fn, T>>
+    ::foundation::linear::LentNothrowCall<Fn const&, T&&> && detail::IsResult<detail::mapped_element_t<Fn, T>>
     && OwnedElement<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
     && std::is_nothrow_move_constructible_v<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
     && std::is_trivially_copyable_v<detail::result_error_t<detail::mapped_element_t<Fn, T>>>
@@ -321,7 +321,7 @@ concept ListTryMapFunction =
 // outside the call.
 template <class Fn, std::size_t N>
 concept ListFillFunction =
-    IndexCount<N> && std::is_nothrow_invocable_v<Fn const&, Index<N>>
+    IndexCount<N> && ::foundation::linear::LentNothrowCall<Fn const&, Index<N>>
     && detail::IsOption<detail::filled_option_t<Fn, N>>
     && OwnedElement<detail::option_payload_t<detail::filled_option_t<Fn, N>>>
     && ViewExtent<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
@@ -677,7 +677,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         }
         // The call of the body with the copy.  It gives the result of the body.
         template <class Body>
-        constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        constexpr auto run(Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
             return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
         }
     };
@@ -834,10 +834,10 @@ public:
     // of one copy and of one move.
     template <class Body>
         requires UpdatableElement<T> && is_assigned_in_place_
-              && std::is_invocable_v<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
+              && ::foundation::linear::LentCall<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
-        update(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        update(Index<N> index, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         require_element_(index);
@@ -849,7 +849,7 @@ public:
     void update(Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
         requires(!UpdatableElement<T> || !is_assigned_in_place_)
-                 && std::is_invocable_v<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>
+                 && ::foundation::linear::LentCall<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>
     void update(Index<N> index, Body&& body) & = delete(
         "update gives the body a copy of the element and assigns the copy back, so the element copies and assigns with "
         "no throw: take an element that does not with exchange");
@@ -903,7 +903,7 @@ public:
     // after each call, as a value door does.  Complexity: O(size()) calls of
     // accepts, and O(size()) moves.
     template <class... Refused, class Accepts, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0) && std::is_nothrow_invocable_r_v<bool, Accepts const&, T const&>
+        requires(sizeof...(Refused) == 0) && ::foundation::linear::LentNothrowCallTo<bool, Accepts const&, T const&>
              && ::foundation::linear::HoldsNoLinearValue<Accepts> && StoresNoBorrowOutside<Accepts>
     [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
     move_to_back_if(Accepts const& accepts) & noexcept {
@@ -940,7 +940,7 @@ public:
     // (LentArmStoresNoBorrow of foundation/core/Choice.h).  Complexity:
     // O(size()) moves and calls of body.
     template <class Body>
-        requires DroppablePayload<T> && std::is_nothrow_invocable_r_v<void, Body&, T>
+        requires DroppablePayload<T> && ::foundation::linear::LentNothrowCallTo<void, Body&, T>
               && ::foundation::linear::HoldsNoLinearValue<Body> && LentArmStoresNoBorrow<Body, T>
     constexpr void drain(Body&& body) && noexcept {
         FixedList held{static_cast<FixedList&&>(*this)};
@@ -949,10 +949,10 @@ public:
         }
     }
     template <class Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&, T>
+        requires(!::foundation::linear::HoldsNoLinearValue<Body>)
     void drain(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires DroppablePayload<T> && std::is_nothrow_invocable_r_v<void, Body&, T>
+        requires DroppablePayload<T> && ::foundation::linear::LentNothrowCallTo<void, Body&, T>
                   && ::foundation::linear::HoldsNoLinearValue<Body> && (!LentArmStoresNoBorrow<Body, T>)
     void drain(Body&& body) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
@@ -1107,7 +1107,7 @@ constexpr FixedList<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
 // A function that gives no Option for a position binds to this overload, so
 // the refusal gives its reason.
 template <std::size_t N, class Fn>
-    requires IndexCount<N> && std::is_nothrow_invocable_v<Fn const&, Index<N>>
+    requires IndexCount<N> && ::foundation::linear::LentNothrowCall<Fn const&, Index<N>>
               && (!detail::IsOption<detail::filled_option_t<Fn, N>>)
 void fill_list(Fn const& fn) =
     delete("fill_list takes a function that gives an Option for each position of the list: give none for a position "

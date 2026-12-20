@@ -168,18 +168,20 @@ concept TreeValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const
 // consume.  It stores no borrow outside the door: an operand can be a partial
 // value of the tree, which ends in the door.
 template <class Combine, class T>
-concept TreeCombine = std::is_nothrow_invocable_v<Combine&, T const&, T const&>
-                   && std::same_as<std::invoke_result_t<Combine&, T const&, T const&>, T> && FrameGates<Combine>;
+concept TreeCombine =
+    ::foundation::linear::LentNothrowCall<Combine&, T const&, T const&>
+    && std::same_as<::foundation::linear::lent_result_t<Combine&, T const&, T const&>, T> && FrameGates<Combine>;
 
 // A combine that holds a linear value by value: the deleted twin of each
-// door of a tree and of a scan binds to it.
+// door of a tree and of a scan binds to it.  The test reads no call, as the
+// twin of call_lent does, so it holds for each element type T.
 template <class Combine, class T>
-concept LinearTreeCombine = LinearBody<Combine> && std::is_invocable_v<Combine&, T const&, T const&>;
+concept LinearTreeCombine = LinearBody<Combine>;
 
 // A combine that holds no linear value by value and stores a borrow outside
 // the door: the store twin of each door of a tree and of a scan binds to it.
 template <class Combine, class T>
-concept StoringTreeCombine = StoringBody<Combine> && std::is_invocable_v<Combine&, T const&, T const&>;
+concept StoringTreeCombine = StoringBody<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>;
 
 // An element of sum_by_tree: a float or a double.
 template <class T>

@@ -418,12 +418,12 @@ template <class Body, class Walk, class T, std::size_t Rank, class... Inputs>
 concept CanWalkRows =
     (PointwiseInput<Inputs, Rank> && ...)
     && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    && std::is_nothrow_invocable_v<Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&,
-                                   RowView<T, Walk, 0, RowRead::Strided>,
-                                   RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>
-    && std::is_void_v<std::invoke_result_t<Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&,
-                                           RowView<T, Walk, 0, RowRead::Strided>,
-                                           RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>>;
+    && ::foundation::linear::LentNothrowCall<Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&,
+                                             RowView<T, Walk, 0, RowRead::Strided>,
+                                             RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>
+    && std::is_void_v<::foundation::linear::lent_result_t<
+        Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&, RowView<T, Walk, 0, RowRead::Strided>,
+        RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>>;
 
 namespace detail {
 

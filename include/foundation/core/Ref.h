@@ -1075,8 +1075,9 @@ concept CanMintBox = CompleteBoxPayload<T> && AllocationCapability<Marker> && st
 // call is no consume.  The mint lends the build no borrow, so the build has no
 // store gate.
 template <class T, class Marker, class Build>
-concept CanMintBoxBuilt = CompleteBoxPayload<T> && AllocationCapability<Marker> && ArmsHoldNoLinearValue<Build>
-                       && std::is_nothrow_invocable_v<Build&&> && std::same_as<std::invoke_result_t<Build&&>, T>;
+concept CanMintBoxBuilt =
+    CompleteBoxPayload<T> && AllocationCapability<Marker> && ArmsHoldNoLinearValue<Build>
+    && ::foundation::linear::LentNothrowCall<Build&&> && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>;
 
 // True when a Box of T is linear: T is complete where the Box is first
 // named, and T is linear.  A Box of a linear payload holds a value that a
@@ -1352,7 +1353,7 @@ public:
 // that gives void or a value that holds no borrow.
 template <class Body, class T>
 concept BoxWordCallable =
-    std::is_nothrow_invocable_v<Body&&, T&>
+    ::foundation::linear::LentNothrowCall<Body&&, T&>
     && (std::is_void_v<detail::body_result_t<Body&&, T&>> || HoldsNoBorrow<detail::body_result_t<Body&&, T&>>);
 
 // The body of the borrow of a word of T: a callable of BoxWordCallable that
@@ -1432,15 +1433,15 @@ public:
     // A body whose result holds a borrow binds to this overload, so the
     // refusal gives its reason.
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&&, T&> && (!BoxWordCallable<Body, T>) && FrameGates<Body>
+        requires ::foundation::linear::LentNothrowCall<Body&&, T&> && (!BoxWordCallable<Body, T>) && FrameGates<Body>
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
     template <class Body>
-        requires LinearBody<Body> && std::is_invocable_v<Body&&, T&>
+        requires LinearBody<Body>
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class Body>
-        requires StoringBody<Body> && std::is_invocable_v<Body&&, T&>
+        requires StoringBody<Body> && ::foundation::linear::LentCall<Body&&, T&>
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Moves the object of the word into a cell, for a member of the authority
@@ -1636,8 +1637,8 @@ public:
     // move and that only a door builds, such as an arena, fits a Box.  Only a
     // mint holds the key.
     template <class Build>
-        requires CompleteBoxPayload<T> && std::is_nothrow_invocable_v<Build&&>
-              && std::same_as<std::invoke_result_t<Build&&>, T>
+        requires CompleteBoxPayload<T> && ::foundation::linear::LentNothrowCall<Build&&>
+              && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>
     [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, detail::BoxBuild /*form*/, Build&& build) noexcept
         : Core{State{::new(detail::heap_allocate_(::foundation::alloc::Layout::of<T>()))
                          T(::foundation::linear::call_lent(static_cast<Build&&>(build)))}} {}
@@ -1811,7 +1812,7 @@ void claim_box(Word&& word, box_word_key<Authority> const& key) =
 // that gives void or a value that holds no borrow and fits a Record, so the
 // value leaves the frame with the Box.
 template <class Body, class T>
-concept BoxFrameCallable = std::is_nothrow_invocable_v<Body&&, T&>
+concept BoxFrameCallable = ::foundation::linear::LentNothrowCall<Body&&, T&>
                         && (std::is_void_v<detail::body_result_t<Body&&, T&>>
                             || (HoldsNoBorrow<detail::body_result_t<Body&&, T&>>
                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, T&>>>));
@@ -1834,10 +1835,11 @@ concept BoxFrameArguments = (sizeof...(Args) > 0);
 // with its value category with no throw, and that gives void or a value that
 // holds no borrow and fits a Record.
 template <class Body, class T, class... Args>
-concept BoxFrameCallableWith = std::is_nothrow_invocable_v<Body&&, T&, Args...>
-                            && (std::is_void_v<std::invoke_result_t<Body&&, T&, Args...>>
-                                || (HoldsNoBorrow<std::invoke_result_t<Body&&, T&, Args...>>
-                                    && RecordElement<std::remove_cv_t<std::invoke_result_t<Body&&, T&, Args...>>>));
+concept BoxFrameCallableWith =
+    ::foundation::linear::LentNothrowCall<Body&&, T&, Args...>
+    && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, T&, Args...>>
+        || (HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, T&, Args...>>
+            && RecordElement<std::remove_cv_t<::foundation::linear::lent_result_t<Body&&, T&, Args...>>>));
 
 // An argument of a frame of a Box of T with arguments that gives the body no
 // writer of a Box of T and no erased object (GivesNoWriterOf of
@@ -1858,20 +1860,21 @@ concept BoxFrameBodyWith =
 
 // The type that the frame door of a Box of T with arguments gives back.
 template <class Body, class T, class... Args>
-using box_frame_return_with_t = detail::frame_return_t<std::invoke_result_t<Body&&, T&, Args...>, Box<T>>;
+using box_frame_return_with_t =
+    detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, T&, Args...>, Box<T>>;
 
 // A body whose result does not leave the frame: the refused twin of the door
 // binds to it.  It holds no linear value by value (ArmsHoldNoLinearValue of
 // foundation/core/DoorGates.h), so it is apart from the linear twin.
 template <class Body, class T>
 concept RefusedBoxFrameBody =
-    std::is_nothrow_invocable_v<Body&&, T&> && (!BoxFrameCallable<Body, T>) && ArmsHoldNoLinearValue<Body>;
+    ::foundation::linear::LentNothrowCall<Body&&, T&> && (!BoxFrameCallable<Body, T>) && ArmsHoldNoLinearValue<Body>;
 
 // A body of a door of a Box of T that takes Object, T& or T const&, and that
 // holds a linear value by value (LinearBody of foundation/core/DoorGates.h):
 // the linear twin of each door binds to it.
 template <class Body, class Object>
-concept LinearBoxBody = LinearBody<Body> && std::is_invocable_v<Body&&, Object>;
+concept LinearBoxBody = LinearBody<Body>;
 
 // A body of the frame door of a Box of T whose result leaves the frame, and
 // that stores a borrow outside the frame (StoringBody of
@@ -1998,7 +2001,7 @@ template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Args...>
 [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] box_frame_return_with_t<Body, T, Args...>
     with_mut(Box<T>&& box, Body&& body, Args&&... args) noexcept {
-    using Given = std::invoke_result_t<Body&&, T&, Args...>;
+    using Given = ::foundation::linear::lent_result_t<Body&&, T&, Args...>;
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
     Box<T> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
@@ -2020,14 +2023,14 @@ template <BoxPayload T, class Body, class... Args>
 void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>
-    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && std::is_nothrow_invocable_v<Body&&, T&, Args...>
-              && (!BoxFrameCallableWith<Body, T, Args...>) && ArmsHoldNoLinearValue<Body>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...>
+              && ::foundation::linear::LentNothrowCall<Body&&, T&, Args...> && (!BoxFrameCallableWith<Body, T, Args...>)
+              && ArmsHoldNoLinearValue<Body>
 void with_mut(Box<T>&& box, Body&& body, Args&&... args) =
     delete("the result of a frame door leaves the frame, so it holds no reference and no address: give a plain value");
 
 template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
-              && std::is_invocable_v<Body&&, T&, Args...>
 void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>
@@ -2080,7 +2083,7 @@ void with_mut(Owner&& box, Body&& body, Args&&... args) = delete(
 // A callable that takes the object of a Box of T as T const& with no throw,
 // and that gives void or a value that holds no borrow.
 template <class Body, class T>
-concept BoxReadCallable = std::is_nothrow_invocable_v<Body&&, T const&>
+concept BoxReadCallable = ::foundation::linear::LentNothrowCall<Body&&, T const&>
                        && (std::is_void_v<detail::body_result_t<Body&&, T const&>>
                            || HoldsNoBorrow<detail::body_result_t<Body&&, T const&>>);
 
@@ -2115,8 +2118,8 @@ void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_BOX_WRITER_BODY
 // A body whose result holds a borrow binds to this overload, so the refusal
 // gives its reason.
 template <BoxPayload T, class Body>
-    requires CompleteBoxPayload<T> && std::is_nothrow_invocable_v<Body&&, T const&> && (!BoxReadCallable<Body, T>)
-              && ArmsHoldNoLinearValue<Body>
+    requires CompleteBoxPayload<T> && ::foundation::linear::LentNothrowCall<Body&&, T const&>
+              && (!BoxReadCallable<Body, T>) && ArmsHoldNoLinearValue<Body>
 void with_view(Box<T> const& box, Body&& body) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
@@ -2137,9 +2140,9 @@ void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_RE
 // argument with its value category with no throw, and that gives void or a
 // value that holds no borrow.
 template <class Body, class T, class... Args>
-concept BoxReadCallableWith = std::is_nothrow_invocable_v<Body&&, T const&, Args...>
-                           && (std::is_void_v<std::invoke_result_t<Body&&, T const&, Args...>>
-                               || HoldsNoBorrow<std::invoke_result_t<Body&&, T const&, Args...>>);
+concept BoxReadCallableWith = ::foundation::linear::LentNothrowCall<Body&&, T const&, Args...>
+                           && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, T const&, Args...>>
+                               || HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, T const&, Args...>>);
 
 // The body of the read frame of a Box of T with arguments: the gates of
 // BoxReadBody, with the arguments after the object.
@@ -2168,15 +2171,14 @@ void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE
 
 template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...>
-              && std::is_nothrow_invocable_v<Body&&, T const&, Args...> && (!BoxReadCallableWith<Body, T, Args...>)
-              && ArmsHoldNoLinearValue<Body>
+              && ::foundation::linear::LentNothrowCall<Body&&, T const&, Args...>
+              && (!BoxReadCallableWith<Body, T, Args...>) && ArmsHoldNoLinearValue<Body>
 void with_view(Box<T> const& box, Body&& body, Args&&... args) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
 
 template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
-              && std::is_invocable_v<Body&&, T const&, Args...>
 void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>

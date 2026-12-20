@@ -129,14 +129,17 @@ public:
     // the Ref of its object, or of on_mark for a mark, with the mark.  The
     // three arms give one type.  Complexity: two compares and one arm.
     template <class OnEmpty, class OnLink, class OnMark>
-        requires std::is_nothrow_invocable_v<OnEmpty&&> && std::is_nothrow_invocable_v<OnLink&&, LinkRef>
-              && std::is_nothrow_invocable_v<OnMark&&, Mark>
-              && std::same_as<std::invoke_result_t<OnEmpty&&>, std::invoke_result_t<OnLink&&, LinkRef>>
-              && std::same_as<std::invoke_result_t<OnEmpty&&>, std::invoke_result_t<OnMark&&, Mark>>
+        requires ::foundation::linear::LentNothrowCall<OnEmpty&&>
+              && ::foundation::linear::LentNothrowCall<OnLink&&, LinkRef>
+              && ::foundation::linear::LentNothrowCall<OnMark&&, Mark>
+              && std::same_as<::foundation::linear::lent_result_t<OnEmpty&&>,
+                              ::foundation::linear::lent_result_t<OnLink&&, LinkRef>>
+              && std::same_as<::foundation::linear::lent_result_t<OnEmpty&&>,
+                              ::foundation::linear::lent_result_t<OnMark&&, Mark>>
               && ::foundation::linear::HoldsNoLinearValue<OnEmpty> && ::foundation::linear::HoldsNoLinearValue<OnLink>
               && ::foundation::linear::HoldsNoLinearValue<OnMark>
-    [[gnu::always_inline]] std::invoke_result_t<OnEmpty&&> match(OnEmpty&& on_empty, OnLink&& on_link,
-                                                                 OnMark&& on_mark) const noexcept {
+    [[gnu::always_inline]] ::foundation::linear::lent_result_t<OnEmpty&&> match(OnEmpty&& on_empty, OnLink&& on_link,
+                                                                                OnMark&& on_mark) const noexcept {
         if (word_ == 0) return ::foundation::linear::call_lent(static_cast<OnEmpty&&>(on_empty));
         if (word_ <= kMarkCount) {
             Mark const marked = static_cast<Mark>(static_cast<std::underlying_type_t<Mark>>(word_ - 1));
@@ -163,7 +166,7 @@ private:
 // foundation/core/DoorGates.h): it holds no linear value, and it stores no
 // borrow outside the frame.
 template <class Wait>
-concept PostWait = std::is_nothrow_invocable_v<Wait&> && ::foundation::core::FrameGates<Wait>;
+concept PostWait = ::foundation::linear::LentNothrowCall<Wait&> && ::foundation::core::FrameGates<Wait>;
 
 namespace detail {
 

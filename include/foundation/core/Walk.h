@@ -186,36 +186,38 @@ using walk_value_t = std::remove_cvref_t<typename Stage::element_reference>;
 // borrow outside the walk: an element of a map, a filter or a flat map can be
 // a value of the walk, which ends at the next element.
 template <class Fn, class Element>
-concept WalkMapping =
-    std::is_nothrow_invocable_v<Fn const&, Element> && !std::is_void_v<std::invoke_result_t<Fn const&, Element>>
-    && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+concept WalkMapping = ::foundation::linear::LentNothrowCall<Fn const&, Element>
+                   && !std::is_void_v<::foundation::linear::lent_result_t<Fn const&, Element>>
+                   && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // A test of filter, any_of and all_of: it reads an element through a const
 // reference and gives a bool, with no throw.
 template <class Fn, class Value>
-concept WalkPredicate = std::is_nothrow_invocable_v<Fn const&, Value const&>
-                     && std::same_as<std::invoke_result_t<Fn const&, Value const&>, bool>
+concept WalkPredicate = ::foundation::linear::LentNothrowCall<Fn const&, Value const&>
+                     && std::same_as<::foundation::linear::lent_result_t<Fn const&, Value const&>, bool>
                      && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // A function of flat_map: it takes an element and gives a walk, with no
 // throw.
 template <class Fn, class Element>
-concept WalkExpansion = std::is_nothrow_invocable_v<Fn const&, Element>
-                     && ::foundation::reflect::IsInstanceOf<std::invoke_result_t<Fn const&, Element>, ^^Walk>
-                     && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+concept WalkExpansion =
+    ::foundation::linear::LentNothrowCall<Fn const&, Element>
+    && ::foundation::reflect::IsInstanceOf<::foundation::linear::lent_result_t<Fn const&, Element>, ^^Walk>
+    && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // A function of a walk that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the deleted twin of each adapter and each
-// terminal binds to it.
+// terminal binds to it.  The test reads no call, as the twin of call_lent
+// does, so it holds for each list of arguments.
 template <class Fn, class... Arguments>
-concept LinearWalkFunction = LinearBody<Fn> && std::is_invocable_v<Fn const&, Arguments...>;
+concept LinearWalkFunction = LinearBody<Fn>;
 
 // A function of a walk that holds no linear value by value and stores a
 // borrow outside the walk (StoringBody of foundation/core/DoorGates.h): the
 // store twin of each adapter and each terminal binds to it.  The capture
 // facts come before the call.
 template <class Fn, class... Arguments>
-concept StoringWalkFunction = StoringBody<Fn> && std::is_invocable_v<Fn const&, Arguments...>;
+concept StoringWalkFunction = StoringBody<Fn> && ::foundation::linear::LentCall<Fn const&, Arguments...>;
 
 // A stage that gives the cursor of `for (x : walk)`.
 template <class Stage>
@@ -253,7 +255,7 @@ class MapStage final {
     using InnerElement = typename Inner::element_reference;
 
 public:
-    using element_reference = std::invoke_result_t<Fn const&, InnerElement>;
+    using element_reference = ::foundation::linear::lent_result_t<Fn const&, InnerElement>;
     static constexpr bool is_exact = Inner::is_exact;
     static constexpr std::size_t extent = Inner::extent;
     static constexpr bool cursor_borrows_stage = true;
@@ -727,7 +729,7 @@ class FlatMapStage final {
     [[no_unique_address]] Fn fn_;
 
     using InnerElement = typename Inner::element_reference;
-    using Expanded = std::invoke_result_t<Fn const&, InnerElement>;
+    using Expanded = ::foundation::linear::lent_result_t<Fn const&, InnerElement>;
 
 public:
     using element_reference = typename decltype(std::declval<Expanded&>().stage_)::element_reference;
@@ -769,8 +771,8 @@ concept ChainLink = std::is_object_v<Link> && std::is_nothrow_copy_constructible
 // foundation/core/DoorGates.h): the link that it reads is a value of the walk.
 template <class Fn, class Link>
 concept ChainStep =
-    std::is_nothrow_invocable_v<Fn const&, Link const&>
-    && std::same_as<std::invoke_result_t<Fn const&, Link const&>, Option<Link>>
+    ::foundation::linear::LentNothrowCall<Fn const&, Link const&>
+    && std::same_as<::foundation::linear::lent_result_t<Fn const&, Link const&>, Option<Link>>
     && std::is_nothrow_copy_constructible_v<Fn> && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
 
 // The links of a chain: the first link, and then the link that the step gives
@@ -1025,7 +1027,7 @@ public:
     // one type, such as the floats of a sum: the stated exception of the rule
     // of strong parameter types for a fold step.  Complexity: O(n) steps.
     template <class Accumulator, class Step>
-        requires std::is_nothrow_invocable_r_v<Accumulator, Step const&, Accumulator&&, Element>
+        requires ::foundation::linear::LentNothrowCallTo<Accumulator, Step const&, Accumulator&&, Element>
               && std::is_nothrow_move_constructible_v<Accumulator> && std::is_nothrow_move_assignable_v<Accumulator>
               && FrameGates<Step>
     [[nodiscard]] constexpr Accumulator fold(Accumulator init, Step step) && noexcept {

@@ -721,7 +721,7 @@ concept KeyedFrameGates = ReachesNoLoanKey<Body, Brand> && ReachesNoLoanKey<T, B
 // value that holds no borrow and fits a Record.  So no View and no reference
 // of the run leaves the door.
 template <class Body, class Run>
-concept KeyedViewCallable = std::is_nothrow_invocable_v<Body&&, Run>
+concept KeyedViewCallable = ::foundation::linear::LentNothrowCall<Body&&, Run>
                          && (std::is_void_v<detail::body_result_t<Body&&, Run>>
                              || (HoldsNoBorrow<detail::body_result_t<Body&&, Run>>
                                  && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, Run>>>));
@@ -741,10 +741,11 @@ concept KeyedFrameBody = KeyedFrameGates<Body, T, Brand> && FrameCallable<Body, 
 
 // A body of a keyed frame door that reaches a key of the brand of its owner:
 // the refused twin of each keyed door binds to it, also when the body holds
-// the key by value.  The test of the key comes first, so the twin reads no
-// call of an admitted body.
+// the key by value, and also when it holds a linear value.  The twin tests no
+// call, as the twin of call_lent does, so it reads no call of an admitted
+// body.
 template <class Body, class T, class Brand, class Fresh, std::size_t Extent>
-concept KeyReachingFrameBody = (!ReachesNoLoanKey<Body, Brand>) && FrameCallable<Body, T, Fresh, Extent>;
+concept KeyReachingFrameBody = !ReachesNoLoanKey<Body, Brand>;
 
 // A body of a keyed frame door that reaches no key of the brand of its owner
 // and holds a linear value by value: the linear twin of each keyed door binds
@@ -762,14 +763,14 @@ concept KeyedStoringFrameBody = StoringFrameBody<Body, T, Fresh, Extent> && Reac
 // foundation/core/DoorGates.h) and takes the element as Element&: the linear
 // twin of each element door binds to it.
 template <class Body, class Element>
-concept LinearElementBody = LinearBody<Body> && std::is_invocable_v<Body&&, Element&>;
+concept LinearElementBody = LinearBody<Body>;
 
 // A body of an element door that holds no linear value by value, stores a
 // borrow outside the door (StoringBody of foundation/core/DoorGates.h), and
 // takes the element as Element&: the store twin of each element door binds
 // to it.  The capture facts come before the call.
 template <class Body, class Element>
-concept StoringElementBody = StoringBody<Body> && std::is_invocable_v<Body&&, Element&>;
+concept StoringElementBody = StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Element&>;
 
 namespace detail {
 
@@ -1019,7 +1020,7 @@ public:
     }
     // The call of the body with the copy.  It gives the result of the body.
     template <class Body>
-    constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+    constexpr auto run(Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
     }
 };
@@ -1040,9 +1041,9 @@ concept StatelessMake = std::is_function_v<std::remove_cvref_t<Fn>>
 // the element with no throw for the arguments, and the element has a trivial
 // destructor, so the door ends the old element with no call.
 template <class Fn, class Element, class... Args>
-concept MakesElementInPlace =
-    std::is_nothrow_invocable_v<Fn&, Args&&...> && std::same_as<std::invoke_result_t<Fn&, Args&&...>, Element>
-    && std::is_trivially_destructible_v<Element>;
+concept MakesElementInPlace = ::foundation::linear::LentNothrowCall<Fn&, Args&&...>
+                           && std::same_as<::foundation::linear::lent_result_t<Fn&, Args&&...>, Element>
+                           && std::is_trivially_destructible_v<Element>;
 
 // The element of build_at that the function builds beside its slot: its move runs no
 // code, and it fits in the two registers of a result.  So the move into the slot
@@ -1147,7 +1148,7 @@ template <class T, std::size_t N>
 // keyed frame body (KeyedFrameGates): it reaches no key of the brand, it
 // holds no linear value by value, and it stores no borrow outside the door.
 template <class Body, class T, class Brand>
-concept KeyedElementBody = std::is_nothrow_invocable_v<Body&&, T&>
+concept KeyedElementBody = ::foundation::linear::LentNothrowCall<Body&&, T&>
                         && (std::is_void_v<detail::body_result_t<Body&&, T&>>
                             || (HoldsNoBorrow<detail::body_result_t<Body&&, T&>>
                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, T&>>>))
@@ -1369,10 +1370,11 @@ public:
     // end and the move of such an element are trivial (PutBackElement).
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
-        requires UpdatableElement<T> && std::is_invocable_v<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
-              && FrameGates<Body>
+        requires UpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
+              && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
-        update(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        update(this Owner& self, Index<N> index,
+               Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         ::foundation::core::admit_arm(self, body);
         ::foundation::linear::lend_kept(body);
         detail::UpdateFrame<T> frame{element_of_(self, index)};
@@ -1385,13 +1387,13 @@ public:
         requires UpdatableElement<T> && StoringElementBody<Body, T>
     void update(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
-        requires(!CopiedOutElement<T>) && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+        requires(!CopiedOutElement<T>) && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(this Owner& self, Index<N> index, Body&& body) = delete(
         "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no "
         "throw: take an element that does not copy with exchange");
     template <class Body>
         requires CopiedOutElement<T> && (!PutBackElement<T>)
-                  && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+                  && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(this Owner& self, Index<N> index, Body&& body) = delete(
         "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
         "the move and the end of the element run no code: give the element a nothrow assignment, or hold the array "
@@ -1461,10 +1463,11 @@ public:
     // another name of the array, is then correct.  Complexity: O(1), and the
     // cost of body.
     template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
+        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
-        with_element(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        with_element(this Owner& self, Index<N> index,
+                     Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::core::call_arm(self, static_cast<Body&&>(body), element_of_(self, index));
     }
     template <class Body>
@@ -1475,17 +1478,17 @@ public:
     void with_element(this Owner& self, Index<N> index, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires(!::foundation::transfer::Synchronized<T>)
-                 && std::is_invocable_v<Body, T&> && (!std::is_invocable_v<Body, T const&>)
+                 && ::foundation::linear::LentCall<Body, T&> && (!::foundation::linear::LentCall<Body, T const&>)
     void with_element(this Owner& self, Index<N> index, Body&& body) = delete(
         "an array with no key lends no element that a body writes, because another name of the array could lend the "
         "same element: call set, exchange or update(index, body), or hold the array in a holder Keyed "
         "(foundation/core/Keyed.h) and call with_element(index, body)");
     template <class Body>
-        requires std::is_invocable_v<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
+        requires ::foundation::linear::LentCall<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
               && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner const& self, Index<N> index,
-                     Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
+                     Body&& body) noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
         return ::foundation::core::call_arm(self, static_cast<Body&&>(body), self.at(index));
     }
     template <class Body>
@@ -1511,23 +1514,23 @@ public:
     // Complexity: O(1), and the cost of body.
     template <class Body, class... Args>
         requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
-              && std::is_invocable_v<Body, T&, Args...> && HoldsNoBorrow<std::invoke_result_t<Body, T&, Args...>>
-              && FrameGates<Body> && (GivesNoWriterOf<Args, Owner> && ...)
+              && ::foundation::linear::LentCall<Body, T&, Args...>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&, Args...>> && FrameGates<Body>
+              && (GivesNoWriterOf<Args, Owner> && ...)
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index, Body&& body,
-                     Args&&... args) noexcept(std::is_nothrow_invocable_v<Body, T&, Args...>) {
+                     Args&&... args) noexcept(::foundation::linear::LentNothrowCall<Body, T&, Args...>) {
         return ::foundation::core::call_arm(self, static_cast<Body&&>(body), element_of_(self, index),
                                             static_cast<Args&&>(args)...);
     }
     template <class Body, class... Args>
         requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
-                  && std::is_invocable_v<Body, T&, Args...> && FrameGates<Body>
+                  && ::foundation::linear::LentCall<Body, T&, Args...> && FrameGates<Body>
                   && (!(GivesNoWriterOf<Args, Owner> && ...))
     void with_element(this Owner& self, Index<N> index, Body&& body,
                       Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
     template <class Body, class... Args>
-        requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
-                  && LinearBody<Body> && std::is_invocable_v<Body, T&, Args...>
+        requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0) && LinearBody<Body>
     void with_element(this Owner& self, Index<N> index, Body&& body,
                       Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -2214,7 +2217,7 @@ public:
     }
     // The call of the body with the copy.  It gives the result of the body.
     template <class Body>
-    constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+    constexpr auto run(Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
     }
 };
@@ -2309,9 +2312,10 @@ concept CanMintHeapArray = OwnedElement<T> && detail::HeapArrayAlignment<T, Alig
 // it, and a call is no consume.  The mint lends init no borrow, so init has
 // no store gate.
 template <class T, std::size_t Align, class Marker, class Init>
-concept CanMintHeapArrayWith = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
-                            && std::is_nothrow_invocable_v<Init&, std::size_t>
-                            && std::same_as<std::invoke_result_t<Init&, std::size_t>, T> && ArmsHoldNoLinearValue<Init>;
+concept CanMintHeapArrayWith =
+    OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
+    && ::foundation::linear::LentNothrowCall<Init&, std::size_t>
+    && std::same_as<::foundation::linear::lent_result_t<Init&, std::size_t>, T> && ArmsHoldNoLinearValue<Init>;
 
 // The arguments of mint_heap_array_zeroed: an element whose lifetime starts
 // over its bytes (foundation/Lifetime.h), and of which each bit pattern is a
@@ -2402,7 +2406,7 @@ template <class T, std::size_t Align, class Marker, class Writer>
 concept CanMintHeapArrayWritten =
     OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
     && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && RegionCopyElement<T>
-    && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && FrameGates<Writer>;
+    && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&> && FrameGates<Writer>;
 
 // A HeapArray owns its elements alone, so it moves between threads as its
 // element does (foundation/Transfer.h).
@@ -2477,14 +2481,15 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // door.  The two arms give the same type, which holds no borrow.
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T&> && std::is_invocable_v<OnNone>
-              && std::same_as<std::invoke_result_t<OnSome, T&>, std::invoke_result_t<OnNone>>
-              && HoldsNoBorrow<std::invoke_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
+        requires ::foundation::linear::LentCall<OnSome, T&> && ::foundation::linear::LentCall<OnNone>
+              && std::same_as<::foundation::linear::lent_result_t<OnSome, T&>,
+                              ::foundation::linear::lent_result_t<OnNone>>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
               && ArmsStoreNoBorrowOutside<OnSome, OnNone>
-    constexpr std::invoke_result_t<OnNone>
+    constexpr ::foundation::linear::lent_result_t<OnNone>
     lend_slot_(std::size_t position, OnSome&& on_some,
-               OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
-                                            && std::is_nothrow_invocable_v<OnNone>) {
+               OnNone&& on_none) & noexcept(::foundation::linear::LentNothrowCall<OnSome, T&>
+                                            && ::foundation::linear::LentNothrowCall<OnNone>) {
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
@@ -2526,8 +2531,8 @@ public:
     // write past the storage on a path that does not run.  Complexity:
     // O(count) calls of init.
     template <class Init>
-        requires std::is_nothrow_invocable_v<Init&, std::size_t>
-              && std::same_as<std::invoke_result_t<Init&, std::size_t>, T>
+        requires ::foundation::linear::LentNothrowCall<Init&, std::size_t>
+              && std::same_as<::foundation::linear::lent_result_t<Init&, std::size_t>, T>
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/,
                                      FreshHeapElements<T, Align> fresh, Init& init) noexcept {
         std::size_t const count = fresh.count();
@@ -2593,7 +2598,7 @@ public:
     // the writes of the writer.
     template <class Writer>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && RegionCopyElement<T>
-              && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&>
+              && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/,
                                      FreshHeapElements<T, Align> fresh, Writer& writer) noexcept {
         std::size_t const count = fresh.count();
@@ -2665,15 +2670,16 @@ public:
     // update, or the holder Keyed (foundation/core/Keyed.h).
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
-        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<OnSome, T&>
-              && std::is_invocable_v<OnNone>
-              && std::same_as<std::invoke_result_t<OnSome, T&>, std::invoke_result_t<OnNone>>
-              && HoldsNoBorrow<std::invoke_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
+        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<OnSome, T&>
+              && ::foundation::linear::LentCall<OnNone>
+              && std::same_as<::foundation::linear::lent_result_t<OnSome, T&>,
+                              ::foundation::linear::lent_result_t<OnNone>>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
               && ArmsStoreNoBorrowOutside<OnSome, OnNone>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<OnNone>
         with_element(std::size_t position, OnSome&& on_some,
-                     OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
-                                                  && std::is_nothrow_invocable_v<OnNone>) {
+                     OnNone&& on_none) & noexcept(::foundation::linear::LentNothrowCall<OnSome, T&>
+                                                  && ::foundation::linear::LentNothrowCall<OnNone>) {
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
@@ -2681,21 +2687,22 @@ public:
     }
     template <class OnSome, class OnNone>
         requires(!::foundation::transfer::Synchronized<T>)
-                 && std::is_invocable_v<OnSome, T&> && (!std::is_invocable_v<OnSome, T const&>)
+                 && ::foundation::linear::LentCall<OnSome, T&> && (!::foundation::linear::LentCall<OnSome, T const&>)
     void with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) & =
         delete("a HeapArray lends an element that an arm writes in place only when two threads can write the element "
                "(Synchronized), because another name of the array could replace its storage while the arm holds the "
                "element: call set, exchange or update(position, body), or hold the array in a holder Keyed "
                "(foundation/core/Keyed.h) and call with_element(position, on_some, on_none)");
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-              && std::same_as<std::invoke_result_t<OnSome, T const&>, std::invoke_result_t<OnNone>>
-              && HoldsNoBorrow<std::invoke_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
+        requires ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
+              && std::same_as<::foundation::linear::lent_result_t<OnSome, T const&>,
+                              ::foundation::linear::lent_result_t<OnNone>>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
               && ArmsStoreNoBorrowOutside<OnSome, OnNone>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<OnNone>
         with_element(std::size_t position, OnSome&& on_some,
-                     OnNone&& on_none) const& noexcept(std::is_nothrow_invocable_v<OnSome, T const&>
-                                                       && std::is_nothrow_invocable_v<OnNone>) {
+                     OnNone&& on_none) const& noexcept(::foundation::linear::LentNothrowCall<OnSome, T const&>
+                                                       && ::foundation::linear::LentNothrowCall<OnNone>) {
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
@@ -2703,13 +2710,11 @@ public:
                                             static_cast<T const*>(this->state_.first)[position]);
     }
     template <class OnSome, class OnNone>
-        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<OnSome, T&>
-                  && std::is_invocable_v<OnNone> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
+        requires ::foundation::transfer::Synchronized<T> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
-                  && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
+        requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -2720,12 +2725,12 @@ public:
     template <class OnSome, class OnNone>
         requires ::foundation::transfer::Synchronized<T> && ArmsHoldNoLinearValue<OnSome, OnNone>
                   && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
-                  && std::is_invocable_v<OnSome, T&> && std::is_invocable_v<OnNone>
+                  && ::foundation::linear::LentCall<OnSome, T&> && ::foundation::linear::LentCall<OnNone>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires ArmsHoldNoLinearValue<OnSome, OnNone> && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
-                  && std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
+                  && ::foundation::linear::LentCall<OnSome, T const&> && ::foundation::linear::LentCall<OnNone>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
@@ -2794,11 +2799,11 @@ public:
     // trivially copyable (HeapUpdatableElement): no code of it runs there.
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
-        requires HeapUpdatableElement<T> && std::is_invocable_v<Body, T&>
+        requires HeapUpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update(std::size_t position,
-                                              Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+                                              Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, HeapArray, std::size_t> frame{*this, position, slot_of_update_(position)};
@@ -2812,19 +2817,19 @@ public:
     void update(std::size_t position, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires UpdatableElement<T> && (!std::is_trivially_copyable_v<T>)
-                  && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+                  && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(std::size_t position, Body&& body) & =
         delete("update of a HeapArray copies the element out of the storage and puts it back while the array holds the "
                "storage, and code of the copy or of the assignment could free the storage: take a trivially copyable "
                "element, or take exchange or set");
     template <class Body>
-        requires(!CopiedOutElement<T>) && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+        requires(!CopiedOutElement<T>) && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(std::size_t position, Body&& body) & = delete(
         "update gives the body a copy of the element and moves the copy back, so the element copies and moves with no "
         "throw: take an element that does not copy with exchange");
     template <class Body>
         requires CopiedOutElement<T> && (!PutBackElement<T>)
-                  && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+                  && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update(std::size_t position, Body&& body) & = delete(
         "update of an element with no nothrow assignment ends the element in its slot and starts the copy there, so "
         "the move and the end of the element run no code: give the element a nothrow assignment, or take exchange");
@@ -2911,10 +2916,10 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
 // try forms have the same twins.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Init&, std::size_t> && LinearBody<Init>
+    requires AllocationCapability<Marker> && LinearBody<Init>
 void mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Init&, std::size_t> && LinearBody<Init>
+    requires AllocationCapability<Marker> && LinearBody<Init>
 void try_mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A copy of each element of source at the alignment Align.  Complexity: one
@@ -2976,11 +2981,11 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
 }
 
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && LinearBody<Writer>
+    requires AllocationCapability<Marker> && LinearBody<Writer>
 void mint_heap_array_written(Marker allocation, ElementCount count,
                              Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && LinearBody<Writer>
+    requires AllocationCapability<Marker> && LinearBody<Writer>
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -2988,11 +2993,13 @@ void try_mint_heap_array_written(Marker allocation, ElementCount count,
 // so the refusal gives its reason (StoringBody of
 // foundation/core/DoorGates.h).
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && StoringBody<Writer>
+    requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
+              && StoringBody<Writer>
 void mint_heap_array_written(Marker allocation, ElementCount count,
                              Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && StoringBody<Writer>
+    requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
+              && StoringBody<Writer>
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -3095,9 +3102,10 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // that door.  The result holds no borrow.  An empty array ends the
     // process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires std::is_invocable_v<Body, T&> && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
-    constexpr std::invoke_result_t<Body, T&>
-    lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        requires ::foundation::linear::LentCall<Body, T&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
+    constexpr ::foundation::linear::lent_result_t<Body, T&>
+    lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
 
@@ -3187,25 +3195,26 @@ public:
     // (foundation/core/Keyed.h).  An empty array ends
     // the process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<Body, T&>
-              && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T&>
-        with_masked(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<Body, T&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, T&>
+        with_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
     template <class Body>
         requires(!::foundation::transfer::Synchronized<T>)
-                 && std::is_invocable_v<Body, T&> && (!std::is_invocable_v<Body, T const&>)
+                 && ::foundation::linear::LentCall<Body, T&> && (!::foundation::linear::LentCall<Body, T const&>)
     void with_masked(std::uint64_t key, Body&& body) & =
         delete("a MaskedArray lends an element that a body writes in place only when two threads can write the element "
                "(Synchronized), because another name of the array could replace its storage while the body holds the "
                "element: call set_masked, exchange_masked or update_masked(key, body), or hold the array in a "
                "holder Keyed (foundation/core/Keyed.h) and call with_masked(key, body)");
     template <class Body>
-        requires std::is_invocable_v<Body, T const&> && HoldsNoBorrow<std::invoke_result_t<Body, T const&>>
-              && FrameGates<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T const&>
-        with_masked(std::uint64_t key, Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
+        requires ::foundation::linear::LentCall<Body, T const&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T const&>> && FrameGates<Body>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, T const&>
+        with_masked(std::uint64_t key,
+                    Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
                                             static_cast<T const*>(held_())[key & this->state_.mask]);
     }
@@ -3280,11 +3289,10 @@ public:
     // at_masked does.  Complexity: O(1), and the cost of body, of one copy and
     // of one move.
     template <class Body>
-        requires HeapUpdatableElement<T> && std::is_invocable_v<Body, T&>
+        requires HeapUpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
-    [[= ::foundation::linear::borrow_match{}]]
-        CRUCIBLE_INLINE constexpr auto update_masked(std::uint64_t key,
-                                                     Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+    [[= ::foundation::linear::borrow_match{}]] CRUCIBLE_INLINE constexpr auto
+        update_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
         ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, MaskedArray, std::uint64_t> frame{*this, key, slot_of_update_(key)};
@@ -3298,19 +3306,19 @@ public:
     void update_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires UpdatableElement<T> && (!std::is_trivially_copyable_v<T>)
-                  && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+                  && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update_masked(std::uint64_t key, Body&& body) & = delete(
         "update_masked copies the element out of the storage and puts it back while the array holds the storage, and "
         "code of the copy or of the assignment could free the storage: take a trivially copyable element, or take "
         "exchange_masked or set_masked");
     template <class Body>
-        requires(!CopiedOutElement<T>) && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+        requires(!CopiedOutElement<T>) && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update_masked(std::uint64_t key, Body&& body) & = delete(
         "update_masked gives the body a copy of the element and moves the copy back, so the element copies and moves "
         "with no throw: take an element that does not copy with exchange_masked");
     template <class Body>
         requires CopiedOutElement<T> && (!PutBackElement<T>)
-                  && std::is_invocable_v<Body, T&> && ArmsHoldNoLinearValue<Body>
+                  && ::foundation::linear::LentCall<Body, T&> && ArmsHoldNoLinearValue<Body>
     void update_masked(std::uint64_t key, Body&& body) & = delete(
         "update_masked of an element with no nothrow assignment ends the element in its slot and starts the copy "
         "there, so the move and the end of the element run no code: give the element a nothrow assignment, or take "

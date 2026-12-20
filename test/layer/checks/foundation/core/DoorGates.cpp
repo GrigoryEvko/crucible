@@ -163,8 +163,10 @@ static_assert(LinearFrameBody<HoldsTokenFrameBody, int, FrameBrand>
 static_assert(StoringFrameBody<KeepsPointerFrameBody, int, FrameBrand>
               && !LinearFrameBody<KeepsPointerFrameBody, int, FrameBrand>
               && !RefusedFrameBody<KeepsPointerFrameBody, int, FrameBrand>);
-// A body that takes no ViewMut binds to no twin that states the call.
-static_assert(!LinearFrameBody<HoldsTokenBody, int, FrameBrand> && !StoringFrameBody<KeepsPointer, int, FrameBrand>);
+// A store body that takes no ViewMut binds to no store twin, which states the
+// call.  The linear twin tests no call, as the twin of call_lent does, so a
+// linear body binds to it also when it takes no ViewMut.
+static_assert(LinearFrameBody<HoldsTokenBody, int, FrameBrand> && !StoringFrameBody<KeepsPointer, int, FrameBrand>);
 // The linear twin and the store twin read no call of a body that passes the
 // gates: the call of BrokenFrameCall stops the build.
 static_assert(!LinearFrameBody<BrokenFrameCall, int, FrameBrand>
@@ -172,6 +174,8 @@ static_assert(!LinearFrameBody<BrokenFrameCall, int, FrameBrand>
 
 // The three twin concepts of a frame of a ViewMut give the verdict of the
 // conjuncts that each one stated before it took the names of this header.
+// The linear twin states the linear value alone, as the twin of call_lent
+// does.
 template <class Body>
 concept SpelledRefusedFrameBody =
     std::is_nothrow_invocable_v<Body&&, Frame> && (!FrameResult<body_result_t<Body&&, Frame>, FrameBrand>)
@@ -180,8 +184,7 @@ template <class Body>
 concept SpelledStoringFrameBody = (!StoresNoBorrowOutside<Body>)
                                && ::foundation::linear::HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Frame>;
 template <class Body>
-concept SpelledLinearFrameBody =
-    (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Frame>;
+concept SpelledLinearFrameBody = !::foundation::linear::HoldsNoLinearValue<Body>;
 template <class Body>
 inline constexpr bool keeps_frame_verdicts_v = RefusedFrameBody<Body, int, FrameBrand> == SpelledRefusedFrameBody<Body>
                                             && StoringFrameBody<Body, int, FrameBrand> == SpelledStoringFrameBody<Body>

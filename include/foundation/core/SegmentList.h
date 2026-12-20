@@ -820,15 +820,15 @@ concept MovedSegmentElement = std::is_nothrow_move_constructible_v<T> && !std::i
 // (HoldsNoLinearValue of foundation/Linear.h): the list calls it and does not
 // consume it.
 template <class T, class Marker, class Make>
-concept MakesSegmentElement =
-    AllocationCapability<Marker> && std::is_nothrow_invocable_v<Make&, std::size_t>
-    && std::same_as<std::invoke_result_t<Make&, std::size_t>, T> && ::foundation::linear::HoldsNoLinearValue<Make>;
+concept MakesSegmentElement = AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Make&, std::size_t>
+                           && std::same_as<::foundation::linear::lent_result_t<Make&, std::size_t>, T>
+                           && ::foundation::linear::HoldsNoLinearValue<Make>;
 
 // The body of a drain: it takes each element by value with no throw, so it
 // owns the element, and a linear element has its consumer.  It holds no
 // linear value by value.
 template <class T, class Body>
-concept DrainsSegmentElement = std::is_nothrow_invocable_r_v<void, Body&, T> && TakesPayloadByValue<Body, T>
+concept DrainsSegmentElement = ::foundation::linear::LentNothrowCallTo<void, Body&, T> && TakesPayloadByValue<Body, T>
                             && ::foundation::linear::HoldsNoLinearValue<Body>;
 
 namespace detail {
@@ -1068,8 +1068,7 @@ public:
         settle_(this->state_, claim, 1);
     }
     template <class Marker, class Make>
-        requires AllocationCapability<Marker> && std::is_invocable_v<Make&, std::size_t>
-                  && (!::foundation::linear::HoldsNoLinearValue<Make>)
+        requires AllocationCapability<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
     void append_with(Marker allocation, Make&& make) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // The element at position, for a read, as an Option of a Ref with the
@@ -1135,10 +1134,10 @@ public:
         drain_ended_(static_cast<SegmentList&&>(*this), body);
     }
     template <class Body>
-        requires(!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&, T>
+        requires(!::foundation::linear::HoldsNoLinearValue<Body>)
     void drain(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires ::foundation::linear::HoldsNoLinearValue<Body> && std::is_invocable_v<Body&, T>
+        requires ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::linear::LentCall<Body&, T>
                   && (!TakesPayloadByValue<Body, T>)
     void drain(Body&& body) && =
         delete("the body of drain takes each element by value, so it names no object that drain ends: write the "

@@ -135,8 +135,8 @@ using window_open_result_t = detail::body_result_t<OnOpen&&, ViewMut<T, Brand, E
 // can raise.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
 concept WindowArmsCallable =
-    std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
-    && std::same_as<window_open_result_t<OnOpen, T, Brand, Extent>, std::invoke_result_t<OnClosed&&>>;
+    ::foundation::linear::LentCall<OnOpen&&, ViewMut<T, Brand, Extent>> && ::foundation::linear::LentCall<OnClosed&&>
+    && std::same_as<window_open_result_t<OnOpen, T, Brand, Extent>, ::foundation::linear::lent_result_t<OnClosed&&>>;
 
 // The arms of a window door: their result leaves the frame (FrameResult of
 // foundation/core/Choice.h), they hold no linear value by value, and they
@@ -155,16 +155,17 @@ concept RefusedWindowArms = WindowArmsCallable<OnOpen, OnClosed, T, Brand, Exten
                          && ArmsHoldNoLinearValue<OnOpen, OnClosed> && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
 
 // The arms of which one holds a linear value by value: the linear twin of
-// each window door binds to them.
+// each window door binds to them.  The test reads no call, as the twin of
+// call_lent does.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept LinearWindowArms = std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
-                        && (!ArmsHoldNoLinearValue<OnOpen, OnClosed>);
+concept LinearWindowArms = !ArmsHoldNoLinearValue<OnOpen, OnClosed>;
 
 // The arms of which one stores a borrow outside the frame: the store twin of
 // a window door binds to them, so the refusal gives its reason.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept StoringWindowArms = std::is_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_invocable_v<OnClosed&&>
-                         && ArmsHoldNoLinearValue<OnOpen, OnClosed> && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed>);
+concept StoringWindowArms =
+    ::foundation::linear::LentCall<OnOpen&&, ViewMut<T, Brand, Extent>> && ::foundation::linear::LentCall<OnClosed&&>
+    && ArmsHoldNoLinearValue<OnOpen, OnClosed> && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed>);
 
 // The arms of a foreign door: they give one type and hold no linear value by
 // value, and the door checks no other fact of them (the foreign doors).
@@ -175,7 +176,8 @@ concept ForeignWindowArms =
 // True when the arms of a window door raise nothing.
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
 inline constexpr bool window_arms_are_nothrow_v =
-    std::is_nothrow_invocable_v<OnOpen&&, ViewMut<T, Brand, Extent>> && std::is_nothrow_invocable_v<OnClosed&&>;
+    ::foundation::linear::LentNothrowCall<OnOpen&&, ViewMut<T, Brand, Extent>>
+    && ::foundation::linear::LentNothrowCall<OnClosed&&>;
 
 // A count of a window of a fixed extent: a View extent of at most the
 // elements of the stack.

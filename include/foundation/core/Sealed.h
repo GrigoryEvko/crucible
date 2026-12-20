@@ -74,8 +74,9 @@ inline constexpr BuildSealed build_sealed{};
 // The value is a prvalue, so it initializes the object of the Sealed in its
 // place.
 template <class Build, class T>
-concept SealedBuild = std::is_nothrow_invocable_v<Build&&> && std::same_as<std::invoke_result_t<Build&&>, T>
-                   && ::foundation::linear::HoldsNoLinearValue<Build>;
+concept SealedBuild =
+    ::foundation::linear::LentNothrowCall<Build&&> && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>
+    && ::foundation::linear::HoldsNoLinearValue<Build>;
 
 template <SealableObject T>
 class [[nodiscard]] Sealed final {
@@ -98,11 +99,11 @@ public:
         : object_{::foundation::linear::call_lent(static_cast<Build&&>(build))} {}
 
     // A body that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.  The reason is a literal, because the
-    // parse kit does not read a macro as the reason of a deleted constructor.
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does.  The reason is a literal, because the parse kit does
+    // not read a macro as the reason of a deleted constructor.
     template <class Build>
-        requires std::is_nothrow_invocable_v<Build&&> && std::same_as<std::invoke_result_t<Build&&>, T>
-                  && (!::foundation::linear::HoldsNoLinearValue<Build>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Build>)
     Sealed(BuildSealed /*tag*/, Build&& build) =
         delete("the body holds a linear value by value, and the seal calls it with no consume: keep the linear value a "
                "local of the caller, and let the body capture it by const reference.  A capture by a reference that is "
@@ -123,8 +124,10 @@ public:
     void operator->() const&& = delete("the object of a temporary Sealed dangles at the end of the full expression");
 };
 
-// The object type of a build is the type of its result.
+// The object type of a build is the type of its result.  The guide deduces
+// the type of the call itself, also for a build that holds a linear value, so
+// such a build reaches the deleted constructor and its reason.
 template <class Build>
-Sealed(BuildSealed, Build&&) -> Sealed<std::invoke_result_t<Build&&>>;
+Sealed(BuildSealed, Build&&) -> Sealed<decltype(std::declval<Build&&>()())>;
 
 }  // namespace foundation::core

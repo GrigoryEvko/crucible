@@ -268,8 +268,7 @@ public:
         published_->store_release(proof, segments_.settle(WriteKey{proof}, claim));
     }
     template <class Marker, class Make>
-        requires AllocationCapability<Marker> && std::is_invocable_v<Make&, std::size_t>
-                  && (!::foundation::linear::HoldsNoLinearValue<Make>)
+        requires AllocationCapability<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
     void append_with(Writer const& proof, Marker allocation, Make&& make) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // Copies each element of run after the last element, in order, and publishes

@@ -65,7 +65,8 @@ concept SeatPayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_con
 // One turn of a loop over a payload T: a call on the payload as an rvalue,
 // which does not throw and gives the next payload of the type T.
 template <class Fn, class T>
-concept StepOf = std::is_nothrow_invocable_v<Fn&, T&&> && std::same_as<std::invoke_result_t<Fn&, T&&>, T>;
+concept StepOf =
+    ::foundation::linear::LentNothrowCall<Fn&, T&&> && std::same_as<::foundation::linear::lent_result_t<Fn&, T&&>, T>;
 
 template <SeatPayload T>
 class Seat;
@@ -207,9 +208,10 @@ public:
     }
 
     // A function that holds a linear value by value binds to this overload,
-    // so the refusal gives its reason.
+    // so the refusal gives its reason.  The overload tests no call, as the
+    // twin of call_lent does: StepOf refuses a linear function.
     template <class Fn>
-        requires StepOf<Fn, T> && (!::foundation::linear::HoldsNoLinearValue<Fn>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Fn>)
     void step(Fn&&) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A function that can store a borrow of the payload outside the step binds

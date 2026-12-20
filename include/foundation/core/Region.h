@@ -304,7 +304,7 @@ class ViewStage;
 // header defines it.
 template <class T, std::size_t Extent, class Found, class Missing>
     requires Equatable<std::remove_const_t<T>>
-[[nodiscard]] constexpr std::invoke_result_t<Missing&>
+[[nodiscard]] constexpr ::foundation::linear::lent_result_t<Missing&>
 scan_for_equal_(View<T, Extent> view, std::remove_const_t<T> const& value, Found found, Missing missing) noexcept;
 
 // Typed doors: each makes the View of a run that the type of its argument
@@ -337,7 +337,7 @@ template <class T>
 // A body of for_each_chunk_pair_: it takes the Views of one run of Width
 // elements of each of two runs, and it does not throw.
 template <class Body, class First, class Second, std::size_t Width>
-concept ChunkPairBody = std::is_nothrow_invocable_v<Body&, View<First, Width>, View<Second, Width>>;
+concept ChunkPairBody = ::foundation::linear::LentNothrowCall<Body&, View<First, Width>, View<Second, Width>>;
 
 template <std::size_t Width, class First, class Second, class Body>
     requires(Width != dynamic_extent)
@@ -532,7 +532,7 @@ void take_next(ViewCursor<Element> const& cursor) =
 // A callable that takes the ViewMut of the brand of the frame with no throw,
 // and whose result leaves the frame (FrameResult of Choice.h).
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept FrameCallable = std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
+concept FrameCallable = ::foundation::linear::LentNothrowCall<Body&&, ViewMut<T, Brand, Extent>>
                      && FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>;
 
 // The body of a frame door of an owner whose elements are T: a frame callable
@@ -555,7 +555,7 @@ concept FrameBody = FrameGates<Body> && FrameCallable<Body, T, Brand, Extent>;
 // call as the door.  The body passes the gates.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
 concept RefusedFrameBody =
-    std::is_nothrow_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
+    ::foundation::linear::LentNothrowCall<Body&&, ViewMut<T, Brand, Extent>>
     && (!FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>) && FrameGates<Body>;
 
 // A body of a frame door that stores a borrow outside the frame (StoringBody
@@ -564,13 +564,13 @@ concept RefusedFrameBody =
 // reason.  The store test comes first, so the twin reads no call of an
 // admitted body.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept StoringFrameBody = StoringBody<Body> && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
+concept StoringFrameBody = StoringBody<Body> && ::foundation::linear::LentCall<Body&&, ViewMut<T, Brand, Extent>>;
 
 // A body of a frame door that holds a linear value by value (LinearBody of
-// foundation/core/DoorGates.h) and takes the ViewMut: the linear twin of each
-// door binds to it.
+// foundation/core/DoorGates.h): the linear twin of each door binds to it.  The
+// test reads no call, as the twin of call_lent does.
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept LinearFrameBody = LinearBody<Body> && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>;
+concept LinearFrameBody = LinearBody<Body>;
 
 // A body of a reborrow that reaches no place of a type that names the brand of
 // the parent and that it can write, through a capture by reference, a
@@ -600,8 +600,8 @@ concept KeepsNoLentRun = (!detail::is_scope_brand_(^^Brand))
 // template with the name of its first spelling, and some fixtures read that
 // name.
 template <class Rule, std::size_t Count>
-concept CutRule =
-    IndexCount<Count> && std::is_nothrow_invocable_r_v<std::size_t, Rule const&, Index<Count>> && FrameGates<Rule>;
+concept CutRule = IndexCount<Count> && ::foundation::linear::LentNothrowCallTo<std::size_t, Rule const&, Index<Count>>
+               && FrameGates<Rule>;
 
 namespace detail {
 
@@ -667,7 +667,7 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h), so no part has a
 // second writer after the walk.
 template <class Body, class T, class Brand, std::size_t Width>
-concept ChunkBody = std::is_nothrow_invocable_v<Body&, ViewMut<T, Brand, Width>>
+concept ChunkBody = ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
                  && std::is_void_v<detail::body_result_t<Body&, ViewMut<T, Brand, Width>>>
                  && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
@@ -682,9 +682,10 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 // linear value by value, and stores no borrow outside the walk, as a
 // ChunkBody does.
 template <class Body, class T, class Brand, class U, std::size_t Width>
-concept ChunkPairMutBody = std::is_nothrow_invocable_v<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
-                        && std::is_void_v<std::invoke_result_t<Body&, ViewMut<T, Brand, Width>, View<U, Width>>>
-                        && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+concept ChunkPairMutBody =
+    ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
+    && std::is_void_v<::foundation::linear::lent_result_t<Body&, ViewMut<T, Brand, Width>, View<U, Width>>>
+    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class U, class Body>
     requires ViewExtent<T, Width> && ViewExtent<U, Width> && (Width != dynamic_extent)
@@ -1331,7 +1332,7 @@ void storage_of_object_(T const&&) = delete("the storage of a temporary object e
 // the caller.  Complexity: O(n) calls of equal.
 template <class T, std::size_t Extent, class Found, class Missing>
     requires Equatable<std::remove_const_t<T>>
-[[gnu::always_inline]] constexpr std::invoke_result_t<Missing&>
+[[gnu::always_inline]] constexpr ::foundation::linear::lent_result_t<Missing&>
 scan_for_equal_(View<T, Extent> view, std::remove_const_t<T> const& value, Found found, Missing missing) noexcept {
     std::remove_const_t<T> const* const first = first_of_(BaseLayerRead{}, view);
     for (std::size_t index = 0; index < view.size(); ++index) {
@@ -2112,12 +2113,12 @@ void for_each_chunk_pair(ViewMut<T, Brand, Extent> const&, View<U>,
 // the refusal gives its reason, and not the reason of a const ViewMut.
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Body>
     requires ViewExtent<T, Width> && (Width != dynamic_extent)
-              && std::is_nothrow_invocable_v<Body&, ViewMut<T, Brand, Width>>
+              && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
 void for_each_chunk(ViewMut<T, Brand, Extent>&& whole, Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class U, class Body>
     requires ViewExtent<T, Width> && ViewExtent<U, Width> && (Width != dynamic_extent)
-              && std::is_nothrow_invocable_v<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
+              && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
 void for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second,
                          Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -2362,7 +2363,7 @@ void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) = delete(
 // parent that it can write (KeepsNoLentRun): the keep twin binds to it.
 template <class T, class Brand, std::size_t Extent, class Body>
     requires FrameGates<Body> && (!KeepsNoLentRun<Body, T, Brand, Extent>)
-              && std::is_invocable_v<Body&&, ViewMut<T, Brand, Extent>>
+              && ::foundation::linear::LentCall<Body&&, ViewMut<T, Brand, Extent>>
 void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) =
     delete("a body of a reborrow reaches a ViewMut or a reference of the brand of the parent that it can write, so it "
            "could keep a writer of the run beside the parent: give the body no such reference, and consume the lent "
@@ -3405,7 +3406,7 @@ concept RestrictKernel = (DisjointInput<Inputs, Brand> && ...)
 // storage duration either.
 template <class Op, class T, class... Inputs>
 concept KernelOp = std::is_empty_v<Op> && std::is_nothrow_copy_constructible_v<Op> && (KernelInput<Inputs> && ...)
-                && std::is_nothrow_invocable_r_v<T, Op const&, typename Inputs::element_type const&...>
+                && ::foundation::linear::LentNothrowCallTo<T, Op const&, typename Inputs::element_type const&...>
                 && ::foundation::linear::HoldsNoLinearValue<Op>;
 
 namespace detail {
@@ -3538,7 +3539,6 @@ template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
 // an op does not copy either, which KernelOp needs too.
 template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
     requires(!::foundation::linear::HoldsNoLinearValue<Op>)
-             && std::is_invocable_r_v<T, Op const&, typename Inputs::element_type const&...>
 void write_each(ViewMut<T, Brand, Extent> out, Op op, Inputs const&... inputs) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Writes op(dst[i], input[i]...) into each element dst[i], in the order of i.
@@ -3560,7 +3560,6 @@ template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
 // write_each.
 template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
     requires(!::foundation::linear::HoldsNoLinearValue<Op>)
-             && std::is_invocable_r_v<T, Op const&, T const&, typename Inputs::element_type const&...>
 void update_each(ViewMut<T, Brand, Extent> dst, Op op, Inputs const&... inputs) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 namespace detail {

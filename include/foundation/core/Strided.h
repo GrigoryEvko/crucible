@@ -1527,21 +1527,21 @@ concept KeepsNoLentStridedView = (!detail::is_scope_brand_(^^Brand))
 // no lent view.
 template <class Body, class T, std::size_t Rank, class Brand>
 concept StridedFrameBody = FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
-                        && std::is_nothrow_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+                        && ::foundation::linear::LentNothrowCall<Body&&, StridedViewMut<T, Rank, Brand>>
                         && FrameResult<detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, Brand>;
 
 // A body that passes the gates, keeps no lent view, and whose result does not
 // leave the frame: the result twin of the reborrow binds to it.
 template <class Body, class T, std::size_t Rank, class Brand>
 concept RefusedStridedFrameBody = FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
-                               && std::is_nothrow_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+                               && ::foundation::linear::LentNothrowCall<Body&&, StridedViewMut<T, Rank, Brand>>
                                && (!FrameResult<detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, Brand>);
 
 // A body that passes the gates and reaches a unique view of the type of the
 // parent that it can write: the keep twin of the reborrow binds to it.
 template <class Body, class T, std::size_t Rank, class Brand>
 concept KeepingStridedFrameBody = FrameGates<Body> && (!KeepsNoLentStridedView<Body, T, Rank, Brand>)
-                               && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>;
+                               && ::foundation::linear::LentCall<Body&&, StridedViewMut<T, Rank, Brand>>;
 
 template <class T, std::size_t Rank, class Brand, class Body>
     requires StridedFrameBody<Body, T, Rank, Brand>
@@ -1575,11 +1575,11 @@ void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) =
            "lent view beside the parent: give the body no such reference, and consume the lent view in the body");
 
 template <class T, std::size_t Rank, class Brand, class Body>
-    requires LinearBody<Body> && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+    requires LinearBody<Body>
 void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <class T, std::size_t Rank, class Brand, class Body>
-    requires StoringBody<Body> && std::is_invocable_v<Body&&, StridedViewMut<T, Rank, Brand>>
+    requires StoringBody<Body> && ::foundation::linear::LentCall<Body&&, StridedViewMut<T, Rank, Brand>>
 void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A named unique view stays with the caller, so the unique view of the body
@@ -1834,18 +1834,18 @@ constexpr void run_walk_(Body& body, std::index_sequence<Is...> rest_views,
 // walk, so a walk of a unique view leaves no second writer of an element
 // after the call (FrameGates of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
-concept CanWalk = std::is_nothrow_invocable_v<Body&, Ts&...> && FrameGates<Body>;
+concept CanWalk = ::foundation::linear::LentNothrowCall<Body&, Ts&...> && FrameGates<Body>;
 
 // A body of a walk that holds a linear value by value: the deleted twin of
 // each walk binds to it (LinearBody of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
-concept LinearWalkBody = LinearBody<Body> && std::is_invocable_v<Body&, Ts&...>;
+concept LinearWalkBody = LinearBody<Body>;
 
 // A body of a walk that stores a borrow of an element outside the walk: the
 // store twin of each walk binds to it (StoringBody of
 // foundation/core/DoorGates.h).  The capture facts come before the call.
 template <class Body, class... Ts>
-concept StoringWalkBody = StoringBody<Body> && std::is_invocable_v<Body&, Ts&...>;
+concept StoringWalkBody = StoringBody<Body> && ::foundation::linear::LentCall<Body&, Ts&...>;
 
 namespace detail {
 
@@ -2054,9 +2054,10 @@ using StridedIndexRange = detail::StridedIndexRange<Rank, Brand>;
 // consume.
 template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintStridedScope =
-    ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedStridedView<T, Rank, Brand>>
-    && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
-    && LeavesScope<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, Brand>;
+    ::foundation::brand::IsBrand<Brand>
+    && ::foundation::linear::LentNothrowCall<Body&&, BrandedStridedView<T, Rank, Brand>> && FrameGates<Body>
+    && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
+    && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, Brand>;
 
 // The arguments of the scope of a unique view: the arguments of
 // mint_strided_scope, and a result of the body that holds no borrow
@@ -2064,14 +2065,16 @@ concept CanMintStridedScope =
 // writes, so a reference in the result would be a writer that outlives the
 // borrow of the call, and a plain view would read the elements after it.
 template <class T, std::size_t Rank, class Body, class Brand>
-concept CanMintUniqueStridedScope = CanMintStridedScope<T, Rank, Body, Brand>
-                                 && HoldsNoBorrow<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
+concept CanMintUniqueStridedScope =
+    CanMintStridedScope<T, Rank, Body, Brand>
+    && HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
 
 namespace detail {
 
 // The result of mint_strided_scope: the result of the body, as a value.
 template <class Body, class T, std::size_t Rank, class Brand>
-using strided_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
+using strided_scope_result_t =
+    std::decay_t<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
 
 }  // namespace detail
 
@@ -2234,7 +2237,6 @@ mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept {
 template <class... Refused, class T, std::size_t Rank, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && LinearBody<Body>
-              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -2244,7 +2246,7 @@ void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBL
 template <class... Refused, class T, std::size_t Rank, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && StoringBody<Body>
-              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
+              && ::foundation::linear::LentCall<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Calls body with the branded view of the elements of the unique view view,
@@ -2269,7 +2271,6 @@ mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept {
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && LinearBody<Body>
-              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -2277,7 +2278,7 @@ void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = del
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && StoringBody<Body>
-              && std::is_invocable_v<Body&&, BrandedStridedView<T, Rank, Fresh>>
+              && ::foundation::linear::LentCall<Body&&, BrandedStridedView<T, Rank, Fresh>>
 void mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A const unique view writes nothing, so it gives no writer to a scope.  A

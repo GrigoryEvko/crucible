@@ -276,14 +276,16 @@ public:
     // borrow of another object passes.  The conjunction reads the arms with
     // the alternatives only when the counts agree.
     template <class... Arms>
-        requires(sizeof...(Arms) == sizeof...(Ts)) && (std::is_invocable_v<Arms, Ts &&> && ...)
+        requires(sizeof...(Arms) == sizeof...(Ts)) && (::foundation::linear::LentCall<Arms, Ts &&> && ...)
              && ArmsHoldNoLinearValue<Arms...>
-             && (std::same_as<std::invoke_result_t<Arms, Ts &&>, std::invoke_result_t<Arms...[0], Ts...[0] &&>> && ...)
+             && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts &&>,
+                              ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] &&>>
+                 && ...)
              && (TakesPayloadByValue<Arms, Ts> && ...)
-             && BorrowsNoPart<std::invoke_result_t<Arms...[0], Ts...[0]&&>, Ts..., Arms...>
-    constexpr std::invoke_result_t<Arms...[0], Ts...[0]&&>
-    match(Arms&&... arms) && noexcept((std::is_nothrow_invocable_v<Arms, Ts&&> && ...)) {
-        using Result = std::invoke_result_t<Arms...[0], Ts...[0]&&>;
+             && BorrowsNoPart<::foundation::linear::lent_result_t<Arms...[0], Ts...[0]&&>, Ts..., Arms...>
+    constexpr ::foundation::linear::lent_result_t<Arms...[0], Ts...[0]&&>
+    match(Arms&&... arms) && noexcept((::foundation::linear::LentNothrowCall<Arms, Ts&&> && ...)) {
+        using Result = ::foundation::linear::lent_result_t<Arms...[0], Ts...[0]&&>;
         return static_cast<OneOf&&>(*this).template moved_from_<0, Result>(static_cast<Arms&&>(arms)...);
     }
 
@@ -291,8 +293,9 @@ public:
     // binds to this overload, so the refusal gives its reason.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
-                 && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts &&> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms, Ts &&>, std::invoke_result_t<Arms...[0], Ts...[0] &&>>
+                 && ArmsHoldNoLinearValue<Arms...> && (::foundation::linear::LentCall<Arms, Ts &&> && ...)
+                 && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts &&>,
+                                  ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] &&>>
                      && ...)
                  && (!(TakesPayloadByValue<Arms, Ts> && ...))
     void match(Arms&&... arms) && = delete("an arm of the rvalue match takes its alternative by value, so it names no "
@@ -303,11 +306,12 @@ public:
     // of an arm binds to this overload, so the refusal gives its reason.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
-                 && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts &&> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms, Ts &&>, std::invoke_result_t<Arms...[0], Ts...[0] &&>>
+                 && ArmsHoldNoLinearValue<Arms...> && (::foundation::linear::LentCall<Arms, Ts &&> && ...)
+                 && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts &&>,
+                                  ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] &&>>
                      && ...)
                  && (TakesPayloadByValue<Arms, Ts> && ...)
-                 && (!BorrowsNoPart<std::invoke_result_t<Arms...[0], Ts...[0] &&>, Ts..., Arms...>)
+                 && (!BorrowsNoPart<::foundation::linear::lent_result_t<Arms...[0], Ts...[0] &&>, Ts..., Arms...>)
     void match(Arms&&... arms) && = delete("the result of the rvalue match borrows no part of the payload, because "
                                            "each alternative ends in its arm: give a value with no borrow of an "
                                            "alternative or of a capture of an arm, or name the OneOf and match its "
@@ -318,7 +322,6 @@ public:
     // foundation/core/Choice.h).
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts)) && (!ArmsHoldNoLinearValue<Arms...>)
-                 && (std::is_invocable_v<Arms, Ts &&> && ...)
     void match(Arms&&... arms) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // The total match of a borrow: the arm of the active alternative gets its
@@ -332,15 +335,17 @@ public:
     // borrow of its alternative outside the match (LentArmStoresNoBorrow of
     // Choice.h).
     template <class... Arms>
-        requires(sizeof...(Arms) == sizeof...(Ts)) && (std::is_invocable_v<Arms, Ts const&> && ...)
+        requires(sizeof...(Arms) == sizeof...(Ts)) && (::foundation::linear::LentCall<Arms, Ts const&> && ...)
              && ArmsHoldNoLinearValue<Arms...>
-             && (std::same_as<std::invoke_result_t<Arms, Ts const&>, std::invoke_result_t<Arms...[0], Ts...[0] const&>>
+             && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts const&>,
+                              ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] const&>>
                  && ...)
              && (TakesPayloadByBorrow<Arms, Ts> && ...) && (LentArmStoresNoBorrow<Arms, Ts> && ...)
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Arms...[0], Ts...[0] const&>
-        match(Arms&&... arms) const& noexcept((std::is_nothrow_invocable_v<Arms, Ts const&> && ...)) {
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Arms...[0],
+                                                                                             Ts...[0] const&>
+        match(Arms&&... arms) const& noexcept((::foundation::linear::LentNothrowCall<Arms, Ts const&> && ...)) {
         (::foundation::core::admit_arm(*this, arms), ...);
-        using Result = std::invoke_result_t<Arms...[0], Ts...[0] const&>;
+        using Result = ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] const&>;
         [[maybe_unused]] auto const lend = slot_.lend_(detail::SumDoor::key());
         return this->template borrowed_from_<0, Result>(static_cast<Arms&&>(arms)...);
     }
@@ -349,9 +354,9 @@ public:
     // overload, so the refusal gives its reason.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
-                 && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts const&> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms, Ts const&>,
-                                  std::invoke_result_t<Arms...[0], Ts...[0] const&>>
+                 && ArmsHoldNoLinearValue<Arms...> && (::foundation::linear::LentCall<Arms, Ts const&> && ...)
+                 && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts const&>,
+                                  ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] const&>>
                      && ...)
                  && (!(TakesPayloadByBorrow<Arms, Ts> && ...))
     void match(Arms&&... arms) const& = delete("an arm of the borrow match takes the alternative at its position, as a "
@@ -363,9 +368,9 @@ public:
     // (LentArmStoresNoBorrow of Choice.h).
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
-                 && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts const&> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms, Ts const&>,
-                                  std::invoke_result_t<Arms...[0], Ts...[0] const&>>
+                 && ArmsHoldNoLinearValue<Arms...> && (::foundation::linear::LentCall<Arms, Ts const&> && ...)
+                 && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts const&>,
+                                  ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] const&>>
                      && ...)
                  && (TakesPayloadByBorrow<Arms, Ts> && ...) && (!(LentArmStoresNoBorrow<Arms, Ts> && ...))
     void match(Arms&&... arms) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -375,7 +380,6 @@ public:
     // foundation/core/Choice.h).  A const rvalue binds to it too.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts)) && (!ArmsHoldNoLinearValue<Arms...>)
-                 && (std::is_invocable_v<Arms, Ts const&> && ...)
     void match(Arms&&... arms) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A const rvalue of a OneOf that the borrow match would take binds to
@@ -385,9 +389,9 @@ public:
     // wrong arms gets the refusal of its arms.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
-                 && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts const&> && ...)
-                 && (std::same_as<std::invoke_result_t<Arms, Ts const&>,
-                                  std::invoke_result_t<Arms...[0], Ts...[0] const&>>
+                 && ArmsHoldNoLinearValue<Arms...> && (::foundation::linear::LentCall<Arms, Ts const&> && ...)
+                 && (std::same_as<::foundation::linear::lent_result_t<Arms, Ts const&>,
+                                  ::foundation::linear::lent_result_t<Arms...[0], Ts...[0] const&>>
                      && ...)
                  && (TakesPayloadByBorrow<Arms, Ts> && ...)
     void match(Arms&&... arms) const&& = delete("a borrow match of a temporary OneOf gives a reference into an object "
@@ -408,16 +412,16 @@ public:
     // one compare of the tag for each alternative.
     template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && detail::DroppableAlternatives<Ts...>
-              && ArmsFrameGates<Arms...> && (std::is_nothrow_invocable_v<Arms &&, RefMut<Ts, Fresh>> && ...)
-              && (std::same_as<std::invoke_result_t<Arms &&, RefMut<Ts, Fresh>>,
-                               std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
+              && ArmsFrameGates<Arms...> && (::foundation::linear::LentNothrowCall<Arms &&, RefMut<Ts, Fresh>> && ...)
+              && (std::same_as<::foundation::linear::lent_result_t<Arms &&, RefMut<Ts, Fresh>>,
+                               ::foundation::linear::lent_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
                   && ...)
-              && FrameResult<std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>, Fresh>
+              && FrameResult<::foundation::linear::lent_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<
-        Fresh, std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>>
+        Fresh, ::foundation::linear::lent_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>>
         with_mut(Arms&&... arms) & noexcept {
         (::foundation::core::admit_arm(*this, arms), ...);
-        using Result = std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>;
+        using Result = ::foundation::linear::lent_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>;
         [[maybe_unused]] auto const lend = slot_.lend_(detail::SumDoor::key());
         return this->template written_from_<0, Result, Fresh>(static_cast<Arms&&>(arms)...);
     }

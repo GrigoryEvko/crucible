@@ -3533,7 +3533,7 @@ foundation_neg_compile_test(neg_core_one_of_match_missing_arm
   "the expression .sizeof \\.\\.\\. \\(Arms \\.\\.\\.\\) == sizeof \\.\\.\\. \\(Ts \\.\\.\\.\\) \\[with Arms = \\{main::._anon_[0-9]+, main::._anon_[0-9]+\\}. Ts = \\{int, Code, long int\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_one_of_match_arm_types
   "no matching function for call to .foundation::core::OneOf<int, Code>::match\\(main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(Code\\)>\\)."
-  "the expression .\\(same_as<typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]*, [A-Za-z_][A-Za-z0-9_]*&&>::type, typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]* \\.\\.\\.\\[0\\],")
+  "the expression .\\(same_as<decltype\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*>\\)\\(\\)\\(\\(declval<[A-Za-z_][A-Za-z0-9_]*&&>\\)\\(\\)\\)\\), decltype\\(\\(declval<[A-Za-z_][A-Za-z0-9_]* \\.\\.\\.\\[0\\]>\\)\\(\\)")
 foundation_neg_compile_test(neg_core_one_of_match_returns_reference
   "use of deleted function .void foundation::core::OneOf<Ts>::match\\(Arms&& \\.\\.\\.\\) && \\[with Arms = \\{main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(Code\\)>\\}; Ts = \\{int, Code\\}\\]."
   "the result of the rvalue match borrows no part of the payload, because each alternative ends in its arm")
@@ -5128,7 +5128,7 @@ foundation_neg_compile_test(neg_core_box_built_of_another_type
   "required for the satisfaction of .__same_as<_Tp, _Up>. \\[with _Tp = long int; _Up = int\\]")
 foundation_neg_compile_test(neg_core_box_built_of_a_throwing_build
   "no matching function for call to .mint_box_built<int>\\(foundation::core::Alloc, main\\(\\)::<lambda\\(\\)>\\)."
-  "the expression .is_nothrow_invocable_v<Build&&> \\[with Build = main::._anon_[0-9]+\\]. evaluated to .false.")
+  "the expression .__is_nothrow_invocable\\(Callee, Arguments ...\\) \\[with Callee = main::._anon_[0-9]+&&; Arguments = \\{\\}\\]. evaluated to .false.")
 # Only a member of the authority builds the key of its box words, and a key
 # of a second authority claims no word of the first.
 foundation_neg_compile_test(neg_core_box_word_key_outside_authority

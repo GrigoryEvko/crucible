@@ -147,7 +147,7 @@ public:
     // no borrow of the Ref outside the match (LentArmStoresNoBorrow).  Each
     // match has a deleted twin for each of the two refusals.
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
+        requires ::foundation::linear::LentCall<OnSome, Ref<T, Brand> const&> && ::foundation::linear::LentCall<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) & {
         ::foundation::linear::lend_kept(on_some);
@@ -156,7 +156,7 @@ public:
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
+        requires ::foundation::linear::LentCall<OnSome, Ref<T, Brand> const&> && ::foundation::linear::LentCall<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) && {
         ::foundation::linear::lend_kept(on_some);
@@ -165,8 +165,9 @@ public:
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
     template <class OnSome, class OnNone>
-        requires std::is_invocable_v<OnSome, Ref<T const, Brand> const&> && std::is_invocable_v<OnNone>
-              && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>
+        requires ::foundation::linear::LentCall<OnSome, Ref<T const, Brand> const&>
+              && ::foundation::linear::LentCall<OnNone> && ArmsHoldNoLinearValue<OnSome, OnNone>
+              && LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) const& {
         ::foundation::linear::lend_kept(on_some);
         ::foundation::linear::lend_kept(on_none);
@@ -175,33 +176,32 @@ public:
     }
 
     // Arms that hold a linear value by value bind to these overloads, so the
-    // refusal gives its reason.
+    // refusal gives its reason.  They test no call, as the twin of call_lent
+    // does.
     template <class OnSome, class OnNone>
         requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
-                 && std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
     void match(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
-                 && std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
     void match(OnSome&& on_some, OnNone&& on_none) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires(!ArmsHoldNoLinearValue<OnSome, OnNone>)
-                 && std::is_invocable_v<OnSome, Ref<T const, Brand> const&> && std::is_invocable_v<OnNone>
     void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // An on_some that stores a borrow of the Ref outside the match binds to
     // these overloads, so the refusal gives its reason.
     template <class OnSome, class OnNone>
-        requires ArmsHoldNoLinearValue<OnSome, OnNone> && std::is_invocable_v<OnSome, Ref<T, Brand> const&>
-                  && std::is_invocable_v<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>)
+        requires ArmsHoldNoLinearValue<OnSome, OnNone> && ::foundation::linear::LentCall<OnSome, Ref<T, Brand> const&>
+                  && ::foundation::linear::LentCall<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>)
     void match(OnSome&& on_some, OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires ArmsHoldNoLinearValue<OnSome, OnNone> && std::is_invocable_v<OnSome, Ref<T, Brand> const&>
-                  && std::is_invocable_v<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>)
+        requires ArmsHoldNoLinearValue<OnSome, OnNone> && ::foundation::linear::LentCall<OnSome, Ref<T, Brand> const&>
+                  && ::foundation::linear::LentCall<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>)
     void match(OnSome&& on_some, OnNone&& on_none) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires ArmsHoldNoLinearValue<OnSome, OnNone> && std::is_invocable_v<OnSome, Ref<T const, Brand> const&>
-                  && std::is_invocable_v<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>)
+        requires ArmsHoldNoLinearValue<OnSome, OnNone>
+                  && ::foundation::linear::LentCall<OnSome, Ref<T const, Brand> const&>
+                  && ::foundation::linear::LentCall<OnNone> && (!LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>)
     void match(OnSome&& on_some, OnNone&& on_none) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // True when the Link refers to an object and holds gives true for it.
@@ -210,8 +210,8 @@ public:
     // stores no borrow of the Ref outside the call, as for is_some_and of an
     // Option (LentArmStoresNoBorrow of foundation/core/Choice.h).
     template <class Holds>
-        requires std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&> && ArmsHoldNoLinearValue<Holds>
-              && LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>
+        requires ::foundation::linear::LentCallTo<bool, Holds&, Ref<T const, Brand> const&>
+              && ArmsHoldNoLinearValue<Holds> && LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>
     [[nodiscard]] constexpr bool is_some_and(Holds&& holds) const {
         ::foundation::linear::lend_kept(holds);
         return option().is_some_and(holds);
@@ -220,13 +220,14 @@ public:
     // A holds that holds a linear value by value binds to this overload, so
     // the refusal gives its reason.
     template <class Holds>
-        requires(!ArmsHoldNoLinearValue<Holds>) && std::is_invocable_v<Holds&, Ref<T const, Brand> const&>
+        requires(!ArmsHoldNoLinearValue<Holds>)
     void is_some_and(Holds&& holds) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A holds that stores a borrow of the Ref outside the call binds to this
     // overload, so the refusal gives its reason (LentArmStoresNoBorrow).
     template <class Holds>
-        requires ArmsHoldNoLinearValue<Holds> && std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&>
+        requires ArmsHoldNoLinearValue<Holds>
+                  && ::foundation::linear::LentCallTo<bool, Holds&, Ref<T const, Brand> const&>
                   && (!LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>)
     void is_some_and(Holds&& holds) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

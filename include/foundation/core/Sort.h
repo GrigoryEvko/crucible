@@ -178,17 +178,17 @@ concept TotalOrderOf = (!std::same_as<T, float> && !std::same_as<T, double>) || 
 // in the scratch or on the stack of the sort.  It orders a float or a double
 // totally (TotalOrderOf).
 template <class Less, class T>
-concept StrictOrder =
-    std::is_nothrow_invocable_v<Less&, T const&, T const&>
-    && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && FrameGates<Less> && TotalOrderOf<Less, T>;
+concept StrictOrder = ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
+                   && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool>
+                   && FrameGates<Less> && TotalOrderOf<Less, T>;
 
 // A less function of float or double elements that states no total order:
 // the deleted twin of each sort and each search binds to it, so the refusal
 // gives its reason.
 template <class Less, class T>
 concept PartialFloatOrder =
-    std::is_nothrow_invocable_v<Less&, T const&, T const&>
-    && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && !TotalOrderOf<Less, T>;
+    ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
+    && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool> && !TotalOrderOf<Less, T>;
 
 // The reason of the refusal of a PartialFloatOrder.
 #define CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL                                                                    \
@@ -197,17 +197,17 @@ concept PartialFloatOrder =
     "static constexpr total_order_statement states_total_order{}"
 
 // A less function that holds a linear value by value: the deleted twin of
-// each sort and each search binds to it, so the refusal gives its reason.
+// each sort and each search binds to it, so the refusal gives its reason.  The
+// test reads no call, as the twin of call_lent does.
 template <class Less, class T>
-concept LinearStrictOrder = std::is_nothrow_invocable_v<Less&, T const&, T const&>
-                         && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && LinearBody<Less>;
+concept LinearStrictOrder = LinearBody<Less>;
 
 // A less function that holds no linear value by value and stores a borrow
 // outside the sort: the store twin of each sort and each search binds to it,
 // so the refusal gives its reason.  The capture facts come before the call.
 template <class Less, class T>
-concept StoringStrictOrder = StoringBody<Less> && std::is_nothrow_invocable_v<Less&, T const&, T const&>
-                          && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool>;
+concept StoringStrictOrder = StoringBody<Less> && ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
+                          && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool>;
 
 // An element of a sort: an object that a copy and an assignment move, with no
 // throw.
@@ -252,7 +252,7 @@ using projected_key_t =
 // Ascending orders.
 template <class Project, class T>
 concept KeyProjection =
-    (std::is_member_object_pointer_v<Project> || std::is_nothrow_invocable_v<Project const&, T const&>)
+    (std::is_member_object_pointer_v<Project> || ::foundation::linear::LentNothrowCall<Project const&, T const&>)
     && AscendingElement<detail::projected_key_t<Project, T>> && StoresNoBorrowOutside<Project>;
 
 // The order of the elements by their keys: Ascending on the keys, or its

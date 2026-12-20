@@ -145,7 +145,7 @@ using pointwise_element_t = std::remove_const_t<typename In::element_type>;
 template <class Op, class T, class... Inputs>
 concept PointwiseOp =
     std::is_empty_v<Op> && std::is_nothrow_copy_constructible_v<Op>
-    && std::is_nothrow_invocable_r_v<T, Op const&, pointwise_element_t<Inputs> const&...> && FrameGates<Op>;
+    && ::foundation::linear::LentNothrowCallTo<T, Op const&, pointwise_element_t<Inputs> const&...> && FrameGates<Op>;
 
 // The rule of the NaN outputs of a pointwise op: the NaN rule.
 enum class NanRule : std::uint8_t {
@@ -174,10 +174,11 @@ concept LaneElement = std::same_as<E, float> || std::same_as<E, double>
 template <class Op, class T, class... Es>
 concept LaneOpOf =
     LaneElement<T> && (LaneElement<Es> && ...) && ((sizeof(Es) == sizeof(T)) && ...)
-    && std::is_nothrow_invocable_v<Op const&, ::foundation::simd::vec<Es, ::foundation::simd::native_lanes<T>>...>
-    && std::same_as<
-        std::invoke_result_t<Op const&, ::foundation::simd::vec<Es, ::foundation::simd::native_lanes<T>>...>,
-        ::foundation::simd::vec<T, ::foundation::simd::native_lanes<T>>>;
+    && ::foundation::linear::LentNothrowCall<Op const&,
+                                             ::foundation::simd::vec<Es, ::foundation::simd::native_lanes<T>>...>
+    && std::same_as<::foundation::linear::lent_result_t<
+                        Op const&, ::foundation::simd::vec<Es, ::foundation::simd::native_lanes<T>>...>,
+                    ::foundation::simd::vec<T, ::foundation::simd::native_lanes<T>>>;
 
 namespace detail {
 
@@ -759,14 +760,14 @@ struct CanonicalNanOp {
     Op op;
 
     template <class... Values>
-        requires std::is_nothrow_invocable_r_v<T, Op const&, Values const&...>
+        requires ::foundation::linear::LentNothrowCallTo<T, Op const&, Values const&...>
     [[nodiscard]] constexpr T operator()(Values const&... values) const noexcept {
         return ::foundation::core::fp::canonicalize_nan(static_cast<T>(::foundation::linear::call_lent(op, values...)));
     }
 
     template <int W = ::foundation::simd::native_lanes<T>, class... Es>
-        requires std::is_nothrow_invocable_v<Op const&, ::foundation::simd::vec<Es, W>...>
-              && std::same_as<std::invoke_result_t<Op const&, ::foundation::simd::vec<Es, W>...>,
+        requires ::foundation::linear::LentNothrowCall<Op const&, ::foundation::simd::vec<Es, W>...>
+              && std::same_as<::foundation::linear::lent_result_t<Op const&, ::foundation::simd::vec<Es, W>...>,
                               ::foundation::simd::vec<T, W>>
     [[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::simd::vec<T, W>
     operator()(::foundation::simd::vec<Es, W>... lanes) const noexcept {
@@ -1538,9 +1539,10 @@ template <class T, std::size_t Rank, class Brand, class Op, class... Inputs>
 
 // An op that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  Such
-// an op does not copy either, which PointwiseOp needs too.
+// an op does not copy either, which PointwiseOp needs too.  The overload
+// tests no call, as the twin of call_lent does.
 template <class T, std::size_t Rank, class Brand, class Op, class... Inputs>
-    requires LinearBody<Op> && std::is_invocable_r_v<T, Op const&, pointwise_element_t<Inputs> const&...>
+    requires LinearBody<Op>
 void write_pointwise(StridedViewMut<T, Rank, Brand>& out, Op op,
                      Inputs const&... inputs) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
