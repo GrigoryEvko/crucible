@@ -283,7 +283,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | abort | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | aligned_alloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | calloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | clock_gettime | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | fork | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | free | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | getenv | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -305,7 +304,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_setname_np | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | raise | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | read | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | sched_getcpu | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | sigaction | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | sigaltstack | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | sigemptyset | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -338,7 +336,6 @@ rule artifact-symbols
 @build/libfixy.a | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libfixy.a | libc-allow | 1 | at_quick_exit | -
 @build/libfixy.a | libc-allow | 1 | atexit | -
-@build/libfixy.a | libc-allow | 1 | clock_gettime | -
 @build/libfixy.a | libc-allow | 1 | dlclose | -
 @build/libfixy.a | libc-allow | 1 | dlerror | -
 @build/libfixy.a | libc-allow | 1 | dlopen | -
@@ -357,7 +354,6 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | pthread_self | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_setname_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | raise | -
-@build/libfixy.a | libc-allow | 1 | sched_getcpu | -
 @build/libfixy.a | libc-allow | 1 | sigaction | -
 @build/libfixy.a | libc-allow | 1 | sigaltstack | -
 @build/libfixy.a | libc-allow | 1 | sigemptyset | -

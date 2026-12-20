@@ -47,7 +47,7 @@ src/ | width-cut | 7 | - | the sources give integers to system calls and to the 
 src/cntp/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/cntp/ | width-cut | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/fixy/check/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/fixy/os/ | sign-change | 14 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/fixy/os/ | sign-change | 13 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/fixy/os/ | width-cut | 12 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/alloc/ | sign-change | 6 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
@@ -60,7 +60,7 @@ src/perf/ | sign-change | 1 | - | the sources give integers to system calls and 
 src/topology/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 test/ | float-to-integer | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ | sign-change | 67 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/ | width-cut | 88 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/ | width-cut | 87 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ct/ | width-cut | 7 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | float-to-integer | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | sign-change | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
