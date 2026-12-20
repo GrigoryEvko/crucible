@@ -381,9 +381,6 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | read | -
 @build/libfoundation.a | libc-allow | 1 | waitpid | -
 @build/libfoundation.a | libc-allow | 1 | write | -
-@probe/aarch64/atomics | support-ratchet | 1 | __aarch64_cas8_acq_rel | an outline atomic of aarch64 with no LSE instruction: the atomics of the base for each level replace it
-@probe/aarch64/atomics | support-ratchet | 1 | __aarch64_ldadd8_acq_rel | an outline atomic of aarch64 with no LSE instruction: the atomics of the base for each level replace it
-@probe/aarch64/atomics | support-ratchet | 1 | __aarch64_swp8_acq_rel | an outline atomic of aarch64 with no LSE instruction: the atomics of the base for each level replace it
 @probe/aarch64/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/aarch64/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64-v2/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
